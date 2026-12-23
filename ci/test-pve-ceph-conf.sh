@@ -36,6 +36,11 @@ STUB_PATH="$WORK/stubs:$PATH"
 UPDATER_PATH="$WORK/svcstubs:$STUB_PATH"
 
 sed -n '/^write_pve_ceph_conf()/,/^}/p' "$ROOT/fivenines_common.sh" > "$WORK/fn.sh"
+# The probe's bound cut from 10 seconds to 2, for the cases that check what
+# happens after it; `stalled`, here and in the updater, waits the real one.
+# shellcheck disable=SC2016
+sed 's/"$pcc_tenths" -ge 100 /"$pcc_tenths" -ge 20 /' "$WORK/fn.sh" > "$WORK/fn-2s.sh"
+FN=fn.sh
 
 # The probe of /etc/pve runs ls in a child shell, which no function reaches:
 # an ls first on PATH records each call in $PROBE_LOG; with $PROBE_HANGS it
@@ -153,7 +158,7 @@ run_case() {
       command chmod "$@"
     }
     # shellcheck source=/dev/null
-    . "$WORK/fn.sh"
+    . "$WORK/$FN"
     write_pve_ceph_conf "$2" "$CASE/dir" fivenines > "$CASE/out" 2>&1
     echo "$?" > "$CASE/rc"
   )
@@ -341,6 +346,7 @@ check "a source read that fails: said as such, the copy stays" \
 # Value: protects=a deadlocked pmxcfs never hangs the install or the update, even when the probe never ends, and nothing is touched;
 #   fails_when=the probe goes, it is waited for (or past its bound), the bound changes, its answer is not required, or it runs after the first stat of the source;
 #   why_new=the bound is new; seam=ls on PATH hangs or kills the probe; no_claim=a real FUSE deadlock
+# $1 case name, $2 the bound in seconds: 10, as shipped, or 2 (fn-2s.sh)
 stalled_case() {
   setup_case() { printf '%s\nlast\n' "$MARKER" > pve_ceph.conf; }
   STARTED=$(date +%s)
@@ -349,22 +355,26 @@ stalled_case() {
   check "$1: nothing touched, said, status 0, the probe's directory left" \
     "$(sed -n 2p "$CASE/dir/pve_ceph.conf")|$(chown_log)|$(grep -c 'did not answer' "$CASE/out")|$(cat "$CASE/rc")|$(find "$CASE/tmp" -mindepth 1 -maxdepth 1 | wc -l)" "last||1|0|1"
   check "$1: the probe is never signalled" "$(cat "$CASE/kill.log" 2> /dev/null)" ""
-  check "$1: the probe is abandoned after 10 seconds, never waited for" \
-    "$([ "$TOOK" -ge 9 ] && [ "$TOOK" -le 14 ] && echo bounded || echo "took $TOOK s")" "bounded"
+  check "$1: the probe is abandoned after $2 seconds, never waited for" \
+    "$([ "$TOOK" -ge "$(($2 - 1))" ] && [ "$TOOK" -le "$(($2 + 4))" ] && echo bounded || echo "took $TOOK s")" "bounded"
 }
 PROBE_HANGS=1
 export PROBE_HANGS
-stalled_case stalled
+stalled_case stalled 10
 PROBE_HANGS=""
+check "the bound of 2 seconds is the only change in the function the next two run" \
+  "$(diff "$WORK/fn.sh" "$WORK/fn-2s.sh" | grep -c '^[<>]')|$(grep -c 'pcc_tenths" -ge 20 ]' "$WORK/fn-2s.sh")" "2|1"
+FN=fn-2s.sh
 # A listing or a read a signal ended is no answer either (an error is one).
 PROBE_DIES=1
 export PROBE_DIES
-stalled_case probe_dies
+stalled_case probe_dies 2
 PROBE_DIES=""
 CAT_KILLED=1
 export CAT_KILLED
-stalled_case cat_killed
+stalled_case cat_killed 2
 CAT_KILLED=""
+FN=fn.sh
 # Value: protects=no directory for the probe (a full disk) never lets the read of pmxcfs run unbounded: nothing is read or touched;
 #   fails_when=a failed mktemp falls through to the source's stat and read again;
 #   why_new=the adversarial reviews of #410 (the updater's TMPDIR is its state directory); seam=mktemp fails; no_claim=a real full disk

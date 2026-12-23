@@ -26,6 +26,7 @@ EXPECTED=$#
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 # Seconds an image may take (1 to 2 minutes, 5 on a slow mirror).
 IMAGE_TIMEOUT=900
+KILL_TIMEOUT=30
 
 # musl's ldd is no glibc ldd: that check is for the glibc builds.
 case "$VARIANT" in
@@ -54,9 +55,14 @@ run_image() {
     "$2" sh /scripts/ci/test-distro.sh > "$dir/log" 2>&1 < /dev/null
   rc=$?
   seconds=$(($(date +%s) - start))
-  if [ "$seconds" -ge "$IMAGE_TIMEOUT" ] && docker kill "$name" > /dev/null 2>&1; then
-    # Only the client ended: the container is stopped by its name.
-    echo "Stopped after ${IMAGE_TIMEOUT}s" >> "$dir/log"
+  if [ "$seconds" -ge "$IMAGE_TIMEOUT" ]; then
+    # Only the client ended: the container is stopped by its name. Bounded,
+    # since a daemon that no longer answers must not hide the other images.
+    if timeout -s KILL "$KILL_TIMEOUT" docker kill "$name" > /dev/null 2>&1; then
+      echo "Stopped after ${IMAGE_TIMEOUT}s" >> "$dir/log"
+    else
+      echo "Given up after ${IMAGE_TIMEOUT}s: its container could not be stopped" >> "$dir/log"
+    fi
   fi
   echo "$seconds" > "$dir/seconds"
   echo "$rc" > "$dir/rc"

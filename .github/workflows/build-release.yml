@@ -81,8 +81,65 @@ jobs:
 
           echo "All source files contain only ASCII characters."
 
+  # The Python tests, on the system the agent mostly runs on, with the 100%
+  # coverage CONTRIBUTING.md asks for. Those of windows.yml run the same suite
+  # on Windows, where the Linux-only tests skip and 100% is out of reach. One
+  # process, on purpose: some tests time threads and signals.
+  test-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install build tools (hash-pinned)
+        run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r ci/requirements/build-tools.txt
+
+      - name: Install dependencies
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ":all:"
+        run: poetry install --no-interaction --only main,test
+
+      # -rs names each skipped test and why in the log. The tests of the CI and
+      # installer scripts mostly wait: they run beside the agent's.
+      - name: Run tests with coverage (100% required)
+        env:
+          SCRIPT_TESTS: >-
+            tests/test_distro_images.py tests/test_pve_ceph_conf_installer.py
+            tests/test_release_workflow.py tests/test_windows_dc_download.py
+        run: |
+          # Without it bash starts the first pytest with INT and QUIT ignored,
+          # and so every script its tests run.
+          set -m
+          read -ra scripts <<< "$SCRIPT_TESTS"
+          poetry run pytest "${scripts[@]}" -rs --no-cov \
+            --junitxml=test-results-scripts.xml > scripts.log 2>&1 &
+          beside=$!
+          status=0
+          poetry run pytest tests/ "${scripts[@]/#/--ignore=}" -rs \
+            --cov=fivenines_agent \
+            --cov-report=term-missing:skip-covered \
+            --cov-fail-under=100 \
+            --junitxml=test-results.xml || status=$?
+          wait "$beside" || status=1
+          echo "::group::The tests of the scripts"
+          cat scripts.log
+          echo "::endgroup::"
+          exit "$status"
+
+      # A skip leaves pytest green: only the ones named in the script may.
+      - name: Verify that no other test skipped
+        run: python3 ci/check-skipped-tests.py test-results.xml test-results-scripts.xml
+
   build-amd64:
-    needs: [lint]
     runs-on: ubuntu-latest
     # A cold build (v* tag, weekly) rebuilds the builder image from scratch;
     # bound it so a stalled download fails in an hour, not after GitHub's six.
@@ -181,7 +238,6 @@ jobs:
           retention-days: 7
 
   build-arm64:
-    needs: [lint]
     runs-on: ubuntu-24.04-arm  # Native ARM64 runner - much faster than QEMU
     # A cold build (v* tag, weekly) rebuilds the builder image from scratch;
     # bound it so a stalled download fails in an hour, not after GitHub's six.
@@ -280,7 +336,6 @@ jobs:
           retention-days: 7
 
   build-alpine-amd64:
-    needs: [lint]
     runs-on: ubuntu-latest
     # A cold build (v* tag, weekly) rebuilds the builder image from scratch;
     # bound it so a stalled download fails in an hour, not after GitHub's six.
@@ -364,7 +419,6 @@ jobs:
           retention-days: 7
 
   build-alpine-arm64:
-    needs: [lint]
     runs-on: ubuntu-24.04-arm  # Native ARM64 runner
     # A cold build (v* tag, weekly) rebuilds the builder image from scratch;
     # bound it so a stalled download fails in an hour, not after GitHub's six.
@@ -453,7 +507,6 @@ jobs:
   # workflow, and on a v* tag through windows-e2e below. This job is the
   # release-asset producer - same recipe, same pins, same sources.
   build-windows-amd64:
-    needs: [lint]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -713,8 +766,8 @@ jobs:
         run: sh ci/test-pve-ceph-conf.sh
 
       # The glibc floor gate py2exe.sh runs on every manylinux build. Its
-      # pytest checks skip off Linux, and the Python suite runs on Windows
-      # only, so check here that it refuses this runner's own ls (built for a
+      # pytest checks (test-linux) run it on the Python in use and on stubs;
+      # check here that it refuses this runner's own ls (built for a
       # glibc far above 2.17), passes it under a floor above any glibc, and
       # refuses a tree with no ELF file at all.
       - name: Verify the glibc floor gate
@@ -1040,7 +1093,7 @@ jobs:
 
   # Pre-release for feature and release branches
   pre-release:
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'push' &&
@@ -1281,7 +1334,7 @@ jobs:
     # every installer): a release must not publish scripts that failed them.
     # windows-e2e is the MSI's end-to-end test (above). The updater's own
     # tests too: every tarball carries the root updater the hosts install.
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, shellcheck-scripts, test-sudo-mail, windows-e2e, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, shellcheck-scripts, test-sudo-mail, windows-e2e, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # RELEASE_SIGNING_KEY and the R2 credentials are secrets of this GitHub

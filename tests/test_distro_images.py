@@ -19,7 +19,7 @@ posix_sh = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSI
 # Stands in for docker: `run` answers as the image's name says, writing what
 # ci/test-distro.sh would. Like the real client, it does not end on a TERM.
 FAKE_DOCKER = r"""#!/bin/sh
-if [ "$1" = kill ]; then echo "$2" >> "$KILLED"; exit 0; fi
+if [ "$1" = kill ]; then echo "$2" >> "$KILLED"; [ -z "${HUNG:-}" ] || sleep 12; exit 0; fi
 trap '' TERM
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -42,7 +42,7 @@ printf '  PASS: 2\n  FAIL: 0\n  SKIP: 1\n'
 """
 
 
-def _run(tmp_path, *images, variant="linux-amd64", seconds=None):
+def _run(tmp_path, *images, variant="linux-amd64", seconds=None, hung=""):
     """The run's exit code, its output, its step summary and what it killed."""
     root = tmp_path / "repo"
     (root / "ci").mkdir(parents=True)
@@ -50,6 +50,8 @@ def _run(tmp_path, *images, variant="linux-amd64", seconds=None):
     if seconds:
         assert text.count("\nIMAGE_TIMEOUT=900\n") == 1
         text = text.replace("\nIMAGE_TIMEOUT=900\n", "\nIMAGE_TIMEOUT=%d\n" % seconds)
+        assert text.count("\nKILL_TIMEOUT=30\n") == 1
+        text = text.replace("\nKILL_TIMEOUT=30\n", "\nKILL_TIMEOUT=1\n")
     (root / "ci" / SCRIPT.name).write_text(text, encoding="utf-8")
     fake = tmp_path / "bin" / "docker"
     fake.parent.mkdir()
@@ -68,6 +70,7 @@ def _run(tmp_path, *images, variant="linux-amd64", seconds=None):
             "PATH": "%s:%s" % (fake.parent, os.environ["PATH"]),
             "GITHUB_STEP_SUMMARY": str(summary),
             "KILLED": str(killed),
+            "HUNG": hung,
         },
     )
     summary_text = summary.read_text() if summary.exists() else ""
@@ -112,6 +115,15 @@ def test_a_stuck_image_is_stopped_and_the_others_reported(tmp_path):
     assert "Stopped after 3s" in out and "ok   good" in out
     assert re.search(r"::error title=stuck .*no test results", out)
     assert len(killed) == 1 and re.fullmatch(r"distro-[0-9]+-1", killed[0])
+
+
+@posix_sh
+def test_a_docker_that_no_longer_answers_hides_no_image(tmp_path):
+    # The container of the stuck image cannot be stopped: said, not waited for.
+    code, out, _, killed = _run(tmp_path, "stuck", "good", seconds=2, hung="yes")
+    assert code == 1 and len(killed) == 1
+    assert "Given up after 2s: its container could not be stopped" in out
+    assert "ok   good" in out
 
 
 @posix_sh
