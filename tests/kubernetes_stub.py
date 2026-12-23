@@ -89,6 +89,11 @@ def pointer(path):
     )
 
 
+def _has_problem(row):
+    """Of a pod or a job."""
+    return row["problem"] is not None if "problem" in row else row["state"] == "failed"
+
+
 def _count_errors(body):
     """What a push says of its own row counts, which no schema can check."""
     for name in SECTIONS:
@@ -99,8 +104,10 @@ def _count_errors(body):
         cut = section["total"] - len(section["items"])
         if (whole and cut != 0) or (not whole and cut <= 0):
             yield f"/{name}/total", "total"
-        if whole and section.get("problems_complete") is False:
-            yield f"/{name}/problems_complete", "problems_complete"
+        if section.get("problems_complete") is False:
+            # The rows without a problem are cut first.
+            if whole or not all(_has_problem(row) for row in section["items"]):
+                yield f"/{name}/problems_complete", "problems_complete"
 
 
 def _enroll_count_errors(body):
@@ -462,7 +469,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         call = CALLS.get(self.path)
         raw, why = self._read()
-        if why == "content_length" and self.server.closing:
+        if why and self.server.closing:
             return  # Cut by the test's end, not by its client.
         if call is None:
             self._send(404, {}, "")

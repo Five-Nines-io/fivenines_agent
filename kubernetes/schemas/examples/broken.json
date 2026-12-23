@@ -179,6 +179,14 @@
     "keyword": "type"
   },
   {
+    "name": "an API that refuses for another reason",
+    "base": "push/api_down.json",
+    "at": "/cluster/api/status",
+    "value": "refused",
+    "refused_at": "/cluster/api/error",
+    "keyword": "const"
+  },
+  {
     "name": "figures read from nowhere",
     "base": "push/dead_node.json",
     "at": "/nodes/items/1/usage/cpu_millis",
