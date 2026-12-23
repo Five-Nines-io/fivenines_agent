@@ -7,12 +7,18 @@ A figure nobody gives is null.
 
 import bisect
 import collections
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from fivenines_agent.cluster import values
 from fivenines_agent.cluster.api import ReadError, defect
-from fivenines_agent.cluster.kubelet import KubeletClient, KubeletError, Usage
+from fivenines_agent.cluster.kubelet import (
+    NO_ANSWER,
+    KubeletClient,
+    KubeletError,
+    Usage,
+)
 from fivenines_agent.cluster.values import obj, objects
 
 METRICS_NODES = "/apis/metrics.k8s.io/v1beta1/nodes"
@@ -30,13 +36,47 @@ _OWN_AT_MOST = 1.2
 _NOT_ASKED = KubeletError("deadline", "not asked")
 
 
-def ask_kubelets(server, verify, endpoints, first, deadline):
+class Measures:
+    """What is kept of the kubelets' answers, each as it comes: the figures of
+    the pods that are sent, on their own node, and one measure of a volume
+    that is sent, however many nodes give one."""
+
+    def __init__(self, pods, volumes, mounts):
+        """`pods` and `volumes` are the rows; `mounts` {(namespace, claim): the
+        nodes of the pods that mount it}, None when the pods were not read."""
+        # {node: the keys of its pods in a Summary}
+        self._pods = collections.defaultdict(set)
+        for row in pods:
+            self._pods[row["node"]] |= {row["uid"], _name_of(row)}
+        # {(namespace, claim): the node of its row}
+        self._claims = {_name_of(row): row["node"] for row in volumes}
+        self._mounts = mounts or {}
+        # {(namespace, claim): ((not the node of its row, node), Volume)}
+        self.volumes = {}
+        self._lock = threading.Lock()
+
+    def keep(self, node, summary):
+        """What `summary` is worth once it was gone through."""
+        with self._lock:
+            for claim, volume in summary.volumes.items():
+                # A node is not believed about a volume that no pod of its mounts.
+                if claim in self._claims and node in self._mounts.get(claim, ()):
+                    found = (node != self._claims[claim], node), volume
+                    best = self.volumes.setdefault(claim, found)
+                    self.volumes[claim] = min(best, found, key=lambda one: one[0])
+        wanted = self._pods.get(node, ())
+        pods = {key: summary.pods[key] for key in wanted if key in summary.pods}
+        return summary._replace(pods=pods, volumes=None)
+
+
+def ask_kubelets(server, verify, endpoints, first, deadline, keep):
     """({node: Summary}, {node: KubeletError}, the node to begin with next time).
 
-    `endpoints` is {node: (address, port)}. They are asked in the order of
-    their names from `first` on, so that when the time does not suffice for
-    all, the next read begins with the first one not asked, else the first one
-    that was cut.
+    `endpoints` is {node: (address, port)}, and keep(node, Summary) gives what
+    to keep of an answer. They are asked in the order of their names from
+    `first` on, so that when the time does not suffice for all, the next read
+    begins with the first one that was cut or not asked: it then has all its
+    time. Those asked at once at the start of this read had it already.
     """
     names = sorted(endpoints)
     start = bisect.bisect_left(names, first)
@@ -56,12 +96,13 @@ def ask_kubelets(server, verify, endpoints, first, deadline):
         if deadline <= time.monotonic():
             return _NOT_ASKED
         try:
-            return client.summary(name, address, port, min(deadline, until))
+            return keep(name, client.summary(name, address, port, min(deadline, until)))
         except KubeletError as e:
-            if e.error == "timeout" and deadline < until:
-                return KubeletError("deadline", "cut", e.certificate_end)
             # Its traceback would hold the answer until the end of the read.
-            return e.with_traceback(None)
+            failure = e.with_traceback(None)
+            if failure.cause == NO_ANSWER and deadline < until:
+                return KubeletError("deadline", "cut", failure.certificate_end)
+            return failure
         except Exception as e:
             # It costs this node's figures, not those of the others.
             failure = defect(e)
@@ -72,9 +113,9 @@ def ask_kubelets(server, verify, endpoints, first, deadline):
         answers = dict(zip(names, threads.map(ask, names)))
     failed = {n: a for n, a in answers.items() if isinstance(a, KubeletError)}
     read = {n: a for n, a in answers.items() if n not in failed}
-    not_asked = [n for n in names if answers[n] is _NOT_ASKED]
-    cut = [n for n in names if n in failed and failed[n].error == "deadline"]
-    return read, failed, (not_asked + cut + [first])[0]
+    late = [n for n in names if n in failed and failed[n].error == "deadline"]
+    again = [n for n in late if n not in names[:AT_ONCE]]
+    return read, failed, (again + late + [first])[0]
 
 
 def describe(failed):
@@ -90,7 +131,8 @@ def describe(failed):
 
 
 class Metrics:
-    """What metrics.k8s.io says: {node: Usage}, {(namespace, name): Usage}."""
+    """What metrics.k8s.io says: {(None, node): Usage}, {(namespace, name):
+    Usage}."""
 
     def __init__(self, nodes, pods):
         self.nodes = nodes
@@ -100,26 +142,32 @@ class Metrics:
 NOTHING = Metrics({}, {})
 
 
-def node_metrics(api):
-    """ReadError when the cluster does not serve them, or cannot."""
-    nodes = {}
-    for item in api.objects(METRICS_NODES):
-        name = values.string(obj(item.get("metadata")).get("name"))
-        nodes[name] = _metrics_usage([item])
-    return nodes
+def node_metrics(api, rows):
+    """{node: Usage} for `rows`. ReadError when the cluster does not serve
+    them, or cannot."""
+    return _metrics(api, METRICS_NODES, {(None, r["name"]): r for r in rows})
 
 
-def pod_metrics(api):
-    """The same for the pods."""
-    pods = {}
-    for item in api.objects(METRICS_PODS):
+def pod_metrics(api, rows):
+    """The same for the pods, by (namespace, name)."""
+    return _metrics(api, METRICS_PODS, {_name_of(row): row for row in rows})
+
+
+def _metrics(api, path, rows):
+    found = {}
+    # The whole list in one answer: a limit is nothing to metrics-server.
+    for item in api.objects(path, whole=True):
         meta = obj(item.get("metadata"))
-        key = (
-            values.string(meta.get("namespace")),
-            values.string(meta.get("name")),
-        )
-        pods[key] = _metrics_usage(objects(item.get("containers")))
-    return pods
+        key = values.string(meta.get("namespace")), values.string(meta.get("name"))
+        if key not in rows:
+            continue
+        born, taken = rows[key]["created_at"], values.time(item.get("timestamp"))
+        # They have a name and no uid: a sample from before the pod is that of
+        # the one it replaces.
+        if born and taken and taken >= born:
+            parts = [item] if "usage" in item else objects(item.get("containers"))
+            found[key] = _metrics_usage(parts)
+    return found
 
 
 def _metrics_usage(parts):
@@ -135,6 +183,10 @@ def _metrics_usage(parts):
 # Into the rows
 
 
+def _name_of(row):
+    return row["namespace"], row["name"]
+
+
 def _is_known(usage):
     return usage is not None and usage != (None, None)
 
@@ -147,13 +199,13 @@ def fill_node(row, read, failed, metrics):
         return
     row["kubelet_cert_not_after"] = failed[name].certificate_end
     row["usage"]["error"] = failed[name].error
-    usage = metrics.nodes.get(name)
+    usage = metrics.nodes.get((None, name))
     if _is_known(usage):
         row["usage"] |= {"source": "metrics_api", **usage._asdict()}
 
 
 def fill_pod(row, read, metrics):
-    by_name = (row["namespace"], row["name"])
+    by_name = _name_of(row)
     if row["node"] in read:
         pods = read[row["node"]].pods
         usage = pods.get(row["uid"]) or pods.get(by_name)
@@ -162,28 +214,11 @@ def fill_pod(row, read, metrics):
     row["usage"] = usage._asdict() if _is_known(usage) else None
 
 
-def claims_seen(read):
-    """{(namespace, claim): {node: Volume}}."""
-    seen = {}
-    for node in sorted(read):
-        for claim, volume in read[node].volumes.items():
-            seen.setdefault(claim, {})[node] = volume
-    return seen
-
-
-def fill_volume(row, read, seen, mounts):
-    """`mounts`: {(namespace, claim): the nodes of the pods that mount it}, None
-    when the pods were not read."""
-    claim = (row["namespace"], row["name"])
-    on = seen.get(claim, {})
-    if mounts is not None:
-        # A node is not believed about a volume that no pod of its mounts.
-        on = {node: on[node] for node in mounts.get(claim, ()) if node in on}
-    if on:
-        if row["node"] not in on:
-            # Mounted on several nodes: one that says something of it.
-            row["node"] = min(on)
-        volume = on[row["node"]]
+def fill_volume(row, read, measures):
+    found = measures.volumes.get(_name_of(row))
+    if found:
+        # Mounted on several nodes: one that says something of it.
+        (_other, row["node"]), volume = found
         row["usage_missing"] = None
         row["usage"] = {
             "used_bytes": volume.used_bytes,

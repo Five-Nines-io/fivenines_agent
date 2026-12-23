@@ -334,6 +334,12 @@ def test_one_object_past_the_cap(kubernetes, monkeypatch):
             list(reader.objects(PODS))
     assert (raised.value.error, raised.value.cause) == ("bad_json", "too large")
     assert kubernetes.asked("pods")[-1]["limit"] == "1"
+    # Where a limit is ignored, fewer objects is not a question to ask.
+    kubernetes.requests.clear()
+    with client(kubernetes.server) as reader:
+        with pytest.raises(ReadError, match="too large"):
+            list(reader.objects(PODS, whole=True))
+    assert kubernetes.asked("pods") == [{}]
 
 
 def test_a_pod_that_may_not_start_a_thread(kubernetes, monkeypatch):

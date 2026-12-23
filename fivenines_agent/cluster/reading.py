@@ -291,25 +291,28 @@ class _Pass:
     def _usage(self):
         """Fill what the kubelets and metrics.k8s.io know into the rows, which
         say "unknown" until then."""
+        node_rows, pod_rows, volume_rows = (
+            self._sections[name]["items"] or () for name in ("nodes", "pods", "volumes")
+        )
         try:
-            read, unread = self._ask_kubelets()
+            measures = usage.Measures(pod_rows, volume_rows, self._mounts)
+            read, unread = self._ask_kubelets(measures.keep)
             # Without a list of the nodes, no kubelet was asked.
             whole = self._kubelets and not unread
-            metrics = usage.NOTHING if whole else self._ask_metrics()
-            for row in self._sections["nodes"]["items"] or ():
+            metrics = usage.NOTHING if whole else self._ask_metrics(node_rows, pod_rows)
+            for row in node_rows:
                 usage.fill_node(row, read, unread, metrics)
-            for row in self._sections["pods"]["items"] or ():
+            for row in pod_rows:
                 usage.fill_pod(row, read, metrics)
-            seen = usage.claims_seen(read)
-            for row in self._sections["volumes"]["items"] or ():
-                usage.fill_volume(row, read, seen, self._mounts)
+            for row in volume_rows:
+                usage.fill_volume(row, read, measures)
         except Exception as e:
             # It costs the figures, not the push.
             self._reader.note("the usage", defect(e))
         else:
             self._reader.note("the usage")
 
-    def _ask_kubelets(self):
+    def _ask_kubelets(self, keep):
         reader = self._reader
         read, unread, reader.first_kubelet = usage.ask_kubelets(
             reader.server,
@@ -317,18 +320,22 @@ class _Pass:
             self._kubelets,
             reader.first_kubelet,
             time.monotonic() + self._api.left() - usage.METRICS_TIME,
+            keep,
         )
         if self._kubelets:
             reader.note("the kubelets", *usage.describe(unread) if unread else ())
         return read, unread
 
-    def _ask_metrics(self):
+    def _ask_metrics(self, node_rows, pod_rows):
         """One of the two lists may be there without the other."""
         found = []
-        for what, ask in (("nodes", usage.node_metrics), ("pods", usage.pod_metrics)):
+        for what, ask, of in (
+            ("nodes", usage.node_metrics, node_rows),
+            ("pods", usage.pod_metrics, pod_rows),
+        ):
             failure = None
             try:
-                found.append(ask(self._api))
+                found.append(ask(self._api, of))
             except ReadError as e:
                 # Without the frames of its traceback, which hold the page.
                 failure = e.with_traceback(None)

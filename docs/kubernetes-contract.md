@@ -227,6 +227,10 @@ An answer of a kubelet over 4 MB, which some 450 pods on one node make, is not r
 the processor and memory figures of `metrics_api`, or none in a cluster without it, and never those of its disks; its volumes have
 no `usage`, and `usage_missing` is `kubelet_unread`. The agent's own log names the node and gives the size as the reason.
 
+`metrics_api` gives all the pods of a cluster in one answer, which has the same limit: past some 9,000 pods, those whose node's
+kubelet is not read have no `usage`. It knows a pod by its name alone, so a figure from before the pod was created, that of the
+pod it replaced, is not taken.
+
 The agent checks a kubelet's certificate against the cluster's CA before it sends its token. When that fails it sends nothing,
 and `metrics_api` is used, if the cluster has it. One setting of its environment, off by default, drops that check:
 `KUBELET_INSECURE_SKIP_VERIFY=true`. The agent's token then goes to whatever answers at a node's address. With it, one can read
@@ -332,7 +336,7 @@ One row per PersistentVolumeClaim.
 | `requested_bytes` | what the claim asks for |
 | `node` | a node it is mounted on; null when there is none, or when it is not known |
 | `usage` | `{used_bytes, capacity_bytes, space}`, or null |
-| `usage_missing` | null when `usage` is there; else `not_mounted`, `kubelet_unread` (its node's kubelet was not read) or `not_reported` (it was, and says nothing of this volume) |
+| `usage_missing` | null when `usage` is there; else `not_mounted`, `kubelet_unread` (its node's kubelet was not read, or the pods were not: nothing tells then which nodes mount it) or `not_reported` (it was, and says nothing of this volume) |
 
 A pod that still waits for its volume does not mount it: `node` is null and `usage_missing` is `not_mounted`.
 

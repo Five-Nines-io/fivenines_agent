@@ -35,6 +35,9 @@ PATH = "/stats/summary"
 RECEIVED_MAX = 4 * 1024 * 1024
 _PIECE = 64 * 1024
 
+# The cause of a KubeletError when the deadline passed, not of an HTTP status.
+NO_ANSWER = "no answer in time"
+
 
 class Usage(NamedTuple):
     cpu_millis: int | None
@@ -51,7 +54,8 @@ class Volume(NamedTuple):
 class Summary(NamedTuple):
     usage: dict  # nodes.usage, less source and error
     pods: dict  # {uid, or (namespace, name) of a static pod: Usage}
-    volumes: dict  # {(namespace, claim): Volume}
+    # {(namespace, claim): Volume}; None once usage.Measures went through them.
+    volumes: dict | None
     certificate_end: str | None  # None as well when it was not verified
 
 
@@ -95,7 +99,7 @@ class KubeletClient:
         except ReadError as e:
             failure = KubeletError(e.error, e.cause, end)
         except TimeoutError:
-            failure = KubeletError("timeout", "no answer in time", end)
+            failure = KubeletError("timeout", NO_ANSWER, end)
         except (OSError, http.client.HTTPException) as e:
             failure = KubeletError("unreachable", type(e).__name__, end)
         # Out here, it does not hold the exception it comes from, nor the

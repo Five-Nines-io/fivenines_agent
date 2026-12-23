@@ -6,12 +6,13 @@ import re
 import socket
 import threading
 import time
+import types
 
 import pytest
 
 from fivenines_agent.cluster import kubelet, reading, usage
 from fivenines_agent.cluster.api import ApiServer, ReadError
-from fivenines_agent.cluster.kubelet import KubeletClient, KubeletError, Volume
+from fivenines_agent.cluster.kubelet import KubeletClient, KubeletError, Summary, Volume
 from fivenines_agent.cluster.reading import PATHS
 from tests import kubernetes_objects as k
 from tests.kubernetes_api import TOKEN, KubernetesApi, certificates, uid
@@ -26,8 +27,14 @@ from tests.test_cluster_reading import (  # noqa: F401 (fixtures)
 )
 
 GIB = 2**30
+# A minute after the objects of kubernetes_objects are made.
+SAMPLED = "2026-12-19T14:21:55Z"
 CERTIFICATE_END = "2099-09-14T08:12:29Z"
 ROOT = pathlib.Path(__file__).parent.parent
+
+
+def as_it_is(_node, summary):
+    return summary
 
 
 def ask(server, port, verify=True, budget=5, address="127.0.0.1"):
@@ -128,7 +135,7 @@ def test_a_ca_that_cannot_be_read(directory, tmp_path):  # noqa: F811
         server = ApiServer("https://h", str(directory / "token"), str(tmp_path / ca))
         assert failure(server, 1) == "tls_error"
         found, unread, _next = usage.ask_kubelets(
-            server, True, {"a": ("127.0.0.1", 1)}, "", time.monotonic() + 5
+            server, True, {"a": ("127.0.0.1", 1)}, "", time.monotonic() + 5, as_it_is
         )
         assert (found, unread["a"].error) == ({}, "tls_error")
 
@@ -201,6 +208,7 @@ def test_a_failure_does_not_keep_the_answer(kubernetes):  # noqa: F811
         {"shop-1": ("127.0.0.1", kubernetes.port)},
         "",
         time.monotonic() + 5,
+        as_it_is,
     )
     error = unread["shop-1"]
     assert str(error) == "bad_json (not a summary)"
@@ -386,7 +394,7 @@ def scripted(monkeypatch, directory):  # noqa: F811
         )
         server = ApiServer("https://h", "", str(directory / "ca.crt"))
         return usage.ask_kubelets(
-            server, True, endpoints, first, time.monotonic() + budget
+            server, True, endpoints, first, time.monotonic() + budget, as_it_is
         )
 
     return run
@@ -416,51 +424,120 @@ def test_a_node_whose_kubelet_is_nowhere(scripted):
     assert (found, {e.error for e in failed.values()}) == ({}, {"unreachable"})
 
 
-def test_the_next_read_begins_where_the_time_ran_out(scripted, monkeypatch):
+@pytest.fixture
+def slow(scripted, monkeypatch):
+    """scripted(), one kubelet at a time, on a clock of its own: slow(seconds,
+    endpoints, first) for kubelets that each take `seconds` to answer."""
+    now, asked = [time.monotonic()], []
+    monkeypatch.setattr(usage, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(usage, "AT_ONCE", 1)
-    monkeypatch.setattr(usage, "ALL_TIMEOUT", 0.25)
-    asked = []
 
-    def summary(port, deadline):
-        asked.append(port - 1000)
-        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-        if time.monotonic() >= deadline:
-            raise KubeletError("timeout", "x")
+    def run(seconds, endpoints, first):
+        def summary(port, deadline):
+            asked.append(port - 1000)
+            now[0] += min(seconds, deadline - now[0])
+            if now[0] >= deadline:
+                raise KubeletError("timeout", kubelet.NO_ANSWER)
+            return port
+
+        asked.clear()
+        return (*scripted(summary, endpoints, first, budget=10**6), list(asked))
+
+    return run
+
+
+def test_the_next_read_begins_where_the_time_ran_out(slow):
+    endpoints = servers_and_endpoints(8)
+    found, failed, first, asked = slow(4.5, endpoints, "")
+    assert (asked, first) == ([0, 1, 2, 3, 4], "shop-4")
+    assert len(found) == 4
+    assert [str(failed[f"shop-{n}"]) for n in (4, 5)] == [
+        "deadline (cut)",
+        "deadline (not asked)",
+    ]
+    _found, _failed, first, asked = slow(4.5, endpoints, first)
+    assert (asked, first) == ([4, 5, 6, 7, 0], "shop-0")
+    # That node is gone: from the next one.
+    del endpoints["shop-0"]
+    assert slow(4.5, endpoints, first)[3][0] == 1
+
+
+def test_no_kubelet_is_cut_at_every_read(slow):
+    """Not the same slow ones each time, the last that there is time to ask."""
+    first, seen = "", set()
+    for _ in range(4):
+        found, _failed, first, _asked = slow(4.5, servers_and_endpoints(10), first)
+        seen |= set(found)
+    assert len(seen) == 10
+
+
+@pytest.mark.parametrize(
+    "stuck, following",
+    [
+        # Cut after the first eight: it comes first.
+        ({9}, "shop-9"),
+        # The first eight had all the time there was: others before them.
+        ({0, 1, 9}, "shop-9"),
+        ({3}, "shop-3"),
+        (set(), "shop-0"),
+    ],
+)
+def test_which_kubelet_comes_first(scripted, stuck, following):
+    def summary(port, _deadline):
+        if port - 1000 in stuck:
+            raise KubeletError("timeout", kubelet.NO_ANSWER)
         return port
 
-    endpoints, first = servers_and_endpoints(5), ""
-    for _ in range(5):
-        _found, failed, following = scripted(summary, endpoints, first)
-        assert {e.error for e in failed.values()} == {"deadline"}
-        assert following != first
-        first = following
-    assert set(asked) == {0, 1, 2, 3, 4}
-    # The node it stopped at is gone: from the next one.
-    del endpoints["shop-2"]
-    asked.clear()
-    scripted(summary, endpoints, "shop-2")
-    assert asked[0] == 3
+    endpoints = servers_and_endpoints(10)
+    found, _failed, first = scripted(summary, endpoints, "shop-0", budget=2)
+    assert (len(found), first) == (10 - len(stuck), following)
 
 
-def test_the_nodes_that_were_cut_come_first_too(scripted):
-    """Every node is asked, and the last ones never have the time to answer."""
+def test_a_slow_kubelet_is_a_timeout_and_a_cut_one_a_deadline(scripted):
+    cause = kubelet.NO_ANSWER
 
-    def summary(port, _deadline):
-        if port < 1003:
-            return port
-        raise KubeletError("timeout", "x")
-
-    found, _failed, following = scripted(summary, servers_and_endpoints(5), budget=2)
-    assert (set(found), following) == ({"shop-0", "shop-1", "shop-2"}, "shop-3")
-
-
-def test_a_slow_kubelet_is_a_timeout_and_a_cut_one_a_deadline(scripted, monkeypatch):
     def summary(_port, _deadline):
-        raise KubeletError("timeout", "x")
+        raise KubeletError("timeout", cause, CERTIFICATE_END)
 
-    one = servers_and_endpoints(1)
-    assert scripted(summary, one)[1]["shop-0"].error == "timeout"
-    assert scripted(summary, one, budget=2)[1]["shop-0"].error == "deadline"
+    def said(**budget):
+        error = scripted(summary, servers_and_endpoints(1), **budget)[1]["shop-0"]
+        assert error.certificate_end == CERTIFICATE_END
+        return error.error
+
+    assert said() == "timeout"
+    assert said(budget=2) == "deadline"
+    # An answer, however little time was left.
+    cause = "HTTP 504"
+    assert said(budget=2) == "timeout"
+
+
+def test_an_answer_cut_before_it_is_parsed_is_let_go(
+    kubernetes, monkeypatch  # noqa: F811
+):
+    """With no help of the garbage collector."""
+    kept = []
+
+    def late(*_args):
+        raise TimeoutError
+
+    class Error(KubeletError):
+        def __init__(self, *args):
+            super().__init__(*args)
+            kept.append(self)
+
+    monkeypatch.setattr(kubelet, "KubeletError", Error)
+    monkeypatch.setattr(KubeletClient, "_parsed", late)
+
+    _found, unread, _next = usage.ask_kubelets(
+        kubernetes.server,
+        True,
+        {"shop-1": ("127.0.0.1", kubernetes.port)},
+        "",
+        time.monotonic() + 2,
+        as_it_is,
+    )
+    assert str(unread["shop-1"]) == "deadline (cut)"
+    assert [error.__traceback__ for error in kept] == [None]
 
 
 def test_a_defect_in_one_answer_costs_that_node_alone(scripted):
@@ -491,12 +568,14 @@ def cluster(running, **more):
         node_metrics=[
             {
                 "metadata": {"name": "shop-1", "labels": {"a": k.PLANTED}},
+                "timestamp": SAMPLED,
                 "usage": {"cpu": "123456789n", "memory": "1024Ki"},
             }
         ],
         pod_metrics=[
             {
                 "metadata": {"name": "postgres-0", "namespace": "shop"},
+                "timestamp": SAMPLED,
                 "containers": [
                     {"name": "a", "usage": {"cpu": "1500u", "memory": "1Mi"}},
                     {"name": "b", "usage": {"cpu": "1m", "memory": "1Ki"}},
@@ -504,7 +583,14 @@ def cluster(running, **more):
             },
             {
                 "metadata": {"name": "etcd-shop-1", "namespace": "shop"},
+                "timestamp": SAMPLED,
                 "containers": None,
+            },
+            # Not a pod that is sent: it succeeded.
+            {
+                "metadata": {"name": "nightly-1", "namespace": "shop"},
+                "timestamp": SAMPLED,
+                "containers": [{"name": "a", "usage": {"cpu": "1m"}}],
             },
         ],
         **more,
@@ -567,6 +653,8 @@ def test_metrics_stand_in_for_a_kubelet(kubernetes, lines):  # noqa: F811
         "cpu_millis": 124,
         "memory_bytes": 1024 * 1024,
     }
+    # No limit, which metrics-server ignores.
+    assert kubernetes.asked("node_metrics") == kubernetes.asked("pod_metrics") == [{}]
     assert node["kubelet_cert_not_after"] == CERTIFICATE_END
     assert used == {
         "postgres-0": {"cpu_millis": 3, "memory_bytes": 1025 * 1024},
@@ -649,6 +737,29 @@ def test_a_node_metrics_do_not_know(kubernetes):  # noqa: F811
     assert used["postgres-0"] is not None
 
 
+@pytest.mark.parametrize(
+    "timestamp, known",
+    [
+        ("2026-12-19T14:20:55Z", True),
+        # That of the pod it replaces, or of the node: they have the same name.
+        ("2026-12-19T14:20:54Z", False),
+        (None, False),
+        ("yesterday", False),
+    ],
+)
+def test_a_sample_from_before_the_pod(kubernetes, timestamp, known):  # noqa: F811
+    cluster(kubernetes)
+    kubernetes.fail(kubelet.PATH, (500, ""))
+    for name in ("node_metrics", "pod_metrics"):
+        for item in kubernetes.lists[name]:
+            item["timestamp"] = timestamp
+    node, used, _claims = figures(read(kubernetes))
+    assert (node["usage"]["source"] is not None, used["postgres-0"] is not None) == (
+        known,
+        known,
+    )
+
+
 def test_without_the_nodes_no_kubelet_is_asked(kubernetes, lines):  # noqa: F811
     cluster(kubernetes)
     kubernetes.fail(kubelet.PATH, (403, ""))
@@ -663,20 +774,28 @@ def test_without_the_nodes_no_kubelet_is_asked(kubernetes, lines):  # noqa: F811
     assert not [line for _level, line in lines if "again" in line]
 
 
-def test_a_volume_is_found_without_the_pods(kubernetes):  # noqa: F811
+def test_no_volume_figure_without_the_pods(kubernetes):  # noqa: F811
+    """Nothing tells then which nodes mount it, so which one to believe."""
     cluster(kubernetes)
     kubernetes.fail("pods", (403, ""))
     kubernetes.summary = k.summary(
         k.pod_stats("a", claims=[("data-postgres-0", k.disk(1, 80 * GIB))])
     )
     row = read(kubernetes)["volumes"]["items"][0]
-    assert (row["node"], row["usage"]["space"]) == ("shop-1", "node_disk")
+    assert (row["node"], row["usage"], row["usage_missing"]) == (
+        None,
+        None,
+        "kubelet_unread",
+    )
 
 
 @pytest.mark.parametrize(
     "requested, capacity, space",
     [
         ("10Gi", 12 * GIB, "own"),
+        # The size of the node's own disk, whatever was asked for.
+        ("10Gi", 80 * GIB, "node_disk"),
+        ("80Gi", 80 * GIB, "node_disk"),
         ("10Gi", 12 * GIB + 1, "shared"),
         ("10Gi", None, None),
         (None, 12 * GIB, None),
@@ -704,12 +823,12 @@ def test_whose_space_it_is(kubernetes, requested, capacity, space):  # noqa: F81
         (("shop-9",), None),
         ((), None),
         # The pods were not read.
-        (None, "shop-2"),
+        (None, None),
     ],
 )
-def test_the_node_that_speaks_for_a_volume(mounts, expected):
+@pytest.mark.parametrize("order", [("shop-2", "shop-3"), ("shop-3", "shop-2")])
+def test_the_node_that_speaks_for_a_volume(mounts, expected, order):
     claim = ("shop", "a")
-    seen = {claim: {n: Volume(1, 2, False) for n in ("shop-3", "shop-2")}}
     row = {
         "namespace": "shop",
         "name": "a",
@@ -718,11 +837,38 @@ def test_the_node_that_speaks_for_a_volume(mounts, expected):
         "usage": None,
     }
     before = dict(row)
-    usage.fill_volume(row, {}, seen, None if mounts is None else {claim: mounts})
+    measures = usage.Measures([], [row], None if mounts is None else {claim: mounts})
+    for node in order:
+        # Whichever comes first.
+        measures.keep(node, Summary({}, {}, {claim: Volume(1, 2, False)}, None))
+    usage.fill_volume(row, {}, measures)
     if expected is None:
         assert row == before
     else:
         assert (row["node"], row["usage"]["used_bytes"]) == (expected, 1)
+
+
+def test_what_is_kept_of_an_answer():
+    """The rows, on their node, and one measure a volume: not what each of 500
+    nodes says of 3,000 volumes."""
+    uids = [uid("a"), uid("static")]
+    row = dict(namespace="shop", node="n-1")
+    pods = [dict(row, name="a", uid=uids[0]), dict(row, name="static", uid=uids[1])]
+    claims = [("shop", "a"), ("shop", "not a row")]
+    volumes = [dict(namespace="shop", name="a", node="n-1", requested_bytes=None)]
+    mounts = {claim: {"n-1": True, "n-2": True} for claim in claims}
+    measures = usage.Measures(pods, volumes, mounts)
+    said = Summary(
+        {"cpu_millis": 1},
+        {uids[0]: 1, ("shop", "static"): 2, uid("other"): 3, ("shop", "b"): 4},
+        dict.fromkeys(claims, Volume(1, 2, False)),
+        None,
+    )
+    kept = {node: measures.keep(node, said) for node in ("n-1", "n-2")}
+    assert kept["n-1"].pods == {uids[0]: 1, ("shop", "static"): 2}
+    assert kept["n-2"].pods == {}
+    assert {summary.volumes for summary in kept.values()} == {None}
+    assert list(measures.volumes) == claims[:1]
 
 
 def test_a_defect_costs_the_figures_alone(kubernetes, lines, monkeypatch):  # noqa: F811

@@ -210,20 +210,22 @@ class ApiClient:
             # Its traceback holds this frame.
             del error
 
-    def objects(self, path, params=None, accept=JSON):
+    def objects(self, path, params=None, accept=JSON, whole=False):
         """The objects of the list at `path`, one by one. A page is asked for
-        once the one before it is used up and forgotten."""
-        params = {**(params or {}), "limit": PAGE_LIMIT}
+        once the one before it is used up and forgotten. `whole` asks for the
+        list in one page, where a limit would be ignored."""
+        params = {**(params or {}), **({} if whole else {"limit": PAGE_LIMIT})}
         while True:
             try:
                 page = self.get(path, params, accept)
             except _TooLarge:
-                if params["limit"] == 1:
+                if whole or params["limit"] == 1:
                     raise
                 # The same place in the list, fewer objects.
                 params["limit"] //= 2
                 continue
-            params["limit"] = min(PAGE_LIMIT, params["limit"] * 5 // 4 + 1)
+            if not whole:
+                params["limit"] = min(PAGE_LIMIT, params["limit"] * 5 // 4 + 1)
             # Go writes an empty list as null.
             items = page.get("items") if "items" in page else False
             items = [] if items is None else items

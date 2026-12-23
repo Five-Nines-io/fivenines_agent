@@ -164,7 +164,7 @@ class KubernetesApi:
     @staticmethod
     def _page(items, query):
         start = int(query.get("continue", 0))
-        end = start + int(query["limit"])
+        end = start + int(query.get("limit", len(items)))
         following = str(end) if end < len(items) else ""
         # Go writes an empty list as null.
         return {
