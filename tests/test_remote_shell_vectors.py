@@ -11,7 +11,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from tests import remote_shell_reference as reference
 
-# tests/remote_shell_reference.py writes tests/fixtures/remote_shell/protocol.json
+# What tests/remote_shell_reference.py writes.
+FIXTURE = "tests/fixtures/remote_shell/protocol.json"
 with open(reference.PATH, encoding="ascii") as f:
     TEXT = f.read()
 VECTORS = json.loads(TEXT)
@@ -25,6 +26,8 @@ def named(cases):
 
 
 def test_the_file_is_what_the_reference_makes():
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    assert os.path.samefile(os.path.join(root, FIXTURE), reference.PATH)
     assert reference.text_of(reference.build()) == TEXT
 
 

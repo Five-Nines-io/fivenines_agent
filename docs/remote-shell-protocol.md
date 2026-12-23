@@ -247,11 +247,16 @@ the zeros and their number.
   or not. A frame of the page read after that is not used. So a drop, a silence and a delay have one limit,
   and nothing a person typed can be kept and used later than that. The time since the last frame *received*
   would not do: old frames let through one by one would keep it going.
+- **When the page gives up.** It stops trying, forgets its keys and says that the session was cut 180 seconds
+  after the last keepalive it opened arrived, or after it sent the request when none came. That keepalive was
+  sent before it arrived, so the machine has ended by then.
 - The number in an `alive` is one that the machine sent, and never goes back up: anything else is a fault. The
   same number again is allowed. If two keepalives carried it, the older one counts.
 - **A late display.** A keepalive that arrives at `t` with `n` seconds left puts the end at `t + n`. The page keeps
   the earliest end it was given. When a keepalive puts it more than 30 seconds later, what the page shows is
-  that late, and it says so.
+  that late, and it says so. `t` is read from a clock that never jumps (`performance.now()`), not from the time
+  of day. When several arrive at once, after a drop, each is answered, in order, and the newest one counts for
+  what is shown.
 - **Any fault ends the session**: a frame that does not open, an unknown kind or one of the other side, a
   body outside its limits, padding that is not as above, a first frame that is not the one named, a frame
   after a `close`. Nothing is skipped.
@@ -370,4 +375,8 @@ Text read before a fault can be shown, with the answer. It is proven up to its l
   Whoever takes such a snapshot already controls the machine. A machine restored from its disk alone has no
   session to go on with.
 - The servers between can always cut a session, delay it within the 180 seconds, or lose a recording.
-- They see how much is sent, in blocks of 128 bytes, and when.
+- A machine that was paused (a live migration, a snapshot) can come back with a clock that did not move. The page
+  then says that the display is late until the session ends, although it is not: it cannot tell a pause from a
+  server that delays. The end never moves later to repair this. The machine reads a clock that goes on
+  while it sleeps, where it has one.
+- These servers see how much is sent, in blocks of 128 bytes, and when.
