@@ -174,7 +174,10 @@ class Session:
         if self._text is None and self.reason is None:
             why = SILENT_PAGE if self._storage.answered else NOT_STORED
             limits.append((self._start_limit, why))
-        limits.append((self._time_limit, TIME_LIMIT))
+        # An exited shell has only its last output left to send: the two that end a
+        # silent page are enough.
+        if self.reason is None:
+            limits.append((self._time_limit, TIME_LIMIT))
         limits.append((self._clock.ends_at, SILENT_PAGE))
         limits.append((self._transport.ends_at, SILENT_PAGE))
         if self.reason is None:
@@ -212,7 +215,7 @@ class Session:
             return
         if now >= self._keepalive_at:
             self._keepalive_at = now + KEEPALIVE_EVERY
-            left = int(self._time_limit - now)
+            left = max(0, int(self._time_limit - now))
             idle_from = now if self._idle_held is None else self._idle_held
             idle = max(0, int(self._idle_limit - idle_from))
             self.to_page += self._sending.keepalive(now, idle, left)
@@ -227,6 +230,7 @@ class Session:
 
     def _finish(self, now: float, reason: int) -> None:
         """The terminal is over: the recording ends, and no typing is left."""
+        self._say_size(now)  # the last one may still wait for room in the store
         self.reason, self._ended_at = reason, now
         self._sign_at = NEVER
         self.to_terminal.clear()

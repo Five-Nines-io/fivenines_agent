@@ -512,6 +512,31 @@ def test_while_the_store_is_full_only_the_last_size_waits():
     assert text.index(b'"80x1000"') < text.index(b'"after"')
 
 
+@pytest.mark.parametrize("reason", [1, 3, 7])
+def test_the_last_size_is_written_before_the_end(reason):
+    both = Both().start()
+    session = both.session
+    both.stores = False
+    data = random.Random(4).randbytes(32_767) + b"\xc3"  # a character cut short
+    while session.reads_terminal:
+        session.output(1.0, data)
+        both.carry(1.0)
+    both.send(2.0, "resize", b"\0\x78\0\x28")
+    empty(session.to_page)
+    assert session._size_said != session.size
+    if reason == 3:
+        session._time_limit = 3.0
+        session.tick(3.0)
+    else:
+        session.end(3.0, reason)
+    both.stores = True
+    both.carry(3.0)
+    verdict, text, _ = both.store.verdict()
+    assert (verdict, sizes(text)) == ("whole", ["120x40"])
+    after = text[text.index(b'"120x40"') :].splitlines()[1:]
+    assert reference.event(after[0]) == ("o", "\ufffd")
+
+
 def test_a_read_that_was_under_way_when_the_store_filled_has_its_size():
     both = Both().start()
     both.stores = False
@@ -706,6 +731,62 @@ def test_a_shell_that_exited_is_never_cut():
     verdict, text, _ = both.store.verdict()
     assert (verdict, both.page.closed) == ("whole", 1)
     assert both.page.shown == outputs(text).encode()
+
+
+def exited_with_output_that_waits(at, **limits):
+    """The page answers, but says nothing of what it holds."""
+    both = Both(**limits).start()
+    both.run(0.0, at - 1)
+    both.acks = False
+    while both.session.reads_terminal:
+        both.session.output(at - 1, b"x" * 32_768)
+        both.carry(at - 1)
+    both.session.exited(at)
+    both.carry(at)
+    assert both.session._sending.waits
+    return both
+
+
+@pytest.mark.parametrize(
+    "cut, reason, at",
+    [
+        (lambda b: b.send(3.0, "close"), 2, 3.0),
+        (lambda b: b.session.end(3.0, 7), 7, 3.0),
+        (lambda b: b.session.end(3.0, 8), 8, 3.0),
+        (lambda b: b.session.end(3.0, 10), 10, 3.0),
+        (lambda b: b.session.page_message(3.0, b""), 12, 3.0),
+        # Neither the idle limit nor the time limit, which pass before.
+        (lambda b: b.run(2.0, 1e6), 5, 181.0),
+    ],
+)
+def test_an_end_while_the_last_output_of_an_exited_shell_waits(cut, reason, at):
+    both = exited_with_output_that_waits(2.0, idle_minutes=1, max_minutes=2)
+    cut(both)
+    both.carry(at)
+    assert both.page.closed == reason
+    assert both.session._closed_at == at
+    assert both.session.reason == both.store.ended == 1
+    assert both.store.verdict()[0] == "whole"
+
+
+def test_the_time_limit_does_not_cut_the_last_output_of_an_exited_shell():
+    both = exited_with_output_that_waits(59.0, max_minutes=1)
+    both.run(59.0, 100.0)
+    both.send(100.0, "typed", b"rm -r x\r")
+    assert (both.page.closed, both.session.to_terminal) == (None, b"")
+    assert [left for _, left in both.page.keepalives][-4:] == [0, 0, 0, 0]
+    both.acks = True
+    both.session.page_message(100.0, both.page.ack())
+    both.carry(100.0)
+    verdict, text, _ = both.store.verdict()
+    assert (verdict, both.page.closed, both.store.ended) == ("whole", 1, 1)
+    assert both.page.shown == outputs(text).encode()
+
+
+def test_past_the_time_limit_that_wait_still_ends_after_180_seconds():
+    both = exited_with_output_that_waits(59.0, max_minutes=1)
+    both.run(59.0, 1e6)
+    assert (both.page.closed, both.session._closed_at) == (5, 238.0)
 
 
 def test_nothing_is_written_after_the_end_nor_cuts_what_waits(monkeypatch):
