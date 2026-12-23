@@ -2,11 +2,12 @@
 // read here, away from the page's keys, its storage and its passkey. It gets bytes to
 // show, and gives back what is typed. One port to the page, handed over once.
 //
-//   from the page: { write: Uint8Array } | { focus: true }
-//   to the page:   { cols, rows } | { drawn: bytes } | { typed: text }
+//   from the page: { write: Uint8Array }
+//   to the page:   { cols, rows } | { drawn: bytes } | { typed: Uint8Array } | { answered: Uint8Array } | { left: true }
 //
-// `typed` is all that goes to the machine: a person's typing, and what the terminal answers
-// by itself when the machine asks (where its cursor is, what it can do).
+// Both `typed` and `answered` go to the machine. The first is what a person did. The second is
+// what the terminal says by itself (where its cursor is, that the mouse moved over it), which
+// must not pass for a person: a program that asks every second would never look abandoned.
 const FONT = '"JetBrains Mono"'
 const THEME = {
   background: '#121214', foreground: '#edebe8', cursor: '#9b9bf4', cursorAccent: '#121214', selectionBackground: '#4a4a86',
@@ -17,6 +18,29 @@ const THEME = {
 
 const MOST = 1000 // columns or rows, as the page takes them
 const SCROLLBAR = 14 // drawn by xterm.js over its right edge
+
+// xterm.js does not say why it sends something. The event being handled does: it sends a key,
+// a paste, a click or the wheel while it handles that event, and its answers while it reads
+// what the machine wrote. A composed character comes after its events, but its answers are
+// all sequences: they begin with an escape, which nobody composes.
+const HAND = ['keydown', 'keypress', 'input', 'paste', 'mousedown', 'mouseup', 'wheel']
+const byHand = (text) => {
+  const event = window.event
+  return HAND.includes(event?.type) || (event?.type === 'mousemove' && event.buttons > 0) || !text.startsWith('\x1b')
+}
+// What is pasted holds no escape of its own: it could end the paste, and go on as keys.
+const unescaped = (text) => window.event?.type === 'paste' ? text.replace(/(?!^)\x1b(?!\[201~$)/g, '') : text
+
+const MAC = /^(Mac|iP)/.test(navigator.platform)
+// The keys that the terminal keeps for itself, by what they do.
+const own = (event, terminal) => {
+  if (event.type !== 'keydown' || event.altKey || event.metaKey || !event.ctrlKey) return null
+  if (event.shiftKey && event.code === 'KeyF') return 'leave'
+  if (event.shiftKey && event.code === 'KeyC') return 'copy'
+  // With nothing selected, and always on a Mac, which copies with another key, it interrupts.
+  if (!event.shiftKey && !MAC && event.key.toLowerCase() === 'c' && terminal.hasSelection()) return 'copy'
+  return null
+}
 
 const start = async (port) => {
   const box = document.getElementById('terminal')
@@ -38,6 +62,7 @@ const start = async (port) => {
     fontSize: 13,
     lineHeight: 1.18, // 20px, at every density
     scrollback: 5000,
+    macOptionClickForcesSelection: true, // Shift does it elsewhere, when a program takes the mouse
     theme: THEME
   })
   // A machine names no address behind another text (OSC 8): the text is shown, as text.
@@ -62,13 +87,28 @@ const start = async (port) => {
     said = `${cols}x${rows}`
   }
   fit()
-  terminal.onData((typed) => port.postMessage({ typed }))
+  const say = (hand, bytes) => port.postMessage(hand ? { typed: bytes } : { answered: bytes })
+  terminal.onData((text) => say(byHand(text), new TextEncoder().encode(unescaped(text))))
+  // The oldest way to say where the mouse is: one byte for each character.
+  terminal.onBinary((text) => say(byHand(text), Uint8Array.from(text, (character) => character.charCodeAt(0))))
+  terminal.attachCustomKeyEventHandler((event) => {
+    const act = own(event, terminal)
+    if (!act) return true
+    event.preventDefault()
+    if (act === 'leave') port.postMessage({ left: true })
+    else if (terminal.hasSelection()) {
+      // xterm.js puts the selection in what is copied, a line that it had to fold in one piece.
+      document.execCommand('copy')
+      terminal.clearSelection() // the same keys then interrupt again
+    }
+    return false
+  })
   new ResizeObserver(fit).observe(box)
 
-  port.onmessage = ({ data }) => {
-    if (data.write) terminal.write(data.write, () => port.postMessage({ drawn: data.write.length }))
-    if (data.focus) terminal.focus()
-  }
+  // The page gives the keyboard to the frame, and only then may the frame take it.
+  addEventListener('focus', () => terminal.focus())
+
+  port.onmessage = ({ data }) => { terminal.write(data.write, () => port.postMessage({ drawn: data.write.length })) }
 }
 
 // From our page, at the top of its tab: a frame made inside this one gets no terminal.

@@ -1,22 +1,25 @@
 import { h } from './dom.js'
 
-const MAX_TYPED = 1024 * 1024
+const MAX_TYPED = 1024 * 1024 // bytes
 const START_WITHIN = 10_000 // milliseconds
+const isBytes = (value) => value instanceof Uint8Array && value.length > 0 && value.length <= MAX_TYPED
 const whole = (value, least, most) => Number.isInteger(value) && value >= least && value <= most
 
 // The terminal in its frame. `sandbox` without `allow-same-origin` takes the page's origin
 // away from it, so the page listens to one port and to nothing else, and reads what comes
-// out of it as it would read a stranger: these three facts, in these shapes, or nothing.
+// out of it as it would read a stranger: these five facts, in these shapes, or nothing.
 // The first `sized` says that it is there; `gone`, that it was closed: it did not start, or
 // is no longer our document. A container that is hidden has no size, so nothing starts there.
-export const openTerminal = (container, { title, sized, typed, drawn, gone }) => {
-  const frame = h('iframe', { class: 'terminal', src: '/terminal', sandbox: 'allow-scripts', title })
+export const openTerminal = (container, { title, describedBy, sized, typed, answered, drawn, left, gone }) => {
+  const frame = h('iframe', { class: 'terminal', src: '/terminal', sandbox: 'allow-scripts', title, 'aria-describedby': describedBy })
   const { port1: port, port2: theirs } = new MessageChannel()
   // Bytes given to the frame and not yet said drawn: it can never claim more.
   let waiting = 0
 
   port.onmessage = ({ data }) => {
-    if (typeof data?.typed === 'string' && data.typed.length <= MAX_TYPED) typed(data.typed)
+    if (isBytes(data?.typed)) typed(data.typed)
+    else if (isBytes(data?.answered)) answered(data.answered)
+    else if (data?.left === true) left()
     else if (whole(data?.drawn, 0, waiting)) { waiting -= data.drawn; drawn(data.drawn) }
     else if (whole(data?.cols, 2, 1000) && whole(data?.rows, 1, 1000)) { clearTimeout(late); sized({ cols: data.cols, rows: data.rows }) }
   }
@@ -37,7 +40,7 @@ export const openTerminal = (container, { title, sized, typed, drawn, gone }) =>
 
   return {
     write: (bytes) => { waiting += bytes.length; port.postMessage({ write: bytes }) },
-    focus: () => { frame.focus(); port.postMessage({ focus: true }) },
+    focus: () => frame.focus(),
     close
   }
 }
