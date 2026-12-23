@@ -620,6 +620,9 @@ def test_what_each_run_does(event, ref, draft, answer, broken, left_out):
         ("true", "true", {"smoke-msi-helper": "cancelled"}, False),
         ("true", "true", {"build-msi": ""}, False),
         ("false", None, "all skipped", True),
+        ("false", None, "failure", False),
+        ("false", None, "cancelled", False),
+        ("false", None, "skipped", False),
         ("", None, "all skipped", False),
         ("true", None, "all skipped", False),
         ("false", None, {}, False),
@@ -630,8 +633,9 @@ def test_the_final_check_is_red_unless_every_job_passed(
 ):
     job = _job(_read(WINDOWS_WORKFLOW), FINAL)
     needs = {n: {"result": "success", "outputs": {}} for n in _job_needs(job)}
-    if change == "all skipped":
-        change = {name: "skipped" for name in needs if name != "test-windows"}
+    if isinstance(change, str):  # a draft's: the tests alone, and how they ended
+        tests = "success" if change == "all skipped" else change
+        change = {**dict.fromkeys(needs, "skipped"), "test-windows": tests}
     for name, result in change.items():
         needs[name]["result"] = result
     if answer is not None:
@@ -655,14 +659,16 @@ def test_the_final_check_is_red_unless_every_job_passed(
         assert done.stdout == said == (tmp_path / "summary").read_text()
     elif whole == "true" and change != {}:
         assert "::error::" in done.stdout
+    elif answer is None and change.get("test-windows") not in (None, "success"):
+        assert "::error::test-windows" in done.stdout
 
 
-def test_the_final_check_always_runs_and_its_name_tells_a_draft():
+def test_the_final_check_runs_whatever_failed_and_its_name_tells_a_draft():
     """A skipped check counts as passed, and a pull request that leaves draft
     keeps its commit: with one name the draft's green would pass for all."""
     workflow = _read(WINDOWS_WORKFLOW)
     job = _job(workflow, FINAL)
-    assert "\n    if: always()\n" in job and "\n    permissions: {}\n" in job
+    assert "\n    permissions: {}\n" in job
     assert "          WHOLE: *whole\n" in job
     assert "          NEEDS: ${{ toJSON(needs) }}\n" in job
     name = re.search(r"(?m)^    name: >-\n((?: {6}.*\n)+)", job).group(1)
@@ -681,9 +687,19 @@ def test_the_final_check_always_runs_and_its_name_tells_a_draft():
         ("pull_request", False, True),
         ("pull_request", True, False),
     ):
-        assert said(_contexts(event, PULL, draft)) == (
+        contexts = _contexts(event, PULL, draft)
+        assert said(contexts) == (
             "Windows checks" if whole else "Windows checks (tests only)"
         )
+        # GitHub reads a skipped required check as passed: a whole run never
+        # skips it, whatever the others did. A draft's run does once cancelled:
+        # made ready before its tests ended, the pull request would keep that
+        # red beside the whole run's check, which has the other name.
+        for result in ("success", "failure", "cancelled", "skipped"):
+            needs = {n: {"result": result, "outputs": {}} for n in _job_needs(job)}
+            for cancelled in (False, True):
+                starts = _job_starts(job, contexts, needs, cancelled)
+                assert starts == (whole or not cancelled), (event, draft, result)
 
 
 def test_which_events_start_the_workflow():
@@ -710,6 +726,9 @@ def test_which_events_start_the_workflow():
 def test_no_job_hides_a_failure_nor_waits_for_nothing():
     workflow = _read(WINDOWS_WORKFLOW)
     assert "\n    continue-on-error:" not in workflow
+    # The one step whose failure is the last check's: never skipped nor excused.
+    final = _job(workflow, FINAL)
+    assert "continue-on-error" not in final and "\n        if:" not in final
     for name in ("test-windows", "build-windows-binary", "installer-changed"):
         assert _job_needs(_job(workflow, name)) == [], name
     # No other check runs the bootstraps' whole MSI check.
@@ -788,6 +807,7 @@ def test_installer_changed_compares_cumulatively(tmp_path):
     script_file = tmp_path / "step.sh"
     script = _step_script(step)
     assert "${{" not in script  # what runs here is what the runner runs
+    assert "          ASKED: ${{ inputs.domain_controller }}\n" in step
     script_file.write_text(script)
 
     repo = tmp_path / "repo"
@@ -828,11 +848,11 @@ def test_installer_changed_compares_cumulatively(tmp_path):
         git("commit", "-q", "-m", "change")
         return git("rev-parse", "HEAD")
 
-    def answer(event, ref, asked=""):
-        """The step's answer, and what it printed."""
-        github_output = tmp_path / "github_output"
+    github_output = tmp_path / "github_output"
+
+    def decide(event, ref, asked=""):
         github_output.write_text("")
-        run = subprocess.run(
+        return subprocess.run(
             ["bash", "-e", str(script_file)],
             cwd=repo,
             env=dict(
@@ -845,6 +865,10 @@ def test_installer_changed_compares_cumulatively(tmp_path):
             capture_output=True,
             text=True,
         )
+
+    def answer(event, ref, asked=""):
+        """The step's answer, and what it printed."""
+        run = decide(event, ref, asked)
         assert run.returncode == 0, run.stderr
         answers = re.findall(r"(?m)^(\w+)=(.*)$", github_output.read_text())
         assert [name for name, _ in answers] == ["domain_controller"], answers
@@ -895,10 +919,23 @@ def test_installer_changed_compares_cumulatively(tmp_path):
     git("checkout", "-q", "-B", "topic", main)
     commit("fivenines_agent/agent.py")
     assert push(branch) == ("false", main)
+    git("checkout", "-q", "-B", "topic", root)
+    commit("fivenines_agent/agent.py")
+    assert push(branch) == ("false", root)
     # A branch at main's tip is its own base: compared with the commit before.
     git("checkout", "-q", "-B", "topic", main)
     assert push(branch) == ("true", root)
 
+    # A pull request that goes into a release branch: compared with that
+    # branch, whose own installer change it takes back here, which leaves
+    # nothing against main.
+    git("checkout", "-q", "-B", "release/1", root)
+    release = commit("windows/winsw/fivenines-agent.xml")
+    git("checkout", "-q", "-B", "topic", release)
+    git("revert", "--no-edit", release)
+    git("checkout", "-q", "release/1")
+    git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+    assert push(PULL, "pull_request") == ("true", release)
     # A pull request's HEAD is its merge into main: what it changes, whatever
     # main changed since it left, and also once main moved on again.
     for path, changed in (
@@ -924,6 +961,19 @@ def test_installer_changed_compares_cumulatively(tmp_path):
         ("push", "refs/tags/v9.9.9", "", "false"),
     ):
         assert answer(event, ref, asked)[0] == said, (event, ref, asked)
+    # A comparison that fails stops the step: it is no "no", on which the final
+    # check would accept that the DC job did not run.
+    fake = tmp_path / "bin" / "git"
+    fake.parent.mkdir()
+    fake.write_text(
+        '#!/bin/sh\n[ "$1" != diff ] || exit 128\nexec "%s" "$@"\n'
+        % shutil.which("git", path=env["PATH"])
+    )
+    fake.chmod(0o755)
+    path, env["PATH"] = env["PATH"], f"{fake.parent}{os.pathsep}{env['PATH']}"
+    assert decide("push", branch).returncode == 128
+    assert github_output.read_text() == ""
+    env["PATH"] = path
 
     # main is compared with its latest v* tag: every push until the next
     # release runs the job for an installer change since the last one.

@@ -23,6 +23,8 @@ on:
   # alone (`whole` below), one that is ready runs everything. Nothing here has
   # a secret or a token that writes, so a fork's or Dependabot's runs the same.
   # Never pull_request_target: that would give a stranger's code our token.
+  # A pull request moved to another base starts no run: push to it, or close it
+  # and open it again.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
@@ -4396,10 +4398,10 @@ jobs:
   # the service it installs), the bootstrap scripts, the DC harness or this
   # workflow (their Markdown aside). Compared cumulatively, so a run a newer
   # push cancelled (the concurrency group cancels a running one) is made up by
-  # the next: main with the latest v* tag, any other branch or pull request
-  # with where it left main (a pull request's HEAD is its merge into main, so
-  # that is the main it was merged into). Never on a tag: the main push before
-  # it ran them for every installer change since the last release.
+  # the next: main with the latest v* tag, a pull request with the branch it
+  # goes into (its HEAD is its merge into that branch), any other branch with
+  # where it left main. Never on a tag: the main push before it ran them for
+  # every installer change since the last release.
   installer-changed:
     name: Domain controllers needed?
     if: *whole
@@ -4431,7 +4433,9 @@ jobs:
           case "$GITHUB_REF" in
             refs/tags/*) answer false "a release does not wait for them" ;;
           esac
-          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            base=$(git rev-parse HEAD^1)
+          elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
             tag=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
             if [ -n "$tag" ]; then
               base=$(git rev-parse "${tag}^{commit}")
@@ -4449,7 +4453,10 @@ jobs:
           echo "Comparing ${base} with $(git rev-parse HEAD)"
           # Markdown under those directories is documentation, not tested.
           # --no-renames: a file moved out of a watched directory counts.
-          files=$(git diff --name-only --no-renames "$base" HEAD | grep -v '\.md$' || true)
+          # git on its own line: a comparison that fails must stop the step, not
+          # read as "no installer file changed".
+          changed=$(git diff --name-only --no-renames "$base" HEAD)
+          files=$(printf '%s\n' "$changed" | grep -v '\.md$' || true)
           if printf '%s\n' "$files" | grep -E '^(windows/installer/|windows/winsw/|ci/windows-dc/|fivenines_(setup|update|updater|uninstall)\.ps1$|\.github/workflows/windows\.yml$)'; then
             answer true "the installer changed"
           fi
@@ -4564,8 +4571,14 @@ jobs:
       }}
     needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, installer-changed, smoke-msi-domain-controller]
     # Also when a job failed or the run was cancelled: a skipped check counts
-    # as passed.
-    if: always()
+    # as passed. All but a draft's cancelled run: the pull request made ready
+    # before its tests ended would keep that red beside the whole run's check.
+    if: >-
+      ${{
+      !cancelled() ||
+      github.event_name != 'pull_request' ||
+      !github.event.pull_request.draft
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

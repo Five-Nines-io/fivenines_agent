@@ -253,10 +253,10 @@ This directory builds the Windows MSI installer for the fivenines agent.
   that is not a draft, and on a push to main or a release branch, when
   `windows/installer/` or `windows/winsw/`, a `fivenines_*.ps1` bootstrap
   script, `ci/windows-dc/` or `windows.yml` changed (Markdown aside) since a
-  cumulative base: main's latest v* tag, or where a branch left main. So once
-  a branch changes one of them, every such run of the branch includes it, and on
-  main every push does until the next v* tag; a head that is
-  its own base (a branch at main's tip, a main commit that already carries
+  cumulative base: main's latest v* tag, the branch a pull request goes into,
+  or where any other branch left main. So once a branch changes one of them,
+  every such run of the branch includes it, and on main every push does until
+  the next v* tag; a head that is its own base (a branch at main's tip, a main commit that already carries
   the latest tag) is compared with its parent only. A run a newer push
   cancelled is covered by the newer push's run, except on main once the
   cancelled commit carries a v* tag: the next main push compares with that
