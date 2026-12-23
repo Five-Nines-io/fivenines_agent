@@ -134,6 +134,14 @@ for (const engine of ENGINES) {
         document.querySelector('textarea').dispatchEvent(paste)
       })
       await is('\x1b[200~one[201~two\x1b[201~', '')
+      // More than the page takes at one time: it comes in parts, and whole.
+      await frame.evaluate(() => {
+        const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
+        Object.defineProperty(paste, 'clipboardData', { value: { getData: () => '0123456789abcdef'.repeat(150_000) } })
+        document.querySelector('textarea').dispatchEvent(paste)
+      })
+      await page.waitForFunction(() => heard.typed === `\x1b[200~${'0123456789abcdef'.repeat(150_000)}\x1b[201~`)
+      await said()
       // A program that follows the mouse: moving over it is nobody's work, a click and the wheel are.
       await print(page, frame, '\x1b[?1003h\x1b[?1006h')
       await page.mouse.move(200, 200)

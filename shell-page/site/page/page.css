@@ -55,13 +55,14 @@ h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.
 .about { max-width: 560px; text-align: center; font-size: 12px; line-height: 16px; color: var(--ink-muted); }
 
 .button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 38px; padding: 0 10px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 38px; padding: 8px 10px;
   border: 1px solid var(--line-control); border-radius: 8px; background: var(--surface); color: var(--ink);
-  font: inherit; font-weight: 500; letter-spacing: 0; white-space: nowrap; cursor: pointer;
+  font: inherit; font-weight: 500; letter-spacing: 0; text-align: center; overflow-wrap: anywhere; cursor: pointer;
 }
 [type=submit]:disabled, [data-busy] [type=submit] { opacity: 0.4; pointer-events: none; }
+.button svg { flex: none; }
 .button:hover { background: var(--surface-hover); text-decoration: none; }
-.button.primary { gap: 7px; padding: 0 13px; border: 0; background: var(--accent); color: var(--on-accent); }
+.button.primary { gap: 7px; padding: 9px 13px; border: 0; background: var(--accent); color: var(--on-accent); }
 .button.primary:hover { background: var(--accent-hover); }
 
 .terminal { display: block; width: 100%; height: 100%; border: 0; background: #121214; }
@@ -132,7 +133,8 @@ code { font: 400 12.5px/20px "JetBrains Mono", ui-monospace, Menlo, Consolas, mo
 .banner.warn svg { color: var(--warn); }
 .banner.danger { background: var(--danger-tint); box-shadow: inset 0 0 0 1px var(--danger-line); }
 .banner.danger svg { color: var(--danger); }
-.said:empty { display: none; }
+/* Empty, they take no room, and stay: what comes into a place that is not there may not be read aloud. */
+.said:empty { margin-bottom: -14px; }
 
 .answer { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line-control); font-size: 12.5px; line-height: 18px; color: var(--ink-2); }
 .answer h2 { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink); }
@@ -188,7 +190,7 @@ code { font: 400 12.5px/20px "JetBrains Mono", ui-monospace, Menlo, Consolas, mo
 .leave { font-size: 12px; line-height: 16px; color: var(--ink-muted); visibility: hidden; }
 .leave.on { visibility: visible; }
 .narrow { display: none; width: 100%; font-size: 12px; line-height: 16px; color: var(--ink-muted); }
-.button.small { width: auto; height: 28px; padding: 0 9px; border-radius: 7px; font-size: 12.5px; }
+.button.small { width: auto; height: 28px; min-height: 0; padding: 0 9px; white-space: nowrap; border-radius: 7px; font-size: 12.5px; }
 .button[aria-disabled] { opacity: 0.4; pointer-events: none; }
 .notice .banner { margin: 8px; }
 .notice .button { align-self: center; margin-left: auto; border-color: var(--warn-line); background: var(--warn-tint); color: var(--warn-ink); }
@@ -198,7 +200,7 @@ code { font: 400 12.5px/20px "JetBrains Mono", ui-monospace, Menlo, Consolas, mo
 .screen { height: 100%; }
 .dim { opacity: 0.4; }
 .cover { position: absolute; inset: 0; display: grid; place-items: center; padding: 0 16px; }
-.cover:empty { display: none; }
+.cover:empty { pointer-events: none; }
 .panel {
   display: flex; flex-direction: column; width: 100%; max-width: 420px; padding: 20px; border: 1px solid #29292d; border-radius: 14px; background: #1d1d20; color: #ecebe8;
   box-shadow: 0 16px 48px rgb(0 0 0 / 40%); font-size: 12.5px; line-height: 18px;

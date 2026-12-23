@@ -15,13 +15,19 @@ const LOOK = 1000
 const ACK_SOON = 50
 const FIRST_WAIT = 250
 const LONGEST_WAIT = 5000
+// The relay gives a machine 75 seconds to come, and the machine a person 120 to sign. Both say
+// so. The page says it by itself a little later, if nobody did.
+const ANSWER_WITHIN = 90_000
+const SIGN_WITHIN = 130_000
 
 // Why the machine closed, by its number. One we do not know is no fault.
 const CLOSES = ['ended', 'exit', 'closed', 'time_limit', 'idle', 'page_silent', 'recording_full', 'shell_off', 'key_removed', 'recording_not_stored', 'ended', 'machine_stopping', 'error']
 
 // Why the machine said no, by its word. It is not signed, so it only chooses what is shown.
 const REFUSALS = { off: 'off', no_key: 'key_unknown', key_unknown: 'key_unknown', machine_changed: 'machine_changed', busy: 'busy', timeout: 'not_signed' }
-const REQUEST_CHANGED = /^(malformed|signature|challenge|webauthn_.*|request_.*)$/
+const REQUEST_CHANGED = ['malformed', 'signature', 'challenge',
+  ...['client_data', 'type', 'origin', 'cross_origin', 'rp', 'user_present', 'user_verified', 'flags'].map((what) => `webauthn_${what}`),
+  ...['form', 'version', 'action', 'session', 'hello', 'nonce', 'machine', 'once_key', 'name', 'user', 'sudo', 'max_minutes', 'page_key'].map((what) => `request_${what}`)]
 
 const SERVER_REASONS = ['ended_by_admin', 'right_lost', 'member_removed', 'key_revoked', 'signed_out', 'plan', 'host_deleted', 'stopped', 'server_unreachable']
 const LIMITS = ['machine_limit', 'organization_limit', 'relay_limit']
@@ -56,7 +62,6 @@ export class Session {
   #step = 'hello' // then 'signing', 'asked', 'begun'
   #resumed = false // this connection is not the first
   #reached = false // the relay answered once
-  #hello
   #keys
   #outgoing = new Outgoing()
   #incoming = new Incoming()
@@ -66,9 +71,11 @@ export class Session {
   #sized = false
   #unanswered = [] // the keepalives that came before the terminal had a size
   #closing = false
+  #toClose = false // the person ended it before the terminal had a size
   #late
   #lastSign // when the last keepalive came, or the request left: the machine counts from there too
   #lastHeard
+  #stepped = now() // when this step began
   #wait = 0
   #timers = { look: null, ack: null, dial: null }
 
@@ -95,7 +102,7 @@ export class Session {
 
   // Nothing is taken from the person before the machine's first frame, nor while the connection
   // is down: what is typed blind arrives late, on another line.
-  typed(bytes) { this.#do(() => this.#mayType() && this.#put(frames.TYPED, bytes)) }
+  typed(bytes) { this.#do((at) => this.#mayType() && this.#put(frames.TYPED, bytes, { at })) }
   stay() { this.#do(() => this.#mayType() && this.#put(frames.STAY, NOTHING)) }
   answered(bytes) { this.#do(() => this.#sized && this.#put(frames.ANSWER, bytes)) }
 
@@ -106,23 +113,29 @@ export class Session {
       this.#sized = true
       await this.#put(frames.RESIZE, u16(cols, rows))
       for (const left of this.#unanswered.splice(0)) await this.#put(frames.ALIVE, left, { hurry: true })
+      if (this.#toClose) await this.#close()
     })
   }
 
   drawn(bytes) { this.#do(() => { this.#incoming.drawn(bytes) }) }
 
-  // The person ends it: the machine answers with its own close.
+  // The person ends it: the machine answers with its own close. A size goes before anything
+  // else, so whoever is faster than the terminal is heard right after it.
   close() {
     this.#do(async () => {
-      if (this.#closing || !this.#sized) return
-      this.#outgoing.forgetWaiting()
-      await this.#put(frames.CLOSE, NOTHING, { hurry: true })
-      this.#closing = true
+      if (this.#sized) await this.#close()
+      else this.#toClose = true
     })
   }
 
   // The page has no more use for it, or cannot go on. The other side is told at once.
   leave(why) { this.#end(why) }
+
+  async #close() {
+    this.#outgoing.forgetWaiting()
+    await this.#put(frames.CLOSE, NOTHING, { hurry: true })
+    this.#closing = true
+  }
 
   #mayType() { return this.#sized && !this.#outgoing.resuming }
 
@@ -138,11 +151,12 @@ export class Session {
 
   // The time is looked at before anything that arrives is used.
   async #inTime(at) {
+    if (this.#step === 'hello' && since(this.#stepped, at) >= ANSWER_WITHIN) return this.#end(this.#reached ? 'machine_silent' : 'relay_down')
+    if (this.#step === 'signing' && since(this.#stepped, at) >= SIGN_WITHIN) return this.#end('not_signed')
     if (!this.#lastSign) return true
     if (since(this.#lastSign, at) >= GIVE_UP) return this.#end(this.#step === 'begun' ? 'page_silent' : 'dropped_early')
     if (this.#outgoing.isTooLate(at)) {
-      this.#outgoing.forgetWaiting()
-      await this.#put(frames.CLOSE, NOTHING, { hurry: true })
+      await this.#close()
       return this.#end('error')
     }
     if (this.#socket && since(this.#lastHeard, at) >= SILENT) this.#drop()
@@ -165,7 +179,12 @@ export class Session {
     socket.addEventListener('close', ({ code, reason }) => this.#do(ours(() => this.#closed(code, reason))))
   }
 
-  #send(message) { if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(message) }
+  // Did it leave? Not on a connection that is gone, which may not have been said yet.
+  #send(message) {
+    if (this.#socket?.readyState !== WebSocket.OPEN) return false
+    this.#socket.send(message)
+    return true
+  }
 
   #closed(code, reason) {
     if (!this.#reached) return this.#end('relay_down')
@@ -190,18 +209,22 @@ export class Session {
   async #read(message, at) {
     this.#lastHeard = at
     if (this.#step === 'hello' && message[0] !== REFUSAL) {
-      this.#hello = await readHello(message, this.#link.session)
+      const hello = await readHello(message, this.#link.session)
+      if (this.#over) return
       this.#step = 'signing'
-      return this.#heard.hello(this.#hello, at)
+      this.#stepped = at
+      return this.#heard.hello(hello, at)
     }
     const read = readMessage(message, { begun: this.#step === 'begun', resumed: this.#resumed })
-    if (read.refusal) return this.#end(Object.hasOwn(REFUSALS, read.refusal) ? REFUSALS[read.refusal] : REQUEST_CHANGED.test(read.refusal) ? 'request_changed' : 'refused')
+    // After a drop, the first thing the machine says is what it holds.
+    if (this.#outgoing.resuming && read.acknowledged === undefined) throw new Error('before the ack')
+    if (read.refusal) return this.#end(Object.hasOwn(REFUSALS, read.refusal) ? REFUSALS[read.refusal] : REQUEST_CHANGED.includes(read.refusal) ? 'request_changed' : 'refused')
     if (!this.#keys) throw new Error('before the request')
     if (read.sealed) return this.#frame(read, message.length, at)
 
     const back = this.#outgoing.resuming
     const { again, frames: next } = this.#outgoing.acknowledged(read.acknowledged)
-    for (const { message } of again) this.#send(message)
+    for (const frame of again) frame.left = this.#send(frame.message) || frame.left
     await this.#seal(next)
     if (back) {
       this.#wait = 0
@@ -210,9 +233,10 @@ export class Session {
   }
 
   async #frame({ number, sealed }, size, at) {
-    if (this.#outgoing.resuming) throw new Error('before the ack')
     if (!this.#incoming.isNext(number)) return
     const { kind, body } = await frames.open(this.#keys.theirs, ++this.#opened, sealed)
+    // Closed while it was being opened: another card has the page by now.
+    if (this.#over) return
     this.#inTurn(kind)
     this.#incoming.keep(size, kind === frames.OUTPUT ? body.length : 0, at)
     if (kind === frames.OUTPUT) return this.#heard.output(body)
@@ -238,11 +262,12 @@ export class Session {
     }
   }
 
-  // Sealed once, in their order: sent again, it is the same bytes.
+  // Sealed once, in their order: sent again, it is the same bytes. What was typed is not kept.
   async #seal(numberedFrames) {
     for (const frame of numberedFrames) {
       frame.message = numbered(FRAME, frame.number, await frames.seal(this.#keys.ours, ++this.#sealed, frame.kind, frame.body))
-      if (frame.left) this.#send(frame.message)
+      frame.body = null
+      if (frame.left) frame.left = this.#send(frame.message)
     }
   }
 
@@ -261,6 +286,7 @@ export class Session {
     clearTimeout(this.#timers.ack)
     clearTimeout(this.#timers.dial)
     this.#keys = null
+    this.#outgoing = new Outgoing()
     this.#socket?.close(1000)
     if (why) this.#heard.over(why)
     return false

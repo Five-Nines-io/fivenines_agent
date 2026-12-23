@@ -17,6 +17,7 @@ const THEME = {
 }
 
 const MOST = 1000 // columns or rows, as the page takes them
+const MOST_SAID = 65536 // bytes at a time: a paste may be any size, the page takes no more than 1 MB
 const SCROLLBAR = 14 // drawn by xterm.js over its right edge
 
 // xterm.js does not say why it sends something. The event being handled does: it sends a key,
@@ -87,7 +88,12 @@ const start = async (port) => {
     said = `${cols}x${rows}`
   }
   fit()
-  const say = (hand, bytes) => port.postMessage(hand ? { typed: bytes } : { answered: bytes })
+  const say = (hand, bytes) => {
+    for (let at = 0; at < bytes.length; at += MOST_SAID) {
+      const part = bytes.slice(at, at + MOST_SAID)
+      port.postMessage(hand ? { typed: part } : { answered: part })
+    }
+  }
   terminal.onData((text) => say(byHand(text), new TextEncoder().encode(unescaped(text))))
   // The oldest way to say where the mouse is: one byte for each character.
   terminal.onBinary((text) => say(byHand(text), Uint8Array.from(text, (character) => character.charCodeAt(0))))
@@ -105,8 +111,15 @@ const start = async (port) => {
   })
   new ResizeObserver(fit).observe(box)
 
-  // The page gives the keyboard to the frame, and only then may the frame take it.
+  // The page gives the keyboard to the frame, and only then may the frame take it. WebKit lets
+  // it do so once a person did something in the frame: the first key, which then goes on.
   addEventListener('focus', () => terminal.focus())
+  addEventListener('keydown', (event) => {
+    const isIn = () => document.activeElement === terminal.textarea
+    if (isIn()) return
+    terminal.focus()
+    if (isIn() && !terminal.textarea.dispatchEvent(new KeyboardEvent(event.type, event))) event.preventDefault()
+  }, true)
 
   port.onmessage = ({ data }) => { terminal.write(data.write, () => port.postMessage({ drawn: data.write.length })) }
 }

@@ -6,6 +6,9 @@ export const ENGINES = (process.env.SHELL_PAGE_BROWSERS ?? 'chromium,firefox,web
 
 export const SITE = `https://${NAME}`
 
+// WebKit says so of a word that it does not know in the viewport, and that phones' other browsers do.
+const UNKNOWN_WORD = /^Viewport argument key "interactive-widget" not recognized and ignored\.$/
+
 // A browser whose only network is the test host, and a page that keeps what the content
 // policy refused, in every frame.
 export const startBrowser = async (engine) => {
@@ -22,7 +25,7 @@ export const startBrowser = async (engine) => {
     const page = await context.newPage()
     page.setDefaultTimeout(12_000) // what is not there by then will not come
     page.said = []
-    page.on('console', (message) => ['error', 'warning'].includes(message.type()) && page.said.push(message.text()))
+    page.on('console', (message) => ['error', 'warning'].includes(message.type()) && !UNKNOWN_WORD.test(message.text()) && page.said.push(message.text()))
     page.on('pageerror', (error) => page.said.push(String(error)))
     return page
   }

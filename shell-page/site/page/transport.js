@@ -39,7 +39,7 @@ export const readMessage = (message, { begun = false, resumed = false } = {}) =>
 // Our frames, from the moment they are asked for until the machine holds them.
 export class Outgoing {
   #waiting = [] // { kind, body, asked }: not numbered, not sealed
-  #held = [] // { number, size, frame, left }: numbered, not acknowledged
+  #held = [] // { number, size, kind, body, left }: numbered, not acknowledged. `left`: did it ever leave?
   #next
   #acknowledged
   #resuming = false
@@ -64,15 +64,14 @@ export class Outgoing {
   drop() { this.#resuming = true }
 
   // The machine holds every frame up to `number`: { again, frames }, what to send again after a
-  // drop, then what the window has room for.
+  // drop, then what the window has room for. Whoever sends one writes down that it left.
   acknowledged(number) {
     const lastLeft = this.#held.findLast(({ left }) => left)?.number ?? this.#acknowledged
     if (number < this.#acknowledged || number > lastLeft) fault('an ack of nothing we sent')
     this.#acknowledged = number
     this.#held = this.#held.filter((held) => held.number > number)
-    const again = this.#resuming ? this.#held : []
+    const again = this.#resuming ? [...this.#held] : []
     this.#resuming = false
-    for (const held of again) held.left = true
     const frames = []
     while (this.#waiting.length > 0 && this.#fits(this.#waiting[0].body.length)) {
       const { kind, body } = this.#waiting.shift()

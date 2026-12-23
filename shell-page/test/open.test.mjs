@@ -3,7 +3,7 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ENGINES, refusals, SITE, startBrowser } from './browser.mjs'
-import { atMachine, codeOf, fingerprintOf, makePasskey } from './machine.mjs'
+import { Machine, atMachine, codeOf, fingerprintOf, makePasskey } from './machine.mjs'
 
 const APP = 'https://app.fivenines.io'
 
@@ -99,6 +99,10 @@ for (const engine of ENGINES) {
       await page.selectOption('.account select', { label: 'shell-seb' })
       assert.equal(await page.isVisible('.account .word'), true)
       await page.waitForSelector('.say:has-text("This shell can do everything root can on web-1.")')
+      await page.selectOption('.account select', { label: 'shell-marc' })
+      assert.equal(await page.isVisible('.account .word'), false)
+      await page.selectOption('.account select', { label: 'shell-seb' })
+      assert.equal(await page.isVisible('.account .word'), true)
       await sign()
       await machine.until(() => machine.request)
       assert.deepEqual([machine.request.user, machine.request.sudo], ['shell-seb', true])
@@ -164,13 +168,97 @@ for (const engine of ENGINES) {
       const { page, open, titled } = await at({ answers: false, clock: true })
       await open()
       await titled('Contacting your machine')
-      await page.clock.runFor(6000)
+      await page.clock.runFor(3000)
+      await titled('Contacting your machine')
+      await page.clock.fastForward(4000) // a slow tab does not count every second
       await titled('Waiting for your machine')
       browser.host.relay.isDown = true
       await page.goto('about:blank')
       await open()
       await titled('Fivenines cannot carry shells right now')
       await page.context().close()
+    })
+
+    test('nobody waits for ever: neither for a machine, nor in front of one that has stopped waiting', async () => {
+      const { page, machine, open, reopen, titled } = await at({ answers: false, clock: true })
+      await open()
+      await machine.until(() => machine.page)
+      await page.clock.runFor(85_000)
+      await titled('Waiting for your machine')
+      await page.clock.runFor(8000)
+      await titled('The machine did not answer')
+      await machine.until(() => machine.closed === 1000)
+      machine.answers = true
+      await reopen()
+      await page.waitForSelector('.signed')
+      await page.clock.runFor(125_000)
+      assert.equal(await page.textContent('.count'), '0:00')
+      await page.clock.runFor(8000)
+      await titled('web-1 stopped waiting')
+      await page.context().close()
+    })
+
+    test('a machine that stops waiting while the code is typed: the code still counts, then the page says it', async () => {
+      const { page, machine, open, remembered, titled } = await at({ known: { 'web-1': 'A'.repeat(43) } })
+      await open()
+      await page.waitForSelector('[name=code]')
+      machine.refuse('timeout')
+      await machine.until(() => machine.closed !== null)
+      await titled('This may not be web-1')
+      await page.fill('[name=code]', codeOf(machine))
+      await page.click('[type=submit]')
+      await titled('web-1 stopped waiting')
+      assert.deepEqual(await remembered(), { 'web-1': fingerprintOf(machine) })
+      await page.context().close()
+    })
+
+    test('another link takes the place of one not open yet, whatever was on its way', async () => {
+      const { page, machine: first, open, sign } = await at()
+      await open()
+      const follow = async (machine) => {
+        browser.host.relay.machine = machine
+        await page.evaluate((hash) => { location.hash = hash }, new URL(machine.link()).hash)
+        await page.waitForFunction((name) => document.querySelector('.name')?.textContent === name, machine.name)
+      }
+      await page.waitForSelector('.signed')
+      const second = new Machine({ passkeys: first.passkeys, name: 'web-2' })
+      await follow(second)
+      await first.until(() => first.closed === 1000)
+
+      // The first frame of the second is still being opened when the third comes.
+      await page.evaluate(() => {
+        const { decrypt } = SubtleCrypto.prototype
+        SubtleCrypto.prototype.decrypt = async function (...given) {
+          globalThis.opening = true
+          await new Promise((go) => { globalThis.goOn = go })
+          return decrypt.apply(this, given)
+        }
+      })
+      await sign()
+      await page.waitForFunction(() => globalThis.opening)
+      const third = new Machine({ passkeys: first.passkeys, name: 'web-3' })
+      await follow(third)
+      await second.until(() => second.closed === 1000)
+      await page.evaluate(() => goOn())
+      await page.waitForTimeout(200)
+      assert.deepEqual([await page.textContent('.name'), await page.locator('iframe').count(), page.said], ['web-3', 0, []])
+      await page.context().close()
+    })
+
+    test('the longest names fit the narrowest screen, in the three languages', async () => {
+      for (const name of ['w'.repeat(24), 'w'.repeat(64)]) {
+        for (const locale of ['en', 'fr', 'de']) {
+          const { page, machine, open } = await at({ name, page: { viewport: { width: 320, height: 640 } } })
+          const wide = () => page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.button')].filter((one) => one.scrollWidth > one.clientWidth).map((one) => one.className || one.tagName))
+          await open(machine.link({ locale }))
+          await page.waitForSelector('.signed')
+          assert.deepEqual(await wide(), [], `${locale}: the request`)
+          machine.drop(4011)
+          await page.waitForSelector('.signed', { state: 'detached' })
+          assert.deepEqual(await wide(), [], `${locale}: its end`)
+          await page.context().close()
+        }
+      }
     })
 
     test('a browser without passkeys is told so before anything is asked of the machine', async () => {

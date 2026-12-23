@@ -106,7 +106,7 @@ describe('chromium', { skip: !ENGINES.includes('chromium') }, () => {
     }
     assert.equal(machine.fault, null)
     assert.equal(await tab.run('document.visibilityState'), 'hidden')
-    const at = [began, ...machine.acks.map((ack) => ack.at).filter((at) => at > began)]
+    const at = [began, ...machine.acks.map((ack) => ack.at).filter((at) => at > began), performance.now()]
     const silence = Math.max(...at.slice(1).map((time, index) => time - at[index])) / 1000
     const said = (seconds) => seconds.toFixed(2)
     const sorted = drains.toSorted((one, two) => one - two)

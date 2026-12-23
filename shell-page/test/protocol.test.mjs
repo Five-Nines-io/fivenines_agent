@@ -119,6 +119,7 @@ test('frames across a connection that drops', () => {
       resume: () => { resuming = true; outgoing.drop(); return `sends ack ${incoming.resume()}` },
       ack: (number) => {
         const { again } = outgoing.acknowledged(BigInt(number))
+        for (const frame of again) frame.left = true
         const back = resuming
         resuming = false
         return back ? `sends again ${again.map((held) => held.number).join() || '-'}` : `forgets up to ${number}`
@@ -157,6 +158,22 @@ test('the window: what does not fit waits, in order, and not for long', () => {
       assert.equal(did, then, `${name}: ${event} at ${at}`)
     }
   }
+})
+
+test('a frame that waited for the window leaves after the drop once, behind those sent again', () => {
+  const outgoing = new Outgoing()
+  const typed = (size) => outgoing.add(frames.TYPED, new Uint8Array(size), { at: second(0) })
+  assert.deepEqual([typed(32_768).length, typed(32_000).length, typed(1000).length], [1, 1, 0])
+  outgoing.drop()
+  const { again, frames: next } = outgoing.acknowledged(1n)
+  assert.deepEqual([again.map(({ number }) => number), next.map(({ number }) => number)], [[2n], [3n]])
+})
+
+test('what never left cannot be said held, even on a connection whose end is not known yet', () => {
+  const outgoing = new Outgoing()
+  const [frame] = outgoing.add(frames.STAY, new Uint8Array(0))
+  frame.left = false
+  assert.throws(() => outgoing.acknowledged(1n))
 })
 
 test('how late the display is', () => {

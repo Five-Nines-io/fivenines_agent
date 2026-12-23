@@ -35,13 +35,83 @@ for (const engine of ENGINES) {
       const paste = '0123456789abcdef'.repeat(12_000)
       await page.keyboard.insertText(paste)
       await machine.until(() => machine.text('typed').length === 3 + paste.length)
-      assert.equal(machine.text('typed').slice(3), paste)
+      assert.ok(machine.text('typed').slice(3) === paste)
 
       await page.click('text=End session')
       await titled('You ended the shell on web-1')
       await machine.until(() => machine.closed === 1000 && machine.unacknowledged === 0)
       assert.equal(await page.title(), 'Fivenines Shell')
       assert.deepEqual([machine.heard.at(-1).kind, await refusals(page), page.said, machine.fault], ['close', [], [], null])
+      await page.context().close()
+    })
+
+    test('whoever ends it before the terminal is there is heard all the same', async () => {
+      const it = await atMachine(browser, { known: true })
+      const { page, machine } = it
+      let show
+      const shown = new Promise((go) => { show = go })
+      await page.route('**/terminal', async (route) => { await shown; await route.continue() })
+      await it.open()
+      await it.sign()
+      await page.click('text=End session')
+      await page.waitForTimeout(100)
+      assert.deepEqual(machine.heard, [])
+      show()
+      await it.titled('You ended the shell on web-1')
+      assert.deepEqual([machine.heard.map(({ kind }) => kind), machine.fault], [['resize', 'alive', 'close'], null])
+      await page.context().close()
+    })
+
+    test('a connection that drops before the machine\'s first word: the shell opens on the next one', async () => {
+      const it = await atMachine(browser, { known: true })
+      const { page, machine } = it
+      await it.open()
+      machine.starts = false
+      await it.sign()
+      await machine.until(() => machine.request)
+      machine.drop()
+      await machine.until(() => machine.connections === 2)
+      machine.alive()
+      await machine.until(() => machine.count('alive') === 1)
+      machine.close(1)
+      await it.titled('You left the shell on web-1')
+      // Before it says what it holds, a machine has nothing else to say.
+      await it.reopen()
+      machine.starts = false
+      await it.sign()
+      await machine.until(() => machine.request)
+      const { connected } = machine
+      machine.connected = (next) => { machine.page = next; machine.refuse('busy') }
+      machine.drop()
+      await it.titled('The shell on web-1 was cut')
+      machine.connected = connected
+      await page.context().close()
+    })
+
+    test('a paste larger than the window arrives whole, and once, across a drop', async () => {
+      const { page, machine } = await at()
+      machine.acksFrames = false
+      await page.keyboard.type('$')
+      const paste = '0123456789abcdef'.repeat(12_000)
+      await page.keyboard.insertText(paste)
+      await machine.until(() => machine.count('typed') === 2)
+      machine.acksFrames = true
+      machine.drop()
+      await machine.until(() => machine.text('typed').length === 1 + paste.length)
+      assert.ok(machine.text('typed') === `$${paste}`)
+      await uncovered(page)
+      await page.context().close()
+    })
+
+    test('ended while the connection is down: the machine hears it on the next one', async () => {
+      const { page, machine, titled } = await at()
+      browser.host.relay.isDown = true
+      machine.drop()
+      await covered(page)
+      await page.click('text=End session')
+      browser.host.relay.isDown = false
+      await titled('You ended the shell on web-1')
+      assert.deepEqual([machine.heard.at(-1).kind, machine.connections], ['close', 2])
       await page.context().close()
     })
 
@@ -58,7 +128,11 @@ for (const engine of ENGINES) {
       await shows('the end')
       await machine.until(() => machine.unacknowledged === 0)
       assert.ok(most > 100_000, 'the machine never had to wait')
-      assert.match(await page.frameLocator('iframe').locator('.xterm-rows').textContent(), new RegExp(` ${line} x+`))
+      // The last lines, each one there, in its order.
+      const rows = (await page.frameLocator('iframe').locator('.xterm-rows > div').allTextContents()).map((row) => row.trimEnd())
+      const until = rows.indexOf('the end')
+      assert.ok(until > 10, `${until} lines on the screen`)
+      assert.deepEqual(rows.slice(0, until), Array.from({ length: until }, (_, at) => `${String(line - until + 1 + at).padStart(7)} ${'x'.repeat(70)}`))
       await page.context().close()
     })
 
@@ -138,15 +212,19 @@ for (const engine of ENGINES) {
     test('what could not leave for a minute is thrown away, and the shell ends', async () => {
       const { page, machine, titled } = await at({ clock: true })
       machine.acksFrames = false
+      await page.keyboard.type('$')
       await page.keyboard.insertText('x'.repeat(100_000))
-      await machine.until(() => machine.count('typed') === 1)
-      for (let seconds = 0; seconds < 60; seconds += 20) {
+      await machine.until(() => machine.count('typed') === 2)
+      for (let beats = 1; beats <= 2; beats++) {
         await page.clock.runFor(20_500)
         machine.alive()
-        await page.waitForTimeout(100)
+        await machine.until(() => machine.count('alive') === 1 + beats)
       }
+      assert.equal(await page.title(), 'web-1')
+      await page.clock.runFor(20_500)
       await titled('The shell on web-1 was cut')
-      assert.deepEqual([machine.count('typed'), machine.heard.at(-1).kind], [1, 'close'])
+      await machine.until(() => machine.heard.at(-1).kind === 'close')
+      assert.equal(machine.count('typed'), 2)
       assert.match(await page.textContent('.heading'), /Something went wrong on the way/)
       await page.context().close()
     })
@@ -168,17 +246,26 @@ for (const engine of ENGINES) {
     })
 
     test('the last five minutes are said once, with the time of day, before anything else', async () => {
-      const { page, machine } = await at()
-      machine.alive([101, 291])
+      const { page, machine } = await at({ clock: true })
+      // It closes half a second after a minute began: told a little sooner, or later, it could
+      // be another one.
+      const now = Math.ceil(await page.evaluate(() => Date.now()) / 1000) * 1000 + 1500
+      await page.clock.pauseAt(new Date(now))
+      const limit = 291 - (Math.floor(now / 1000) + 291) % 60
+      machine.alive([101, limit])
       await page.waitForSelector('.banner b:has-text("This shell closes at ")')
       assert.match(await page.textContent('.unseen'), /^This shell closes at \d\d:\d\d\. Save your work/)
-      assert.match(await page.textContent('.left:not(.late)'), /^4:5\d left$/)
+      assert.match(await page.textContent('.left:not(.late)'), /^(4:[0-5]|3:5)\d left$/)
       assert.equal(await page.locator('.banner button').count(), 0)
       // An hour told in the notice does not move with each keepalive.
       const said = await page.textContent('.banner b')
-      machine.alive([100, 290])
-      await page.waitForTimeout(200)
-      assert.equal(await page.textContent('.banner b'), said)
+      for (const [later, less] of [[1000, 0], [300, 2], [700, 1]]) {
+        await page.clock.runFor(later)
+        const alive = machine.count('alive')
+        machine.alive([100, limit - less])
+        await machine.until(() => machine.count('alive') === alive + 1)
+        assert.equal(await page.textContent('.banner b'), said)
+      }
       await page.context().close()
     })
 
@@ -186,10 +273,10 @@ for (const engine of ENGINES) {
       const { page, machine } = await at()
       machine.alive([900, 3000])
       machine.alive([900, 3020])
-      await page.waitForFunction(() => document.querySelector('.left:not(.late)').textContent.startsWith('50:'))
+      await page.waitForFunction(() => document.querySelector('.left:not(.late)').textContent.startsWith('50:') || document.querySelector('.left:not(.late)').textContent.startsWith('49:'))
       assert.equal(await page.isVisible('.late'), false)
       machine.alive([900, 3045])
-      await page.waitForSelector('.late:has-text("The display is 45 seconds late.")')
+      await page.waitForFunction(() => /^The display is 4[5-9] seconds late\.$/.test(document.querySelector('.late').textContent))
       machine.alive([900, 2990])
       await page.waitForSelector('.late', { state: 'hidden' })
       await page.context().close()

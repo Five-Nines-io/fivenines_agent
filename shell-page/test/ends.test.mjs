@@ -97,9 +97,9 @@ for (const engine of ENGINES) {
       const buttons = await page.$$eval('.button', (all) => all.map((one) => [one.textContent, one.href]))
       const instance = `${APP}/shell/instances/${machine.id}`
       const at = { 'Back to web-1': instance, 'Show my command': instance, 'Replay it': `${APP}/shell/sessions/${machine.session}`, 'Back to Instances': `${APP}/hosts`, 'Contact support': SUPPORT }
-      // Before the machine said its name, its page is only the way back.
       assert.deepEqual(buttons.map(([label]) => label), [first, second].filter(Boolean), title)
-      for (const [label, href] of buttons) if (label !== 'Back to Fivenines') assert.equal(href, at[label] ?? `${APP}/`, title)
+      // Before the machine said its name, its page is only the way back: the second button.
+      for (const [index, [label, href]] of buttons.entries()) assert.equal(href, at[label] ?? (index === 0 ? `${APP}/` : instance), title)
       assert.equal(run ? await page.textContent('.command code') : await page.locator('.command').count(), run ?? 0, title)
       assert.equal(await page.locator('iframe').count(), 0)
     }

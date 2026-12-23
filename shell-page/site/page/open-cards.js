@@ -46,7 +46,7 @@ const showContact = (t, link) => {
   each(waited, () => {
     const seconds = Math.round((performance.now() - began) / 1000)
     waited.textContent = `${seconds} s`
-    if (seconds !== SLOW) return
+    if (seconds < SLOW || heading.textContent === words.waiting.title) return // said once
     heading.textContent = words.waiting.title
     below.textContent = words.waiting.lead
   })
@@ -105,12 +105,12 @@ const showSign = (t, link, { hello, machine, code, accounts, until, sign }) => {
 
   const sudo = h('span', { class: 'word warn' }, words.sudo)
   const says = h('dd', { class: 'say' })
-  const choose = accounts.length > 1 && h('select', { 'aria-label': words.account }, accounts.map(({ user }, at) => h('option', { value: at }, user)))
+  const choose = accounts.length > 1 && h('select', { 'aria-label': words.account }, accounts.map(({ user }) => h('option', {}, user)))
   const draw = () => {
     sudo.hidden = !account.sudo
     says.textContent = account.sudo ? words.withSudo(name) : words.ordinary
   }
-  if (choose) choose.addEventListener('change', () => { account = accounts[choose.value]; draw() })
+  if (choose) choose.addEventListener('change', () => { account = accounts[choose.selectedIndex]; draw() })
   draw()
 
   const nothingSigned = h('div', { role: 'status', class: 'said' })

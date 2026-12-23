@@ -47,6 +47,7 @@ export class Machine {
     this.received = 0
     this.connections = 0
     this.acksFrames = true
+    this.starts = true // false for one that takes the request and says nothing yet
   }
 
   ticket(kind) { return `0a1b2c3d.${base64url(JSON.stringify({ k: kind, s: this.session, h: this.id, g: 'g', iat: 1, exp: 2 }))}.${'A'.repeat(86)}` }
@@ -134,7 +135,7 @@ export class Machine {
     const shared = this.once.computeSecret(Buffer.from(request.page_key, 'base64url'))
     const key = (direction) => Buffer.from(hkdfSync('sha256', shared, challenge, `fivenines-shell/1 ${direction}`, 32))
     this.keys = { ours: key('machine to page'), theirs: key('page to machine') }
-    this.alive()
+    if (this.starts) this.alive()
   }
 
   #nonce(counter) { return Buffer.concat([Buffer.alloc(4), u64(counter)]) }
