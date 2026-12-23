@@ -415,18 +415,29 @@ def known_addresses(server):
 # --- At start -----------------------------------------------------------------
 
 _SETTINGS = ("API_URL", "API_CA_FILE")
-# One of them at the start of a line, whatever python-dotenv made of the line:
-# it can be hidden by an open quote of the key before it, or be in quotes
-# whole. Not a longer name in quotes (`'API_URL:old'=x`), which is another one.
-_ENV_LINE = re.compile(
-    r"""^[^\S\n]*(?:export[^\S\n]+)?
-    (?!(['"])(?!(?:API_URL|API_CA_FILE)\1)(?:(?!\1)[^\n])*\1[^\S\n]*=)
-    ['"]?(API_URL|API_CA_FILE)['"]?(?=[\s=:]|\Z)([^\S\n]*[=:])?""",
-    re.MULTILINE | re.IGNORECASE | re.VERBOSE,
-)
+# The operator's veto on reading other servers (node_exporters.py). `.env` is
+# searched for it as it is for the two settings: python-dotenv would lose it.
+NODE_EXPORTER_SWITCH = "NODE_EXPORTER_TARGETS"
+_BOM = "\ufeff"
+
+
+def _lines_naming(names, mark=""):
+    """One of *names* at the start of a line, whatever python-dotenv made of the
+    line: it can be hidden by an open quote of the key before it, or be in quotes
+    whole. Not a longer name in quotes (`'API_URL:old'=x`), which is another one."""
+    return re.compile(
+        rf"""^[^\S\n]*(?P<mark>{mark})(?:(?<=\ufeff)[^\S\n]*)?(?:export[^\S\n]+)?
+        (?!(?P<quote>['"])(?!(?:{names})(?P=quote))
+           (?:(?!(?P=quote))[^\n])*(?P=quote)[^\S\n]*=)
+        ['"]?(?P<name>{names})['"]?(?=[\s=:]|\Z)(?P<assigned>[^\S\n]*[=:])?""",
+        re.MULTILINE | re.IGNORECASE | re.VERBOSE,
+    )
+
+
+_ENV_LINE = _lines_naming("|".join(_SETTINGS))
+_SWITCH_LINE = _lines_naming(NODE_EXPORTER_SWITCH, f"{_BOM}*")
 # The values of PYTHON_DOTENV_DISABLED for which python-dotenv reads no file.
 _DISABLED = ("1", "true", "t", "yes", "y")
-_BOM = "\ufeff"
 
 # Set by load_env_file() for check_settings(): the settings `.env` names
 # without a value the agent can read.
@@ -438,6 +449,20 @@ def _setting(name):
     these names in any case)."""
     name = name.upper() if is_windows() else name
     return name if name in _SETTINGS else None
+
+
+def _switch(name):
+    """*name* as it is written when it is the switch, a byte order mark in front
+    of it or not, else None."""
+    bare = name.lstrip(_BOM)
+    bare = bare.upper() if is_windows() else bare
+    return name if bare == NODE_EXPORTER_SWITCH else None
+
+
+def is_yes(value):
+    """Whether the switch leaves the reads on: an empty value or a plain yes.
+    Somebody who wrote another word there wanted them off."""
+    return value.strip().lower() in ("", "1", "true", "on", "yes")
 
 
 def _stop_without_env(path):
@@ -481,21 +506,34 @@ def _read_env_file(path):
         _stop_without_env(path)
 
 
-def _settings_named(text):
-    """{setting: True when the last statement of *text* that names it gives it
-    a value}."""
+def _named(text, lines, known):
+    """{name: True when the last statement of *text* that names it gives it a
+    value}, for each name *known* takes, as it returns it."""
     named = {}
     for statement in parse_stream(io.StringIO(text)):
-        for line in _ENV_LINE.finditer(statement.original.string):
+        for line in lines.finditer(statement.original.string):
             # Inside the value of another key, text can start with the name:
             # only an assignment is one there.
-            if statement.value is not None and not line.group(3):
+            if statement.value is not None and not line["assigned"]:
                 continue
-            if _setting(line.group(2)):
-                named[_setting(line.group(2))] = False
-        if _setting(statement.key or ""):
-            named[_setting(statement.key)] = statement.value is not None
+            if known(line["mark"] + line["name"]):
+                named[known(line["mark"] + line["name"])] = False
+        if known(statement.key or ""):
+            named[known(statement.key)] = statement.value is not None
     return named
+
+
+def _switch_in(text):
+    """What *text* gives the switch, None when it does not name it. The last
+    value of each spelling counts (a mark is in the middle of two files put end
+    to end, and Windows reads a name in any case); one that is not a yes, or a
+    line without a value the agent can read, is a veto over the others."""
+    named = _named(text, _SWITCH_LINE, _switch)
+    if not named:
+        return None
+    values = DotEnv(None, stream=io.StringIO(text), override=False).dict()
+    said = [values[name] if read else "unreadable" for name, read in named.items()]
+    return next((value for value in said if not is_yes(value)), said[-1])
 
 
 def load_env_file(path):
@@ -503,7 +541,8 @@ def load_env_file(path):
     API_URL and API_CA_FILE when it starts with the byte order mark Windows
     PowerShell 5.1 writes: python-dotenv takes the mark for a part of the first
     name, which hides an API_URL there. For fivenines.io's own agents nothing
-    changes, that first name included.
+    changes, that first name included, but for NODE_EXPORTER_TARGETS, which
+    _switch_in() reads.
 
     A line that names one of the two and gives no value is kept for
     check_settings(): the agent would report to fivenines.io with the
@@ -515,7 +554,8 @@ def load_env_file(path):
         return
     given = {name for name in _SETTINGS if name in os.environ}
     bare = text.removeprefix(_BOM)
-    named = _settings_named(bare)
+    named = _named(bare, _ENV_LINE, _setting)
+    switch = None if NODE_EXPORTER_SWITCH in os.environ else _switch_in(bare)
     # Resolved before anything is loaded, as load_dotenv() does: a `${NAME}`
     # is the environment's first, then the file's.
     values = {}
@@ -526,6 +566,8 @@ def load_env_file(path):
         setting = _setting(name)
         if setting and setting not in given and value is not None:
             os.environ[setting] = value
+    if switch is not None:
+        os.environ[NODE_EXPORTER_SWITCH] = switch
     _unread[:] = [
         name for name in _SETTINGS if named.get(name) is False and name not in given
     ]

@@ -1,0 +1,1551 @@
+{
+  "description": "Shared node_exporter contract fixture between fivenines-agent and fivenines-server (design docs/designs/node-exporter.md, sections 3.1 and 3.2, in the server repo): servers without our agent, read through their node_exporter by an agent on their network (the READER). `config` is what /collect answers the reader; each scenario's `payload` is what the reader sends under data['node_exporters']. The agent's tests feed `pages` through its parser with the families of `config` and must produce the `samples` and `before` of the scenarios that name one; the server's (spec/lib/ingesters/node_exporter_spec.rb) feed every payload through Ingesters::NodeExporter. Keep the two copies byte-identical and change the shape only in lockstep.",
+  "agent_min_version": null,
+  "_agent_min_version_note": "Set with the release that carries the collector (NEX.11). Until then Host::FEATURES_SUPPORTED_VERSIONS names no version and no reader is sent node_exporter_targets.",
+  "config_contract": {
+    "id": "The read instance's id (a uuid), sent back as is.",
+    "version": "An opaque token, new each time what aims the agent changes (reader, address, credentials, TLS settings; not interval, families nor a rename). Sent back as is: an entry of another version is dropped. A new version is a new target: no `before`.",
+    "once": "true on a test, absent otherwise: read it once per id and version, as soon as possible, and answer it as any other entry. Its id is the test's, not an instance's. Not counted in the limit of targets. `interval` says nothing there.",
+    "address": "scheme, host, port, path: in parts, never a URL.",
+    "interval_timeout": "Seconds. The timeout covers the whole read, the name's resolution included.",
+    "basic_auth_header": "{username, password} and {name, value}, each null when there is none.",
+    "tls": "verify_ssl false reads whatever certificate is presented. `fingerprint` (SHA-256, colons, or null) pins one, whatever verify_ssl says.",
+    "families": "What to send back of the page, no more: names starting with node_. `node_exporter_families`, beside the list, says it once for every target; an entry carries its own `families` only when they differ (a test's), and then they alone count. A target that has neither is answered not_scraped / invalid_target.",
+    "absent": "Both keys are top-level, sent together. No `node_exporter_targets` key is the same as []: this agent reads nobody. It stops, and forgets every target, its credentials and its results not yet sent."
+  },
+  "payload_contract": {
+    "key": "Absent: the agent is too old or has no target. null: the collector failed. []: no read finished. None of them changes an instance.",
+    "entries": "One per read finished since the last payload, oldest first, each sent once.",
+    "max_block_bytes": 16777216,
+    "budget": "The node_exporters block of one payload stays under max_block_bytes of JSON, before compression: the server refuses a /collect over twice that whole, the reader's own metrics with it. Oldest reads first; a read that does not fit waits for the next payload, whole, its offset_ms counted from the start of the tick that carries it. At most 3 reads of one target wait: the oldest is dropped first, and no entry says so. The reader's own metrics always leave.",
+    "run": "A UUID v4 per read: an entry received twice is taken once.",
+    "offset_ms": "A signed integer: when the read ended, from the start of the tick whose payload carries it. Negative when it ended before. The server dates the read received_at - queued_ms + offset_ms, never after received_at; no time of the agent's own clock is sent. Within an hour of the start of the tick, either way: an entry further off is dropped.",
+    "duration_ms": "What the read took, 0 when there was none.",
+    "outcome": "scraped, failed (it did not answer as asked) or not_scraped (the reader did not look). The last two carry `error`, a code of the scenarios below, never a message.",
+    "samples": "{family: {labels, rows}}. labels: every label name its samples carry, sorted. rows: in the page's order, the labels' values (unescaped, '' when a sample has not got one) then the number, an integer when it is whole. A sample that is NaN or infinite is left out: JSON has no word for it.",
+    "whole_or_not_at_all": "A family is sent WHOLE or not at all, in `samples` and `before` alike. A page's family that was not asked for is never sent; one that was asked for and is not on the page is not sent either, and says nothing.",
+    "truncated": "true: at least one family that was asked for and is on the page was left out, for want of room. Always sent with `scraped`. What was left out keeps what the last read said; a family that is there is whole, so its list replaces the stored one.",
+    "before": "The CPU families (node_cpu_seconds_total, node_cpu_guest_seconds_total) of the previous good read of the same id and version. before_age_ms: how long before this one it ended. Both keys absent when there is none."
+  },
+  "pages": {
+    "first": "# HELP go_goroutines Number of goroutines that currently exist.\n# TYPE go_goroutines gauge\ngo_goroutines 9\n# HELP node_boot_time_seconds (fixture)\n# TYPE node_boot_time_seconds gauge\nnode_boot_time_seconds 1765879200\n# HELP node_cpu_guest_seconds_total (fixture)\n# TYPE node_cpu_guest_seconds_total counter\nnode_cpu_guest_seconds_total{cpu=\"0\",mode=\"nice\"} 0\nnode_cpu_guest_seconds_total{cpu=\"0\",mode=\"user\"} 100.5\nnode_cpu_guest_seconds_total{cpu=\"1\",mode=\"nice\"} 0\nnode_cpu_guest_seconds_total{cpu=\"1\",mode=\"user\"} 100.5\n# HELP node_cpu_seconds_total (fixture)\n# TYPE node_cpu_seconds_total counter\nnode_cpu_seconds_total{cpu=\"0\",mode=\"idle\"} 81234.5\nnode_cpu_seconds_total{cpu=\"0\",mode=\"iowait\"} 310.25\nnode_cpu_seconds_total{cpu=\"0\",mode=\"irq\"} 12.5\nnode_cpu_seconds_total{cpu=\"0\",mode=\"nice\"} 4.5\nnode_cpu_seconds_total{cpu=\"0\",mode=\"softirq\"} 96.25\nnode_cpu_seconds_total{cpu=\"0\",mode=\"steal\"} 40.5\nnode_cpu_seconds_total{cpu=\"0\",mode=\"system\"} 2210.75\nnode_cpu_seconds_total{cpu=\"0\",mode=\"user\"} 6120.25\nnode_cpu_seconds_total{cpu=\"1\",mode=\"idle\"} 82990.75\nnode_cpu_seconds_total{cpu=\"1\",mode=\"iowait\"} 290.5\nnode_cpu_seconds_total{cpu=\"1\",mode=\"irq\"} 11.25\nnode_cpu_seconds_total{cpu=\"1\",mode=\"nice\"} 3.75\nnode_cpu_seconds_total{cpu=\"1\",mode=\"softirq\"} 20.5\nnode_cpu_seconds_total{cpu=\"1\",mode=\"steal\"} 38.25\nnode_cpu_seconds_total{cpu=\"1\",mode=\"system\"} 2105.5\nnode_cpu_seconds_total{cpu=\"1\",mode=\"user\"} 5870.5\n# HELP node_disk_io_time_seconds_total (fixture)\n# TYPE node_disk_io_time_seconds_total counter\nnode_disk_io_time_seconds_total{device=\"dm-0\"} 812.25\nnode_disk_io_time_seconds_total{device=\"nvme0n1\"} 790.5\n# HELP node_disk_read_bytes_total (fixture)\n# TYPE node_disk_read_bytes_total counter\nnode_disk_read_bytes_total{device=\"dm-0\"} 9663676416\nnode_disk_read_bytes_total{device=\"nvme0n1\"} 9665773568\n# HELP node_disk_read_time_seconds_total (fixture)\n# TYPE node_disk_read_time_seconds_total counter\nnode_disk_read_time_seconds_total{device=\"dm-0\"} 402.125\nnode_disk_read_time_seconds_total{device=\"nvme0n1\"} 388.5\n# HELP node_disk_reads_completed_total (fixture)\n# TYPE node_disk_reads_completed_total counter\nnode_disk_reads_completed_total{device=\"dm-0\"} 301245\nnode_disk_reads_completed_total{device=\"nvme0n1\"} 250118\n# HELP node_disk_reads_merged_total (fixture)\n# TYPE node_disk_reads_merged_total counter\nnode_disk_reads_merged_total{device=\"dm-0\"} 0\nnode_disk_reads_merged_total{device=\"nvme0n1\"} 51127\n# HELP node_disk_write_time_seconds_total (fixture)\n# TYPE node_disk_write_time_seconds_total counter\nnode_disk_write_time_seconds_total{device=\"dm-0\"} 1204.75\nnode_disk_write_time_seconds_total{device=\"nvme0n1\"} 1010.25\n# HELP node_disk_writes_completed_total (fixture)\n# TYPE node_disk_writes_completed_total counter\nnode_disk_writes_completed_total{device=\"dm-0\"} 902311\nnode_disk_writes_completed_total{device=\"nvme0n1\"} 610244\n# HELP node_disk_writes_merged_total (fixture)\n# TYPE node_disk_writes_merged_total counter\nnode_disk_writes_merged_total{device=\"dm-0\"} 0\nnode_disk_writes_merged_total{device=\"nvme0n1\"} 292067\n# HELP node_disk_written_bytes_total (fixture)\n# TYPE node_disk_written_bytes_total counter\nnode_disk_written_bytes_total{device=\"dm-0\"} 21474836480\nnode_disk_written_bytes_total{device=\"nvme0n1\"} 21474836480\n# HELP node_exporter_build_info (fixture)\n# TYPE node_exporter_build_info gauge\nnode_exporter_build_info{branch=\"HEAD\",goarch=\"amd64\",goos=\"linux\",goversion=\"go1.27.4\",revision=\"0192dd896337e6eeb5935024cd5d8aec431caf3a\",tags=\"unknown\",version=\"1.13.1\"} 1\n# HELP node_filefd_allocated (fixture)\n# TYPE node_filefd_allocated gauge\nnode_filefd_allocated 2112\n# HELP node_filefd_maximum (fixture)\n# TYPE node_filefd_maximum gauge\nnode_filefd_maximum 9.223372036854776e+18\n# HELP node_filesystem_avail_bytes (fixture)\n# TYPE node_filesystem_avail_bytes gauge\nnode_filesystem_avail_bytes{device=\"/dev/mapper/vg0-root\",device_error=\"\",fstype=\"ext4\",mountpoint=\"/\"} 6e+10\nnode_filesystem_avail_bytes{device=\"/dev/sdb1\",device_error=\"\",fstype=\"xfs\",mountpoint=\"/srv/a \\\"b\\\" {c}, d\\\\e\"} 9e+11\nnode_filesystem_avail_bytes{device=\"10.0.0.5:/export\",device_error=\"\",fstype=\"nfs4\",mountpoint=\"/mnt/nas\"} 5e+12\nnode_filesystem_avail_bytes{device=\"tmpfs\",device_error=\"\",fstype=\"tmpfs\",mountpoint=\"/run\"} 8e+08\n# HELP node_filesystem_free_bytes (fixture)\n# TYPE node_filesystem_free_bytes gauge\nnode_filesystem_free_bytes{device=\"/dev/mapper/vg0-root\",device_error=\"\",fstype=\"ext4\",mountpoint=\"/\"} 6.5e+10\nnode_filesystem_free_bytes{device=\"/dev/sdb1\",device_error=\"\",fstype=\"xfs\",mountpoint=\"/srv/a \\\"b\\\" {c}, d\\\\e\"} 9e+11\nnode_filesystem_free_bytes{device=\"10.0.0.5:/export\",device_error=\"\",fstype=\"nfs4\",mountpoint=\"/mnt/nas\"} 5e+12\nnode_filesystem_free_bytes{device=\"tmpfs\",device_error=\"\",fstype=\"tmpfs\",mountpoint=\"/run\"} 8e+08\n# HELP node_filesystem_size_bytes (fixture)\n# TYPE node_filesystem_size_bytes gauge\nnode_filesystem_size_bytes{device=\"/dev/mapper/vg0-root\",device_error=\"\",fstype=\"ext4\",mountpoint=\"/\"} 1.05e+11\nnode_filesystem_size_bytes{device=\"/dev/sdb1\",device_error=\"\",fstype=\"xfs\",mountpoint=\"/srv/a \\\"b\\\" {c}, d\\\\e\"} 1e+12\nnode_filesystem_size_bytes{device=\"10.0.0.5:/export\",device_error=\"\",fstype=\"nfs4\",mountpoint=\"/mnt/nas\"} 8e+12\nnode_filesystem_size_bytes{device=\"tmpfs\",device_error=\"\",fstype=\"tmpfs\",mountpoint=\"/run\"} 8.1e+08\n# HELP node_hwmon_chip_names (fixture)\n# TYPE node_hwmon_chip_names gauge\nnode_hwmon_chip_names{chip=\"platform_coretemp_0\",chip_name=\"coretemp\"} 1\n# HELP node_hwmon_sensor_label (fixture)\n# TYPE node_hwmon_sensor_label gauge\nnode_hwmon_sensor_label{chip=\"platform_coretemp_0\",label=\"Package id 0\",sensor=\"temp1\"} 1\n# HELP node_hwmon_temp_celsius (fixture)\n# TYPE node_hwmon_temp_celsius gauge\nnode_hwmon_temp_celsius{chip=\"platform_coretemp_0\",sensor=\"temp1\"} 47\n# HELP node_hwmon_temp_crit_celsius (fixture)\n# TYPE node_hwmon_temp_crit_celsius gauge\nnode_hwmon_temp_crit_celsius{chip=\"platform_coretemp_0\",sensor=\"temp1\"} 100\n# HELP node_hwmon_temp_max_celsius (fixture)\n# TYPE node_hwmon_temp_max_celsius gauge\nnode_hwmon_temp_max_celsius{chip=\"platform_coretemp_0\",sensor=\"temp1\"} 84\n# HELP node_load1 (fixture)\n# TYPE node_load1 gauge\nnode_load1 0.42\n# HELP node_load15 (fixture)\n# TYPE node_load15 gauge\nnode_load15 0.31\n# HELP node_load5 (fixture)\n# TYPE node_load5 gauge\nnode_load5 0.375\n# HELP node_memory_Buffers_bytes (fixture)\n# TYPE node_memory_Buffers_bytes gauge\nnode_memory_Buffers_bytes 402653184\n# HELP node_memory_Cached_bytes (fixture)\n# TYPE node_memory_Cached_bytes gauge\nnode_memory_Cached_bytes 6442450944\n# HELP node_memory_MemAvailable_bytes (fixture)\n# TYPE node_memory_MemAvailable_bytes gauge\nnode_memory_MemAvailable_bytes 12884901888\n# HELP node_memory_MemTotal_bytes (fixture)\n# TYPE node_memory_MemTotal_bytes gauge\nnode_memory_MemTotal_bytes 17179869184\n# HELP node_memory_SReclaimable_bytes (fixture)\n# TYPE node_memory_SReclaimable_bytes gauge\nnode_memory_SReclaimable_bytes 536870912\n# HELP node_memory_Shmem_bytes (fixture)\n# TYPE node_memory_Shmem_bytes gauge\nnode_memory_Shmem_bytes 268435456\n# HELP node_memory_SwapFree_bytes (fixture)\n# TYPE node_memory_SwapFree_bytes gauge\nnode_memory_SwapFree_bytes 1610612736\n# HELP node_memory_SwapTotal_bytes (fixture)\n# TYPE node_memory_SwapTotal_bytes gauge\nnode_memory_SwapTotal_bytes 2147483648\n# HELP node_network_receive_bytes_total (fixture)\n# TYPE node_network_receive_bytes_total counter\nnode_network_receive_bytes_total{device=\"ens18\"} 734003200\nnode_network_receive_bytes_total{device=\"lo\"} 52428800\nnode_network_receive_bytes_total{device=\"docker0\"} 1048576\n# HELP node_network_receive_drop_total (fixture)\n# TYPE node_network_receive_drop_total counter\nnode_network_receive_drop_total{device=\"ens18\"} 4\nnode_network_receive_drop_total{device=\"lo\"} 0\nnode_network_receive_drop_total{device=\"docker0\"} 0\n# HELP node_network_receive_errs_total (fixture)\n# TYPE node_network_receive_errs_total counter\nnode_network_receive_errs_total{device=\"ens18\"} 1\nnode_network_receive_errs_total{device=\"lo\"} 0\nnode_network_receive_errs_total{device=\"docker0\"} 0\n# HELP node_network_receive_packets_total (fixture)\n# TYPE node_network_receive_packets_total counter\nnode_network_receive_packets_total{device=\"ens18\"} 812345\nnode_network_receive_packets_total{device=\"lo\"} 40211\nnode_network_receive_packets_total{device=\"docker0\"} 900\n# HELP node_network_speed_bytes (fixture)\n# TYPE node_network_speed_bytes gauge\nnode_network_speed_bytes{device=\"ens18\"} 1.25e+08\nnode_network_speed_bytes{device=\"docker0\"} -125000\n# HELP node_network_transmit_bytes_total (fixture)\n# TYPE node_network_transmit_bytes_total counter\nnode_network_transmit_bytes_total{device=\"ens18\"} 209715200\nnode_network_transmit_bytes_total{device=\"lo\"} 52428800\nnode_network_transmit_bytes_total{device=\"docker0\"} 524288\n# HELP node_network_transmit_drop_total (fixture)\n# TYPE node_network_transmit_drop_total counter\nnode_network_transmit_drop_total{device=\"ens18\"} 2\nnode_network_transmit_drop_total{device=\"lo\"} 0\nnode_network_transmit_drop_total{device=\"docker0\"} 0\n# HELP node_network_transmit_errs_total (fixture)\n# TYPE node_network_transmit_errs_total counter\nnode_network_transmit_errs_total{device=\"ens18\"} 3\nnode_network_transmit_errs_total{device=\"lo\"} 0\nnode_network_transmit_errs_total{device=\"docker0\"} 0\n# HELP node_network_transmit_packets_total (fixture)\n# TYPE node_network_transmit_packets_total counter\nnode_network_transmit_packets_total{device=\"ens18\"} 401234\nnode_network_transmit_packets_total{device=\"lo\"} 40211\nnode_network_transmit_packets_total{device=\"docker0\"} 700\n# HELP node_os_info (fixture)\n# TYPE node_os_info gauge\nnode_os_info{build_id=\"\",id=\"debian\",id_like=\"\",name=\"Debian GNU/Linux\",pretty_name=\"Debian GNU/Linux 13 (trixie)\",version=\"13 (trixie)\",version_id=\"13\"} 1\n# HELP node_textfile_scrape_error (fixture)\n# TYPE node_textfile_scrape_error gauge\nnode_textfile_scrape_error 0\n# HELP node_thermal_zone_temp (fixture)\n# TYPE node_thermal_zone_temp gauge\nnode_thermal_zone_temp{type=\"acpitz\",zone=\"0\"} NaN\n# HELP node_uname_info (fixture)\n# TYPE node_uname_info gauge\nnode_uname_info{domainname=\"(none)\",machine=\"x86_64\",nodename=\"db-3\",release=\"6.12.41-amd64\",sysname=\"Linux\",version=\"#1 SMP PREEMPT_DYNAMIC Debian 6.12.41-1 (2025-08-12)\"} 1\n",
+    "second": "# HELP go_goroutines Number of goroutines that currently exist.\n# TYPE go_goroutines gauge\ngo_goroutines 9\n# HELP node_boot_time_seconds (fixture)\n# TYPE node_boot_time_seconds gauge\nnode_boot_time_seconds 1765879200\n# HELP node_cpu_guest_seconds_total (fixture)\n# TYPE node_cpu_guest_seconds_total counter\nnode_cpu_guest_seconds_total{cpu=\"0\",mode=\"nice\"} 0\nnode_cpu_guest_seconds_total{cpu=\"0\",mode=\"user\"} 103.5\nnode_cpu_guest_seconds_total{cpu=\"1\",mode=\"nice\"} 0\nnode_cpu_guest_seconds_total{cpu=\"1\",mode=\"user\"} 100.5\n# HELP node_cpu_seconds_total (fixture)\n# TYPE node_cpu_seconds_total counter\nnode_cpu_seconds_total{cpu=\"0\",mode=\"idle\"} 81270.5\nnode_cpu_seconds_total{cpu=\"0\",mode=\"iowait\"} 313.25\nnode_cpu_seconds_total{cpu=\"0\",mode=\"irq\"} 13\nnode_cpu_seconds_total{cpu=\"0\",mode=\"nice\"} 5\nnode_cpu_seconds_total{cpu=\"0\",mode=\"softirq\"} 96.75\nnode_cpu_seconds_total{cpu=\"0\",mode=\"steal\"} 42\nnode_cpu_seconds_total{cpu=\"0\",mode=\"system\"} 2216.75\nnode_cpu_seconds_total{cpu=\"0\",mode=\"user\"} 6132.25\nnode_cpu_seconds_total{cpu=\"1\",mode=\"idle\"} 83044.75\nnode_cpu_seconds_total{cpu=\"1\",mode=\"iowait\"} 290.5\nnode_cpu_seconds_total{cpu=\"1\",mode=\"irq\"} 11.25\nnode_cpu_seconds_total{cpu=\"1\",mode=\"nice\"} 3.75\nnode_cpu_seconds_total{cpu=\"1\",mode=\"softirq\"} 20.5\nnode_cpu_seconds_total{cpu=\"1\",mode=\"steal\"} 38.25\nnode_cpu_seconds_total{cpu=\"1\",mode=\"system\"} 2105.5\nnode_cpu_seconds_total{cpu=\"1\",mode=\"user\"} 5876.5\n# HELP node_disk_io_time_seconds_total (fixture)\n# TYPE node_disk_io_time_seconds_total counter\nnode_disk_io_time_seconds_total{device=\"dm-0\"} 813.25\nnode_disk_io_time_seconds_total{device=\"nvme0n1\"} 791.5\n# HELP node_disk_read_bytes_total (fixture)\n# TYPE node_disk_read_bytes_total counter\nnode_disk_read_bytes_total{device=\"dm-0\"} 9663676416\nnode_disk_read_bytes_total{device=\"nvme0n1\"} 9665773568\n# HELP node_disk_read_time_seconds_total (fixture)\n# TYPE node_disk_read_time_seconds_total counter\nnode_disk_read_time_seconds_total{device=\"dm-0\"} 402.125\nnode_disk_read_time_seconds_total{device=\"nvme0n1\"} 388.5\n# HELP node_disk_reads_completed_total (fixture)\n# TYPE node_disk_reads_completed_total counter\nnode_disk_reads_completed_total{device=\"dm-0\"} 301245\nnode_disk_reads_completed_total{device=\"nvme0n1\"} 250118\n# HELP node_disk_reads_merged_total (fixture)\n# TYPE node_disk_reads_merged_total counter\nnode_disk_reads_merged_total{device=\"dm-0\"} 0\nnode_disk_reads_merged_total{device=\"nvme0n1\"} 51127\n# HELP node_disk_write_time_seconds_total (fixture)\n# TYPE node_disk_write_time_seconds_total counter\nnode_disk_write_time_seconds_total{device=\"dm-0\"} 1205.75\nnode_disk_write_time_seconds_total{device=\"nvme0n1\"} 1011.25\n# HELP node_disk_writes_completed_total (fixture)\n# TYPE node_disk_writes_completed_total counter\nnode_disk_writes_completed_total{device=\"dm-0\"} 902351\nnode_disk_writes_completed_total{device=\"nvme0n1\"} 610274\n# HELP node_disk_writes_merged_total (fixture)\n# TYPE node_disk_writes_merged_total counter\nnode_disk_writes_merged_total{device=\"dm-0\"} 0\nnode_disk_writes_merged_total{device=\"nvme0n1\"} 292077\n# HELP node_disk_written_bytes_total (fixture)\n# TYPE node_disk_written_bytes_total counter\nnode_disk_written_bytes_total{device=\"dm-0\"} 21475885056\nnode_disk_written_bytes_total{device=\"nvme0n1\"} 21475885056\n# HELP node_exporter_build_info (fixture)\n# TYPE node_exporter_build_info gauge\nnode_exporter_build_info{branch=\"HEAD\",goarch=\"amd64\",goos=\"linux\",goversion=\"go1.27.4\",revision=\"0192dd896337e6eeb5935024cd5d8aec431caf3a\",tags=\"unknown\",version=\"1.13.1\"} 1\n# HELP node_filefd_allocated (fixture)\n# TYPE node_filefd_allocated gauge\nnode_filefd_allocated 2112\n# HELP node_filefd_maximum (fixture)\n# TYPE node_filefd_maximum gauge\nnode_filefd_maximum 9.223372036854776e+18\n# HELP node_filesystem_avail_bytes (fixture)\n# TYPE node_filesystem_avail_bytes gauge\nnode_filesystem_avail_bytes{device=\"/dev/mapper/vg0-root\",device_error=\"\",fstype=\"ext4\",mountpoint=\"/\"} 6e+10\nnode_filesystem_avail_bytes{device=\"/dev/sdb1\",device_error=\"\",fstype=\"xfs\",mountpoint=\"/srv/a \\\"b\\\" {c}, d\\\\e\"} 9e+11\nnode_filesystem_avail_bytes{device=\"10.0.0.5:/export\",device_error=\"\",fstype=\"nfs4\",mountpoint=\"/mnt/nas\"} 5e+12\nnode_filesystem_avail_bytes{device=\"tmpfs\",device_error=\"\",fstype=\"tmpfs\",mountpoint=\"/run\"} 8e+08\n# HELP node_filesystem_free_bytes (fixture)\n# TYPE node_filesystem_free_bytes gauge\nnode_filesystem_free_bytes{device=\"/dev/mapper/vg0-root\",device_error=\"\",fstype=\"ext4\",mountpoint=\"/\"} 6.5e+10\nnode_filesystem_free_bytes{device=\"/dev/sdb1\",device_error=\"\",fstype=\"xfs\",mountpoint=\"/srv/a \\\"b\\\" {c}, d\\\\e\"} 9e+11\nnode_filesystem_free_bytes{device=\"10.0.0.5:/export\",device_error=\"\",fstype=\"nfs4\",mountpoint=\"/mnt/nas\"} 5e+12\nnode_filesystem_free_bytes{device=\"tmpfs\",device_error=\"\",fstype=\"tmpfs\",mountpoint=\"/run\"} 8e+08\n# HELP node_filesystem_size_bytes (fixture)\n# TYPE node_filesystem_size_bytes gauge\nnode_filesystem_size_bytes{device=\"/dev/mapper/vg0-root\",device_error=\"\",fstype=\"ext4\",mountpoint=\"/\"} 1.05e+11\nnode_filesystem_size_bytes{device=\"/dev/sdb1\",device_error=\"\",fstype=\"xfs\",mountpoint=\"/srv/a \\\"b\\\" {c}, d\\\\e\"} 1e+12\nnode_filesystem_size_bytes{device=\"10.0.0.5:/export\",device_error=\"\",fstype=\"nfs4\",mountpoint=\"/mnt/nas\"} 8e+12\nnode_filesystem_size_bytes{device=\"tmpfs\",device_error=\"\",fstype=\"tmpfs\",mountpoint=\"/run\"} 8.1e+08\n# HELP node_hwmon_chip_names (fixture)\n# TYPE node_hwmon_chip_names gauge\nnode_hwmon_chip_names{chip=\"platform_coretemp_0\",chip_name=\"coretemp\"} 1\n# HELP node_hwmon_sensor_label (fixture)\n# TYPE node_hwmon_sensor_label gauge\nnode_hwmon_sensor_label{chip=\"platform_coretemp_0\",label=\"Package id 0\",sensor=\"temp1\"} 1\n# HELP node_hwmon_temp_celsius (fixture)\n# TYPE node_hwmon_temp_celsius gauge\nnode_hwmon_temp_celsius{chip=\"platform_coretemp_0\",sensor=\"temp1\"} 47\n# HELP node_hwmon_temp_crit_celsius (fixture)\n# TYPE node_hwmon_temp_crit_celsius gauge\nnode_hwmon_temp_crit_celsius{chip=\"platform_coretemp_0\",sensor=\"temp1\"} 100\n# HELP node_hwmon_temp_max_celsius (fixture)\n# TYPE node_hwmon_temp_max_celsius gauge\nnode_hwmon_temp_max_celsius{chip=\"platform_coretemp_0\",sensor=\"temp1\"} 84\n# HELP node_load1 (fixture)\n# TYPE node_load1 gauge\nnode_load1 0.42\n# HELP node_load15 (fixture)\n# TYPE node_load15 gauge\nnode_load15 0.31\n# HELP node_load5 (fixture)\n# TYPE node_load5 gauge\nnode_load5 0.375\n# HELP node_memory_Buffers_bytes (fixture)\n# TYPE node_memory_Buffers_bytes gauge\nnode_memory_Buffers_bytes 402653184\n# HELP node_memory_Cached_bytes (fixture)\n# TYPE node_memory_Cached_bytes gauge\nnode_memory_Cached_bytes 6442450944\n# HELP node_memory_MemAvailable_bytes (fixture)\n# TYPE node_memory_MemAvailable_bytes gauge\nnode_memory_MemAvailable_bytes 12884901888\n# HELP node_memory_MemTotal_bytes (fixture)\n# TYPE node_memory_MemTotal_bytes gauge\nnode_memory_MemTotal_bytes 17179869184\n# HELP node_memory_SReclaimable_bytes (fixture)\n# TYPE node_memory_SReclaimable_bytes gauge\nnode_memory_SReclaimable_bytes 536870912\n# HELP node_memory_Shmem_bytes (fixture)\n# TYPE node_memory_Shmem_bytes gauge\nnode_memory_Shmem_bytes 268435456\n# HELP node_memory_SwapFree_bytes (fixture)\n# TYPE node_memory_SwapFree_bytes gauge\nnode_memory_SwapFree_bytes 1610612736\n# HELP node_memory_SwapTotal_bytes (fixture)\n# TYPE node_memory_SwapTotal_bytes gauge\nnode_memory_SwapTotal_bytes 2147483648\n# HELP node_network_receive_bytes_total (fixture)\n# TYPE node_network_receive_bytes_total counter\nnode_network_receive_bytes_total{device=\"ens18\"} 734003200\nnode_network_receive_bytes_total{device=\"lo\"} 52428800\nnode_network_receive_bytes_total{device=\"docker0\"} 1048576\n# HELP node_network_receive_drop_total (fixture)\n# TYPE node_network_receive_drop_total counter\nnode_network_receive_drop_total{device=\"ens18\"} 4\nnode_network_receive_drop_total{device=\"lo\"} 0\nnode_network_receive_drop_total{device=\"docker0\"} 0\n# HELP node_network_receive_errs_total (fixture)\n# TYPE node_network_receive_errs_total counter\nnode_network_receive_errs_total{device=\"ens18\"} 1\nnode_network_receive_errs_total{device=\"lo\"} 0\nnode_network_receive_errs_total{device=\"docker0\"} 0\n# HELP node_network_receive_packets_total (fixture)\n# TYPE node_network_receive_packets_total counter\nnode_network_receive_packets_total{device=\"ens18\"} 812345\nnode_network_receive_packets_total{device=\"lo\"} 40211\nnode_network_receive_packets_total{device=\"docker0\"} 900\n# HELP node_network_speed_bytes (fixture)\n# TYPE node_network_speed_bytes gauge\nnode_network_speed_bytes{device=\"ens18\"} 1.25e+08\nnode_network_speed_bytes{device=\"docker0\"} -125000\n# HELP node_network_transmit_bytes_total (fixture)\n# TYPE node_network_transmit_bytes_total counter\nnode_network_transmit_bytes_total{device=\"ens18\"} 209715200\nnode_network_transmit_bytes_total{device=\"lo\"} 52428800\nnode_network_transmit_bytes_total{device=\"docker0\"} 524288\n# HELP node_network_transmit_drop_total (fixture)\n# TYPE node_network_transmit_drop_total counter\nnode_network_transmit_drop_total{device=\"ens18\"} 2\nnode_network_transmit_drop_total{device=\"lo\"} 0\nnode_network_transmit_drop_total{device=\"docker0\"} 0\n# HELP node_network_transmit_errs_total (fixture)\n# TYPE node_network_transmit_errs_total counter\nnode_network_transmit_errs_total{device=\"ens18\"} 3\nnode_network_transmit_errs_total{device=\"lo\"} 0\nnode_network_transmit_errs_total{device=\"docker0\"} 0\n# HELP node_network_transmit_packets_total (fixture)\n# TYPE node_network_transmit_packets_total counter\nnode_network_transmit_packets_total{device=\"ens18\"} 401234\nnode_network_transmit_packets_total{device=\"lo\"} 40211\nnode_network_transmit_packets_total{device=\"docker0\"} 700\n# HELP node_os_info (fixture)\n# TYPE node_os_info gauge\nnode_os_info{build_id=\"\",id=\"debian\",id_like=\"\",name=\"Debian GNU/Linux\",pretty_name=\"Debian GNU/Linux 13 (trixie)\",version=\"13 (trixie)\",version_id=\"13\"} 1\n# HELP node_textfile_scrape_error (fixture)\n# TYPE node_textfile_scrape_error gauge\nnode_textfile_scrape_error 0\n# HELP node_thermal_zone_temp (fixture)\n# TYPE node_thermal_zone_temp gauge\nnode_thermal_zone_temp{type=\"acpitz\",zone=\"0\"} NaN\n# HELP node_uname_info (fixture)\n# TYPE node_uname_info gauge\nnode_uname_info{domainname=\"(none)\",machine=\"x86_64\",nodename=\"db-3\",release=\"6.12.41-amd64\",sysname=\"Linux\",version=\"#1 SMP PREEMPT_DYNAMIC Debian 6.12.41-1 (2025-08-12)\"} 1\n"
+  },
+  "config": {
+    "node_exporter_families": ["node_cpu_seconds_total", "node_cpu_guest_seconds_total", "node_load1", "node_load5", "node_load15", "node_memory_MemTotal_bytes", "node_memory_MemAvailable_bytes", "node_memory_Buffers_bytes", "node_memory_Cached_bytes", "node_memory_SReclaimable_bytes", "node_memory_Shmem_bytes", "node_memory_SwapTotal_bytes", "node_memory_SwapFree_bytes", "node_filesystem_size_bytes", "node_filesystem_free_bytes", "node_filesystem_avail_bytes", "node_disk_read_time_seconds_total", "node_disk_write_time_seconds_total", "node_disk_reads_completed_total", "node_disk_writes_completed_total", "node_disk_read_bytes_total", "node_disk_written_bytes_total", "node_disk_reads_merged_total", "node_disk_writes_merged_total", "node_disk_io_time_seconds_total", "node_network_receive_bytes_total", "node_network_transmit_bytes_total", "node_network_receive_packets_total", "node_network_transmit_packets_total", "node_network_receive_errs_total", "node_network_transmit_errs_total", "node_network_receive_drop_total", "node_network_transmit_drop_total", "node_network_speed_bytes", "node_filefd_allocated", "node_filefd_maximum", "node_hwmon_temp_celsius", "node_hwmon_sensor_label", "node_hwmon_chip_names", "node_hwmon_temp_max_celsius", "node_hwmon_temp_crit_celsius", "node_thermal_zone_temp", "node_boot_time_seconds", "node_uname_info", "node_os_info", "node_exporter_build_info"],
+    "node_exporter_targets": [
+      {
+        "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+        "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+        "scheme": "https",
+        "host": "10.0.0.12",
+        "port": 9100,
+        "path": "/metrics",
+        "interval": 60,
+        "timeout": 10,
+        "basic_auth": {"username": "fivenines", "password": "s3cret"},
+        "header": null,
+        "verify_ssl": true,
+        "fingerprint": null
+      },
+      {
+        "id": "c1b7a0de-6f21-4c39-8d1f-7e55b2a90c44",
+        "version": "7be14e6f0f4c2d9a5c7d9e1f8a3b2a3b",
+        "once": true,
+        "scheme": "http",
+        "host": "db-3.lan",
+        "port": 9100,
+        "path": "/metrics",
+        "interval": 60,
+        "timeout": 10,
+        "basic_auth": null,
+        "header": null,
+        "verify_ssl": true,
+        "fingerprint": null,
+        "families": ["node_uname_info", "node_os_info", "node_exporter_build_info", "node_boot_time_seconds", "node_memory_MemTotal_bytes", "node_cpu_seconds_total"]
+      }
+    ]
+  },
+  "scenarios": {
+    "first_read": {
+      "note": "The first good read of a target, after an agent start, a new version or a changed boot time too: no `before` and no `before_age_ms`. The server writes every series but the CPU's, never a 0.",
+      "page": "first",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000001",
+            "offset_ms": 840,
+            "duration_ms": 35,
+            "outcome": "scraped",
+            "samples": {
+              "node_boot_time_seconds": {"labels": [], "rows": [[1765879200]]},
+              "node_cpu_guest_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "nice", 0],
+                  ["0", "user", 100.5],
+                  ["1", "nice", 0],
+                  ["1", "user", 100.5]
+                ]
+              },
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81234.5],
+                  ["0", "iowait", 310.25],
+                  ["0", "irq", 12.5],
+                  ["0", "nice", 4.5],
+                  ["0", "softirq", 96.25],
+                  ["0", "steal", 40.5],
+                  ["0", "system", 2210.75],
+                  ["0", "user", 6120.25],
+                  ["1", "idle", 82990.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5870.5]
+                ]
+              },
+              "node_disk_io_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 812.25],
+                  ["nvme0n1", 790.5]
+                ]
+              },
+              "node_disk_read_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 9663676416],
+                  ["nvme0n1", 9665773568]
+                ]
+              },
+              "node_disk_read_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 402.125],
+                  ["nvme0n1", 388.5]
+                ]
+              },
+              "node_disk_reads_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 301245],
+                  ["nvme0n1", 250118]
+                ]
+              },
+              "node_disk_reads_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 51127]
+                ]
+              },
+              "node_disk_write_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 1204.75],
+                  ["nvme0n1", 1010.25]
+                ]
+              },
+              "node_disk_writes_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 902311],
+                  ["nvme0n1", 610244]
+                ]
+              },
+              "node_disk_writes_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 292067]
+                ]
+              },
+              "node_disk_written_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 21474836480],
+                  ["nvme0n1", 21474836480]
+                ]
+              },
+              "node_exporter_build_info": {"labels": ["branch", "goarch", "goos", "goversion", "revision", "tags", "version"], "rows": [["HEAD", "amd64", "linux", "go1.27.4", "0192dd896337e6eeb5935024cd5d8aec431caf3a", "unknown", "1.13.1", 1]]},
+              "node_filefd_allocated": {"labels": [], "rows": [[2112]]},
+              "node_filefd_maximum": {"labels": [], "rows": [[9223372036854775808]]},
+              "node_filesystem_avail_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 60000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 900000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 5000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 800000000]
+                ]
+              },
+              "node_filesystem_free_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 65000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 900000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 5000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 800000000]
+                ]
+              },
+              "node_filesystem_size_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 105000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 1000000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 8000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 810000000]
+                ]
+              },
+              "node_hwmon_chip_names": {"labels": ["chip", "chip_name"], "rows": [["platform_coretemp_0", "coretemp", 1]]},
+              "node_hwmon_sensor_label": {"labels": ["chip", "label", "sensor"], "rows": [["platform_coretemp_0", "Package id 0", "temp1", 1]]},
+              "node_hwmon_temp_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 47]]},
+              "node_hwmon_temp_crit_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 100]]},
+              "node_hwmon_temp_max_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 84]]},
+              "node_load1": {"labels": [], "rows": [[0.42]]},
+              "node_load15": {"labels": [], "rows": [[0.31]]},
+              "node_load5": {"labels": [], "rows": [[0.375]]},
+              "node_memory_Buffers_bytes": {"labels": [], "rows": [[402653184]]},
+              "node_memory_Cached_bytes": {"labels": [], "rows": [[6442450944]]},
+              "node_memory_MemAvailable_bytes": {"labels": [], "rows": [[12884901888]]},
+              "node_memory_MemTotal_bytes": {"labels": [], "rows": [[17179869184]]},
+              "node_memory_SReclaimable_bytes": {"labels": [], "rows": [[536870912]]},
+              "node_memory_Shmem_bytes": {"labels": [], "rows": [[268435456]]},
+              "node_memory_SwapFree_bytes": {"labels": [], "rows": [[1610612736]]},
+              "node_memory_SwapTotal_bytes": {"labels": [], "rows": [[2147483648]]},
+              "node_network_receive_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 734003200],
+                  ["lo", 52428800],
+                  ["docker0", 1048576]
+                ]
+              },
+              "node_network_receive_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 4],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 1],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 812345],
+                  ["lo", 40211],
+                  ["docker0", 900]
+                ]
+              },
+              "node_network_speed_bytes": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 125000000],
+                  ["docker0", -125000]
+                ]
+              },
+              "node_network_transmit_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 209715200],
+                  ["lo", 52428800],
+                  ["docker0", 524288]
+                ]
+              },
+              "node_network_transmit_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 2],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 3],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 401234],
+                  ["lo", 40211],
+                  ["docker0", 700]
+                ]
+              },
+              "node_os_info": {"labels": ["build_id", "id", "id_like", "name", "pretty_name", "version", "version_id"], "rows": [["", "debian", "", "Debian GNU/Linux", "Debian GNU/Linux 13 (trixie)", "13 (trixie)", "13", 1]]},
+              "node_thermal_zone_temp": {"labels": ["type", "zone"], "rows": []},
+              "node_uname_info": {"labels": ["domainname", "machine", "nodename", "release", "sysname", "version"], "rows": [["(none)", "x86_64", "db-3", "6.12.41-amd64", "Linux", "#1 SMP PREEMPT_DYNAMIC Debian 6.12.41-1 (2025-08-12)", 1]]}
+            },
+            "truncated": false
+          }
+        ]
+      }
+    },
+    "normal": {
+      "note": "The next one: `before` holds the CPU counters of the previous good read, whole. From `pages.second`, with `pages.first` before it.",
+      "page": "second",
+      "before_page": "first",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000002",
+            "offset_ms": 840,
+            "duration_ms": 35,
+            "outcome": "scraped",
+            "samples": {
+              "node_boot_time_seconds": {"labels": [], "rows": [[1765879200]]},
+              "node_cpu_guest_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "nice", 0],
+                  ["0", "user", 103.5],
+                  ["1", "nice", 0],
+                  ["1", "user", 100.5]
+                ]
+              },
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81270.5],
+                  ["0", "iowait", 313.25],
+                  ["0", "irq", 13],
+                  ["0", "nice", 5],
+                  ["0", "softirq", 96.75],
+                  ["0", "steal", 42],
+                  ["0", "system", 2216.75],
+                  ["0", "user", 6132.25],
+                  ["1", "idle", 83044.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5876.5]
+                ]
+              },
+              "node_disk_io_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 813.25],
+                  ["nvme0n1", 791.5]
+                ]
+              },
+              "node_disk_read_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 9663676416],
+                  ["nvme0n1", 9665773568]
+                ]
+              },
+              "node_disk_read_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 402.125],
+                  ["nvme0n1", 388.5]
+                ]
+              },
+              "node_disk_reads_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 301245],
+                  ["nvme0n1", 250118]
+                ]
+              },
+              "node_disk_reads_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 51127]
+                ]
+              },
+              "node_disk_write_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 1205.75],
+                  ["nvme0n1", 1011.25]
+                ]
+              },
+              "node_disk_writes_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 902351],
+                  ["nvme0n1", 610274]
+                ]
+              },
+              "node_disk_writes_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 292077]
+                ]
+              },
+              "node_disk_written_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 21475885056],
+                  ["nvme0n1", 21475885056]
+                ]
+              },
+              "node_exporter_build_info": {"labels": ["branch", "goarch", "goos", "goversion", "revision", "tags", "version"], "rows": [["HEAD", "amd64", "linux", "go1.27.4", "0192dd896337e6eeb5935024cd5d8aec431caf3a", "unknown", "1.13.1", 1]]},
+              "node_filefd_allocated": {"labels": [], "rows": [[2112]]},
+              "node_filefd_maximum": {"labels": [], "rows": [[9223372036854775808]]},
+              "node_filesystem_avail_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 60000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 900000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 5000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 800000000]
+                ]
+              },
+              "node_filesystem_free_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 65000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 900000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 5000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 800000000]
+                ]
+              },
+              "node_filesystem_size_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 105000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 1000000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 8000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 810000000]
+                ]
+              },
+              "node_hwmon_chip_names": {"labels": ["chip", "chip_name"], "rows": [["platform_coretemp_0", "coretemp", 1]]},
+              "node_hwmon_sensor_label": {"labels": ["chip", "label", "sensor"], "rows": [["platform_coretemp_0", "Package id 0", "temp1", 1]]},
+              "node_hwmon_temp_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 47]]},
+              "node_hwmon_temp_crit_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 100]]},
+              "node_hwmon_temp_max_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 84]]},
+              "node_load1": {"labels": [], "rows": [[0.42]]},
+              "node_load15": {"labels": [], "rows": [[0.31]]},
+              "node_load5": {"labels": [], "rows": [[0.375]]},
+              "node_memory_Buffers_bytes": {"labels": [], "rows": [[402653184]]},
+              "node_memory_Cached_bytes": {"labels": [], "rows": [[6442450944]]},
+              "node_memory_MemAvailable_bytes": {"labels": [], "rows": [[12884901888]]},
+              "node_memory_MemTotal_bytes": {"labels": [], "rows": [[17179869184]]},
+              "node_memory_SReclaimable_bytes": {"labels": [], "rows": [[536870912]]},
+              "node_memory_Shmem_bytes": {"labels": [], "rows": [[268435456]]},
+              "node_memory_SwapFree_bytes": {"labels": [], "rows": [[1610612736]]},
+              "node_memory_SwapTotal_bytes": {"labels": [], "rows": [[2147483648]]},
+              "node_network_receive_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 734003200],
+                  ["lo", 52428800],
+                  ["docker0", 1048576]
+                ]
+              },
+              "node_network_receive_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 4],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 1],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 812345],
+                  ["lo", 40211],
+                  ["docker0", 900]
+                ]
+              },
+              "node_network_speed_bytes": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 125000000],
+                  ["docker0", -125000]
+                ]
+              },
+              "node_network_transmit_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 209715200],
+                  ["lo", 52428800],
+                  ["docker0", 524288]
+                ]
+              },
+              "node_network_transmit_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 2],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 3],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 401234],
+                  ["lo", 40211],
+                  ["docker0", 700]
+                ]
+              },
+              "node_os_info": {"labels": ["build_id", "id", "id_like", "name", "pretty_name", "version", "version_id"], "rows": [["", "debian", "", "Debian GNU/Linux", "Debian GNU/Linux 13 (trixie)", "13 (trixie)", "13", 1]]},
+              "node_thermal_zone_temp": {"labels": ["type", "zone"], "rows": []},
+              "node_uname_info": {"labels": ["domainname", "machine", "nodename", "release", "sysname", "version"], "rows": [["(none)", "x86_64", "db-3", "6.12.41-amd64", "Linux", "#1 SMP PREEMPT_DYNAMIC Debian 6.12.41-1 (2025-08-12)", 1]]}
+            },
+            "before": {
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81234.5],
+                  ["0", "iowait", 310.25],
+                  ["0", "irq", 12.5],
+                  ["0", "nice", 4.5],
+                  ["0", "softirq", 96.25],
+                  ["0", "steal", 40.5],
+                  ["0", "system", 2210.75],
+                  ["0", "user", 6120.25],
+                  ["1", "idle", 82990.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5870.5]
+                ]
+              },
+              "node_cpu_guest_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "nice", 0],
+                  ["0", "user", 100.5],
+                  ["1", "nice", 0],
+                  ["1", "user", 100.5]
+                ]
+              }
+            },
+            "before_age_ms": 60012,
+            "truncated": false
+          }
+        ]
+      }
+    },
+    "truncated": {
+      "note": "Families that did not fit the cap on samples are left out, each whole (here the 3 of the file systems). What the server stored from them stays as it is.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000003",
+            "offset_ms": 840,
+            "duration_ms": 35,
+            "outcome": "scraped",
+            "samples": {
+              "node_boot_time_seconds": {"labels": [], "rows": [[1765879200]]},
+              "node_cpu_guest_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "nice", 0],
+                  ["0", "user", 103.5],
+                  ["1", "nice", 0],
+                  ["1", "user", 100.5]
+                ]
+              },
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81270.5],
+                  ["0", "iowait", 313.25],
+                  ["0", "irq", 13],
+                  ["0", "nice", 5],
+                  ["0", "softirq", 96.75],
+                  ["0", "steal", 42],
+                  ["0", "system", 2216.75],
+                  ["0", "user", 6132.25],
+                  ["1", "idle", 83044.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5876.5]
+                ]
+              },
+              "node_disk_io_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 813.25],
+                  ["nvme0n1", 791.5]
+                ]
+              },
+              "node_disk_read_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 9663676416],
+                  ["nvme0n1", 9665773568]
+                ]
+              },
+              "node_disk_read_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 402.125],
+                  ["nvme0n1", 388.5]
+                ]
+              },
+              "node_disk_reads_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 301245],
+                  ["nvme0n1", 250118]
+                ]
+              },
+              "node_disk_reads_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 51127]
+                ]
+              },
+              "node_disk_write_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 1205.75],
+                  ["nvme0n1", 1011.25]
+                ]
+              },
+              "node_disk_writes_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 902351],
+                  ["nvme0n1", 610274]
+                ]
+              },
+              "node_disk_writes_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 292077]
+                ]
+              },
+              "node_disk_written_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 21475885056],
+                  ["nvme0n1", 21475885056]
+                ]
+              },
+              "node_exporter_build_info": {"labels": ["branch", "goarch", "goos", "goversion", "revision", "tags", "version"], "rows": [["HEAD", "amd64", "linux", "go1.27.4", "0192dd896337e6eeb5935024cd5d8aec431caf3a", "unknown", "1.13.1", 1]]},
+              "node_filefd_allocated": {"labels": [], "rows": [[2112]]},
+              "node_filefd_maximum": {"labels": [], "rows": [[9223372036854775808]]},
+              "node_hwmon_chip_names": {"labels": ["chip", "chip_name"], "rows": [["platform_coretemp_0", "coretemp", 1]]},
+              "node_hwmon_sensor_label": {"labels": ["chip", "label", "sensor"], "rows": [["platform_coretemp_0", "Package id 0", "temp1", 1]]},
+              "node_hwmon_temp_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 47]]},
+              "node_hwmon_temp_crit_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 100]]},
+              "node_hwmon_temp_max_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 84]]},
+              "node_load1": {"labels": [], "rows": [[0.42]]},
+              "node_load15": {"labels": [], "rows": [[0.31]]},
+              "node_load5": {"labels": [], "rows": [[0.375]]},
+              "node_memory_Buffers_bytes": {"labels": [], "rows": [[402653184]]},
+              "node_memory_Cached_bytes": {"labels": [], "rows": [[6442450944]]},
+              "node_memory_MemAvailable_bytes": {"labels": [], "rows": [[12884901888]]},
+              "node_memory_MemTotal_bytes": {"labels": [], "rows": [[17179869184]]},
+              "node_memory_SReclaimable_bytes": {"labels": [], "rows": [[536870912]]},
+              "node_memory_Shmem_bytes": {"labels": [], "rows": [[268435456]]},
+              "node_memory_SwapFree_bytes": {"labels": [], "rows": [[1610612736]]},
+              "node_memory_SwapTotal_bytes": {"labels": [], "rows": [[2147483648]]},
+              "node_network_receive_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 734003200],
+                  ["lo", 52428800],
+                  ["docker0", 1048576]
+                ]
+              },
+              "node_network_receive_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 4],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 1],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 812345],
+                  ["lo", 40211],
+                  ["docker0", 900]
+                ]
+              },
+              "node_network_speed_bytes": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 125000000],
+                  ["docker0", -125000]
+                ]
+              },
+              "node_network_transmit_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 209715200],
+                  ["lo", 52428800],
+                  ["docker0", 524288]
+                ]
+              },
+              "node_network_transmit_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 2],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 3],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 401234],
+                  ["lo", 40211],
+                  ["docker0", 700]
+                ]
+              },
+              "node_os_info": {"labels": ["build_id", "id", "id_like", "name", "pretty_name", "version", "version_id"], "rows": [["", "debian", "", "Debian GNU/Linux", "Debian GNU/Linux 13 (trixie)", "13 (trixie)", "13", 1]]},
+              "node_thermal_zone_temp": {"labels": ["type", "zone"], "rows": []},
+              "node_uname_info": {"labels": ["domainname", "machine", "nodename", "release", "sysname", "version"], "rows": [["(none)", "x86_64", "db-3", "6.12.41-amd64", "Linux", "#1 SMP PREEMPT_DYNAMIC Debian 6.12.41-1 (2025-08-12)", 1]]}
+            },
+            "before": {
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81234.5],
+                  ["0", "iowait", 310.25],
+                  ["0", "irq", 12.5],
+                  ["0", "nice", 4.5],
+                  ["0", "softirq", 96.25],
+                  ["0", "steal", 40.5],
+                  ["0", "system", 2210.75],
+                  ["0", "user", 6120.25],
+                  ["1", "idle", 82990.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5870.5]
+                ]
+              },
+              "node_cpu_guest_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "nice", 0],
+                  ["0", "user", 100.5],
+                  ["1", "nice", 0],
+                  ["1", "user", 100.5]
+                ]
+              }
+            },
+            "before_age_ms": 60012,
+            "truncated": true
+          }
+        ]
+      }
+    },
+    "late_read": {
+      "note": "Two reads of one target in a payload, oldest first: the first one finished after the previous payload had left, so its offset is negative. This payload waited 5 s on the agent before its request (the X-Fivenines-Queued-Ms header).",
+      "queued_ms": 5000,
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000004",
+            "offset_ms": -59160,
+            "duration_ms": 4100,
+            "outcome": "scraped",
+            "samples": {
+              "node_boot_time_seconds": {"labels": [], "rows": [[1765879200]]},
+              "node_cpu_guest_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "nice", 0],
+                  ["0", "user", 100.5],
+                  ["1", "nice", 0],
+                  ["1", "user", 100.5]
+                ]
+              },
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81234.5],
+                  ["0", "iowait", 310.25],
+                  ["0", "irq", 12.5],
+                  ["0", "nice", 4.5],
+                  ["0", "softirq", 96.25],
+                  ["0", "steal", 40.5],
+                  ["0", "system", 2210.75],
+                  ["0", "user", 6120.25],
+                  ["1", "idle", 82990.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5870.5]
+                ]
+              },
+              "node_disk_io_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 812.25],
+                  ["nvme0n1", 790.5]
+                ]
+              },
+              "node_disk_read_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 9663676416],
+                  ["nvme0n1", 9665773568]
+                ]
+              },
+              "node_disk_read_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 402.125],
+                  ["nvme0n1", 388.5]
+                ]
+              },
+              "node_disk_reads_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 301245],
+                  ["nvme0n1", 250118]
+                ]
+              },
+              "node_disk_reads_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 51127]
+                ]
+              },
+              "node_disk_write_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 1204.75],
+                  ["nvme0n1", 1010.25]
+                ]
+              },
+              "node_disk_writes_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 902311],
+                  ["nvme0n1", 610244]
+                ]
+              },
+              "node_disk_writes_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 292067]
+                ]
+              },
+              "node_disk_written_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 21474836480],
+                  ["nvme0n1", 21474836480]
+                ]
+              },
+              "node_exporter_build_info": {"labels": ["branch", "goarch", "goos", "goversion", "revision", "tags", "version"], "rows": [["HEAD", "amd64", "linux", "go1.27.4", "0192dd896337e6eeb5935024cd5d8aec431caf3a", "unknown", "1.13.1", 1]]},
+              "node_filefd_allocated": {"labels": [], "rows": [[2112]]},
+              "node_filefd_maximum": {"labels": [], "rows": [[9223372036854775808]]},
+              "node_filesystem_avail_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 60000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 900000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 5000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 800000000]
+                ]
+              },
+              "node_filesystem_free_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 65000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 900000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 5000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 800000000]
+                ]
+              },
+              "node_filesystem_size_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 105000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 1000000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 8000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 810000000]
+                ]
+              },
+              "node_hwmon_chip_names": {"labels": ["chip", "chip_name"], "rows": [["platform_coretemp_0", "coretemp", 1]]},
+              "node_hwmon_sensor_label": {"labels": ["chip", "label", "sensor"], "rows": [["platform_coretemp_0", "Package id 0", "temp1", 1]]},
+              "node_hwmon_temp_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 47]]},
+              "node_hwmon_temp_crit_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 100]]},
+              "node_hwmon_temp_max_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 84]]},
+              "node_load1": {"labels": [], "rows": [[0.42]]},
+              "node_load15": {"labels": [], "rows": [[0.31]]},
+              "node_load5": {"labels": [], "rows": [[0.375]]},
+              "node_memory_Buffers_bytes": {"labels": [], "rows": [[402653184]]},
+              "node_memory_Cached_bytes": {"labels": [], "rows": [[6442450944]]},
+              "node_memory_MemAvailable_bytes": {"labels": [], "rows": [[12884901888]]},
+              "node_memory_MemTotal_bytes": {"labels": [], "rows": [[17179869184]]},
+              "node_memory_SReclaimable_bytes": {"labels": [], "rows": [[536870912]]},
+              "node_memory_Shmem_bytes": {"labels": [], "rows": [[268435456]]},
+              "node_memory_SwapFree_bytes": {"labels": [], "rows": [[1610612736]]},
+              "node_memory_SwapTotal_bytes": {"labels": [], "rows": [[2147483648]]},
+              "node_network_receive_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 734003200],
+                  ["lo", 52428800],
+                  ["docker0", 1048576]
+                ]
+              },
+              "node_network_receive_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 4],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 1],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 812345],
+                  ["lo", 40211],
+                  ["docker0", 900]
+                ]
+              },
+              "node_network_speed_bytes": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 125000000],
+                  ["docker0", -125000]
+                ]
+              },
+              "node_network_transmit_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 209715200],
+                  ["lo", 52428800],
+                  ["docker0", 524288]
+                ]
+              },
+              "node_network_transmit_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 2],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 3],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 401234],
+                  ["lo", 40211],
+                  ["docker0", 700]
+                ]
+              },
+              "node_os_info": {"labels": ["build_id", "id", "id_like", "name", "pretty_name", "version", "version_id"], "rows": [["", "debian", "", "Debian GNU/Linux", "Debian GNU/Linux 13 (trixie)", "13 (trixie)", "13", 1]]},
+              "node_thermal_zone_temp": {"labels": ["type", "zone"], "rows": []},
+              "node_uname_info": {"labels": ["domainname", "machine", "nodename", "release", "sysname", "version"], "rows": [["(none)", "x86_64", "db-3", "6.12.41-amd64", "Linux", "#1 SMP PREEMPT_DYNAMIC Debian 6.12.41-1 (2025-08-12)", 1]]}
+            },
+            "truncated": false
+          },
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000005",
+            "offset_ms": 840,
+            "duration_ms": 35,
+            "outcome": "scraped",
+            "samples": {
+              "node_boot_time_seconds": {"labels": [], "rows": [[1765879200]]},
+              "node_cpu_guest_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "nice", 0],
+                  ["0", "user", 103.5],
+                  ["1", "nice", 0],
+                  ["1", "user", 100.5]
+                ]
+              },
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81270.5],
+                  ["0", "iowait", 313.25],
+                  ["0", "irq", 13],
+                  ["0", "nice", 5],
+                  ["0", "softirq", 96.75],
+                  ["0", "steal", 42],
+                  ["0", "system", 2216.75],
+                  ["0", "user", 6132.25],
+                  ["1", "idle", 83044.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5876.5]
+                ]
+              },
+              "node_disk_io_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 813.25],
+                  ["nvme0n1", 791.5]
+                ]
+              },
+              "node_disk_read_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 9663676416],
+                  ["nvme0n1", 9665773568]
+                ]
+              },
+              "node_disk_read_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 402.125],
+                  ["nvme0n1", 388.5]
+                ]
+              },
+              "node_disk_reads_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 301245],
+                  ["nvme0n1", 250118]
+                ]
+              },
+              "node_disk_reads_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 51127]
+                ]
+              },
+              "node_disk_write_time_seconds_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 1205.75],
+                  ["nvme0n1", 1011.25]
+                ]
+              },
+              "node_disk_writes_completed_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 902351],
+                  ["nvme0n1", 610274]
+                ]
+              },
+              "node_disk_writes_merged_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 0],
+                  ["nvme0n1", 292077]
+                ]
+              },
+              "node_disk_written_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["dm-0", 21475885056],
+                  ["nvme0n1", 21475885056]
+                ]
+              },
+              "node_exporter_build_info": {"labels": ["branch", "goarch", "goos", "goversion", "revision", "tags", "version"], "rows": [["HEAD", "amd64", "linux", "go1.27.4", "0192dd896337e6eeb5935024cd5d8aec431caf3a", "unknown", "1.13.1", 1]]},
+              "node_filefd_allocated": {"labels": [], "rows": [[2112]]},
+              "node_filefd_maximum": {"labels": [], "rows": [[9223372036854775808]]},
+              "node_filesystem_avail_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 60000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 900000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 5000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 800000000]
+                ]
+              },
+              "node_filesystem_free_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 65000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 900000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 5000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 800000000]
+                ]
+              },
+              "node_filesystem_size_bytes": {
+                "labels": ["device", "device_error", "fstype", "mountpoint"],
+                "rows": [
+                  ["/dev/mapper/vg0-root", "", "ext4", "/", 105000000000],
+                  ["/dev/sdb1", "", "xfs", "/srv/a \"b\" {c}, d\\e", 1000000000000],
+                  ["10.0.0.5:/export", "", "nfs4", "/mnt/nas", 8000000000000],
+                  ["tmpfs", "", "tmpfs", "/run", 810000000]
+                ]
+              },
+              "node_hwmon_chip_names": {"labels": ["chip", "chip_name"], "rows": [["platform_coretemp_0", "coretemp", 1]]},
+              "node_hwmon_sensor_label": {"labels": ["chip", "label", "sensor"], "rows": [["platform_coretemp_0", "Package id 0", "temp1", 1]]},
+              "node_hwmon_temp_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 47]]},
+              "node_hwmon_temp_crit_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 100]]},
+              "node_hwmon_temp_max_celsius": {"labels": ["chip", "sensor"], "rows": [["platform_coretemp_0", "temp1", 84]]},
+              "node_load1": {"labels": [], "rows": [[0.42]]},
+              "node_load15": {"labels": [], "rows": [[0.31]]},
+              "node_load5": {"labels": [], "rows": [[0.375]]},
+              "node_memory_Buffers_bytes": {"labels": [], "rows": [[402653184]]},
+              "node_memory_Cached_bytes": {"labels": [], "rows": [[6442450944]]},
+              "node_memory_MemAvailable_bytes": {"labels": [], "rows": [[12884901888]]},
+              "node_memory_MemTotal_bytes": {"labels": [], "rows": [[17179869184]]},
+              "node_memory_SReclaimable_bytes": {"labels": [], "rows": [[536870912]]},
+              "node_memory_Shmem_bytes": {"labels": [], "rows": [[268435456]]},
+              "node_memory_SwapFree_bytes": {"labels": [], "rows": [[1610612736]]},
+              "node_memory_SwapTotal_bytes": {"labels": [], "rows": [[2147483648]]},
+              "node_network_receive_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 734003200],
+                  ["lo", 52428800],
+                  ["docker0", 1048576]
+                ]
+              },
+              "node_network_receive_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 4],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 1],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_receive_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 812345],
+                  ["lo", 40211],
+                  ["docker0", 900]
+                ]
+              },
+              "node_network_speed_bytes": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 125000000],
+                  ["docker0", -125000]
+                ]
+              },
+              "node_network_transmit_bytes_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 209715200],
+                  ["lo", 52428800],
+                  ["docker0", 524288]
+                ]
+              },
+              "node_network_transmit_drop_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 2],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_errs_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 3],
+                  ["lo", 0],
+                  ["docker0", 0]
+                ]
+              },
+              "node_network_transmit_packets_total": {
+                "labels": ["device"],
+                "rows": [
+                  ["ens18", 401234],
+                  ["lo", 40211],
+                  ["docker0", 700]
+                ]
+              },
+              "node_os_info": {"labels": ["build_id", "id", "id_like", "name", "pretty_name", "version", "version_id"], "rows": [["", "debian", "", "Debian GNU/Linux", "Debian GNU/Linux 13 (trixie)", "13 (trixie)", "13", 1]]},
+              "node_thermal_zone_temp": {"labels": ["type", "zone"], "rows": []},
+              "node_uname_info": {"labels": ["domainname", "machine", "nodename", "release", "sysname", "version"], "rows": [["(none)", "x86_64", "db-3", "6.12.41-amd64", "Linux", "#1 SMP PREEMPT_DYNAMIC Debian 6.12.41-1 (2025-08-12)", 1]]}
+            },
+            "before": {
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81234.5],
+                  ["0", "iowait", 310.25],
+                  ["0", "irq", 12.5],
+                  ["0", "nice", 4.5],
+                  ["0", "softirq", 96.25],
+                  ["0", "steal", 40.5],
+                  ["0", "system", 2210.75],
+                  ["0", "user", 6120.25],
+                  ["1", "idle", 82990.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5870.5]
+                ]
+              },
+              "node_cpu_guest_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "nice", 0],
+                  ["0", "user", 100.5],
+                  ["1", "nice", 0],
+                  ["1", "user", 100.5]
+                ]
+              }
+            },
+            "before_age_ms": 60012,
+            "truncated": false
+          }
+        ]
+      }
+    },
+    "failed_timeout": {
+      "note": "The read's one deadline passed, whatever it was waiting for.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000006",
+            "offset_ms": 840,
+            "duration_ms": 10000,
+            "outcome": "failed",
+            "error": "timeout"
+          }
+        ]
+      }
+    },
+    "failed_refused": {
+      "note": "The connection was refused, or no route leads there.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000007",
+            "offset_ms": 840,
+            "duration_ms": 2,
+            "outcome": "failed",
+            "error": "refused"
+          }
+        ]
+      }
+    },
+    "failed_dns_failed": {
+      "note": "The name does not resolve.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000008",
+            "offset_ms": 840,
+            "duration_ms": 40,
+            "outcome": "failed",
+            "error": "dns_failed"
+          }
+        ]
+      }
+    },
+    "failed_tls_error": {
+      "note": "The certificate is not trusted, or is not the pinned one. `presented_fingerprint`: the SHA-256 of the one presented, or null when none was.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000009",
+            "offset_ms": 840,
+            "duration_ms": 18,
+            "outcome": "failed",
+            "error": "tls_error",
+            "presented_fingerprint": "B7:24:5C:7A:78:C1:25:6C:0D:A9:FF:4A:6C:30:2E:10:03:CE:82:2C:00:D7:E9:82:1E:FC:00:93:F4:DE:85:4F"
+          }
+        ]
+      }
+    },
+    "failed_auth_failed": {
+      "note": "401 or 403.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000010",
+            "offset_ms": 840,
+            "duration_ms": 12,
+            "outcome": "failed",
+            "error": "auth_failed"
+          }
+        ]
+      }
+    },
+    "failed_http_error": {
+      "note": "Any other status than 2xx, a redirect (never followed) included.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000011",
+            "offset_ms": 840,
+            "duration_ms": 12,
+            "outcome": "failed",
+            "error": "http_error"
+          }
+        ]
+      }
+    },
+    "failed_not_node_exporter": {
+      "note": "A 2xx page with no `node_` family.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000012",
+            "offset_ms": 840,
+            "duration_ms": 12,
+            "outcome": "failed",
+            "error": "not_node_exporter"
+          }
+        ]
+      }
+    },
+    "failed_too_large": {
+      "note": "The page is over the cap on bytes: a failure, never `truncated`.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000013",
+            "offset_ms": 840,
+            "duration_ms": 900,
+            "outcome": "failed",
+            "error": "too_large"
+          }
+        ]
+      }
+    },
+    "not_scraped_over_budget": {
+      "note": "No thread was free in time for this read.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000014",
+            "offset_ms": 840,
+            "duration_ms": 0,
+            "outcome": "not_scraped",
+            "error": "over_budget"
+          }
+        ]
+      }
+    },
+    "not_scraped_over_limit": {
+      "note": "The reader has more targets than it reads.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000015",
+            "offset_ms": 840,
+            "duration_ms": 0,
+            "outcome": "not_scraped",
+            "error": "over_limit"
+          }
+        ]
+      }
+    },
+    "not_scraped_invalid_target": {
+      "note": "The entry of the configuration cannot be read, or its address is one the agent refuses.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000016",
+            "offset_ms": 840,
+            "duration_ms": 0,
+            "outcome": "not_scraped",
+            "error": "invalid_target"
+          }
+        ]
+      }
+    },
+    "not_scraped_agent_error": {
+      "note": "The collector raised on this target.",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "5d0c7a52-3f5e-4b0e-9a53-0a6f3c1e7b11",
+            "version": "0f4c2d9a7be14e6f8a3b5c7d9e1f2a3b",
+            "run": "00000000-0000-4000-8000-000000000017",
+            "offset_ms": 840,
+            "duration_ms": 0,
+            "outcome": "not_scraped",
+            "error": "agent_error"
+          }
+        ]
+      }
+    },
+    "nothing_finished": {
+      "note": "No read finished since the last payload. Changes no instance.",
+      "payload": {
+        "node_exporters": []
+      }
+    },
+    "collector_failed": {
+      "note": "The collector itself failed. Changes no instance.",
+      "payload": {
+        "node_exporters": null
+      }
+    },
+    "test_answer": {
+      "note": "The answer to the `once` entry of `config`: an entry like any other, whose `id` is the test's.",
+      "page": "second",
+      "families": "once",
+      "payload": {
+        "node_exporters": [
+          {
+            "id": "c1b7a0de-6f21-4c39-8d1f-7e55b2a90c44",
+            "version": "7be14e6f0f4c2d9a5c7d9e1f8a3b2a3b",
+            "run": "00000000-0000-4000-8000-000000000018",
+            "offset_ms": 840,
+            "duration_ms": 35,
+            "outcome": "scraped",
+            "samples": {
+              "node_boot_time_seconds": {"labels": [], "rows": [[1765879200]]},
+              "node_cpu_seconds_total": {
+                "labels": ["cpu", "mode"],
+                "rows": [
+                  ["0", "idle", 81270.5],
+                  ["0", "iowait", 313.25],
+                  ["0", "irq", 13],
+                  ["0", "nice", 5],
+                  ["0", "softirq", 96.75],
+                  ["0", "steal", 42],
+                  ["0", "system", 2216.75],
+                  ["0", "user", 6132.25],
+                  ["1", "idle", 83044.75],
+                  ["1", "iowait", 290.5],
+                  ["1", "irq", 11.25],
+                  ["1", "nice", 3.75],
+                  ["1", "softirq", 20.5],
+                  ["1", "steal", 38.25],
+                  ["1", "system", 2105.5],
+                  ["1", "user", 5876.5]
+                ]
+              },
+              "node_exporter_build_info": {"labels": ["branch", "goarch", "goos", "goversion", "revision", "tags", "version"], "rows": [["HEAD", "amd64", "linux", "go1.27.4", "0192dd896337e6eeb5935024cd5d8aec431caf3a", "unknown", "1.13.1", 1]]},
+              "node_memory_MemTotal_bytes": {"labels": [], "rows": [[17179869184]]},
+              "node_os_info": {"labels": ["build_id", "id", "id_like", "name", "pretty_name", "version", "version_id"], "rows": [["", "debian", "", "Debian GNU/Linux", "Debian GNU/Linux 13 (trixie)", "13 (trixie)", "13", 1]]},
+              "node_uname_info": {"labels": ["domainname", "machine", "nodename", "release", "sysname", "version"], "rows": [["(none)", "x86_64", "db-3", "6.12.41-amd64", "Linux", "#1 SMP PREEMPT_DYNAMIC Debian 6.12.41-1 (2025-08-12)", 1]]}
+            },
+            "truncated": false
+          }
+        ]
+      }
+    }
+  }
+}
