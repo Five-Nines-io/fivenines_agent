@@ -200,7 +200,8 @@ This directory builds the Windows MSI installer for the fivenines agent.
   `msiexec /i` runs over the installed version leave it empty), before
   anything changes (1603 under `/qn`), and `ARPNOREPAIR` takes the Repair
   button out of Apps & Features. To install the agent again, run
-  `fivenines_uninstall.ps1 -KeepAccount`, then `fivenines_setup.ps1`. A
+  `fivenines_uninstall.ps1 -KeepAccount`, then `fivenines_setup.ps1` (with the
+  same `-Server` for a server of your own: the uninstall forgets it). A
   repair runs the installed release's own package, so this covers the
   agents installed from this package on. The Windows E2E runs a refused
   `msiexec /fa` and checks the service's account, start type and process.
@@ -322,7 +323,11 @@ the service starts after all three. An IPv6 address goes in parentheses,
 of a property. Without `SERVER` nothing of this is read or written, so an
 upgrade keeps the server a host has. The authority of its certificate goes in
 the machine's trusted roots first. The MSI itself asks that server for nothing;
-`fivenines_setup.ps1` checks it before `msiexec` runs.
+`fivenines_setup.ps1` checks it before `msiexec` runs. An MSI that reads
+`SERVER` says so in its property `SERVERPROPERTY`; for a server of your own the
+bootstraps refuse one that does not, which would install an agent that reports
+to fivenines.io. They also stop when the config directory's `.env` does not
+name the recorded server.
 `ci/windows-own-server.ps1` (windows.yml's `smoke-msi-own-server` job) plays an
 install, updates, rollbacks and a removal against such a server.
 

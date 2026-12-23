@@ -7,13 +7,16 @@ every request; a name server on loopback logs every lookup of any other name
 and answers that it does not exist. With no route out of the container, what
 is not in the log was not asked.
 
-usage: own_server_lab.py DIR PORT [DNS_ADDRESS] [--agents PORT]
+usage: own_server_lab.py DIR PORT [DNS_ADDRESS] [--agents PORT] [--also PORT]
 
 DIR/releases/<X.Y.Z>/ holds the releases, DIR/latest the one latest/ serves,
-DIR/down the names that answer 503 (one per line), DIR/requests the log.
+DIR/down the names that answer 503 (one per line), DIR/moved those that
+answer every request with a page and a redirect to github.com, as a proxy's
+sign-in page does, DIR/requests the log.
 DIR/<own|public>.pem: the certificate and key for a server of your own, and
 for the hosted names. With --agents, what an agent sends to a server of your
-own is passed on to ci/windows_mock_api.py, on that port of loopback.
+own is passed on to ci/windows_mock_api.py, on that port of loopback. --also:
+one more port that answers the same, and logs every connection.
 """
 
 import argparse
@@ -30,6 +33,7 @@ parser.add_argument("lab", type=pathlib.Path)
 parser.add_argument("port", type=int)
 parser.add_argument("dns", nargs="?")
 parser.add_argument("--agents", type=int)
+parser.add_argument("--also", type=int)
 ARGS = parser.parse_args()
 LAB = ARGS.lab
 HOSTED = {
@@ -40,6 +44,9 @@ HOSTED = {
     ),
 }
 OWN = ("/agent/latest/", "/agent/v")
+# What an agent posts to.
+AGENT_PATHS = ("/collect", "/packages", "/logs", "/systemd_inventory")
+AGENT_PATHS += ("/image_packages", "/apt_state")
 LOCK = threading.Lock()
 ASKED = threading.local()
 
@@ -47,6 +54,16 @@ ASKED = threading.local()
 def record(line):
     with LOCK, open(LAB / "requests", "a", encoding="ascii") as log:
         log.write(line.encode("ascii", "backslashreplace").decode() + "\n")
+
+
+def is_hosted(name):
+    ours = name == "fivenines.io" or name.endswith(".fivenines.io")
+    return ours or name in HOSTED
+
+
+def listed(file, name):
+    file = LAB / file
+    return file.exists() and name in file.read_text().split()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -70,13 +87,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         host = self.host()
         record(f"POST {host} {self.path}")
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if host in HOSTED or host.endswith("fivenines.io") or not ARGS.agents:
+        paths = [path for path in AGENT_PATHS if path == self.path]
+        if is_hosted(host) or not ARGS.agents or not paths:
             return self.answer(404)
         api = http.client.HTTPConnection("127.0.0.1", ARGS.agents, timeout=20)
         names = ("Authorization", "Content-Type", "Content-Encoding")
         sent = {n: self.headers[n] for n in names if self.headers[n]}
         try:
-            api.request("POST", self.path, body, sent)
+            api.request("POST", paths[0], body, sent)
             reply = api.getresponse()
             return self.answer(reply.status, reply.read())
         except OSError:
@@ -90,18 +108,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             host, _, rest = self.path[2:].partition("/")
             self.path = "/" + rest
         record(f"GET {host} {self.path}")
-        down = LAB / "down"
-        if down.exists() and host in down.read_text().split():
+        if listed("down", host):
             return self.answer(503)
+        if listed("moved", host) or (host not in HOSTED and self.path == "/moved"):
+            page = b"<html>Sign in</html>\n"
+            self.send_response(302)
+            self.send_header("Location", "https://github.com/moved")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            return self.wfile.write(page)
         if host.endswith(".fivenines.io") and self.path == "/health":
             return self.answer(200, b"ok\n")
         if host not in HOSTED and self.path == "/up":
             return self.answer(200, b"ok\n")
-        if host not in HOSTED and self.path == "/moved":
-            self.send_response(302)
-            self.send_header("Location", "https://github.com/moved")
-            self.send_header("Content-Length", "0")
-            return self.end_headers()
         latest, versioned = HOSTED.get(host, OWN)
         if self.path.startswith(latest):
             version = (LAB / "latest").read_text().strip()
@@ -135,9 +154,12 @@ class Server(http.server.ThreadingHTTPServer):
     """The handshake in the connection's own thread, and a refusal logged."""
 
     daemon_threads = True
+    also = False
 
     def finish_request(self, request, client_address):
         ASKED.name = None
+        if self.also:
+            record(f"PORT {ARGS.also}")
         try:
             request.settimeout(20)
             wrapped = self.tls.wrap_socket(request, server_side=True)
@@ -163,8 +185,7 @@ if __name__ == "__main__":
 
     def choose(connection, name, _context):
         ASKED.name = name
-        hosted = name and (name in HOSTED or name.endswith("fivenines.io"))
-        connection.context = public if hosted else own
+        connection.context = public if name and is_hosted(name) else own
 
     own.sni_callback = choose
     if ARGS.dns:
@@ -173,4 +194,8 @@ if __name__ == "__main__":
     if ARGS.agents:
         six = SixServer(("::1", ARGS.port), Handler)
         threading.Thread(target=six.serve_forever, daemon=True).start()
+    if ARGS.also:
+        also = Server(("127.0.0.1", ARGS.also), Handler)
+        also.also = True
+        threading.Thread(target=also.serve_forever, daemon=True).start()
     Server(("127.0.0.1", ARGS.port), Handler).serve_forever()

@@ -6,6 +6,7 @@ import json
 import random
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,14 +20,18 @@ CASES = json.loads((ROOT / "tests/fixtures/server_addresses.json").read_text())
 # does (https only), which ci/windows-own-server.ps1 checks.
 ACCEPTED = CASES["accepted"]
 REFUSED = CASES["refused"]
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux installers")
+
+
+def _function(name, script="fivenines_common.sh"):
+    text = (ROOT / script).read_text()
+    start = text.index(f"\n{name}() {{\n") + 1
+    return text[start : text.index("\n}\n", start) + 3]
 
 
 def _addresses(values, shell="sh"):
     """What server_url answers to each of *values*, None when it refuses it."""
-    text = (ROOT / "fivenines_common.sh").read_text()
-    start = text.index("server_url() {")
-    function = text[start : text.index("\n}\n", start) + 3]
-    script = function + 'for a in "$@"; do server_url "$a" || echo refused; done'
+    script = _function("server_url") + 'for a in "$@"; do server_url "$a" || echo refused; done'
     command = ["busybox", "sh"] if shell == "busybox" else [shell]
     out = subprocess.run(
         [*command, "-c", script, "sh", *values],
@@ -99,7 +104,9 @@ def test_the_updater_reads_the_record_before_any_download(
     parts = [
         line + "\n"
         for line in text.splitlines()
-        if line.startswith(("R2_URL=", "GITHUB_URL=", "SOURCE_READ=", "SERVER_REFUSED="))
+        if line.startswith(
+            ("R2_URL=", "GITHUB_URL=", "SOURCE_READ=", "SERVER_REFUSED=")
+        )
     ]
     for name in (
         "server_url",
@@ -137,3 +144,63 @@ def test_the_updater_reads_the_record_before_any_download(
     )
     assert out.stdout == "unread: \n"
     assert log.read_text().splitlines() == asked
+
+
+# Value: protects=a hosted host whose .env has an empty API_URL or our own address, which moves and updates as one without a server; fails_when=either is read as a server of its own; why_new=a hosted move stopped on both; seam=none; no_claim=the move itself, which ci/test-own-server.sh compares with the base branch's
+@pytest.mark.parametrize(
+    "line, server",
+    [
+        ("API_URL=", None),
+        ("API_URL=''", None),
+        ("API_URL=api.fivenines.io", None),
+        ('export API_URL="https://fivenines.io/"', None),
+        ("API_URL_OLD=mon.corp", None),
+        ("API_URL=notfivenines.io", "https://notfivenines.io"),
+        ("API_URL=mon.corp:8443", "https://mon.corp:8443"),
+        ("API_URL=mon.corp/path", "unreadable"),
+    ],
+)
+def test_the_server_an_env_file_names(line, server):
+    script = _function("server_url") + _function("env_server") + "env_server"
+    out = subprocess.run(
+        ["sh", "-c", script], input=f"A=1\n{line}\n", capture_output=True, text=True
+    )
+    assert (out.returncode, out.stdout.strip() or None) == (int(server is None), server)
+
+
+# Value: protects=the .env an agent reports by, when the disk fills up while the installer writes the new one; fails_when=it writes in place, or takes a write cut short for a whole one; why_new=the first version removed .env, then wrote it; seam=cat, which stops half way, and chown; no_claim=a power cut
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="Linux only")
+@pytest.mark.parametrize("shell", [s for s in SHELLS if s != "busybox"])
+def test_a_full_disk_leaves_the_env_there_was(tmp_path, shell):
+    env = tmp_path / "etc" / ".env"
+    env.parent.mkdir()
+    env.write_text("API_URL=https://old.corp\nLOG_LEVEL=info\n")
+    helpers = _function("other_settings") + _function("server_env")
+    writer = _function("write_system_env", "fivenines_setup.sh")
+    script = (
+        helpers
+        + writer.replace("/etc/fivenines_agent", str(env.parent))
+        + """
+SERVER_URL=https://new.corp; SERVER_CA_COPY=""; WORK_DIR=$1; FULL=1
+print_error() { echo "$1"; }
+chown() { :; }
+cat() { [ -z "$FULL" ] || { head -c 9 "$1"; return 1; }; command cat "$1"; }
+server_env "$2" "" > /dev/full && echo "took a full disk for a whole write"
+write_system_env && echo "said it was written"
+command cat "$2"; ls -A "${2%/*}"
+FULL=""; write_system_env && command cat "$2"
+"""
+    )
+    out = subprocess.run(
+        [shell, "-c", script, "sh", str(tmp_path), str(env)],
+        capture_output=True,
+        text=True,
+    )
+    assert out.stdout.splitlines() == [
+        f"Could not write {env}.",
+        "API_URL=https://old.corp",
+        "LOG_LEVEL=info",
+        ".env",
+        "API_URL=https://new.corp",
+        "LOG_LEVEL=info",
+    ]

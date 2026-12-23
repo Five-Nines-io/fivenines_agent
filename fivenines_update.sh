@@ -797,7 +797,7 @@ copy_ca_file() {
     elif [ "$ccf_begin" != "$ccf_end" ]; then
         ccf_ok=0
     else
-        : > "$2"
+        true > "$2" || ccf_ok=0
         ccf_n=0
         while [ "$ccf_n" -lt "$ccf_begin" ] && [ "$ccf_ok" = "1" ]; do
             ccf_n=$((ccf_n + 1))
@@ -821,12 +821,12 @@ copy_ca_file() {
 # certificate file ($1): the system's list and that file, in $2. curl
 # replaces the system's list by the file it is given, so it gets both.
 make_server_bundle() {
-    : > "$2" || return 1
+    # Not ": >": where that write fails, dash ends the whole script.
+    true > "$2" || return 1
     for msb_list in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
         /etc/ssl/ca-bundle.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do
         if [ -f "$msb_list" ] && [ -r "$msb_list" ]; then
-            cat "$msb_list" >> "$2" || return 1
-            echo "" >> "$2"
+            cat "$msb_list" >> "$2" && echo "" >> "$2" || return 1
             break
         fi
     done
@@ -835,31 +835,38 @@ make_server_bundle() {
 
 # What the server answers to a GET of $1, on stdout, checked against
 # SERVER_BUNDLE when a certificate file was given. Straight to it: no proxy
-# (the agent uses none) and no redirect, so nothing is asked of another host.
-# There is no way to ask for less than a checked certificate: BusyBox's wget
-# is used only with its helper that checks one (ssl_client, Alpine's).
+# (the agent uses none), and a redirect is a failure, never the file. One
+# exception: BusyBox's wget (Alpine with neither GNU wget nor curl) follows a
+# redirect wherever it leads and has no option against it; what it brings back
+# is checked against the release's signature all the same. There is no way to
+# ask for less than a checked certificate: BusyBox's wget is used only with
+# its helper that checks one (ssl_client, Alpine's).
 # SERVER_GET_SECONDS, when set, bounds the whole request.
 server_get() {
-    if command -v wget > /dev/null 2>&1 && wget --version 2> /dev/null | grep -q 'GNU Wget'; then
+    # GNU Wget 1 alone: Wget2 (Fedora's wget) ends a refused redirect with
+    # success and nothing on stdout.
+    if command -v wget > /dev/null 2>&1 && wget --version 2> /dev/null | grep -q '^GNU Wget 1'; then
         set -- --check-certificate --no-proxy --max-redirect=0 -O - "$1"
         if [ -n "${SERVER_BUNDLE:-}" ]; then
             set -- --ca-certificate="$SERVER_BUNDLE" "$@"
         fi
         set -- wget -nv -T 15 -t 2 "$@"
     elif command -v curl > /dev/null 2>&1; then
-        # -q first: no ~/.curlrc, which could hold "insecure".
+        # -q first: no ~/.curlrc, which could hold "insecure". -L with no
+        # redirect allowed: without it, curl gives the page of a redirect as
+        # if it were the file, and succeeds.
         set -- --noproxy '*' "$1"
         if [ -n "${SERVER_BUNDLE:-}" ]; then
             set -- --cacert "$SERVER_BUNDLE" "$@"
         fi
-        set -- curl -q -fsS --connect-timeout 15 --speed-limit 1 --speed-time 30 "$@"
+        set -- curl -q -fsS -L --max-redirs 0 --connect-timeout 15 --speed-limit 1 --speed-time 30 "$@"
     elif command -v wget > /dev/null 2>&1 && command -v ssl_client > /dev/null 2>&1; then
         set -- wget -q -T 15 -Y off -O - "$1"
         if [ -n "${SERVER_BUNDLE:-}" ]; then
             set -- env SSL_CERT_FILE="$SERVER_BUNDLE" "$@"
         fi
     else
-        echo "neither GNU wget nor curl is installed here" >&2
+        echo "neither GNU wget (1.x) nor curl is installed here" >&2
         return 1
     fi
     if [ -n "${SERVER_GET_SECONDS:-}" ]; then
@@ -883,6 +890,10 @@ download_from_server() {
 # SERVER_CA_SOURCE when there is one: its copy, checked, in the private
 # directory $1 (SERVER_CA_COPY).
 use_server() {
+    if [ -n "${FIVENINES_AGENT_URL:-}" ]; then
+        print_error "FIVENINES_AGENT_URL is set, and this installation takes its releases from ${SERVER_URL} alone: unset it and re-run."
+        return 1
+    fi
     R2_BASE_URL="${SERVER_URL}/agent/latest"
     GITHUB_RELEASES_URL=""
     SERVER_CA_COPY=""
@@ -901,12 +912,21 @@ use_server() {
 # The server recorded in the updater's configuration $1, for the runs that
 # get no --server (an update, a move, the updater): sets SERVER_URL and
 # SERVER_CA_SOURCE. 1: none is, this host uses fivenines.io. 2: one is that
-# cannot be used, and the run must stop: never fivenines.io's mirrors in its
-# place. $2: the only account that may have written the file (0 for a system
+# cannot be used, or nothing tells (the file is there and cannot be read), and
+# the run must stop: never fivenines.io's mirrors in its place. $2: the only account that may have written the file (0 for a system
 # installation), or any for UNRAID's flash drive, which has no owners.
 read_server_record() {
-    [ -f "$1" ] || return 1
-    grep -q '^server=' "$1" 2> /dev/null || return 1
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        return 1
+    fi
+    [ -f "$1" ] && [ -r "$1" ] || return 2
+    rsr_rc=0
+    grep -q '^server=' "$1" 2> /dev/null || rsr_rc=$?
+    case "$rsr_rc" in
+        0) ;;
+        1) return 1 ;;
+        *) return 2 ;;
+    esac
     if [ "$2" != "any" ]; then
         # stat, not find: some minimal images have no findutils. A link
         # reads as mode 777.
@@ -918,7 +938,7 @@ read_server_record() {
     fi
     rsr_url=$(sed -n 's/^server=//p' "$1" | head -n 1)
     rsr_ca=$(sed -n 's/^ca_file=//p' "$1" | head -n 1)
-    [ "$(server_url "$rsr_url")" = "$rsr_url" ] || return 2
+    [ -n "$rsr_url" ] && [ "$(server_url "$rsr_url")" = "$rsr_url" ] || return 2
     case "$rsr_ca" in
         "") ;;
         /*) [ -f "$rsr_ca" ] && [ -r "$rsr_ca" ] || return 2 ;;
@@ -1994,8 +2014,14 @@ install_updater_files() {
     fi
     if [ -n "$iuf_enabled" ]; then
         rm -f "${iuf_conf}.fivenines-new"
-        # Where releases come from stays as it is (read_server_record).
-        iuf_server=$(grep -E '^(server|ca_file)=' "$iuf_conf" 2> /dev/null) || true
+        # Where releases come from stays as it is (read_server_record): a file
+        # that cannot be read (2) is never replaced by one without it.
+        iuf_server=""
+        if [ -e "$iuf_conf" ] && ! iuf_server=$(grep -E '^(server|ca_file)=' "$iuf_conf" || [ "$?" -eq 1 ]); then
+            print_error "Could not read ${iuf_conf}."
+            restore_updater_files
+            return 1
+        fi
         if ! { printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$iuf_enabled" && { [ -z "$iuf_server" ] || printf '%s\n' "$iuf_server"; }; } > "${iuf_conf}.fivenines-new" \
             || ! chown 0:0 "${iuf_conf}.fivenines-new" || ! chmod 644 "${iuf_conf}.fivenines-new" \
             || ! mv -f "${iuf_conf}.fivenines-new" "$iuf_conf"; then

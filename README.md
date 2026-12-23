@@ -239,7 +239,9 @@ write to, then by you into your private work directory, never through sudo's
 output, which
 sudo's I/O log (`Defaults log_output`) would keep. Its `.env` is copied as
 `.env.system`, which the agent does not read: `/etc/fivenines_agent` belongs to
-the `fivenines` account, so review it, and rename it to `.env` if you need it.
+the `fivenines` account, so review it, and rename it to `.env` if you need it
+(with a [server of your own](#reporting-to-your-own-fivenines-server) there is a
+`.env` already: copy the lines you need to its end instead).
 If the system agent's token is still there afterwards, or the move is
 interrupted before the uninstaller removed it, the move is undone and the
 system agent put back as it was: started again if it ran, enabled again if it
@@ -725,7 +727,10 @@ agent: `--server HOST[:PORT]`. Everything then comes from that server alone:
 the agent reports to it from its first start, and its installer, its updates,
 the updater's downloads and a rollback's never ask fivenines.io nor GitHub for
 anything, nor go through a proxy or a redirect. What it serves is checked
-against the same release signature as ever, by the key in the scripts.
+against the same release signature as ever, by the key in the scripts. (One
+exception: BusyBox's `wget`, on Alpine, follows a redirect and has no option
+against it. Leave none in front of `/agent/` and `/up`; a file it brings from
+elsewhere still has to carry our signature.)
 
 ```bash
 # As root, a system installation (Linux, Alpine, UNRAID)
@@ -776,11 +781,16 @@ What comes after needs no option:
   user-level installation), which only root, or that user, can write; on
   Windows, the value `Server` of
   `HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`. A record that cannot be used
-  stops an update; it never falls back to fivenines.io.
+  stops an update; it never falls back to fivenines.io. Neither does one whose
+  agent would report elsewhere: on Windows, the install and update scripts stop
+  when `.env` no longer names the recorded server, and say which line to write.
+- **An agent from another address** (`FIVENINES_AGENT_URL` on Linux, `-MsiUrl`
+  on Windows) does not go with a server of your own: the scripts refuse the two
+  together, before they ask for anything.
 - **Install again** without `--server`: refused, so that leaving the option out
   never sends the host to fivenines.io. To change servers, uninstall first on
   Windows; on Linux, install again with the new `--server` and a token of that
-  server.
+  server. If that run stops half way, run it again.
 - **Move** a [system installation to a user](#switching-between-user-level-and-system-installation):
   `--from-system` takes the address and the authority along. The other way,
   root names them again: `--from-user --server HOST[:PORT]` (and `--ca-file`),

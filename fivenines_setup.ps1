@@ -1084,6 +1084,43 @@ function ConvertTo-ServerUrl {
     return "https://$server"
 }
 
+# What the agent's .env gives a setting: its last line that names it, as the
+# agent reads it. $null when none does, "" for a line without a value. Only
+# read here, and never through a link.
+function Get-DotEnvSetting {
+    param([string]$Name)
+
+    $directory = Get-Item -LiteralPath (Join-Path $env:ProgramData "fivenines_agent") -Force -ErrorAction SilentlyContinue
+    if (-not $directory) { return $null }
+    $file = Get-Item -LiteralPath (Join-Path $directory.FullName ".env") -Force -ErrorAction SilentlyContinue
+    if (-not $file) { return $null }
+    if (([int]$directory.Attributes -band 0x400) -ne 0 -or ([int]$file.Attributes -band 0x400) -ne 0 -or $file.PSIsContainer) {
+        throw "$($file.FullName) is a link or not a file"
+    }
+    $value = $null
+    foreach ($line in ([System.IO.File]::ReadAllText($file.FullName) -split '\r\n|\n|\r')) {
+        $m = [regex]::Match($line, ('^[ \t]*(?:export[ \t]+)?["'']?{0}["'']?(?:[ \t]*=[ \t]*(?:''(?<v>[^'']*)''|"(?<v>[^"]*)"|(?<v>.*))|[ \t:]|\z)' -f $Name), "IgnoreCase")
+        if ($m.Success) { $value = ($m.Groups["v"].Value -replace '[ \t]#.*\z', '').Trim() }
+    }
+    return $value
+}
+
+# Why the installed agent would not report to the server of your own this
+# host is for, or $null when its .env names it: a .env lost or edited since
+# leaves an agent that reports to fivenines.io under your server's record.
+function Get-AddressRefusal {
+    param([string]$ServerUrl)
+
+    $what = "does not name $ServerUrl"
+    try {
+        $named = Get-DotEnvSetting "API_URL"
+        if ($named -and (ConvertTo-ServerUrl $named) -ceq $ServerUrl) { return $null }
+    } catch {
+        $what = "cannot be read ({0})" -f $_.Exception.GetBaseException().Message
+    }
+    return ("{0} {1}, the server this host was installed for, so the agent would report to another one. Make API_URL={2} its first line, remove every other line that sets API_URL, restart the service fivenines-agent, then run this script again." -f (Join-Path $env:ProgramData "fivenines_agent\.env"), $what, $ServerUrl)
+}
+
 # The server of your own this host was installed for (-Server, the MSI's
 # SERVER), as https://host[:port]: the Server value of the agent's registry
 # key, which only administrators can write (the updater's AutoUpdate is
@@ -1278,6 +1315,24 @@ if ($PSBoundParameters.ContainsKey("Server")) {
         Write-Error ("An agent is already installed here, and not for {0}: remove it with fivenines_uninstall.ps1, then run this script again. Nothing was changed." -f $ServerUrl) -ErrorAction Continue
         exit 1
     }
+    # Its releases come from it alone, whoever else has the file.
+    if ($PSBoundParameters.ContainsKey("MsiUrl")) {
+        Write-Error ("-MsiUrl does not go with a server of your own: the agent is downloaded from {0}. Run this script again without -MsiUrl. Nothing was changed." -f $ServerUrl) -ErrorAction Continue
+        exit 1
+    }
+    # A .env an earlier agent left here is kept but for its address, and the
+    # agent does not start on an authority file it cannot find.
+    $keptAuthority = $null
+    try {
+        $keptAuthority = Get-DotEnvSetting "API_CA_FILE"
+    } catch {
+        Write-Error ("{0}. Nothing was changed." -f $_.Exception.GetBaseException().Message) -ErrorAction Continue
+        exit 1
+    }
+    if ($keptAuthority -and -not [System.IO.File]::Exists($keptAuthority)) {
+        Write-Error ("API_CA_FILE in {0} names a file that does not exist, and the agent would not start. Remove that line (an authority in Cert:\LocalMachine\Root needs none), then run this script again. Nothing was changed." -f (Join-Path $env:ProgramData "fivenines_agent\.env")) -ErrorAction Continue
+        exit 1
+    }
     try {
         Confirm-OwnServer -ServerUrl $ServerUrl -WorkDir $WorkDir
     } catch {
@@ -1285,9 +1340,7 @@ if ($PSBoundParameters.ContainsKey("Server")) {
         exit 1
     }
     $dashboard = "the dashboard of $ServerUrl"
-    if (-not $PSBoundParameters.ContainsKey("MsiUrl")) {
-        $MsiUrl = "$ServerUrl/agent/latest/fivenines-agent-windows-amd64.msi"
-    }
+    $MsiUrl = "$ServerUrl/agent/latest/fivenines-agent-windows-amd64.msi"
 } elseif ($recordedServer -or $recordRefusal) {
     $was = if ($recordedServer) { $recordedServer } else { "a server of your own ($recordRefusal)" }
     Write-Error ("This host was installed for {0}, and no -Server was given. To install for that server again, add -Server HOST[:PORT]. To report to fivenines.io instead, first run fivenines_uninstall.ps1. Nothing was changed." -f $was) -ErrorAction Continue
@@ -1310,6 +1363,21 @@ try {
     exit 1
 }
 Write-Host ("MSI version: {0}" -f $msiVersion)
+# An MSI from before SERVER ignores it: that agent, and its updater, would
+# use fivenines.io.
+if ($ServerUrl -and (Get-MsiProperty -MsiPath $MsiPath -Name "SERVERPROPERTY") -cne "SERVER") {
+    Write-Error ("Refusing to install the release {0} serves ({1}): it is older than the agent's support for a server of your own. Update that server first. Nothing was changed." -f $ServerUrl, $msiVersion) -ErrorAction Continue
+    exit 1
+}
+# Over the version already installed the MSI writes nothing: .env must name
+# the server already.
+if ($ServerUrl -and $installedAgent -and $installedAgent.PSChildName -eq (Get-MsiProductCode $MsiPath)) {
+    $addressRefusal = Get-AddressRefusal $ServerUrl
+    if ($addressRefusal) {
+        Write-Error "$addressRefusal Nothing was changed." -ErrorAction Continue
+        exit 1
+    }
+}
 
 # Mark-of-the-Web is what makes SmartScreen / Defender silently refuse a
 # /qn install of a downloaded MSI. Stripping it is safe here: the file was
@@ -1386,6 +1454,15 @@ Write-Host "Starting service..."
 # messages at this time". Start-Service is idempotent against a service
 # already transitioning to Running, so this redundant call is safe.
 Start-Sleep -Seconds 2
+# Never an agent that would report elsewhere than to your server.
+if ($ServerUrl) {
+    $addressRefusal = Get-AddressRefusal $ServerUrl
+    if ($addressRefusal) {
+        Stop-Service -Name "fivenines-agent" -Force -ErrorAction SilentlyContinue
+        Write-Error "$addressRefusal The service was stopped." -ErrorAction Continue
+        exit 1
+    }
+}
 # Never a service that does not run as its own account: a run over the
 # version already installed never reaches the MSI's account step.
 try {

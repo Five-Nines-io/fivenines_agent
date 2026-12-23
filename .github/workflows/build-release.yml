@@ -920,14 +920,15 @@ jobs:
   # The installers and the updaters with a server of your own (--server), in
   # containers with no network at all: ci/own_server_lab.py answers for that
   # server and for the hosted product's names, and logs every request and
-  # lookup. One image per way to download: GNU wget, curl alone, BusyBox.
+  # lookup. One image per way to download: GNU wget, curl alone, BusyBox,
+  # and Fedora, whose wget is Wget2, where curl is used.
   test-own-server:
     if: *whole
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        image: ["debian:12", "alpine:3.21", "rockylinux:9", "ubuntu:24.04"]
+        image: ["debian:12", "alpine:3.21", "rockylinux:9", "ubuntu:24.04", "fedora:latest"]
     env:
       IMAGE: ${{ matrix.image }}
     steps:

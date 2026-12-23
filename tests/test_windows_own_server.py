@@ -39,6 +39,9 @@ def _code(text):
         ("Get-RecordedServer", SETUP, UPDATE),
         ("Get-RecordedServer", UPDATE, UPDATER),
         ("Save-ServerFile", SETUP, UPDATE),
+        ("ConvertTo-ServerUrl", SETUP, UPDATE),
+        ("Get-DotEnvSetting", SETUP, UPDATE),
+        ("Get-AddressRefusal", SETUP, UPDATE),
     ],
 )
 def test_the_copies_are_identical(name, first, second):
@@ -98,6 +101,7 @@ def test_the_address_is_written_before_the_token():
 def test_the_property_is_empty_unless_asked():
     product = _read("windows/installer/Product.wxs")
     assert '<Property Id="SERVER" Secure="yes" />' in product
+    assert '<Property Id="SERVERPROPERTY" Value="SERVER" />' in product
     assert product.count("[SERVER]") == 1
     assert "-Server &quot;[SERVER]&quot;" in product
     assert 'if ($ServerUrl) { $msiArgs += "SERVER="' in _read(SETUP)
@@ -110,7 +114,40 @@ def test_the_uninstall_forgets_the_address_before_the_record():
     assert removal.index("Get-OtherSettings") < removal.index(
         'Remove-ItemProperty -LiteralPath $KeyPath -Name "Server"'
     )
+    # Never .env deleted, then written again: the rest replaces it whole.
+    assert removal.index("FileStream($new") < removal.index("::Replace($new, $path")
     failure = removal.split("} catch {")[1]
     assert failure.index("return") < failure.index("Remove-ItemProperty")
     # The MSI's own removal keeps it, as it keeps TOKEN and .env.
     assert '"Server"' not in _read(UPDATER).split("if ($UnregisterTask) {")[1]
+
+
+# Value: protects=an agent from reporting to fivenines.io under the record of a server of your own; fails_when=a script starts or updates it without reading the address in its .env, installs an MSI that ignores SERVER, or takes one from another place; why_new=each was a way to lose the address; seam=none; no_claim=what each refusal says and leaves, which the Windows run checks
+def test_what_is_refused_with_a_server_of_your_own():
+    for path in (SETUP, UPDATE):
+        main = _read(path).split("\n$passwordArgument = $null\n")[1]
+        download = main.index("Save-ReleaseFile -Uri $MsiUrl")
+        assert main.index('ContainsKey("MsiUrl")') < download
+        old = main.index('-Name "SERVERPROPERTY") -cne "SERVER"')
+        address = main.index("Get-AddressRefusal $ServerUrl")
+        preflight = main.index("Invoke-AccountPreflight")
+        assert download < old < preflight
+        assert address < preflight
+    setup = _read(SETUP).split("\n$passwordArgument = $null\n")[1]
+    assert setup.index('Get-DotEnvSetting "API_CA_FILE"') < setup.index(
+        "Confirm-OwnServer -ServerUrl"
+    )
+    # Once more after msiexec, before the service is started.
+    assert (
+        setup.index("$exitCode = Invoke-Msiexec")
+        < setup.rindex("Get-AddressRefusal $ServerUrl")
+        < setup.index('Start-Service -Name "fivenines-agent"')
+    )
+
+
+# Value: protects=whoever repairs or removes an agent of a server of your own; fails_when=the message leaves -Server out, or an uninstall that left the address says it is complete; why_new=both did; seam=none; no_claim=the exit code, which the Windows run reads
+def test_what_the_operator_is_told():
+    assert "with the same -Server" in _read("windows/installer/Product.wxs")
+    end = _read(UNINSTALL).split("$addressLeft = -not (Remove-ServerRecord")[1]
+    assert end.count("if ($addressLeft) {") == 2
+    assert end.rindex("if ($addressLeft) {") < end.index('"Uninstall complete."')

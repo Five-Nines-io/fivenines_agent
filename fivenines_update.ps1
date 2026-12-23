@@ -1147,6 +1147,94 @@ function Invoke-AccountPreflight {
     }
 }
 
+# A server of your own (-Server, the MSI's SERVER): its address as
+# https://host[:port], or $null when it is not one. The rules of the Linux
+# installers' server_url (tests/fixtures/server_addresses.json holds the
+# cases both are checked against), a strict part of what the agent reads in
+# API_URL: a name, an IPv4 address, an IPv6 one (in brackets before a port),
+# a port. Https only: plain http is for a server on the same machine, which
+# never runs Windows. An international name goes in its xn-- form.
+function ConvertTo-ServerUrl {
+    param([string]$Address)
+
+    if ($Address -cnotmatch '^[\x21-\x7e]{1,300}\z') { return $null }
+    $m = [regex]::Match($Address.ToLowerInvariant(),
+        '^(?:https://)?(?:\[(?<six>[^\[\]/]*)\]|(?<six>[^:\[\]/]*:[^:\[\]/]*:[^\[\]/]*)|(?<name>[^:\[\]/]*))(?::(?<port>[0-9]{1,5}))?/?\z')
+    if (-not $m.Success) { return $null }
+    if ($m.Groups["six"].Success) {
+        $six = $m.Groups["six"].Value
+        $groups = {
+            param([string]$Part)
+            if ($Part -eq "") { return 0 }
+            if ($Part -cnotmatch '^[0-9a-f]{1,4}(:[0-9a-f]{1,4})*\z') { return 99 }
+            return $Part.Split(':').Count
+        }
+        $at = $six.IndexOf("::", [System.StringComparison]::Ordinal)
+        if ($at -lt 0) {
+            if ((& $groups $six) -ne 8) { return $null }
+        } elseif ((& $groups $six.Substring(0, $at)) + (& $groups $six.Substring($at + 2)) -gt 7) {
+            return $null
+        }
+        $server = "[$six]"
+    } else {
+        $server = $m.Groups["name"].Value
+        if ($server -cmatch '^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}\z') {
+            if (@($server.Split('.') | Where-Object { [int]$_ -gt 255 }).Count -gt 0) { return $null }
+        } else {
+            $server = $server -creplace '\.\z', ''
+            if ($server.Length -gt 253) { return $null }
+            foreach ($label in $server.Split('.')) {
+                if ($label -cnotmatch '^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\z') { return $null }
+            }
+            # Read as a number, not a name, by some resolvers (10.1).
+            if ($server.Split('.')[-1] -cmatch '^([0-9]+|0x[0-9a-f]*)\z') { return $null }
+        }
+    }
+    if ($m.Groups["port"].Success) {
+        $port = [int]$m.Groups["port"].Value
+        if ($port -lt 1 -or $port -gt 65535) { return $null }
+        if ($port -ne 443) { $server = "{0}:{1}" -f $server, $port }
+    }
+    return "https://$server"
+}
+
+# What the agent's .env gives a setting: its last line that names it, as the
+# agent reads it. $null when none does, "" for a line without a value. Only
+# read here, and never through a link.
+function Get-DotEnvSetting {
+    param([string]$Name)
+
+    $directory = Get-Item -LiteralPath (Join-Path $env:ProgramData "fivenines_agent") -Force -ErrorAction SilentlyContinue
+    if (-not $directory) { return $null }
+    $file = Get-Item -LiteralPath (Join-Path $directory.FullName ".env") -Force -ErrorAction SilentlyContinue
+    if (-not $file) { return $null }
+    if (([int]$directory.Attributes -band 0x400) -ne 0 -or ([int]$file.Attributes -band 0x400) -ne 0 -or $file.PSIsContainer) {
+        throw "$($file.FullName) is a link or not a file"
+    }
+    $value = $null
+    foreach ($line in ([System.IO.File]::ReadAllText($file.FullName) -split '\r\n|\n|\r')) {
+        $m = [regex]::Match($line, ('^[ \t]*(?:export[ \t]+)?["'']?{0}["'']?(?:[ \t]*=[ \t]*(?:''(?<v>[^'']*)''|"(?<v>[^"]*)"|(?<v>.*))|[ \t:]|\z)' -f $Name), "IgnoreCase")
+        if ($m.Success) { $value = ($m.Groups["v"].Value -replace '[ \t]#.*\z', '').Trim() }
+    }
+    return $value
+}
+
+# Why the installed agent would not report to the server of your own this
+# host is for, or $null when its .env names it: a .env lost or edited since
+# leaves an agent that reports to fivenines.io under your server's record.
+function Get-AddressRefusal {
+    param([string]$ServerUrl)
+
+    $what = "does not name $ServerUrl"
+    try {
+        $named = Get-DotEnvSetting "API_URL"
+        if ($named -and (ConvertTo-ServerUrl $named) -ceq $ServerUrl) { return $null }
+    } catch {
+        $what = "cannot be read ({0})" -f $_.Exception.GetBaseException().Message
+    }
+    return ("{0} {1}, the server this host was installed for, so the agent would report to another one. Make API_URL={2} its first line, remove every other line that sets API_URL, restart the service fivenines-agent, then run this script again." -f (Join-Path $env:ProgramData "fivenines_agent\.env"), $what, $ServerUrl)
+}
+
 # The server of your own this host was installed for (-Server, the MSI's
 # SERVER), as https://host[:port]: the Server value of the agent's registry
 # key, which only administrators can write (the updater's AutoUpdate is
@@ -1208,7 +1296,17 @@ try {
     Write-Error ("Cannot tell where to update from: {0}. Nothing was changed: run fivenines_uninstall.ps1, then fivenines_setup.ps1 -Token <token> -Server HOST[:PORT]." -f $_.Exception.GetBaseException().Message) -ErrorAction Continue
     exit 1
 }
-if ($ServerUrl -and -not $PSBoundParameters.ContainsKey("MsiUrl")) {
+if ($ServerUrl) {
+    if ($PSBoundParameters.ContainsKey("MsiUrl")) {
+        Write-Error ("-MsiUrl does not go with a server of your own: this host is updated from {0}. Run this script again without -MsiUrl. Nothing was changed." -f $ServerUrl) -ErrorAction Continue
+        exit 1
+    }
+    # The MSI writes no address on an update: .env must name it already.
+    $addressRefusal = Get-AddressRefusal $ServerUrl
+    if ($addressRefusal) {
+        Write-Error "$addressRefusal Nothing was changed." -ErrorAction Continue
+        exit 1
+    }
     $MsiUrl = "$ServerUrl/agent/latest/fivenines-agent-windows-amd64.msi"
 }
 
@@ -1256,6 +1354,12 @@ try {
     exit 1
 }
 Write-Host ("MSI version: {0}" -f $msiVersion)
+# An MSI from before SERVER ignores it: that agent, and its updater, would
+# use fivenines.io.
+if ($ServerUrl -and (Get-MsiProperty -MsiPath $MsiPath -Name "SERVERPROPERTY") -cne "SERVER") {
+    Write-Error ("Refusing to install the release {0} serves ({1}): it is older than the agent's support for a server of your own. Update that server first. Nothing was changed." -f $ServerUrl, $msiVersion) -ErrorAction Continue
+    exit 1
+}
 Unblock-File -Path $MsiPath
 
 $applied = $false

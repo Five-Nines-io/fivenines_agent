@@ -139,7 +139,7 @@
          Only the agents installed from this package on are covered: a
          repair runs the installed release's own package. -->
     <Launch Condition="NOT REINSTALL"
-            Message="Repairing the Fivenines Monitoring Agent is not supported. To install it again, run fivenines_uninstall.ps1 -KeepAccount, then fivenines_setup.ps1 -Token &lt;token&gt;." />
+            Message="Repairing the Fivenines Monitoring Agent is not supported. To install it again, run fivenines_uninstall.ps1 -KeepAccount, then fivenines_setup.ps1 -Token &lt;token&gt;, with the same -Server &lt;host&gt; when the agent reports to a Fivenines server of your own." />
     <Property Id="ARPNOREPAIR" Value="yes" Secure="yes" />
 
     <!-- An install without TOKEN keeps the TOKEN the config directory holds
@@ -175,6 +175,10 @@
          records it for the updater (Server beside AutoUpdate) before it
          writes TOKEN; not given, both are left as they are. -->
     <Property Id="SERVER" Secure="yes" />
+    <!-- Tells the bootstraps that this MSI reads SERVER: they refuse one that
+         does not say so for a server of your own (it would ignore SERVER,
+         and the agent would report to fivenines.io). -->
+    <Property Id="SERVERPROPERTY" Value="SERVER" />
 
     <!-- UPDATEHELPER=1 installs the Windows Update helper (WIN.3, opt-in,
          founder decision F1): a SYSTEM scheduled task that lists the

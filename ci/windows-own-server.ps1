@@ -8,7 +8,8 @@
 # -Packages: the updater E2E packages build-msi makes (updater-a/b/c.msi, C
 # with an agent that ends before its first tick, and their throwaway release
 # key). The scripts are copies with that key in place of ours: nothing else
-# in them changes.
+# in them changes. The packages' updater reads 127.0.0.1:18443 in place of
+# fivenines.io's mirrors: the lab listens there too, and logs whoever comes.
 #
 # Every check runs even after another failed; the failures are listed at the
 # end. Run it on a machine that can be thrown away: it changes the hosts
@@ -209,6 +210,11 @@ Assert "the other settings of a .env are kept byte for byte" ($wrong.Count -eq 0
 
 # The three releases, as a server of your own publishes them.
 Invoke-Expression (Get-Fn "fivenines_setup.ps1" "Get-MsiProperty")
+function Write-Sums([string]$dir) {
+    $sums = -join ($MsiName, "VERSION" | ForEach-Object { "{0}  {1}`n" -f (Get-FileHash -LiteralPath (Join-Path $dir $_) -Algorithm SHA256).Hash.ToLowerInvariant(), $_ })
+    [System.IO.File]::WriteAllText((Join-Path $dir "SHA256SUMS"), $sums)
+    Invoke-OpenSsl dgst -sha256 -sign (Join-Path $Packages "release.key") -out (Join-Path $dir "SHA256SUMS.sig") (Join-Path $dir "SHA256SUMS")
+}
 $versions = @{}
 foreach ($letter in "a", "b", "c") {
     $msi = Join-Path $Packages "updater-$letter.msi"
@@ -217,9 +223,7 @@ foreach ($letter in "a", "b", "c") {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -LiteralPath $msi -Destination (Join-Path $dir $MsiName)
     [System.IO.File]::WriteAllText((Join-Path $dir "VERSION"), "$($versions[$letter])`n")
-    $sums = -join ($MsiName, "VERSION" | ForEach-Object { "{0}  {1}`n" -f (Get-FileHash -LiteralPath (Join-Path $dir $_) -Algorithm SHA256).Hash.ToLowerInvariant(), $_ })
-    [System.IO.File]::WriteAllText((Join-Path $dir "SHA256SUMS"), $sums)
-    Invoke-OpenSsl dgst -sha256 -sign (Join-Path $Packages "release.key") -out (Join-Path $dir "SHA256SUMS.sig") (Join-Path $dir "SHA256SUMS")
+    Write-Sums $dir
 }
 $A, $B, $C = $versions["a"], $versions["b"], $versions["c"]
 Write-Host "A = $A, B = $B, C = $C"
@@ -227,7 +231,8 @@ function Set-Latest([string]$version) { [System.IO.File]::WriteAllText((Join-Pat
 Set-Latest $A
 
 # The scripts, with the packages' release key.
-$pub = [System.IO.File]::ReadAllText((Join-Path $Packages "release.pub")).Trim() -replace "\r", ""
+Invoke-OpenSsl ec -in (Join-Path $Packages "release.key") -pubout -out "$Lab\release.pub"
+$pub = [System.IO.File]::ReadAllText("$Lab\release.pub").Trim() -replace "\r", ""
 foreach ($name in "setup", "update", "uninstall") {
     $text = [System.IO.File]::ReadAllText((Join-Path $Repo "fivenines_$name.ps1"))
     if ($name -ne "uninstall") {
@@ -273,9 +278,9 @@ try { $answer = $request.GetResponse(); "answered $([int]$answer.StatusCode)"; e
 try {
     $named = "", "127.0.0.1 $Own other.example.test" + (-join ("releases.fivenines.io", "github.com", "objects.githubusercontent.com", "api.fivenines.io", "ip.fivenines.io", "fivenines.io" | ForEach-Object { " $_" })), ""
     [System.IO.File]::AppendAllText($hosts, ($named -join "`r`n"))
-    $processes += Start-Process -FilePath python -ArgumentList @("ci/own_server_lab.py", "`"$Lab`"", 443, "--agents", 18768) -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Logs "lab.log")
+    $processes += Start-Process -FilePath python -ArgumentList @("ci/own_server_lab.py", "`"$Lab`"", 443, "--agents", 18768, "--also", 18443) -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Logs "lab.log")
     $processes += Start-Process -FilePath python -ArgumentList @("ci/windows_mock_api.py", 18768, "`"$Api`"", $Swapped) -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Logs "api.log")
-    foreach ($port in 443, 18768) {
+    foreach ($port in 443, 18443, 18768) {
         for ($i = 0; ; $i++) {
             $client = New-Object System.Net.Sockets.TcpClient
             try { $client.Connect("127.0.0.1", $port); break } catch { if ($i -eq 30) { throw "nothing listens on port $port" }; Start-Sleep -Seconds 1 } finally { $client.Close() }
@@ -323,6 +328,40 @@ try {
     Assert "it says whose certificate it is not" (Test-Said "is not one for other.example.test")
     Assert "nothing changed" (Test-NothingThere)
 
+    Start-Step "an MSI from somewhere else"
+    Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own, "-MsiUrl", "$OwnUrl/agent/latest/$MsiName")) -eq 1)
+    Assert "it says why" (Test-Said "-MsiUrl does not go with a server of your own")
+    Assert "nothing is asked, nothing changed" (@(Get-Asked).Count -eq 0 -and (Test-NothingThere))
+
+    # What a hand-made .env left behind names is gone.
+    Start-Step "an authority file that is not there"
+    New-Item -ItemType Directory -Force -Path $Config | Out-Null
+    [System.IO.File]::WriteAllText($DotEnv, "LOG_LEVEL=info`nAPI_CA_FILE='$Lab\gone.crt'`n")
+    Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 1)
+    Assert "it says which line" (Test-Said "API_CA_FILE in $DotEnv names a file that does not exist")
+    Assert "nothing is asked, nothing changed" (@(Get-Asked).Count -eq 0 -and (Test-NothingThere))
+    Remove-Item -LiteralPath $Config -Recurse -Force
+
+    # A release from before SERVER: A without the property that says it
+    # reads it.
+    Start-Step "a release too old for a server of your own"
+    $old = Join-Path $Lab "releases\old"
+    Copy-Item -LiteralPath (Join-Path $Lab "releases\$A") -Destination $old -Recurse
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @((Join-Path $old $MsiName), 1))
+    $view = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("DELETE FROM Property WHERE Property = 'SERVERPROPERTY'"))
+    [void]$view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
+    [void]$view.GetType().InvokeMember("Close", "InvokeMethod", $null, $view, $null)
+    [void]$database.GetType().InvokeMember("Commit", "InvokeMethod", $null, $database, $null)
+    foreach ($com in $view, $database, $installer) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($com) }
+    Write-Sums $old
+    Set-Latest "old"
+    Assert "refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 1)
+    Assert "it says what to do" (Test-Said "Update that server first")
+    Assert "nothing changed" (Test-NothingThere)
+    Assert-OnlyOwn
+    Set-Latest $A
+
     Start-Step "install"
     $since = Get-Now
     Assert "installed" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 0 -and (Test-Installed $A))
@@ -368,6 +407,22 @@ exit 0
     Assert "with another: refused" ((Invoke-Script $Setup @("-Token", $Token, "-Server", "[::1]")) -eq 1)
     Assert "nothing was asked for" (@(Get-Gets).Count -eq 0 -and @(Get-Gets "[::1]").Count -eq 0)
     Assert "the agent is as it was" ((Test-Installed $A) -and (Get-Record) -ceq $OwnUrl)
+
+    # .env lost or edited since: the record alone sends no agent anywhere.
+    Start-Step "a .env that no longer names your server"
+    $was = Get-DotEnv
+    foreach ($text in "LOG_LEVEL=info`n", "$($was)API_URL=https://other.example.test`n") {
+        [System.IO.File]::WriteAllText($DotEnv, $text)
+        Assert "an update stops" ((Invoke-Script $Update) -eq 1)
+        Assert "it gives the line to write" (Test-Said "Make API_URL=$OwnUrl its first line")
+        Assert "before it asks for anything" (@(Get-Gets).Count -eq 0)
+    }
+    Assert "an install over the same version stops too" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 1)
+    Assert "it says the same" (Test-Said "Make API_URL=$OwnUrl its first line")
+    Assert "an update from somewhere else too" ((Invoke-Script $Update @("-MsiUrl", "$OwnUrl/agent/latest/$MsiName")) -eq 1 -and (Test-Said "-MsiUrl does not go with"))
+    [System.IO.File]::WriteAllText($DotEnv, $was)
+    Assert "with it back, the same install goes through" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 0 -and (Test-Installed $A))
+    Assert-OnlyOwn
 
     # A setting of the operator's, which every later step must keep.
     [System.IO.File]::AppendAllText($DotEnv, "LOG_LEVEL=info`n")
@@ -445,13 +500,29 @@ exit 0
     Assert ".env and the record are as they were" ((Get-DotEnv) -ceq $settings -and (Get-Record) -ceq $SixUrl)
     Assert "the agent reports to your server" (Wait-Tick $B $since)
     Assert-OnlyOwn "[::1]"
-    Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0 -and (Test-NothingThere))
+
+    # Another program holds .env: its address stays, so its record does.
+    Start-Step "an uninstall that cannot take the address out"
+    $held = New-Object System.IO.FileStream($DotEnv, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+    try {
+        Assert "it ends in an error" ((Invoke-Script $Uninstall) -eq 1)
+    } finally {
+        $held.Dispose()
+    }
+    Assert "the agent is gone, the address and the record are whole" (@(Get-Products).Count -eq 0 -and (Get-DotEnv) -ceq $settings -and (Get-Record) -ceq $SixUrl)
+    Assert "an install without -Server is still refused" ((Invoke-Script $Setup @("-Token", $Token)) -eq 1)
+    Assert "run again, it finishes" ((Invoke-Script $Uninstall) -eq 0 -and (Test-NothingThere))
+    Assert "and keeps the other setting" ((Get-DotEnv) -ceq "LOG_LEVEL=info`n" -and -not (Test-Path -LiteralPath "$DotEnv.fivenines-new"))
+    Assert "nobody is asked for anything" (@(Get-Asked | Where-Object { $_ -notlike "POST ``[::1``] *" }).Count -eq 0)
 
     # Without SERVER, the MSI reads and writes nothing of all this.
     Start-Step "the MSI without SERVER"
     $code = (Start-Process msiexec -ArgumentList "/i `"$(Join-Path $Packages 'updater-a.msi')`" TOKEN=$Token /qn /norestart /l*v `"$Logs\hosted.log`"" -Wait -PassThru).ExitCode
     Assert "installed (exit $code)" ($code -eq 0 -and (Test-Installed $A))
     Assert "no record, and .env as it was" ($null -eq (Get-Record) -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
+    # The other way round: the updater of a host without a server does come
+    # to the packages' mirrors, so their silence above meant something.
+    Assert "its updater asks the packages' own mirror" ((Invoke-Script $Updater @("-UpdateNow")) -ne 99 -and @(Get-Asked) -contains "PORT 18443")
     Assert "your server hears nothing" (@(Get-Asked | Where-Object { $_ -match "$([regex]::Escape($Own))|\[::1\]" }).Count -eq 0)
     Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0 -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
 } finally {

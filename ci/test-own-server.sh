@@ -22,7 +22,9 @@
 # thing: the real names (in /etc/hosts), port 443, the system's certificate
 # list and root's own paths. LAB_SANDBOX=DIR runs it as any user, outside a
 # container, with those paths moved under DIR and root's tools stubbed: for
-# working on it, not a proof.
+# working on it, not a proof. LAB_NO_WGET=1 there: downloads go through curl.
+# LAB_TREE=DIR: server, with the scripts of another checkout, to see a check
+# fail on them.
 set -u
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,8 +34,9 @@ PASS=0
 FAIL=0
 
 if [ "$MODE" = "tools" ]; then
-    # Three ways to download, one per family: BusyBox's wget on Alpine, GNU
-    # wget on Debian and Ubuntu, curl alone on Rocky.
+    # Four ways to download, one per family: BusyBox's wget on Alpine, GNU
+    # wget on Debian and Ubuntu, curl alone on Rocky, curl beside Wget2 (its
+    # wget) on Fedora.
     if command -v apk > /dev/null 2>&1; then
         apk add --no-cache openssl python3 sudo > /dev/null
     elif command -v apt-get > /dev/null 2>&1; then
@@ -42,6 +45,7 @@ if [ "$MODE" = "tools" ]; then
             && apt-get install -y -qq openssl python3 wget procps ca-certificates sudo > /dev/null
     else
         dnf install -y -q openssl python3 procps-ng findutils util-linux diffutils sudo ca-certificates > /dev/null
+        [ ! -f /etc/fedora-release ] || dnf install -y -q wget curl > /dev/null
     fi
     exit
 fi
@@ -161,6 +165,15 @@ cleanup() {
     [ -z "$SERVER_PID" ] || kill "$SERVER_PID" 2> /dev/null
 }
 
+# An authority this machine then knows.
+trust() {
+    if command -v update-ca-trust > /dev/null 2>&1; then
+        cp "$1" /etc/pki/ca-trust/source/anchors/ && update-ca-trust
+    else
+        cat "$1" >> /etc/ssl/certs/ca-certificates.crt
+    fi
+}
+
 make_ca() {
     # $1 the name, $2 the names it answers for.
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 \
@@ -203,6 +216,7 @@ prepare_tree() {
             -e "s|^TICK_MARGIN=.*|TICK_MARGIN=2|" -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
             -e "s|^SAFE_PATH=|SAFE_PATH=$LAB/bin:|" > "$2/$pt_f"
         if [ -n "$R" ]; then
+            # shellcheck disable=SC2016 # the scripts' own words
             sed -i -e "s|/etc/fivenines|$R/etc/fivenines|g" -e "s|/opt/fivenines|$R/opt/fivenines|g" \
                 -e "s|/usr/local/libexec/fivenines|$R/usr/local/libexec/fivenines|g" \
                 -e "s|/var/lib|$R/var/lib|g" -e "s|/var/log/fivenines|$R/var/log/fivenines|g" \
@@ -271,6 +285,7 @@ cat > "$LAB/bin/systemctl" << STUB
 #!/bin/sh
 echo "systemctl \$*" >> "$LAB/systemctl.log"
 stop() {
+    [ ! -f "$LAB/no-stop" ] || exit 1
     if [ -f "$LAB/supervisor" ]; then
         kill "\$(cat "$LAB/supervisor")" 2> /dev/null
         rm -f "$LAB/supervisor"
@@ -369,6 +384,9 @@ STUB
         real=$(command -v "$tool")
         cat > "$LAB/bin/$tool" << STUB
 #!/bin/sh
+if [ -n "\${LAB_NO_WGET:-}" ] && [ "$tool \${1:-}" = "wget --version" ]; then
+    exit 1
+fi
 hosted=""
 n=\$#
 while [ "\$n" -gt 0 ]; do
@@ -422,12 +440,7 @@ if [ -z "$R" ]; then
     done
     echo "nameserver 127.0.0.1" > /etc/resolv.conf
     # The hosted names' authority is one this machine knows; yours is not.
-    for list in /etc/ssl/certs/ca-certificates.crt /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem; do
-        if [ -f "$list" ]; then
-            cat "$LAB/public-ca.crt" >> "$list"
-            SYSTEM_LIST="$list"
-        fi
-    done
+    trust "$LAB/public-ca.crt"
 else
     HOME="$R/root"
     export HOME
@@ -460,7 +473,7 @@ clean_host() {
     rm -rf "${R}/etc/fivenines_agent" "${R}/etc/fivenines_updater.conf" "${R}/etc/fivenines_server_ca.crt" \
         "${R}/opt/fivenines" "${R}/usr/local/libexec/fivenines" "${R}/var/lib/fivenines-updater"
     rm -rf "${USER_HOME:?}/.local" "${USER_HOME:?}/.config"
-    rm -f "$LAB/starts/log" "$LAB/starts/crontab" "$LAB/down" "$R/etc/sudoers.d/fivenines"
+    rm -f "$LAB/starts/log" "$LAB/starts/crontab" "$LAB/down" "$LAB/moved" "$LAB/no-stop" "$R/etc/sudoers.d/fivenines"
     rm -f "$R/etc/systemd/system/fivenines-agent"*
     if [ -n "$R" ]; then
         rm -f "$LAB/account"
@@ -517,6 +530,14 @@ wait_start() {
 }
 
 UPDATER="$R/usr/local/libexec/fivenines/fivenines_updater.sh"
+STATUS="$R/var/lib/fivenines-updater/status"
+if [ -z "${LAB_NO_WGET:-}" ] && wget --version 2> /dev/null | grep -q '^GNU Wget 1'; then
+    DOWNLOADER=wget
+elif command -v curl > /dev/null 2>&1; then
+    DOWNLOADER=curl
+else
+    DOWNLOADER=busybox
+fi
 ETC="$R/etc/fivenines_agent"
 
 # What the agent writes when its server asks for a version: $1, and a nonce.
@@ -524,6 +545,12 @@ ask_for() {
     rm -f "$R/var/lib/fivenines-updater/backoff"
     printf 'version=%s\nretry=%s\n' "$1" "$2" > "$ETC/update_request"
     [ -n "$R" ] || chown fivenines:fivenines "$ETC/update_request"
+}
+
+# The .env $1, holding $2, of the account $3 (or the agent's).
+own_env() {
+    printf '%s\n' "$2" > "$1"
+    [ -n "$R" ] || chown "${3:-fivenines}:" "$1"
 }
 
 # UNRAID: its flash drive and its boot script, which stops agents by a
@@ -585,6 +612,7 @@ play_hosted() {
     make_release 1.29.0 "$TREE"
     make_release 1.30.0 "$TREE"
     make_release 1.31.0 "$TREE" crash
+    # shellcheck disable=SC2329 # by the hosted_* parts
     note() {
         echo "$RC" > "$LAB/out/$STEP.rc"
         wait_start > "$LAB/out/$STEP.starts"
@@ -612,8 +640,11 @@ hosted_move() {
     clean_host
     echo 1.30.0 > "$LAB/latest"
     step setup-3 sh "$(script fivenines_setup.sh)" lab-token-0001; note
+    # No server of your own: no address, or fivenines.io's.
+    own_env "$ETC/.env" "API_URL="
     user_step to-user "$(script fivenines_setup_user.sh)" --from-system; note
     user_step update-user "$(script fivenines_update_user.sh)" --no-auto-update; note
+    own_env "$USER_HOME/.config/fivenines_agent/.env" "API_URL=api.fivenines.io" alice
     step to-system env SUDO_USER="$ALICE" sh "$(script fivenines_setup.sh)" --from-user; note
     step uninstall sh "$(script fivenines_uninstall.sh)"; note
 }
@@ -672,7 +703,7 @@ fi
 # With --server.
 
 echo "=== a server of your own, $OWN_URL, with an authority of its own ==="
-prepare_tree "$SRC" "$TREE"
+prepare_tree "${LAB_TREE:-$SRC}" "$TREE"
 make_release 1.28.0 "$TREE" healthy stranger
 make_release 1.29.0 "$TREE"
 make_release 1.30.0 "$TREE"
@@ -720,7 +751,7 @@ live_is() {
 SYS="$R/opt/fivenines/fivenines_agent"
 
 TOKEN1=lab-token-0001
-PARTS="${3:-refused system move user unraid trusted}"
+PARTS="${3:-refused system records move undone user unraid trusted}"
 wants() {
     case " $PARTS " in *" $1 "*) clean_host ;; *) return 1 ;; esac
 }
@@ -737,6 +768,15 @@ echo "$OWN_NAME" > "$LAB/down"
 step down sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
 check "a server that does not answer: no other is tried" "[ $RC -ne 0 ] && only_own 1 && no_start && nothing_there"
 rm -f "$LAB/down"
+if [ "$DOWNLOADER" != busybox ]; then
+    # (BusyBox's wget follows a redirect, and has no option against it.)
+    echo "$OWN_NAME" > "$LAB/moved"
+    step moved sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
+    check "a page behind a redirect is no answer, and is not followed" "[ $RC -ne 0 ] && said '/up does not answer' && only_own 1 && [ \"\$(wc -l < '$LAB/out/moved.req')\" = 1 ] && no_start && nothing_there"
+    rm -f "$LAB/moved"
+fi
+step agent-url env FIVENINES_AGENT_URL=https://github.com/moved sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
+check "FIVENINES_AGENT_URL beside --server is refused before anything is asked" "[ $RC -ne 0 ] && said FIVENINES_AGENT_URL && told_nothing && no_start && nothing_there"
 echo 1.28.0 > "$LAB/latest"
 step stranger sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
 check "a release another key signed is refused, whoever serves it" "[ $RC -ne 0 ] && said 'signature' && only_own 2 && no_start && [ ! -e '$ETC/TOKEN' ] && [ ! -e '$RECORD' ]"
@@ -778,6 +818,15 @@ check "an update your server does not serve: no other is tried, the agent runs o
 rm -f "$LAB/down"
 step update sh "$(script fivenines_update.sh)"
 check "updated by hand, nothing typed" "[ $RC -eq 0 ] && only_own 5 && live_is '$SYS' 1.30.0 && starts_right lab-token-0002"
+if [ "$DOWNLOADER" != busybox ]; then
+    echo "$OWN_NAME" > "$LAB/moved"
+    ask_for 1.31.0 0
+    step requested-moved sh "$UPDATER" --once
+    check "a page behind a redirect is a failed download, never a bad signature" "only_own 1 && grep -qx last_result=failed '$STATUS' && grep -qx last_reason=download '$STATUS'"
+    rm -f "$LAB/moved"
+fi
+step agent-url env FIVENINES_AGENT_URL=https://github.com/moved sh "$(script fivenines_update.sh)"
+check "FIVENINES_AGENT_URL is refused by an update too" "[ $RC -ne 0 ] && said FIVENINES_AGENT_URL && told_nothing && live_is '$SYS' 1.30.0"
 ask_for 1.31.0 1
 step requested sh "$UPDATER" --once
 check "updated at the agent's request" "[ $RC -eq 0 ] && only_own 4 && live_is '$SYS' 1.31.0 && starts_right lab-token-0002"
@@ -808,12 +857,71 @@ cp -p "$LAB/record" "$RECORD"
 
 fi
 
+if wants records; then
+echo "--- a record that says nothing, or cannot be written ---"
+# An earlier veto, in a file that does not end its last line.
+printf 'enabled=0' > "$RECORD"
+step setup-veto sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
+check "each setting of the record is on its own line" "[ $RC -eq 0 ] && grep -qx enabled=0 '$RECORD' && grep -qx 'server=$OWN_URL' '$RECORD' && starts_right $TOKEN1"
+printf 'enabled=1\nserver=%s\nca_file=%s\n' "$OWN_URL" "$R/etc/fivenines_server_ca.crt" > "$RECORD"
+cp -p "$RECORD" "$LAB/record"
+echo 1.30.0 > "$LAB/latest"
+for how in empty directory dangling unreadable; do
+    # (Root reads any file.)
+    if [ "$how" = unreadable ] && [ -z "$R" ]; then continue; fi
+    rm -rf "$RECORD"
+    case "$how" in
+        empty) sed 's/^server=.*/server=/' "$LAB/record" > "$RECORD" ;;
+        directory) mkdir "$RECORD" ;;
+        dangling) ln -s "$LAB/nowhere" "$RECORD" ;;
+        unreadable) cp "$LAB/record" "$RECORD" && chmod 0 "$RECORD" ;;
+    esac
+    rm -f "$R/var/lib/fivenines-updater/backoff"
+    step "record-$how-setup" sh "$(script fivenines_setup.sh)" lab-token-0009
+    check "installing without --server stops, nobody is asked" "[ $RC -ne 0 ] && [ ! -s '$LAB/out/$STEP.req' ] && ! grep -q 0009 '$ETC/TOKEN'"
+    step "record-$how-update" sh "$(script fivenines_update.sh)"
+    check "an update too" "[ $RC -ne 0 ] && [ ! -s '$LAB/out/$STEP.req' ] && live_is '$SYS' 1.29.0"
+    step "record-$how-updater" sh "$UPDATER" --update-now 1.30.0
+    check "the updater too" "[ $RC -ne 0 ] && [ ! -s '$LAB/out/$STEP.req' ] && live_is '$SYS' 1.29.0"
+done
+if [ -n "$R" ]; then
+    step record-unreadable-disable sh "$UPDATER" --disable
+    check "turning the updates off does not lose the server" "[ $RC -ne 0 ] && chmod 644 '$RECORD' && cmp '$RECORD' '$LAB/record'"
+fi
+rm -rf "$RECORD"
+cp -p "$LAB/record" "$RECORD"
+# Its state directory cannot take the certificate list, and the run before
+# this one died with the update made: this one must still close it.
+ask_for 1.30.0 1
+cat > "$LAB/cut-run" << 'STUB'
+#!/bin/sh
+sh "$1" --once &
+pid=$!
+i=0
+while ! grep -q '^phase=restarted' "$2" 2> /dev/null && [ "$i" -lt 150 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+kill -KILL "$pid"
+STUB
+step cut sh "$LAB/cut-run" "$UPDATER" "$R/var/lib/fivenines-updater/journal"
+check "an update is cut while it judges the new release" "grep -q '^phase=restarted' '$R/var/lib/fivenines-updater/journal'"
+rm -f "$R/var/lib/fivenines-updater/server_bundle.crt"
+mkdir "$R/var/lib/fivenines-updater/server_bundle.crt"
+rm -f "$ETC/update_request"
+step cut-next sh "$UPDATER" --once
+check "the next run closes it, whatever it cannot write" "grep -Eq '^phase=(committed|rolled_back)' '$R/var/lib/fivenines-updater/journal' && systemctl is-active fivenines-agent"
+
+fi
+
 if wants move; then
 echo "--- moved both ways ---"
 echo 1.32.0 > "$LAB/latest"
 step setup sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
 check "installed" "[ $RC -eq 0 ] && starts_right $TOKEN1"
+printf 'LOG_LEVEL=debug\n' >> "$ETC/.env"
 user_step to-user "$(script fivenines_setup_user.sh)" --from-system
+check "the other settings are kept aside, to be copied into .env, not to replace it" "[ \"\$(cat '$USER_ETC/.env.system')\" = LOG_LEVEL=debug ] && said 'copy the lines you need' && ! said 'rename it'"
 check "moved to the user, nothing typed" "[ $RC -eq 0 ] && only_own 3 && live_is '$USER_DIR/current' 1.32.0 && starts_right $TOKEN1"
 check "nothing of the system installation is left" "nothing_there"
 echo 1.33.0 > "$LAB/latest"
@@ -830,6 +938,49 @@ check "uninstalled, the authority's copy too" "[ $RC -eq 0 ] && only_own 0 && no
 
 fi
 
+if wants undone; then
+echo "--- moves that cannot go on, or are undone ---"
+echo 1.32.0 > "$LAB/latest"
+step setup sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
+check "installed" "[ $RC -eq 0 ] && starts_right $TOKEN1"
+mkdir -p "$USER_ETC"
+echo LOG_LEVEL=info > "$USER_ETC/.env"
+[ -n "$R" ] || chown -R alice: "$USER_HOME"
+# The user as they were: their own .env, and no trace of the move.
+user_as_was() {
+    [ "$(cat "$USER_ETC/.env")" = LOG_LEVEL=info ] && [ ! -e "$USER_ETC/TOKEN" ] \
+        && [ ! -e "$USER_ETC/fivenines_server_ca.crt" ] && ! grep -qs '^server=' "$USER_DIR/updater.conf"
+}
+: > "$LAB/no-stop"
+user_step no-stop "$(script fivenines_setup_user.sh)" --from-system
+rm -f "$LAB/no-stop"
+check "a system agent that does not stop: nothing moved, nothing left" "[ $RC -ne 0 ] && said 'nothing was moved' && user_as_was && systemctl is-active fivenines-agent"
+# An uninstaller that dies halfway.
+cp -R "$TREE" "$LAB/scripts-cut"
+awk '/^# Service management \(skip in test mode\)/ { print "exit 1" } { print }' "$TREE/fivenines_uninstall.sh" > "$LAB/scripts-cut/fivenines_uninstall.sh"
+make_release 1.32.1 "$LAB/scripts-cut"
+echo 1.32.1 > "$LAB/latest"
+user_step uninstall-cut "$(script fivenines_setup_user.sh)" --from-system
+check "an uninstaller that dies halfway: the system agent starts again with its server" "[ $RC -ne 0 ] && starts_right $TOKEN1 && grep -qx 'server=$OWN_URL' '$RECORD' && [ -f '$R/etc/fivenines_server_ca.crt' ] && systemctl is-active fivenines-agent"
+check "and the user is left as they were" user_as_was
+echo 1.32.0 > "$LAB/latest"
+# A system .env that tells nothing, with no record either.
+rm -f "$RECORD"
+mv "$ETC/.env" "$LAB/system-env"
+chmod 644 "$LAB/system-env"
+ln -s "$LAB/system-env" "$ETC/.env"
+user_step env-link "$(script fivenines_setup_user.sh)" --from-system
+check "a .env that is a link stops the move, nobody is asked" "[ $RC -ne 0 ] && said '--server HOST' && [ ! -s '$LAB/out/$STEP.req' ] && user_as_was && [ -f '$ETC/TOKEN' ]"
+if [ -n "$R" ]; then
+    rm -f "$ETC/.env"
+    cp "$LAB/system-env" "$ETC/.env"
+    chmod 0 "$ETC/.env"
+    user_step env-unread "$(script fivenines_setup_user.sh)" --from-system
+    check "nor one that cannot be read" "[ $RC -ne 0 ] && said '--server HOST' && [ ! -s '$LAB/out/$STEP.req' ] && user_as_was && [ -f '$ETC/TOKEN' ]"
+fi
+
+fi
+
 if wants user; then
 echo "--- the user's own installation ---"
 user_step user-no-ca "$(script fivenines_setup_user.sh)" "$TOKEN1" --server "$OWN"
@@ -838,6 +989,11 @@ user_step user-setup "$(script fivenines_setup_user.sh)" "$TOKEN1" --server "$OW
 check "installed" "[ $RC -eq 0 ] && only_own 5 && live_is '$USER_DIR/current' 1.29.0 && starts_right $TOKEN1"
 user_step user-hosted "$(script fivenines_setup_user.sh)" "$TOKEN1"
 check "again without --server: refused" "[ $RC -ne 0 ] && said 'add: --server' && only_own 0"
+FIVENINES_AGENT_URL=https://github.com/moved
+export FIVENINES_AGENT_URL
+user_step user-agent-url "$(script fivenines_update_user.sh)"
+unset FIVENINES_AGENT_URL
+check "FIVENINES_AGENT_URL is refused before anything is asked" "[ $RC -ne 0 ] && said FIVENINES_AGENT_URL && told_nothing"
 echo 1.30.0 > "$LAB/latest"
 user_step user-update "$(script fivenines_update_user.sh)"
 check "updated by hand" "[ $RC -eq 0 ] && only_own 4 && live_is '$USER_DIR/current' 1.30.0 && starts_right $TOKEN1"
@@ -849,6 +1005,17 @@ ANSWER="$LAB/yes"
 user_step user-uninstall "$(script fivenines_uninstall_user.sh)"
 ANSWER=""
 check "uninstalled, the authority's copy too" "[ $RC -eq 0 ] && only_own 0 && [ ! -e '$USER_DIR' ] && [ ! -e '$USER_ETC' ]"
+# A first install cut once it has recorded your server, before start.sh.
+sed 's/^create_run_script$/exit 1/' "$TREE/fivenines_setup_user.sh" > "$LAB/cut_setup_user.sh"
+chmod 644 "$LAB/cut_setup_user.sh"
+user_step user-cut "$LAB/cut_setup_user.sh" "$TOKEN1" --server "$OWN" --ca-file "$CA"
+check "an install is cut before start.sh" "[ $RC -ne 0 ] && grep -q '^server=' '$USER_DIR/updater.conf' && [ ! -e '$USER_DIR/start.sh' ]"
+user_step user-cut-hosted "$(script fivenines_setup_user.sh)" "$TOKEN1"
+check "without --server, it names the uninstaller" "[ $RC -ne 0 ] && said fivenines_uninstall_user.sh && only_own 0"
+ANSWER="$LAB/yes"
+user_step user-cut-uninstall "$(script fivenines_uninstall_user.sh)"
+ANSWER=""
+check "which removes what was left" "[ $RC -eq 0 ] && [ ! -e '$USER_DIR' ] && [ ! -e '$USER_ETC' ]"
 fi
 
 if has_unraid && wants unraid; then
@@ -868,7 +1035,7 @@ fi
 
 if [ -z "$R" ] && wants trusted; then
     echo "--- a certificate this machine already trusts ---"
-    cat "$CA" >> "$SYSTEM_LIST"
+    trust "$CA"
     step trusted sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN"
     check "installed without --ca-file" "[ $RC -eq 0 ] && only_own 6 && [ \"\$(wait_start 40)\" = 'start token=$TOKEN1 API_URL=$OWN_URL' ] && ! grep -q ca_file '$RECORD'"
     echo 1.30.0 > "$LAB/latest"

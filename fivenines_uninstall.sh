@@ -423,7 +423,17 @@ fi
 # Clean up SELinux contexts before removing files
 cleanup_selinux_contexts
 
+# A server of your own (fivenines_setup.sh --server): which one goes last,
+# with its certificate file, once the TOKEN is gone (below). Cut short, or
+# failing, this script then never leaves an agent, or a move that puts it
+# back, without the server its token is for.
+SERVER_FILES=""
+if grep -qs '^server=' /etc/fivenines_updater.conf; then
+  SERVER_FILES="/etc/fivenines_updater.conf /etc/fivenines_server_ca.crt"
+fi
+
 for updater_path in /usr/local/libexec/fivenines /var/lib/fivenines-updater /etc/fivenines_updater.conf /etc/fivenines_server_ca.crt /var/log/fivenines-agent-updater.log; do
+  case " $SERVER_FILES " in *" $updater_path "*) continue ;; esac
   if [ -e "$updater_path" ] || [ -L "$updater_path" ]; then
     echo "Removing $updater_path..."
     remove_as_owner "$updater_path" || step_failed "could not remove $updater_path."
@@ -489,6 +499,10 @@ fi
 # (remove_as_owner: root never walks a directory another account can change).
 if [ -d /etc/fivenines_agent ] || [ -L /etc/fivenines_agent ]; then
   echo "Removing /etc/fivenines_agent directory..."
+  if [ -n "$SERVER_FILES" ]; then
+    # Before the .env beside it, which names the server.
+    rm -f /etc/fivenines_agent/TOKEN || true
+  fi
   remove_as_owner /etc/fivenines_agent || step_failed "could not remove /etc/fivenines_agent, which holds the agent's TOKEN."
 else
   echo "/etc/fivenines_agent directory does not exist."
@@ -599,6 +613,18 @@ fi
 # A mail spool of the account, if one exists, is left: userdel removes it
 # only with -r, and root would remove it by name in a directory other
 # accounts may write (the mail spool directory).
+
+# The server of your own, now that no TOKEN is left to send elsewhere.
+if [ -n "$SERVER_FILES" ] && { [ -e /etc/fivenines_agent/TOKEN ] || [ -L /etc/fivenines_agent/TOKEN ]; }; then
+  echo "$SERVER_FILES: left in place, with the TOKEN they are for."
+elif [ -n "$SERVER_FILES" ]; then
+  for updater_path in $SERVER_FILES; do
+    if [ -e "$updater_path" ] || [ -L "$updater_path" ]; then
+      echo "Removing $updater_path..."
+      rm -f "$updater_path" || step_failed "could not remove $updater_path."
+    fi
+  done
+fi
 
 # Remove the sudoers rules the installer wrote (--with-sudoers), recognised by
 # their first line. A file without it was written by the operator: it is left,

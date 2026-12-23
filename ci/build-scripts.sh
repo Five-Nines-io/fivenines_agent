@@ -134,7 +134,7 @@ for func in copy_ca_file download_from_server use_server; do
     # shellcheck disable=SC2086
     check_function_in "$func" $ALL_SCRIPTS
 done
-for func in check_server write_server_record server_env env_server choose_server; do
+for func in check_server write_server_record other_settings server_env env_server choose_server; do
     check_function_in "$func" "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_setup_user.sh"
 done
 

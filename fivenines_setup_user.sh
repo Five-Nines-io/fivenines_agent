@@ -900,7 +900,7 @@ copy_ca_file() {
     elif [ "$ccf_begin" != "$ccf_end" ]; then
         ccf_ok=0
     else
-        : > "$2"
+        true > "$2" || ccf_ok=0
         ccf_n=0
         while [ "$ccf_n" -lt "$ccf_begin" ] && [ "$ccf_ok" = "1" ]; do
             ccf_n=$((ccf_n + 1))
@@ -924,12 +924,12 @@ copy_ca_file() {
 # certificate file ($1): the system's list and that file, in $2. curl
 # replaces the system's list by the file it is given, so it gets both.
 make_server_bundle() {
-    : > "$2" || return 1
+    # Not ": >": where that write fails, dash ends the whole script.
+    true > "$2" || return 1
     for msb_list in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
         /etc/ssl/ca-bundle.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do
         if [ -f "$msb_list" ] && [ -r "$msb_list" ]; then
-            cat "$msb_list" >> "$2" || return 1
-            echo "" >> "$2"
+            cat "$msb_list" >> "$2" && echo "" >> "$2" || return 1
             break
         fi
     done
@@ -938,31 +938,38 @@ make_server_bundle() {
 
 # What the server answers to a GET of $1, on stdout, checked against
 # SERVER_BUNDLE when a certificate file was given. Straight to it: no proxy
-# (the agent uses none) and no redirect, so nothing is asked of another host.
-# There is no way to ask for less than a checked certificate: BusyBox's wget
-# is used only with its helper that checks one (ssl_client, Alpine's).
+# (the agent uses none), and a redirect is a failure, never the file. One
+# exception: BusyBox's wget (Alpine with neither GNU wget nor curl) follows a
+# redirect wherever it leads and has no option against it; what it brings back
+# is checked against the release's signature all the same. There is no way to
+# ask for less than a checked certificate: BusyBox's wget is used only with
+# its helper that checks one (ssl_client, Alpine's).
 # SERVER_GET_SECONDS, when set, bounds the whole request.
 server_get() {
-    if command -v wget > /dev/null 2>&1 && wget --version 2> /dev/null | grep -q 'GNU Wget'; then
+    # GNU Wget 1 alone: Wget2 (Fedora's wget) ends a refused redirect with
+    # success and nothing on stdout.
+    if command -v wget > /dev/null 2>&1 && wget --version 2> /dev/null | grep -q '^GNU Wget 1'; then
         set -- --check-certificate --no-proxy --max-redirect=0 -O - "$1"
         if [ -n "${SERVER_BUNDLE:-}" ]; then
             set -- --ca-certificate="$SERVER_BUNDLE" "$@"
         fi
         set -- wget -nv -T 15 -t 2 "$@"
     elif command -v curl > /dev/null 2>&1; then
-        # -q first: no ~/.curlrc, which could hold "insecure".
+        # -q first: no ~/.curlrc, which could hold "insecure". -L with no
+        # redirect allowed: without it, curl gives the page of a redirect as
+        # if it were the file, and succeeds.
         set -- --noproxy '*' "$1"
         if [ -n "${SERVER_BUNDLE:-}" ]; then
             set -- --cacert "$SERVER_BUNDLE" "$@"
         fi
-        set -- curl -q -fsS --connect-timeout 15 --speed-limit 1 --speed-time 30 "$@"
+        set -- curl -q -fsS -L --max-redirs 0 --connect-timeout 15 --speed-limit 1 --speed-time 30 "$@"
     elif command -v wget > /dev/null 2>&1 && command -v ssl_client > /dev/null 2>&1; then
         set -- wget -q -T 15 -Y off -O - "$1"
         if [ -n "${SERVER_BUNDLE:-}" ]; then
             set -- env SSL_CERT_FILE="$SERVER_BUNDLE" "$@"
         fi
     else
-        echo "neither GNU wget nor curl is installed here" >&2
+        echo "neither GNU wget (1.x) nor curl is installed here" >&2
         return 1
     fi
     if [ -n "${SERVER_GET_SECONDS:-}" ]; then
@@ -986,6 +993,10 @@ download_from_server() {
 # SERVER_CA_SOURCE when there is one: its copy, checked, in the private
 # directory $1 (SERVER_CA_COPY).
 use_server() {
+    if [ -n "${FIVENINES_AGENT_URL:-}" ]; then
+        print_error "FIVENINES_AGENT_URL is set, and this installation takes its releases from ${SERVER_URL} alone: unset it and re-run."
+        return 1
+    fi
     R2_BASE_URL="${SERVER_URL}/agent/latest"
     GITHUB_RELEASES_URL=""
     SERVER_CA_COPY=""
@@ -1019,12 +1030,21 @@ check_server() {
 # The server recorded in the updater's configuration $1, for the runs that
 # get no --server (an update, a move, the updater): sets SERVER_URL and
 # SERVER_CA_SOURCE. 1: none is, this host uses fivenines.io. 2: one is that
-# cannot be used, and the run must stop: never fivenines.io's mirrors in its
-# place. $2: the only account that may have written the file (0 for a system
+# cannot be used, or nothing tells (the file is there and cannot be read), and
+# the run must stop: never fivenines.io's mirrors in its place. $2: the only account that may have written the file (0 for a system
 # installation), or any for UNRAID's flash drive, which has no owners.
 read_server_record() {
-    [ -f "$1" ] || return 1
-    grep -q '^server=' "$1" 2> /dev/null || return 1
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        return 1
+    fi
+    [ -f "$1" ] && [ -r "$1" ] || return 2
+    rsr_rc=0
+    grep -q '^server=' "$1" 2> /dev/null || rsr_rc=$?
+    case "$rsr_rc" in
+        0) ;;
+        1) return 1 ;;
+        *) return 2 ;;
+    esac
     if [ "$2" != "any" ]; then
         # stat, not find: some minimal images have no findutils. A link
         # reads as mode 777.
@@ -1036,7 +1056,7 @@ read_server_record() {
     fi
     rsr_url=$(sed -n 's/^server=//p' "$1" | head -n 1)
     rsr_ca=$(sed -n 's/^ca_file=//p' "$1" | head -n 1)
-    [ "$(server_url "$rsr_url")" = "$rsr_url" ] || return 2
+    [ -n "$rsr_url" ] && [ "$(server_url "$rsr_url")" = "$rsr_url" ] || return 2
     case "$rsr_ca" in
         "") ;;
         /*) [ -f "$rsr_ca" ] && [ -r "$rsr_ca" ] || return 2 ;;
@@ -1058,7 +1078,8 @@ write_server_record() {
     rm -f "$wsr_new"
     if ! {
         if [ -f "$1" ]; then
-            sed -e '/^server=/d' -e '/^ca_file=/d' "$1"
+            # awk ends the last line even where the file does not.
+            LC_ALL=C awk '!/^(server|ca_file)=/ { print }' "$1"
         else
             printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$3"
         fi && printf 'server=%s\n' "$SERVER_URL" && { [ -z "$2" ] || printf 'ca_file=%s\n' "$2"; }
@@ -1070,25 +1091,35 @@ write_server_record() {
     fi
 }
 
+# The lines of the .env $1 but the ones that name a server, on stdout. Never
+# grep: it answers 1 both for "nothing left" and for an output it could not
+# open.
+other_settings() {
+    LC_ALL=C awk '
+        NR == 1 { sub(/^\357\273\277/, "") }
+        /^[ \t]*(export[ \t]+)?["\047]?(API_URL|API_CA_FILE)["\047]?([ \t\r=:]|$)/ { next }
+        { print }' "$1"
+}
+
 # The agent's .env that names SERVER_URL and the certificate file $2 (or
 # none), on stdout: its two lines first, where no quote left open further
-# down can hide them, then the other lines of the .env there is ($1).
+# down can hide them, then the other lines of the .env there is ($1). Fails
+# when any of it could not be written: without them, the agent would report
+# to fivenines.io.
 server_env() {
-    printf 'API_URL=%s\n' "$SERVER_URL"
+    printf 'API_URL=%s\n' "$SERVER_URL" || return 1
     if [ -n "$2" ]; then
-        printf "API_CA_FILE='%s'\n" "$2"
+        printf "API_CA_FILE='%s'\n" "$2" || return 1
     fi
     if [ -f "$1" ]; then
-        LC_ALL=C awk '
-            NR == 1 { sub(/^\357\273\277/, "") }
-            /^[ \t]*(export[ \t]+)?["\047]?(API_URL|API_CA_FILE)["\047]?([ \t\r=:]|$)/ { next }
-            { print }' "$1"
+        other_settings "$1"
     fi
 }
 
-# The server the .env on stdin names, as server_url writes it: 1 when it
-# names none, "unreadable" when it does in a way not read here. Only told
-# apart from the one that was typed, never used.
+# The server of your own the .env on stdin names, as server_url writes it: 1
+# when it names none (no address, or fivenines.io's), "unreadable" when it
+# does in a way not read here. Only told apart from the one that was typed,
+# never used.
 env_server() {
     es_line=$(LC_ALL=C awk '
         NR == 1 { sub(/^\357\273\277/, "") }
@@ -1096,7 +1127,14 @@ env_server() {
         END { if (found) print line; exit !found }') || return 1
     es_value=$(printf '%s\n' "$es_line" | sed -e 's/^[^=]*=[[:space:]]*//' -e 's/[[:space:]]*$//' \
         -e 's/^"\([^"]*\)"$/\1/' -e "s/^'\\([^']*\\)'\$/\\1/")
-    server_url "$es_value" || echo unreadable
+    if [ -z "$es_value" ]; then
+        return 1
+    fi
+    es_value=$(server_url "$es_value") || es_value=unreadable
+    case "$es_value" in
+        https://fivenines.io | https://*.fivenines.io) return 1 ;;
+    esac
+    echo "$es_value"
 }
 
 # The server of this run: the one typed, whose recorded certificate file
@@ -1259,41 +1297,59 @@ write_server_files() {
     if [ -z "$SERVER_URL" ]; then
         return 0
     fi
-    mkdir -p "${WORK_DIR}/server-before"
-    for wsf_file in "$SERVER_CA_PATH" "$CONFIG_DIR/.env"; do
-        if [ -f "$wsf_file" ]; then
-            cp -p "$wsf_file" "${WORK_DIR}/server-before/"
-        fi
-    done
-    SERVER_FILES_KEPT=1
+    if [ "$FROM_SYSTEM" = "1" ]; then
+        mkdir -p "${WORK_DIR}/server-before"
+        for wsf_file in "$SERVER_CA_PATH" "$CONFIG_DIR/.env" "$SERVER_RECORD"; do
+            if [ -f "$wsf_file" ] && ! cp -p "$wsf_file" "${WORK_DIR}/server-before/"; then
+                exit_with_error "Could not keep a copy of $wsf_file. The system installation was not changed."
+            fi
+        done
+        SERVER_FILES_KEPT=1
+        # Until take_over_system_install, which has its own.
+        trap 'server_files_failed "Interrupted: the system installation was not changed."' INT TERM HUP
+    fi
     if [ -n "$SERVER_CA_COPY" ]; then
         if ! cp "$SERVER_CA_COPY" "${SERVER_CA_PATH}.fivenines-new" \
             || ! mv -f "${SERVER_CA_PATH}.fivenines-new" "$SERVER_CA_PATH"; then
-            exit_with_error "Could not write $SERVER_CA_PATH."
+            server_files_failed "Could not write $SERVER_CA_PATH."
         fi
     fi
     if ! (umask 077 && server_env "$CONFIG_DIR/.env" "${SERVER_CA_COPY:+$SERVER_CA_PATH}" > "${WORK_DIR}/env.new" \
         && cp "${WORK_DIR}/env.new" "$CONFIG_DIR/.env.fivenines-new") \
         || ! mv -f "$CONFIG_DIR/.env.fivenines-new" "$CONFIG_DIR/.env"; then
-        exit_with_error "Could not write $CONFIG_DIR/.env."
+        server_files_failed "Could not write $CONFIG_DIR/.env."
     fi
     write_server_record "$SERVER_RECORD" "${SERVER_CA_COPY:+$SERVER_CA_PATH}" "$AUTO_UPDATE" \
-        || exit_with_error "Could not record ${SERVER_URL} for the updates."
+        || server_files_failed "Could not record ${SERVER_URL} for the updates."
     if [ -z "$SERVER_CA_COPY" ]; then
         rm -f "$SERVER_CA_PATH"
     fi
     print_success "The agent reports to ${SERVER_URL}"
 }
 
-# --from-system undone: what write_server_files wrote for the agent, back as
-# it was.
+# --from-system undone: what write_server_files wrote, each file back as it
+# was. The record too: a later install must not find one of an installation
+# that never was.
 undo_server_files() {
-    for usf_file in "$SERVER_CA_PATH" "$CONFIG_DIR/.env"; do
-        rm -f "$usf_file"
-        if [ -f "${WORK_DIR}/server-before/${usf_file##*/}" ]; then
-            cp -p "${WORK_DIR}/server-before/${usf_file##*/}" "$usf_file" || true
+    if [ "${SERVER_FILES_KEPT:-0}" != "1" ]; then
+        return 0
+    fi
+    for usf_file in "$SERVER_CA_PATH" "$CONFIG_DIR/.env" "$SERVER_RECORD"; do
+        rm -f "${usf_file}.fivenines-new"
+        if [ ! -f "${WORK_DIR}/server-before/${usf_file##*/}" ]; then
+            rm -f "$usf_file"
+        elif ! cp -p "${WORK_DIR}/server-before/${usf_file##*/}" "${usf_file}.fivenines-new" \
+            || ! mv -f "${usf_file}.fivenines-new" "$usf_file"; then
+            rm -f "${usf_file}.fivenines-new"
+            print_warning "Could not put $usf_file back as it was."
         fi
     done
+}
+
+server_files_failed() {
+    trap '' INT TERM HUP
+    undo_server_files
+    exit_with_error "$1"
 }
 
 save_token() {
@@ -1913,8 +1969,13 @@ install_user_updater_files() {
     fi
     if [ -n "$iuu_enabled" ]; then
         rm -f "$iuu_conf.fivenines-new"
-        # Where releases come from stays as it is (read_server_record).
-        iuu_server=$(grep -E '^(server|ca_file)=' "$iuu_conf" 2> /dev/null) || true
+        # Where releases come from stays as it is (read_server_record): a file
+        # that cannot be read (2) is never replaced by one without it.
+        iuu_server=""
+        if [ -e "$iuu_conf" ] && ! iuu_server=$(grep -E '^(server|ca_file)=' "$iuu_conf" || [ "$?" -eq 1 ]); then
+            print_error "Could not read $iuu_conf."
+            return 1
+        fi
         if ! { printf '# Automatic agent updates: enabled=1 on, enabled=0 off (the server never overrides off).\nenabled=%s\n' "$iuu_enabled" && { [ -z "$iuu_server" ] || printf '%s\n' "$iuu_server"; }; } > "$iuu_conf.fivenines-new" \
             || ! chmod 644 "$iuu_conf.fivenines-new" || ! mv -f "$iuu_conf.fivenines-new" "$iuu_conf"; then
             rm -f "$iuu_conf.fivenines-new"
@@ -2361,13 +2422,21 @@ choose_system_server() {
     read_server_record /etc/fivenines_updater.conf 0 || css_rc=$?
     # A typed --server and --ca-file make up for a record that cannot be used.
     if [ "$css_rc" -eq 2 ] && [ -z "$css_url" ]; then
-        exit_with_error "The server recorded in /etc/fivenines_updater.conf (server=, ca_file=) cannot be used: name it, with --server HOST[:PORT] (and --ca-file FILE for an authority of your own). Nothing was changed."
+        exit_with_error "/etc/fivenines_updater.conf (server=, ca_file=) cannot be read or used, so nothing tells which server this host reports to: make it a file every account can read (mode 644), or name the server of your own it reports to, with --server HOST[:PORT] (and --ca-file FILE for an authority of your own). Nothing was changed."
     fi
     # The line alone, and only of a plain file: the fivenines account could
-    # have put a link there.
+    # have put a link there. No .env names no server; one that is a link, or
+    # that could not be read, tells nothing, and the move stops there: it
+    # would go on towards fivenines.io with the token of another server.
     # shellcheck disable=SC2016
-    css_env=$(as_root 'if [ -f "$1" ] && [ ! -L "$1" ]; then grep "API_URL" "$1" | head -c 4096; fi' \
-        "$SYSTEM_CONFIG_DIR/.env" 2> /dev/null | env_server) || css_env=""
+    if ! css_env=$(as_root '
+        if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 0; fi
+        [ -f "$1" ] && [ ! -L "$1" ] || exit 1
+        lines=$(LC_ALL=C grep "API_URL" "$1") || [ "$?" -eq 1 ] || exit 1
+        printf "%s\n" "$lines" | head -c 4096' "$SYSTEM_CONFIG_DIR/.env" 2> /dev/null); then
+        exit_with_error "$SYSTEM_CONFIG_DIR/.env is a link, or could not be read, so nothing tells which server the system agent reports to. Make it a plain file and re-run; if that server is your own, name it with --server HOST[:PORT] (and --ca-file FILE for an authority of your own). Nothing was changed."
+    fi
+    css_env=$(printf '%s\n' "$css_env" | env_server) || css_env=""
     if [ -z "$css_url" ]; then
         css_url="$SERVER_URL"
     fi
@@ -2528,7 +2597,10 @@ copy_system_state_files() {
         if [ "$state_file" = ".env" ] && [ -n "${SERVER_URL:-}" ]; then
             # The server is in this agent's own .env (write_server_files):
             # what is left, when there is anything, is copied beside it.
-            LC_ALL=C grep -Ev '^(API_URL|API_CA_FILE)=' "$state_stash/.env" > "$state_stash/.env.rest" || true
+            if ! other_settings "$state_stash/.env" > "$state_stash/.env.rest"; then
+                print_error "Could not keep the other settings of $SYSTEM_CONFIG_DIR/.env."
+                return 1
+            fi
             if ! grep -Eqv '^[[:space:]]*(#.*)?$' "$state_stash/.env.rest"; then
                 continue
             fi
@@ -2543,7 +2615,9 @@ copy_system_state_files() {
             print_error "Could not write $CONFIG_DIR/$state_dest."
             return 1
         fi
-        if [ "$state_file" = ".env" ]; then
+        if [ "$state_file" = ".env" ] && [ -n "${SERVER_URL:-}" ]; then
+            print_warning "The other settings of $SYSTEM_CONFIG_DIR/.env were copied to $CONFIG_DIR/$SYSTEM_ENV_COPY, which the agent does not read: the fivenines account could write them. Review them, and copy the lines you need to the end of $CONFIG_DIR/.env. Keep the first lines of that file, which name your server."
+        elif [ "$state_file" = ".env" ]; then
             print_warning "$SYSTEM_CONFIG_DIR/.env was copied to $CONFIG_DIR/$SYSTEM_ENV_COPY, which the agent does not read: the fivenines account could write it. Review it, and rename it to .env if you need it."
         else
             print_success "Carried over $state_file"
@@ -2609,9 +2683,7 @@ abort_system_takeover() {
         for state_file in $COPIED_STATE_FILES; do
             rm -f "${CONFIG_DIR:?}/${state_file:?}"
         done
-        if [ "${SERVER_FILES_KEPT:-0}" = "1" ]; then
-            undo_server_files
-        fi
+        undo_server_files
         restart_system_agent
         exit_with_error "$1"
     fi
@@ -2702,7 +2774,10 @@ take_over_system_install() {
                 systemctl stop fivenines-agent.service
             elif [ -f /etc/init.d/fivenines-agent ] && command -v rc-service > /dev/null 2>&1; then
                 rc-service fivenines-agent stop
-            fi' || exit_with_error "Could not stop the system agent: nothing was moved."
+            fi' || {
+            undo_server_files
+            exit_with_error "Could not stop the system agent: nothing was moved."
+        }
     else
         print_warning "Skipping the system agent stop (test mode)"
     fi
