@@ -43,6 +43,7 @@ WINDOWS_WORKFLOW = ".github/workflows/windows.yml"
 RELEASE_WORKFLOW = ".github/workflows/build-release.yml"
 DC_UNATTEND = "ci/windows-dc/autounattend.xml.in"
 DC_RUNNER = "ci/windows-dc/run-vm.sh"
+AGENT_RUNNING = "ci/windows-agent-running.ps1"
 DC_STAGE_SCRIPTS = (
     "ci/windows-dc/common.ps1",
     "ci/windows-dc/stage1.ps1",
@@ -270,6 +271,7 @@ def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     for watched in (
         "windows/installer/",
         "ci/windows-dc/",
+        "ci/windows-agent-running\\.ps1$",
         "fivenines_(setup|update|updater|uninstall)\\.ps1$",
         "\\.github/workflows/windows\\.yml$",
     ):
@@ -789,6 +791,7 @@ DC_WATCHED = (
     "windows/installer/Product.wxs",
     "windows/winsw/fivenines-agent.xml",
     "ci/windows-dc/run-vm.sh",
+    AGENT_RUNNING,
     SETUP,
     UPDATE,
     UNINSTALL,
@@ -1495,6 +1498,7 @@ def _windows_sources():
     paths = set(REPO_ROOT.glob("*.ps1"))
     paths |= set(REPO_ROOT.glob("windows/**/*"))
     paths |= set(REPO_ROOT.glob("ci/windows-dc/*"))
+    paths.add(REPO_ROOT / AGENT_RUNNING)
     return sorted(
         p for p in paths if p.is_file() and p.suffix in WINDOWS_SOURCE_SUFFIXES
     )
@@ -2650,3 +2654,99 @@ def test_the_readme_documents_the_install_folder():
         " installs into the default folder.",
     ):
         assert sentence in rows[0], sentence
+
+
+# Every look at "Running" that is not Assert-AgentRunning's own, by step or
+# file: how many, and what else proves the agent, or why none has to.
+LOOKS_AT_RUNNING = {
+    # Held 30 seconds on one process, then killed to see it restarted.
+    "Verify service is registered and running": 4,
+    # The process ID is compared across the refused repair.
+    "A repair is refused and leaves the service as it was": 1,
+    # An earlier release, let start before it is replaced; the upgraded agent
+    # is held 20 seconds on one process, with no unexpected stop.
+    "Upgrade from v1.22.1 and v1.24.7 keeps the account, TOKEN and service"
+    " configuration": 4,
+    # The process then goes through both refusals; the downgraded agent is held
+    # 20 seconds on one process, with no unexpected stop.
+    "Downgrade from the next version keeps the account, TOKEN and service"
+    " configuration": 4,
+    # Two are the updater's task. The service's two are Assert-Installed's: see
+    # test_the_updater_e2e_proves_each_agent_it_looks_at.
+    "The updater installs, switches back and rolls back through its task": 4,
+    # The helper's scheduled task.
+    "UpdateHelper.ps1 -Enable over a running and over a disabled task": 2,
+    # Get-AgentProcess's.
+    AGENT_RUNNING: 1,
+    # Wait-AgentRunning, called by Test-Installed alone, which then holds the
+    # agent 20 seconds on one process; the other two are DFSR's.
+    "ci/windows-dc/stage2.ps1": 4,
+    # Its agent is held 10 seconds on one process; the other two are the
+    # updater's task.
+    "ci/windows-own-server.ps1": 3,
+}
+
+
+def _looks_at_running(code):
+    """How many of these lines compare something with Running, wait for it, or
+    call a function that does nothing more."""
+    operator = r"(?:-c?(?:eq|ne|match|notmatch|like|in|contains)\b|WaitForStatus\()"
+    running = r"[^\"'\n]*(?:[\"'][^\"'\n]*\bRunning\s*[\"']|::Running\b)"
+    call = r"(?<!function )\bWait-(?:Agent)?Running\b"
+    return len(re.findall(rf"(?mi)^(?!\s*#).*(?:{operator}{running}|{call}).*$", code))
+
+
+# Value: protects=the E2E's word that the agent runs: the service manager restarts a crashed agent after 10 seconds, so one look at Running passes on an agent that crashes at every start; fails_when=a step or a script takes one more look at Running, or waits for it, instead of calling Assert-AgentRunning; why_new=ten such looks were green whatever the agent did; seam=none; no_claim=that Assert-AgentRunning is red on such an agent, which only a Windows machine shows
+def test_no_step_takes_one_look_at_running_for_proof():
+    found = {}
+    for block in re.split(r"(?m)^      - ", _read(WINDOWS_WORKFLOW))[1:]:
+        # Every step is counted, one without a name too.
+        name = re.match(r"(?:name: )?(.*)", block).group(1).strip()
+        found[name] = found.get(name, 0) + _looks_at_running(block)
+    scripts = set(REPO_ROOT.glob("ci/windows-*.ps1"))
+    scripts |= set(REPO_ROOT.glob("ci/windows-dc/*.ps1"))
+    assert len(scripts) >= 8
+    for path in scripts:
+        name = path.relative_to(REPO_ROOT).as_posix()
+        found[name] = _looks_at_running(_read(name))
+    assert {name: n for name, n in found.items() if n} == LOOKS_AT_RUNNING
+
+
+# Value: protects=the updater's E2E, whose Assert-Installed takes one look at the service; fails_when=a call of it is followed neither by a metrics payload of that agent nor by Assert-AgentRunning; why_new=five calls had nothing after them; seam=none; no_claim=what either proves, which the E2E shows
+def test_the_updater_e2e_proves_each_agent_it_looks_at():
+    job = _job(_read(WINDOWS_WORKFLOW), "smoke-msi-updater")
+    after = re.split(r"(?m)^ +Assert-Installed \$v[ab]$", job)[1:]
+    assert len(after) == 9
+    for text in after:
+        until = re.split(r"(?m)^ +(?:Invoke-UpdaterTask|&) ", text)[0]
+        assert re.search(r"(?m)^ +(?:Wait-Metrics|Assert-AgentRunning) ", until), until
+
+
+# Value: protects=the shared check of a running agent; fails_when=it starts the service itself (a refusal that stopped the agent would pass, as in the domain controller's old check), holds the process for less than the restart delay, forgets the unexpected stops, takes a missing earlier process for "no process to compare", accepts after an install a process from before it, or does not reach the domain controller; why_new=new script; seam=none; no_claim=its behavior, which only a Windows machine shows
+def test_the_shared_check_of_a_running_agent():
+    code = _code(AGENT_RUNNING)
+    assert not re.search(r"Start-Service|Restart-Service|\.Start\(|sc\.exe", code)
+    delay = re.search(
+        r'<onfailure action="restart" delay="(\d+) sec"', _read(WINSW_XML)
+    )
+    hold = re.search(r"(?m)^\$AgentHoldSeconds = (\d+)$", code)
+    assert int(hold.group(1)) >= int(delay.group(1)) == 10
+    assert "Id = 7031, 7034; StartTime = $Since" in code
+    assert '-not $Same) { return "no agent process was running before" }' in code
+    assert "$start -lt $StartedAfter) { return" in code
+    # Each caller says which process it means: the one from before a refusal,
+    # or one started after the install.
+    calls = re.findall(r"(?m)^ +Assert-AgentRunning .*$", _read(WINDOWS_WORKFLOW))
+    assert len(calls) >= 13
+    for call in calls:
+        assert re.search(r"-Same \$agent$|-StartedAfter \$began$", call), call
+    assert '"$repo/%s" "$payload/fivenines-dc/"' % AGENT_RUNNING in _read(DC_RUNNER)
+    stage2 = _code("ci/windows-dc/stage2.ps1")
+    assert '. "C:\\fn\\windows-agent-running.ps1"' in stage2
+    # Wait-AgentRunning starts the service after 30 seconds: Test-Installed's.
+    assert stage2.count("Wait-AgentRunning") == 2
+    for refusal in ("S10", "S11", "S13"):
+        assert (
+            'Check-AgentRunning "%s the agent was not stopped" -Same $agent' % refusal
+            in stage2
+        )

@@ -30,9 +30,11 @@ $Ready = "is writable by administrators only."
 $Package, $Next, $Old = $Package, $Next, $Old | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
 $Logs = (Resolve-Path -LiteralPath $Logs).Path
+. (Join-Path $PSScriptRoot "windows-agent-running.ps1")
 $script:Failures = @()
 $script:Run = 0
 $script:Case = ""
+$script:Began = Get-Date
 
 function Start-Case([string]$name) {
     $script:Case = $name
@@ -56,6 +58,7 @@ function Get-Sddl([string]$path) {
 function Invoke-Package([string]$mode, [string]$msi, [string]$properties = "") {
     $script:Run++
     $written = Join-Path $Logs ("folder-{0}-{1:D2}.log" -f $Part, $script:Run)
+    $script:Began = Get-Date
     $p = Start-Process msiexec -ArgumentList "$mode `"$msi`" $properties /qn /norestart /l*v `"$written`"" -Wait -PassThru
     $script:Log = [System.IO.File]::ReadAllText($written)
     $script:Said = @($script:Log -split "\r?\n" | ForEach-Object { if ($_ -match "^WixQuietExec(64)?:\s+(.*)$") { $Matches[2] } }) -join "`n"
@@ -88,15 +91,14 @@ function Get-AgentProcesses {
     return (@(Get-Process -Name "fivenines-agent-service", "fivenines-agent-windows-amd64" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id } | Sort-Object) -join ",")
 }
 
+# The agent the last msiexec started runs: one process, for 10 seconds
+# (windows-agent-running.ps1). What it wrote goes to the logs, not to the output.
 function Wait-Agent {
-    (Get-Service -Name "fivenines-agent").WaitForStatus("Running", "00:01:00")
-    $deadline = (Get-Date).AddSeconds(60)
-    while (-not (Get-Process -Name "fivenines-agent-windows-amd64" -ErrorAction SilentlyContinue)) {
-        if ((Get-Date) -gt $deadline) { throw "the agent's process did not start" }
-        Start-Sleep -Milliseconds 500
+    $fault = Get-AgentFault -StartedAfter $script:Began
+    if ($fault) {
+        Get-AgentHistory | Set-Content -LiteralPath (Join-Path $Logs "agent-$Part.log") -Encoding UTF8
+        throw "the agent does not keep running: $fault"
     }
-    # The bootloader's own child, then a moment of running.
-    Start-Sleep -Seconds 5
 }
 
 function Assert-Ready([string]$folder) {

@@ -2621,6 +2621,7 @@ jobs:
         timeout-minutes: 25
         run: |
           $ErrorActionPreference = "Stop"
+          . ./ci/windows-agent-running.ps1
           $msiUrl = "file:///" + (Resolve-Path fivenines-agent.msi).Path.Replace('\', '/')
           # This build is in no signed SHA256SUMS: its digest is pinned, as
           # an operator pins a build no stable release lists.
@@ -2638,29 +2639,35 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw ("fivenines_update.ps1 exited {0}: {1}" -f $LASTEXITCODE, ($scriptErrors -join " ")) }
           }
           function Assert-Installed {
-            $agent = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+            $product = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
                      Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" }
-            if (-not $agent) { throw "the agent is no longer installed" }
-            for ($i = 0; $i -lt 30; $i++) {
-              if ((Get-Service -Name "fivenines-agent").Status -eq "Running") { return }
-              Start-Sleep -Seconds 2
-            }
-            throw "the service is not Running"
+            if (-not $product) { throw "the agent is no longer installed" }
+          }
+          # The step that applies a password restarts the service: another
+          # process, or the password was not applied to a running agent. The
+          # last one of a row is held for 10 seconds: an account or a password
+          # the agent cannot run with ends that one too.
+          function Assert-Restarted($Before) {
+            Assert-Installed
+            $now = Get-AgentProcess
+            if (-not $Before -or -not $now -or $now -eq $Before) { throw "the service was not restarted: agent process [$Before] -> [$now]" }
           }
 
+          $agent = Get-AgentProcess
           $refused = $null
           try { Invoke-Update ("Wrong-" + [guid]::NewGuid()) "update-wrong.log" } catch { $refused = "$_" }
           if (-not $refused -or $refused -notmatch "does not log") { throw "a wrong password was not refused before msiexec: $refused" }
           if (Test-Path "update-wrong.log") { throw "msiexec ran although the preflight refused" }
           Assert-Installed
-          Write-Host "Wrong password refused before msiexec; the agent is still installed and Running."
+          Assert-AgentRunning "after a refused password" -Same $agent
+          Write-Host "Wrong password refused before msiexec; the agent is still installed and was not stopped."
 
           $password = 'Fn9 r$i;ght\pw_' + (Get-Random)
           Set-LocalUser -Name "fivenines-agent" -Password (ConvertTo-SecureString $password -AsPlainText -Force)
           Invoke-Update $password "update-right.log"
-          Assert-Installed
+          Assert-Restarted $agent
           Restart-Service -Name "fivenines-agent"
-          Assert-Installed
+          $agent = Get-AgentProcess
           if (Test-Path "update-right.log") { throw "msiexec ran although this version was already installed" }
           Write-Host "Right password applied to the installed agent by the MSI's own account step; the service restarts with it."
 
@@ -2688,7 +2695,8 @@ jobs:
           if (Test-Path "setup-in-place.log") { throw "msiexec ran: the relative -MsiPath was not read as the installed version" }
           if ((Get-Content $transcript -Raw) -notmatch "-Token was not written") { throw "fivenines_setup.ps1 did not warn that -Token was not written" }
           if ((Get-Content $tokenPath -Raw) -ne $tokenBefore) { throw "the TOKEN file changed" }
-          Assert-Installed
+          Assert-Restarted $agent
+          $agent = Get-AgentProcess
           Write-Host "fivenines_setup.ps1 with a relative -MsiPath applied the password in place, kept TOKEN and said so."
 
           # A file Windows Installer cannot read (any file that is not an
@@ -2703,6 +2711,7 @@ jobs:
           if (-not $refused -or $refused -notmatch "cannot read the MSI's ProductVersion") { throw "a file Windows Installer cannot read was not refused: $refused" }
           if (Test-Path "update-unreadable.log") { throw "msiexec ran although the preflight refused" }
           Assert-Installed
+          Assert-AgentRunning "with the new password, after a refused file" -Same $agent
           Write-Host "A file Windows Installer cannot read is refused before msiexec."
 
           # The service moved to another account (LocalSystem here): the step
@@ -2785,7 +2794,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "sc.exe config back to delayed-auto failed: $scOut" }
           }
           Restart-Service -Name "fivenines-agent"
-          Assert-Installed
           Write-Host "A service running as another account is refused; its account is untouched."
 
           # On its account, the fallback after a failed msiexec starts the
@@ -2798,8 +2806,10 @@ jobs:
           Restore-AgentServiceAfterFailure -WasRunning $true -LogFile $otherLog
           Start-Sleep -Seconds 5
           if ((Get-Service -Name "fivenines-agent").Status -ne "Stopped") { throw "the fallback started an agent that was not running before msiexec, or without the stop in the log" }
+          $began = Get-Date
           Restore-AgentServiceAfterFailure -WasRunning $true -LogFile $stoppedLog
           Assert-Installed
+          Assert-AgentRunning "back on its account, started by the fallback" -StartedAfter $began
           $key = Get-ItemProperty $svcKey
           if ($key.Start -ne 2 -or $key.DelayedAutostart -ne 1) { throw "the service is not Automatic (Delayed Start) again: Start=$($key.Start) DelayedAutostart=$($key.DelayedAutostart)" }
           Write-Host "On its account, the fallback starts only the agent the upgrade's stop left stopped."
@@ -2859,6 +2869,7 @@ jobs:
         timeout-minutes: 10
         run: |
           $ErrorActionPreference = "Stop"
+          . ./ci/windows-agent-running.ps1
           $cfg = Join-Path $env:ProgramData "fivenines_agent"
           $logs = Join-Path $cfg "logs"
           $sid = (Get-LocalUser -Name "fivenines-agent").SID.Value
@@ -2885,6 +2896,7 @@ jobs:
           Remove-Item -LiteralPath $tokenPath -Force
           New-Link "/H" $tokenPath (Join-Path $victims "token-target.txt")
           # Value: protects=an update over a TOKEN replaced by a hard link changes nothing and leaves the agent running; fails_when=the update stops exiting on an unreadable TOKEN or reads it by name again; why_new=Read-AgentTokenFile is tested alone in the Tests job, never the script's own flow; seam=none; no_claim=TOKEN-grammar refusals
+          $agent = Get-AgentProcess
           # Under "Stop", Windows PowerShell 5.1 turns a native command's
           # stderr line into a terminating error once 2>&1 merges it.
           $savedPreference = $ErrorActionPreference
@@ -2897,7 +2909,7 @@ jobs:
           }
           Write-Host $out
           if ($code -ne 1 -or $out -notmatch "has 2 names \(a hard link\)" -or $out -notmatch "Nothing was changed") { throw "fivenines_update.ps1 did not refuse a TOKEN replaced by a hard link (exit $code)" }
-          if ((Get-Service -Name "fivenines-agent").Status -ne "Running") { throw "the refused update stopped the agent" }
+          Assert-AgentRunning "after the refused update" -Same $agent
           $before = @{}
           foreach ($p in @(Get-ChildItem -LiteralPath $victims -Force) + (Get-Item -LiteralPath $victims)) {
             $before[$p.FullName] = @((Get-Acl -LiteralPath $p.FullName).Sddl, $(if ($p.PSIsContainer) { "" } else { [System.IO.File]::ReadAllText($p.FullName) }))
@@ -2906,6 +2918,7 @@ jobs:
           $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /l*v uninstall-planted.log" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /x failed: $($p.ExitCode)" }
           $token = "ci-planted-$(Get-Random)"
+          $began = Get-Date
           $p = Start-Process msiexec -ArgumentList "/i fivenines-agent.msi TOKEN=$token /qn /l*v install-planted.log" -Wait -PassThru
           $log = [System.IO.File]::ReadAllText((Resolve-Path install-planted.log))
           $log -split "`r?`n" | Where-Object { $_ -match "WixQuietExec" -and $_ -notmatch "powershell\.exe" } | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
@@ -2935,8 +2948,7 @@ jobs:
           foreach ($want in "Took ownership of $logs", "planted-hard (2 names: a hard link)", "planted-symlink.log (a link)") {
             if (-not $log.Contains($want)) { throw "install-planted.log does not say: $want" }
           }
-          for ($i = 0; $i -lt 30 -and (Get-Service -Name "fivenines-agent").Status -ne "Running"; $i++) { Start-Sleep -Seconds 2 }
-          if ((Get-Service -Name "fivenines-agent").Status -ne "Running") { throw "the service did not reach Running" }
+          Assert-AgentRunning "after the reinstall over planted links" -StartedAfter $began
           Remove-Item -LiteralPath (Join-Path $cfg "planted-hard"), (Join-Path $logs "planted-hard.log"), (Join-Path $logs "planted-symlink.log") -Force
           cmd /c rmdir (Join-Path $cfg "planted-junction")
           Write-Host "Reinstalled over planted links: every target untouched, TOKEN a new file, the log directory taken back."
@@ -3063,6 +3075,7 @@ jobs:
         timeout-minutes: 20
         run: |
           $ErrorActionPreference = "Stop"
+          . ./ci/windows-agent-running.ps1
           $src = Get-Content windows/installer/DelegateWmiStorageNamespace.ps1 -Raw
           Invoke-Expression ([regex]::Match($src, "(?ms)^function Get-WmiNamespaceSD \{.*?^\}").Value)
           function Get-StorageAceSids {
@@ -3083,23 +3096,17 @@ jobs:
             if ($text.Contains($token)) { throw "the TOKEN value is in $Log" }
             if ($Secret -and $text.Contains($Secret)) { throw "the service account password is in $Log" }
           }
-          function Wait-Running {
-            for ($i = 0; $i -lt 30; $i++) {
-              if ((Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue).Status -eq "Running") { return }
-              Start-Sleep -Seconds 2
-            }
-            throw "the service did not reach Running"
-          }
 
           # 1. Rotate.
           $kept = Get-LocalUser -Name "fivenines-agent"
+          $began = Get-Date
           Install-Msi "rotate.log" ""
-          Wait-Running
+          Assert-AgentRunning "after the reinstall over the kept account" -StartedAfter $began
           $after = Get-LocalUser -Name "fivenines-agent"
           if ($after.SID -ne $kept.SID) { throw "the reinstall replaced the account instead of rotating it" }
           if ($after.Description -ne $kept.Description) { throw "the reinstall retagged a member server's account: '$($after.Description)'" }
           if (-not $after.PasswordLastSet -or $after.PasswordLastSet -le $kept.PasswordLastSet) { throw "the password was not rotated" }
-          Write-Host "Reinstalled over the kept account: rotated, same SID and tag, service Running."
+          Write-Host "Reinstalled over the kept account: rotated, same SID and tag, the agent runs."
           $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall-rotate.log" -Wait -PassThru
           Write-Host "msiexec /x (uninstall-rotate.log) exit code: $($p.ExitCode)"
           if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-rotate.log) failed: $($p.ExitCode)" }
@@ -3110,12 +3117,13 @@ jobs:
           if ((Get-StorageAceSids) -notcontains $orphan) { throw "expected the deleted account's WMI grant to remain" }
           Write-Host "Deleted fivenines-agent by hand; its WMI grant ($orphan) remains."
           $password = 'Fn9 -p$a;ss\w0rd_' + (Get-Random)
+          $began = Get-Date
           Install-Msi "reinstall.log" ('SERVICEACCOUNTPASSWORD="{0}"' -f $password) $password
-          Wait-Running
+          Assert-AgentRunning "after the reinstall with the operator's password" -StartedAfter $began
           $sid = (Get-LocalUser -Name "fivenines-agent").SID.Value
           $count = @(Get-StorageAceSids | Where-Object { $_ -eq $sid }).Count
           if ($count -ne 1) { throw "expected exactly one WMI grant for $sid, found $count" }
-          Write-Host "Reinstalled as $sid with the operator's password, granted once, service Running."
+          Write-Host "Reinstalled as $sid with the operator's password, granted once, the agent runs."
 
           # 3. The uninstall script.
           $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall2.log" -Wait -PassThru
@@ -3557,6 +3565,7 @@ jobs:
         timeout-minutes: 15
         run: |
           $ErrorActionPreference = "Stop"
+          . ./ci/windows-agent-running.ps1
           $cfg = Join-Path $env:ProgramData "fivenines_agent"
           if (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Recurse -Force }
           function Invoke-Msi($Arguments) {
@@ -3582,7 +3591,10 @@ jobs:
           $token = "ci-downgrade-$(Get-Random)"
           $code = Invoke-Msi "/i fivenines-agent-next.msi TOKEN=$token /qn /l*v downgrade-next.log"
           if ($code -ne 0) { throw "installing the next version failed: $code" }
+          # Neither refusal below may stop it: the first one's check holds this
+          # very process for its 10 seconds, the second one's costs nothing.
           Wait-Running "the next version's install"
+          $agent = Get-AgentProcess
           $nextVersion = @(Get-Products)[0].DisplayVersion
           $sid = (Get-LocalUser -Name "fivenines-agent").SID.Value
           $before = Get-ServiceState
@@ -3598,7 +3610,7 @@ jobs:
           if (-not (Select-String -LiteralPath downgrade-refused-1.24.7.log -Pattern "A newer version of Fivenines Agent is already installed" -Quiet)) {
             throw "v1.24.7's refusal is not its downgrade message (see downgrade-refused-1.24.7.log)"
           }
-          Wait-Running "v1.24.7's refused downgrade"
+          Assert-AgentRunning "after v1.24.7's refused downgrade" -Same $agent
           if ((Get-ServiceState) -ne $before) { throw "v1.24.7's refused downgrade changed the service: $(Get-ServiceState)" }
 
           # This build refuses without ALLOWDOWNGRADE=1, at its launch
@@ -3616,7 +3628,7 @@ jobs:
           if (Select-String -LiteralPath downgrade-unasked.log -Pattern "fivenines-agent: Stopped" -SimpleMatch -Quiet) {
             throw "the refused downgrade stopped the agent (see downgrade-unasked.log)"
           }
-          Wait-Running "the refused downgrade"
+          Assert-AgentRunning "after the refused downgrade" -Same $agent
           if ((Get-ServiceState) -ne $before) { throw "the refused downgrade changed the service: $(Get-ServiceState)" }
 
           # With it, this build replaces it.
@@ -3726,6 +3738,7 @@ jobs:
         timeout-minutes: 45
         run: |
           $ErrorActionPreference = "Stop"
+          . ./ci/windows-agent-running.ps1
           $service = "fivenines-agent"
           $cfg = Join-Path $env:ProgramData "fivenines_agent"
           $stateDir = Join-Path $env:ProgramData "fivenines_updater"
@@ -3858,6 +3871,8 @@ jobs:
             Write-Host ((Get-Status) -replace "`n", " ")
             if ($info.LastTaskResult -ne 0) { throw "the updater run exited $($info.LastTaskResult) ($Label)" }
           }
+          # One look at the service: followed by Wait-Metrics, which only an
+          # agent that finished a tick passes, or by Assert-AgentRunning.
           function Assert-Installed($Version) {
             $products = @(Get-Products)
             if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $Version) {
@@ -3919,8 +3934,10 @@ jobs:
             # The veto: the request is left alone.
             Set-Control @{ agent_update = @{ version = $vb; retry = "e2e-1" } }
             Wait-Request $vb
+            $agent = Get-AgentProcess
             Invoke-UpdaterTask "vetoed"
             Assert-Installed $va
+            Assert-AgentRunning "under the veto" -Same $agent
             if ((Get-StatusValue "enabled") -ne "0") { throw "the status does not say disabled" }
             Assert-MinVersion $repoMin
             if (-not (Test-Path -LiteralPath (Join-Path $stateDir "min_version_checked"))) { throw "the latest release's MIN_VERSION was not read under the veto" }
@@ -3956,8 +3973,10 @@ jobs:
             Assert-Last $vb "rolled_back" "api_error"
             $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
             Wait-Metrics $va $since
+            $agent = Get-AgentProcess
             Invoke-UpdaterTask "the same request again"
             Assert-Installed $va
+            Assert-AgentRunning "after the held request" -Same $agent
             Assert-Last $vb "rolled_back" "api_error"
 
             # C, whose agent ends before its first tick: rolled back to A.
@@ -3979,6 +3998,8 @@ jobs:
             if ($took -gt 100) { throw "C was judged after $took s" }
             $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
             Wait-Metrics $va $since
+            # C's agent ended on purpose: what follows counts from here.
+            $AgentChecksSince = Get-Date
 
             # C's manifest stated B: recorded, A running below it.
             Assert-MinVersion $vb
@@ -3989,21 +4010,26 @@ jobs:
             # back above: a request would wait for a new nonce's hour). One
             # run at a time: the task's own may hold the lock.
             Set-Control @{ agent_update = @{ version = $va; retry = "e2e-5" } }
+            $began = Get-Date
             for ($i = 0; $i -lt 5 -and @(Get-Products)[0].DisplayVersion -ne $vb; $i++) {
               if ($i -gt 0) { Start-Sleep -Seconds 60 }
               & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -UpdateNow -Version $vb
               if ($LASTEXITCODE -ne 0) { throw "-UpdateNow -Version $vb exited $LASTEXITCODE" }
             }
             Assert-Installed $vb
+            Assert-AgentRunning "after -UpdateNow" -StartedAfter $began
+            $agent = Get-AgentProcess
 
             # Then A, committed here and its MSI kept: refused, by the
             # server's request and by an administrator's.
             Wait-Request $va
             Invoke-UpdaterTask "B to A, older than the oldest accepted version"
             Assert-Installed $vb
+            Assert-AgentRunning "after the server's refused request" -Same $agent
             Assert-Last $va "refused" "below_min_version"
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -UpdateNow -Version $va
             Assert-Installed $vb
+            Assert-AgentRunning "after the administrator's refused request" -Same $agent
             Assert-Last $va "refused" "below_min_version"
             Assert-MinVersion $vb
 
@@ -4473,6 +4499,7 @@ jobs:
         timeout-minutes: 15
         run: |
           $ErrorActionPreference = "Stop"
+          . ./ci/windows-agent-running.ps1
           $dir = Join-Path $env:ProgramData "fivenines_update_helper"
           $msi = "old-1.24.11.msi"
           & curl.exe -fsSL --retry 3 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v1.24.11/fivenines-agent-windows-amd64.msi"
@@ -4488,14 +4515,14 @@ jobs:
             New-Item -ItemType Directory -Path $dir | Out-Null
             $out = & icacls.exe $dir /setowner "*$($user.SID.Value)" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed: $out" }
+            $began = Get-Date
             $p = Start-Process msiexec -ArgumentList "/i updater-e2e\updater-b.msi UPDATEHELPER=1 /qn /l*v helper-upgrade-refused.log" -Wait -PassThru
             if ($p.ExitCode -ne 0) { Get-Content helper-upgrade-refused.log -Tail 100; throw "the upgrade exited $($p.ExitCode)" }
             $log = [System.IO.File]::ReadAllText((Resolve-Path helper-upgrade-refused.log)) -replace "(?m)^WixQuietExec(64)?:", "" -replace "\s", ""
             if (-not $log.Contains("isnotthehelper's(owner,owner" + $user.SID.Value)) { throw "helper-upgrade-refused.log does not name the owner" }
-            $service = Get-Service -Name "fivenines-agent"
-            $service.WaitForStatus("Running", "00:01:00")
+            Assert-AgentRunning "after the upgrade whose helper was refused" -StartedAfter $began
             $products = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" })
-            Write-Host ("after the upgrade: service {0}, installed {1}" -f $service.Status, (($products | ForEach-Object { $_.DisplayVersion }) -join ", "))
+            Write-Host ("after the upgrade: installed {0}" -f (($products | ForEach-Object { $_.DisplayVersion }) -join ", "))
             if ($products.Count -ne 1 -or $products[0].DisplayVersion -eq "1.24.11") { throw "the upgrade did not leave the new release installed alone" }
             if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue) { throw "a refused helper registered a task" }
             $choice = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent" -Name UpdateHelper -ErrorAction SilentlyContinue).UpdateHelper
@@ -4734,13 +4761,14 @@ jobs:
 
   # Whether the domain controllers run: on request, else when what their E2E
   # tests changed: the MSI sources (windows/installer/, and windows/winsw/ for
-  # the service it installs), the bootstrap scripts, the DC harness or this
-  # workflow (their Markdown aside). Compared cumulatively, so a run a newer
-  # push cancelled (the concurrency group cancels a running one) is made up by
-  # the next: main with the latest v* tag, a pull request with the branch it
-  # goes into (its HEAD is its merge into that branch), any other branch with
-  # where it left main. Never on a tag: the main push before it ran them for
-  # every installer change since the last release.
+  # the service it installs), the bootstrap scripts, the DC harness (with
+  # ci/windows-agent-running.ps1) or this workflow (their Markdown aside).
+  # Compared cumulatively, so a run a newer push cancelled (the concurrency
+  # group cancels a running one) is made up by the next: main with the latest
+  # v* tag, a pull request with the branch it goes into (its HEAD is its merge
+  # into that branch), any other branch with where it left main. Never on a
+  # tag: the main push before it ran them for every installer change since the
+  # last release.
   installer-changed:
     name: Domain controllers needed?
     if: *whole
@@ -4796,7 +4824,7 @@ jobs:
           # read as "no installer file changed".
           changed=$(git diff --name-only --no-renames "$base" HEAD)
           files=$(printf '%s\n' "$changed" | grep -v '\.md$' || true)
-          if printf '%s\n' "$files" | grep -E '^(windows/installer/|windows/winsw/|ci/windows-dc/|fivenines_(setup|update|updater|uninstall)\.ps1$|\.github/workflows/windows\.yml$)'; then
+          if printf '%s\n' "$files" | grep -E '^(windows/installer/|windows/winsw/|ci/windows-dc/|ci/windows-agent-running\.ps1$|fivenines_(setup|update|updater|uninstall)\.ps1$|\.github/workflows/windows\.yml$)'; then
             answer true "the installer changed"
           fi
           answer false "no installer file changed"
