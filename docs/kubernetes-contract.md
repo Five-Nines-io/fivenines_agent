@@ -386,7 +386,7 @@ enrollment key least of all. Never `nodes/proxy`, `exec`, ConfigMaps or any othe
 
 | `examples/push/` | |
 |---|---|
-| `healthy.json` | three nodes, every kind of row, a pod owned by another kind of object |
+| `healthy.json` | three nodes, every kind of row but a warning, a pod owned by another kind of object |
 | `problem_*.json` | one per problem code |
 | `dead_node.json` | a node that stopped answering, and its pods |
 | `refused_kind.json` | the right to list pods is missing |
