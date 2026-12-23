@@ -71,8 +71,16 @@ class Machine:
         return read_file(self.file(name), self.top, self.root, private)
 
     def is_off(self) -> bool:
-        """The mark that `off` leaves, whatever it is made of."""
-        return os.path.lexists(self.file("off"))
+        """The mark that `off` leaves, whatever it is made of. One that cannot be
+        looked at is not "on"."""
+        path = self.file("off")
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return False
+        except OSError as error:
+            raise Unusable(f"{path} cannot be read ({error.strerror})") from None
+        return True
 
     def marks(self) -> dict[str, str]:
         """What tells this machine from a copy of it."""

@@ -15,8 +15,12 @@ CollectMode=inactive-or-failed
 # this file above an older program.
 ExecStart=/opt/fivenines/fivenines_agent shell session %i
 # What a session leaves when its program is killed. It names the link too: the
-# release that the session ran from can be gone by then.
-ExecStopPost=/opt/fivenines/fivenines_agent shell reap %i
+# release that the session ran from can be gone by then. This word
+# and `session` come in the same first release. "-": when an update is taken back
+# to a release before that one, its program answers that it does not know the
+# word, which is no failure of the session. What the session left is written down
+# still, and the next program that knows the word ends it.
+ExecStopPost=-/opt/fivenines/fivenines_agent shell reap %i
 WorkingDirectory=/
 # The library reads its settings, when it is loaded, at a path nobody owns.
 Environment=OPENSSL_CONF=/dev/null

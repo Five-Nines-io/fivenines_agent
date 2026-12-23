@@ -34,6 +34,12 @@ from tests.shell_agent import Agent, here, is_alive, lost, wait_for, way_back
 from tests.shell_machine import WORKS, FakeMachine
 
 ACCOUNT = "shell-seb"
+AUDIT = 4_000_000_001
+
+
+def audited(pid):
+    """Only root can make the audit give the shell a number of its own."""
+    return 7 if pid == "self" else AUDIT
 
 
 @pytest.fixture
@@ -47,6 +53,7 @@ def agent(fake, monkeypatch):
     monkeypatch.setattr(terminal, "_give", lambda *_: None)
     monkeypatch.setattr(terminal, "_become", lambda *_: None)
     monkeypatch.setattr(terminal, "_name_in_the_audit", lambda *_: None)
+    monkeypatch.setattr(running, "audit_session", audited)
     before = signal.getsignal(signal.SIGCHLD)
     kernel.keep_descendants()
     agent = here(fake)
@@ -577,10 +584,7 @@ def test_orphans_never_hold_the_loop(tmp_path, agent, monkeypatch):
 
 def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     """Its place is not another's yet, and says how to find it."""
-    number, there = 4_000_000_001, [True]
-    monkeypatch.setattr(
-        running, "audit_session", lambda pid: 7 if pid == "self" else number
-    )
+    there = [True]
     monkeypatch.setattr(running, "SEAL_LIMIT", 0.1)
     monkeypatch.setattr(running, "END_LIMIT", 0.3)
     monkeypatch.setattr(running, "end_all", lambda spare: 2)
@@ -597,7 +601,7 @@ def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     every = Places(fake.machine.run, fake.top, os.getuid(), ends)
     assert not every.has_room(1) and not every.has_room(1)
     there.clear()
-    assert every.has_room(1) and set(asked) == {number}
+    assert every.has_room(1) and set(asked) == {AUDIT}
 
 
 # --- an end that does not break a package --------------------------------------------------------------
@@ -742,7 +746,7 @@ def test_it_has_work_to_do_after_the_lock(fake, agent, lock, monkeypatch):
     agent.type("close")
     wait_for(lambda: any("may finish" in line for line in agent.lines))
     open(lock + ".go", "w").close()
-    wait_for(lambda: running.holder(fake.machine, sure=True) is None)
+    wait_for(lambda: not running.holders(fake.machine, sure=True))
     time.sleep(0.2)
     assert is_alive(pid) and not has_room(fake)
     os.unlink(lock + ".after")
@@ -779,12 +783,75 @@ def test_it_let_go_of_the_lock_before_the_end(fake, agent, lock, monkeypatch, ag
     nothing_is_left(fake)
 
 
+def test_two_at_work_when_the_end_comes(fake, agent, lock):
+    """Each is waited for, and the log says when each is done."""
+    other = lock + "-2"
+    open(other, "w").close()
+    object.__setattr__(fake.machine, "package_locks", (lock, other))
+    one = f"{sys.executable} -c '{WORKS}'"
+    with open(lock + ".sh", "w") as f:
+        f.write(f"{one} {lock} a lockf &\n{one} {other} a lockf\n")
+    agent.open()
+    agent.type("typed", f"sh {lock}.sh\n".encode())
+    agent.until(lambda: agent.page.shown.count(b"=") >= 4)
+    said = lambda text: sum(text in line for line in agent.lines)  # noqa: E731
+    agent.type("close")
+    wait_for(lambda: said("may finish") == 2)
+    open(lock + ".go", "w").close()
+    wait_for(lambda: said("is waited for no more") == 1)
+    assert not os.path.exists(other + ".done") and not has_room(fake)
+    open(other + ".go", "w").close()
+    agent.end()
+    assert os.path.exists(lock + ".done") and os.path.exists(other + ".done")
+    assert said("is waited for no more") == 2 and said("may finish") == 2
+    nothing_is_left(fake)
+
+
+def test_another_had_the_lock_since(fake, agent, lock, monkeypatch):
+    """The first still writes what it did, and the other one came and went."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    seen, looks = [], running.Running._holders
+
+    def look(self, now, sure=False):
+        found = looks(self, now, sure)
+        seen.append({pid for pid, _ in found})
+        return found
+
+    monkeypatch.setattr(running.Running, "_holders", look)
+    other = lock + "-2"
+    open(other, "w").close()
+    object.__setattr__(fake.machine, "package_locks", (lock, other))
+    open(lock + ".after", "w").close()
+    open(other + ".go", "w").close()  # it ends as soon as it had it
+    one = f"{sys.executable} -c '{WORKS}'"
+    with open(lock + ".sh", "w") as f:
+        f.write(f"{one} {lock} a lockf &\nread line\n{one} {other} a lockf\n")
+        f.write("exec sleep 60\n")
+    agent.open()
+    agent.type("typed", f"sh {lock}.sh\n".encode())
+    agent.until(lambda: agent.page.shown.count(b"=") >= 2)
+    pid = int(agent.page.shown.split(b"pid=")[1].split(b"=")[0])
+    wait_for(lambda: seen[-1:] == [{pid}])
+    open(lock + ".go", "w").close()
+    wait_for(lambda: not seen[-1])
+    agent.type("typed", b"\n")
+    wait_for(lambda: os.path.exists(other + ".done"))
+    assert seen[-1:] != [{pid}]
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    assert is_alive(pid) and not has_room(fake)
+    os.unlink(lock + ".after")
+    agent.end()
+    assert os.path.exists(lock + ".done") and not is_alive(pid)
+    nothing_is_left(fake)
+
+
 def test_the_lock_is_looked_at_when_nothing_happens(agent, monkeypatch):
     """Or a quiet installation is found only when the idle limit has come."""
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.05)
     agent.open()
     looks = []
-    monkeypatch.setattr(running.Running, "_holder", lambda *_: looks.append(1))
+    monkeypatch.setattr(running.Running, "_holders", lambda *_: looks.append(1) or {})
     monkeypatch.setattr(relayed.Relayed, "next_time", lambda self: running.NEVER)
     wait_for(lambda: len(looks) > 5)
 
@@ -811,7 +878,7 @@ def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch
     works(agent, lock)
     agent.type("close")
     wait_for(lambda: any("may finish" in line for line in agent.lines))
-    real, looks = running.holder, []
+    real, looks = running.holders, []
 
     def fails(machine, sure):
         looks.append(sure)
@@ -819,7 +886,7 @@ def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch
             raise OSError(24, "Too many open files")
         return real(machine, sure)
 
-    monkeypatch.setattr(running, "holder", fails)
+    monkeypatch.setattr(running, "holders", fails)
     open(lock + ".go", "w").close()
     agent.end()
     assert looks == [True, True]
@@ -830,14 +897,14 @@ def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch
 def test_a_table_that_cannot_be_read_when_the_end_comes(fake, agent, lock, monkeypatch):
     """Whether somebody is at work is not known, so nothing is ended yet."""
     pid = works(agent, lock)
-    real, fails = running.holder, [1, 1]
+    real, fails = running.holders, [1, 1]
 
-    def holder(machine, sure):
+    def holds(machine, sure):
         if sure and fails and fails.pop():
             raise OSError(24, "Too many open files")
         return real(machine, sure)
 
-    monkeypatch.setattr(running, "holder", holder)
+    monkeypatch.setattr(running, "holders", holds)
     agent.type("close")
     wait_for(lambda: any("may finish" in line for line in agent.lines))
     assert is_alive(pid) and not fails
@@ -859,7 +926,7 @@ def test_one_that_ended_is_not_waited_for(fake, agent, lock, monkeypatch):
         late.append(is_alive(pid))
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr(running, "holder", fails)
+    monkeypatch.setattr(running, "holders", fails)
     open(lock + ".go", "w").close()
     agent.end()
     assert late[-1] is False
@@ -867,16 +934,25 @@ def test_one_that_ended_is_not_waited_for(fake, agent, lock, monkeypatch):
     nothing_is_left(fake)
 
 
+def test_one_that_ended_when_it_was_found(fake, agent, monkeypatch):
+    agent.open()
+    monkeypatch.setattr(running, "holders", lambda *_: {2**22 + 1: "a lock"})
+    agent.type("close")
+    agent.end()
+    assert not any("may finish" in line for line in agent.lines)
+    nothing_is_left(fake)
+
+
 def test_whether_one_may_still_run(monkeypatch):
     began = processes.started_at(os.getpid())
-    assert running._may_run((os.getpid(), "lock", began))
-    assert not running._may_run((os.getpid(), "lock", began + 1))
+    assert running._may_run((os.getpid(), began))
+    assert not running._may_run((os.getpid(), began + 1))
 
     def fails(pid):
         raise OSError(5, "Input/output error")
 
     monkeypatch.setattr(running, "started_at", fails)
-    assert running._may_run((os.getpid(), "lock", began))
+    assert running._may_run((os.getpid(), began))
 
 
 def test_a_table_that_cannot_be_read(fake, agent, lock, monkeypatch):
@@ -893,10 +969,7 @@ def test_a_table_that_cannot_be_read(fake, agent, lock, monkeypatch):
 
 def test_the_place_says_the_number_of_the_audit(fake, agent, monkeypatch):
     """Before the person can run anything: a kill can come right after."""
-    number, noted = 4_000_000_001, []
-    monkeypatch.setattr(
-        running, "audit_session", lambda pid: 7 if pid == "self" else number
-    )
+    noted = []
     real = session.Session.terminal_started
 
     def started(*arguments):
@@ -906,17 +979,17 @@ def test_the_place_says_the_number_of_the_audit(fake, agent, monkeypatch):
 
     monkeypatch.setattr(session.Session, "terminal_started", started)
     agent.open()
-    assert noted == [f"audit {number}", ""]
+    assert noted == [f"audit {AUDIT}", ""]
 
 
 def test_a_term_while_the_shell_gets_ready(fake, agent, monkeypatch, tmp_path):
     """The new process is there and waits for our word: it never gets it."""
-    ran, real = tmp_path / "ran", running.audit_session
+    ran = tmp_path / "ran"
 
     def looks(pid):
         if pid != "self":
             agent.program.wake.stop()
-        return real(pid)
+        return audited(pid)
 
     monkeypatch.setattr(running, "audit_session", looks)
     # In the new process, right after the word.
@@ -932,6 +1005,132 @@ def test_a_term_while_the_shell_gets_ready(fake, agent, monkeypatch, tmp_path):
     nothing_is_left(fake)
 
 
+@pytest.mark.parametrize("number", [None, 7], ids=["no audit", "ours"])
+def test_no_session_that_could_not_be_found_again(
+    fake, agent, monkeypatch, tmp_path, number
+):
+    """After a kill, what it started is known by its number in the audit alone."""
+    ran = tmp_path / "ran"
+    monkeypatch.setattr(
+        running, "audit_session", lambda pid: 7 if pid == "self" else number
+    )
+    monkeypatch.setattr(terminal, "_become", lambda *_: ran.touch())
+    agent.send(agent.request())
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.end()
+    assert not ran.exists() and agent.page.closed == session.ERROR
+    assert any(running.NO_NUMBER in line for line in agent.lines)
+    assert not any("the shell of" in line for line in agent.lines)
+    nothing_is_left(fake)
+
+
+def test_a_term_while_we_looked(fake, agent, monkeypatch):
+    """What waits to be typed then is never typed."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    agent.open()
+
+    def slow(self, now, sure=False):
+        if self._session.to_terminal:
+            self._wake.stop()
+        return {}
+
+    monkeypatch.setattr(running.Running, "_holders", slow)
+    late = fake.path("run/late")
+    agent.type("typed", f"touch {late}\n".encode())
+    agent.end()
+    assert agent.page.closed == 11 and not os.path.exists(late)
+    assert (
+        agent.store.verdict()[0] == "whole" and b"touch" not in agent.store.verdict()[1]
+    )
+
+
+def test_a_term_right_before_it_is_typed(fake, agent, monkeypatch):
+    """After the loop looked for one: the last thing that is asked."""
+    agent.open()
+    waits, hear = [], Session.page_message
+
+    def hears(self, now, message):
+        hear(self, now, message)
+        waits.extend([1] if self.to_terminal else [])
+
+    def resize(self, size):  # the last step before
+        if waits:
+            agent.program.wake.stop()
+
+    monkeypatch.setattr(Session, "page_message", hears)
+    monkeypatch.setattr(terminal.Terminal, "resize", resize)
+    late = fake.path("run/late")
+    agent.type("typed", f"touch {late}\n".encode())
+    agent.end()
+    assert agent.page.closed == 11 and not os.path.exists(late)
+
+
+def test_a_close_while_we_looked(fake, agent, monkeypatch):
+    """The person closed the page before the look was over: that is heard first."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    agent.open()
+    closes = []
+
+    def slow(self, now, sure=False):
+        if self._session.to_terminal and not closes:
+            closes.append(1)
+            agent.type("close")
+        return {}
+
+    monkeypatch.setattr(running.Running, "_holders", slow)
+    late = fake.path("run/late")
+    agent.type("typed", f"touch {late}\n".encode())
+    agent.end()
+    assert agent.page.closed == 2 and closes and not os.path.exists(late)
+
+
+def test_an_account_that_was_closed_since(fake, agent, monkeypatch, tmp_path):
+    """After the request was accepted, and before its shell runs."""
+    ran = tmp_path / "ran"
+    monkeypatch.setattr(terminal, "_become", lambda *_: ran.touch())
+    agent.send(agent.request())
+    wait_for(lambda: any("accepted" in line for line in agent.lines))
+    fake.write("etc/shadow", "shell-seb:!:1:0:99999:7::1:\n")
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.end()
+    assert not ran.exists() and agent.page.closed == session.ERROR
+    assert any("has expired" in line for line in agent.lines)
+    nothing_is_left(fake)
+
+
+def test_a_file_of_root_that_cannot_be_used_since(fake, agent, monkeypatch):
+    agent.send(agent.request())
+    wait_for(lambda: any("accepted" in line for line in agent.lines))
+    os.chmod(fake.path("etc/shell/accounts"), 0o644)
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.end()
+    assert agent.page.closed == session.ERROR
+    assert any("can be read by others" in line for line in agent.lines)
+    nothing_is_left(fake)
+
+
+def test_a_start_that_takes_long(fake, agent, monkeypatch):
+    """The recording begins when the shell does, and the limits count that time."""
+    real, late = running.start_shell, []
+
+    def slow(*arguments):
+        found = real(*arguments)
+        late.append(program.now())
+        time.sleep(0.3)
+        return found
+
+    began = []
+    started = session.Session.terminal_started
+    monkeypatch.setattr(running, "start_shell", slow)
+    monkeypatch.setattr(
+        session.Session,
+        "terminal_started",
+        lambda self, now, at: began.append(now) or started(self, now, at),
+    )
+    agent.open()
+    assert began[0] >= late[0] + 0.3
+
+
 def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
     """The look takes time on a busy machine, and the limits count that time."""
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
@@ -940,8 +1139,9 @@ def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
     def slow(self, now, sure=False):
         if self._session.to_terminal:
             self._clock = lambda: program.now() + 200.0
+        return {}
 
-    monkeypatch.setattr(running.Running, "_holder", slow)
+    monkeypatch.setattr(running.Running, "_holders", slow)
     late = fake.path("run/late")
     agent.type("typed", f"touch {late}\n".encode())
     agent.end()
@@ -956,10 +1156,11 @@ WHOLE = """
 import os, sys
 from fivenines_agent import __main__
 from tests.shell_machine import FakeMachine
-from fivenines_agent.shell import program, terminal
+from fivenines_agent.shell import program, running, terminal
 os.environ.clear()
 os.environ.update(__main__.SHELL_ENVIRONMENT)
 terminal._give = terminal._become = terminal._name_in_the_audit = lambda *_: None
+running.audit_session = lambda pid: 7 if pid == "self" else 8
 fake = FakeMachine(sys.argv[1])
 sys.exit(program.serve(int(sys.argv[2]), fake.machine, leave_network=lambda: None))
 """

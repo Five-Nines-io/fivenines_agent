@@ -8,7 +8,6 @@ chooses: to write to the file of the lock takes root.
 import errno
 import os
 import re
-from collections.abc import Iterable
 
 from fivenines_agent.shell.processes import (
     GONE,
@@ -75,34 +74,12 @@ def _ended(pid: int) -> bool:
         return False
 
 
-def _first(
-    pids: Iterable[int], files: Files, root: int, locked: bool, failed: list[OSError]
-) -> tuple[int, str] | None:
-    for pid in pids:
-        try:
-            if path := _writes_to(pid, files, root, locked, failed):
-                return pid, path
-        except GONE:
-            pass  # it ended meanwhile
-        except OSError as error:
-            if not _ended(pid):
-                failed.append(error)
-    return None
-
-
-def _below(failed: list[OSError]) -> set[int]:
-    pids, whole = below()
-    if not whole:
-        failed.append(OSError(errno.EIO, "not every process can be read"))
-    return pids
-
-
-def holder(machine: Machine, sure: bool = False) -> tuple[int, str] | None:
-    """The process of this session that holds one, and which. None: nobody.
+def holders(machine: Machine, sure: bool = False) -> dict[int, str]:
+    """The processes of this session that hold one, and which.
 
     The kernel gives its table a page at a time, and one that is held is missing from
     it when another goes away at that moment. To be `sure`, the table is read again,
-    then the files of each process are looked at, which misses none. An OSError says
+    and the files of each process are looked at, which misses none. An OSError says
     that nobody was found and that not all could be looked at."""
     files: Files = []
     failed: list[OSError] = []
@@ -114,23 +91,31 @@ def holder(machine: Machine, sure: bool = False) -> tuple[int, str] | None:
         except OSError as error:
             failed.append(error)
     numbers = {found.st_ino for _, found in files}
+    held: set[int] = set()
     for _ in range(SURE if sure else 1):
         if not files:
             break
-        held = set()
         try:
             with open(machine.locks) as f:  # a busy machine can have very many
                 rows = (HELD.fullmatch(line.rstrip("\n")) for line in f)
-                held = {int(row[1]) for row in rows if row and int(row[2]) in numbers}
+                held |= {int(row[1]) for row in rows if row and int(row[2]) in numbers}
         except OSError as error:
             failed.append(error)  # the files of each process can still tell
-        if held:
-            ours = held & _below(failed)
-            if found := _first(ours, files, machine.root, False, failed):
-                return found
-    if files and sure:
-        if found := _first(_below(failed), files, machine.root, True, failed):
-            return found
-    if failed:
+    found: dict[int, str] = {}
+    if held or (files and sure):
+        ours, whole = below()
+        if not whole:
+            failed.append(OSError(errno.EIO, "not every process can be read"))
+        for pid in ours if sure else ours & held:
+            try:
+                locked = pid not in held
+                if name := _writes_to(pid, files, machine.root, locked, failed):
+                    found[pid] = name
+            except GONE:
+                pass  # it ended meanwhile
+            except OSError as error:
+                if not _ended(pid):
+                    failed.append(error)
+    if failed and not found:
         raise failed[0]
-    return None
+    return found

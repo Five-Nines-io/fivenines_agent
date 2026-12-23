@@ -47,6 +47,27 @@ def test_the_person_inherits_no_restriction():
     }
 
 
+def test_the_program_of_the_same_release_knows_each_word(monkeypatch, capsys):
+    """`-` alone hides that one is not known, and only for what comes after an end."""
+    from fivenines_agent.shell import program
+
+    monkeypatch.setattr(program, "serve", lambda *_: 0)
+    monkeypatch.setattr(program, "reap", lambda *_: 0)
+    said = settings(SERVICE, "Service")
+    known = {}
+    for name in ("ExecStart", "ExecStopPost"):
+        path, shell, *words = said[name].split()
+        known[name] = path, words
+        assert shell == "shell" and words[1:] == ["%i"]
+        assert program.main(words) == 0
+    live = "/opt/fivenines/fivenines_agent"
+    assert known == {
+        "ExecStart": (live, ["session", "%i"]),
+        "ExecStopPost": ("-" + live, ["reap", "%i"]),
+    }
+    assert capsys.readouterr().err == ""
+
+
 def test_the_program_ends_what_it_started_itself():
     said = settings(SERVICE, "Service")
     assert said["KillMode"] == "mixed"

@@ -13,6 +13,7 @@ from fivenines_agent.shell.kernel import signal_one
 
 STOP_ROUNDS = 20
 CATCH_ROUNDS = 200
+LATE_MOST = 20
 QUIET_LOOKS = 3
 TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
@@ -199,11 +200,17 @@ def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
     the look before could be asked: those are few, and asked at once. More than one
     look, because the numbers start again from 1 one day. On a machine where no look
     counts it is not known, and that is said. A dead one is not left: only its parent,
-    who may be anybody, can take it away."""
+    who may be anybody, can take it away.
+
+    The first look goes to the end of the list however little time there is, or on a
+    slow machine the last ones would never be asked. But to hold one and signal it can
+    take milliseconds: after the time, no more than `LATE_MOST` of them."""
     seen: set[int] = set()
     others: set[int] = set()
     quiet, until = 0, time.monotonic() + limit
-    while quiet < QUIET_LOOKS and time.monotonic() < until:
+    looks = signals = 0
+    while quiet < QUIET_LOOKS and (not looks or time.monotonic() < until):
+        looks += 1
         try:
             there = _numbers() - {os.getpid()}  # never this program itself
         except OSError:
@@ -213,6 +220,10 @@ def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
         quiet += 1
         others &= there
         for pid in sorted(there, key=others.__contains__):  # the new ones first
+            late = time.monotonic() >= until
+            if late and (looks > 1 or signals >= LATE_MOST):
+                quiet = 0  # that was not a whole one
+                break
             new = pid not in others
             try:
                 found = is_one(pid)
@@ -221,7 +232,9 @@ def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
                     quiet = 0  # what it started can be newer than this look
                 if not found or ended:
                     others.add(pid)
-                elif signal_one(pid, signal.SIGKILL, is_one):
+                    continue
+                signals += 1
+                if signal_one(pid, signal.SIGKILL, is_one):
                     seen.add(pid)
             except GONE:
                 quiet = 0 if new else quiet

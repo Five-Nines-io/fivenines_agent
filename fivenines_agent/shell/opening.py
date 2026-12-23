@@ -80,11 +80,11 @@ def _said(error: Exception) -> tuple[str, str]:
 def why_stopped(machine: Machine, key: str) -> int:
     """What a TERM means. It does not say: `off` and `remove` write their file
     first and signal after, so root's files do. `key` is a fingerprint."""
-    if machine.is_off():
-        return SHELL_OFF
     try:
+        if machine.is_off():
+            return SHELL_OFF
         people, _ = read_people(machine)
-    except Unusable:
+    except (Unusable, OSError):
         return MACHINE_STOPPING
     if key not in {fingerprint(one.point) for one in people}:
         return KEY_REMOVED
@@ -186,7 +186,7 @@ class Opening:
         would take the place of the one it has."""
         try:
             opened = is_open(self._machine, self._session)
-        except (Unusable, OSError):
+        except (Unusable, OSError, KeyError):
             opened = False  # it cannot be told: the page hears of it at the hello
         if opened:
             self.to_agent.append(local.hang_up(local.MACHINE, 1000, "already_open"))
@@ -198,10 +198,13 @@ class Opening:
         """A TERM came before a request was accepted."""
         if self.over or self.accepted:
             return
-        if self._ready and self._machine.is_off():
-            self._refuse("off", "the shell was turned off")
-        elif self._ready:
-            self._refuse("error", "this program was told to stop")
+        if self._ready:
+            try:
+                word = "off" if self._machine.is_off() else "error"
+            except Unusable:
+                word = "error"
+            why = "the shell was turned off" if word == "off" else None
+            self._refuse(word, why or "this program was told to stop")
         else:
             if self._session:
                 self.to_agent.append(local.hang_up(local.MACHINE, 1000, "stopping"))
@@ -280,7 +283,7 @@ class Opening:
             opened = self._accept(ready.offer, message)
             place.add(user=opened.account.user)
             way_back = WayBack(self._machine, self._session)
-        except (Stop, Refused, Unusable, OSError) as error:
+        except (Stop, Refused, Unusable, OSError, KeyError) as error:
             if place:
                 place.leave()
             self._refuse(*_said(error), f" (the key SHA256:{key})")

@@ -81,7 +81,7 @@ def _name_in_the_audit(account: pwd.struct_passwd) -> None:
         with open("/proc/self/loginuid", "w") as f:
             f.write(str(account.pw_uid))
     except OSError:
-        pass  # a kernel without audit
+        pass  # it has no number of its own then, and `note` refuses it
 
 
 def _wait_for_the_word(gate: int) -> None:

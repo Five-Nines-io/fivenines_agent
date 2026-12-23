@@ -2,15 +2,17 @@
 connection, and one loop for all of it. The decisions are in session.py (the
 protocol) and relayed.py (the connections)."""
 
+import errno
 import select
 import time
 from collections.abc import Callable
 
 from fivenines_agent.shell import local
+from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import Fault, fingerprint
 from fivenines_agent.shell.link import Link, Wake, wait
 from fivenines_agent.shell.opening import Accepted, why_stopped
-from fivenines_agent.shell.packages import holder
+from fivenines_agent.shell.packages import holders
 from fivenines_agent.shell.processes import (
     audit_session,
     children,
@@ -21,7 +23,7 @@ from fivenines_agent.shell.processes import (
 )
 from fivenines_agent.shell.relayed import Relayed
 from fivenines_agent.shell.session import ERROR, NEVER, Session
-from fivenines_agent.shell.settings import Machine
+from fivenines_agent.shell.settings import Machine, why_not
 from fivenines_agent.shell.terminal import Terminal, start_shell
 
 FIRST_LINE = b"[fivenines] This session is recorded.\r\n"
@@ -41,7 +43,11 @@ FINISH_LIMIT = 600.0  # for a package manager at work when the session ends
 AFTER_LOCK = 60.0
 UNSURE_LIMIT = 10.0  # when it cannot be known whether there is one
 
-Holder = tuple[int, str, int | None]  # its number, the lock, and when it began
+Process = tuple[int, int]  # its number, and when it began
+NO_NUMBER = (
+    "the shell got no number of its own in the kernel's audit: this kernel was built "
+    "without audit, or this is a container that was started from somebody's login"
+)
 
 WORDS = {
     1: "exit",
@@ -59,14 +65,10 @@ WORDS = {
 }
 
 
-def _still_runs(held: Holder) -> bool:
-    return held[2] is not None and started_at(held[0]) == held[2]
-
-
-def _may_run(held: Holder) -> bool:
+def _may_run(one: Process) -> bool:
     """No only when it is sure."""
     try:
-        return _still_runs(held)
+        return started_at(one[0]) == one[1]
     except OSError:
         return True
 
@@ -107,9 +109,9 @@ class Running:
         self._clean_until = self._seal_until = NEVER
         self._more_dead = False
         self._locks_at = now
-        self._holds: Holder | None = None  # who is waited for
-        self._last: Holder | None = None  # who was seen with the lock, and until
-        self._last_until = NEVER  # when it counts without it
+        self._holds: dict[Process, str] = {}  # who is waited for, and its lock
+        # All that were seen with a lock, and until when each counts without it.
+        self._seen: dict[Process, tuple[str, float]] = {}
         self._unsure = False  # the last look for it failed
         self._unsure_until = NEVER
         self._finish_until = NEVER
@@ -131,9 +133,9 @@ class Running:
             self._look(stopped)
             while not (self._relayed.over and self._clean):
                 self._wait()
-                self._come_back(self._clock())
-                messages = self.link.heard() if self.link else []
-                self._hear(self._clock(), messages)
+                self._listen()
+                if self._look_for_locks():
+                    self._listen()  # to what came meanwhile: it counts first
                 self._look(self._wake.told_to_stop())
             self._say_what_is_kept()
         finally:
@@ -141,17 +143,31 @@ class Running:
             if not self._clean:
                 self._end_after_an_error()
 
+    def _listen(self) -> None:
+        self._come_back(self._clock())
+        messages = self.link.heard() if self.link else []
+        self._hear(self._clock(), messages)
+
+    def _look_for_locks(self) -> bool:
+        """Whether it was the time to look. It can take long on a busy machine, so
+        nothing that is asked before it is used after it."""
+        now = self._clock()
+        over = not self._terminal or self._session.reason is not None
+        if over or now < self._locks_at:
+            return False
+        self._locks_at = now + LOCKS_EVERY
+        held = self._holders(now)
+        self._seen = {one: said for one, said in self._seen.items() if now < said[1]}
+        for one, path in held.items():
+            self._seen[one] = path, now + AFTER_LOCK
+        self._session.hold_idle(now, bool(held))
+        return True
+
     def _look(self, stopped: bool) -> None:
         if stopped:
             key = fingerprint(self._opened.account.point)
             why = why_stopped(self._machine, key)
             self._relayed.stop(self._clock(), why)
-        now = self._clock()
-        if self._terminal and self._session.reason is None and now >= self._locks_at:
-            self._locks_at = now + LOCKS_EVERY
-            if held := self._holder(now):
-                self._last, self._last_until = held, now + AFTER_LOCK
-            self._session.hold_idle(now, held is not None)
         # Read here, after all that can take time: what was typed too long ago
         # never reaches the terminal.
         now = self._clock()
@@ -229,25 +245,32 @@ class Running:
         session, user = self._session, self._opened.account.user
         try:
             self._terminal = start_shell(
-                self._machine, user, session.size, self._network, self._note_audit
+                self._machine, user, session.size, self._network, self._let_it_run
             )
         except Stopped:
             self._say("told to stop before the shell ran anything")
             return  # the loop looks at once why
-        except (OSError, KeyError) as error:
+        except (OSError, KeyError, Unusable) as error:
             self._say(f"no terminal could be opened: {error}")
-            session.end(now, ERROR)
+            session.end(self._clock(), ERROR)
             return
+        now = self._clock()  # to look an account up can take long
         session.terminal_started(now, int(time.time()))
         session.output(now, FIRST_LINE)
         self._say(f"the shell of {user} is process {self._terminal.pid}")
 
-    def _note_audit(self, pid: int) -> None:
-        """Written in the place, for the one that looks after a kill (`places_of`).
-        The last thing before the shell may run."""
+    def _let_it_run(self, pid: int) -> None:
+        """The last thing before the shell runs. What must be true then is asked here:
+        the request was accepted some time ago.
+
+        Its number is written in the place, for the one that looks after a kill
+        (`places_of`): what could not be found again then is never started."""
+        if why := why_not(self._machine, self._opened.account.user):
+            raise PermissionError(why)
         number = audit_session(pid)
-        if number is not None and number != audit_session("self"):
-            self._place.add(audit=number)
+        if number is None or number == audit_session("self"):
+            raise OSError(errno.ENOTSUP, NO_NUMBER)
+        self._place.add(audit=number)
         if self._wake.is_told:
             raise Stopped
 
@@ -262,7 +285,9 @@ class Running:
             session.exited(now)
             return
         terminal.resize(session.size)
-        if session.to_terminal and session.reads_terminal:
+        # A TERM can have come since the loop looked for one: it counts first.
+        writes = session.reads_terminal and not self._wake.is_told
+        if session.to_terminal and writes:
             # The session was asked just before (`tick`): typing that is too late
             # is gone. Nothing runs whose output would not be read.
             session.taken(now, terminal.write(bytes(session.to_terminal[:WRITE_MOST])))
@@ -283,6 +308,7 @@ class Running:
             self._more_dead = take_away_others(self._spare)
             self._read_last(now, 1, whole=False)
             return
+        now = self._clock()  # the look can have taken long
         if self._clean_until == NEVER:
             self._clean_until = now + END_LIMIT
             self._seal_until = now + SEAL_LIMIT
@@ -314,26 +340,27 @@ class Running:
             self._terminal.close()
             self._terminal = None
 
-    def _holder(self, now: float, sure: bool = False) -> Holder | None:
-        """Who of the session holds the package manager's lock, or had it and still
-        runs when the session is over. One that is waited for still is when it cannot
-        be read, unless it ended."""
-        last = self._last if sure and now < self._last_until else None
+    def _holders(self, now: float, sure: bool = False) -> dict[Process, str]:
+        """Who of the session holds the package manager's lock and, when the session is
+        over, who had it and still runs: one that was seen with it counts, unless it is
+        known that it ended."""
+        found = {}
+        for one, (path, until) in self._seen.items() if sure else ():
+            if now < until and _may_run(one):
+                found[one] = path
         try:
-            if last and _still_runs(last):
-                return last
-            found = holder(self._machine, sure)
-            held = (*found, started_at(found[0])) if found else None
+            for pid, path in holders(self._machine, sure).items():
+                if (began := started_at(pid)) is not None:
+                    found[pid, began] = path
+            self._unsure = False
         except OSError as error:
-            if not self._holds and not self._unsure:
+            if not found and not self._unsure:
                 self._say(f"the package manager's lock cannot be read: {error}")
             self._unsure = True
-            return self._holds if self._holds and _may_run(self._holds) else None
-        self._unsure = False
-        return held
+        return found
 
     def _lets_finish(self, now: float) -> bool:
-        """Whether a package manager is still at work, and may be. Until it is done
+        """Whether a package manager is still at work, and may be. Until all are done
         nothing is ended, since what reads its output counts too. It is done when it
         ends: dnf lets go of the lock first, and then writes what it did."""
         if self._finished:
@@ -342,20 +369,23 @@ class Running:
         if waits and now < self._clean_at and not self._relayed.all_at_once:
             return True  # its output woke us, and it was looked at just now
         self._clean_at = now + FINISH_EVERY
-        held = None
+        held: dict[Process, str] = {}
         if now < self._finish_until and not self._relayed.all_at_once:
-            held = self._holder(now, sure=True)
+            held = self._holders(now, sure=True)
             if self._unsure and not held:
                 self._unsure_until = min(self._unsure_until, now + UNSURE_LIMIT)
                 if now < self._unsure_until:
                     return True
-        if held and not self._holds:
-            self._say(f"process {held[0]} holds {held[1]}: it may finish")
-        elif self._holds and not held:
-            self._say(f"process {self._holds[0]} is waited for no more")
-        self._holds = self._last = held
-        self._last_until = self._unsure_until = NEVER
-        self._finished = held is None
+        for one, path in held.items():
+            if one not in self._holds:
+                self._say(f"process {one[0]} holds {path}: it may finish")
+        for one in self._holds:
+            if one not in held:
+                self._say(f"process {one[0]} is waited for no more")
+        self._holds = held
+        self._seen = {one: (path, NEVER) for one, path in held.items()}
+        self._unsure_until = NEVER
+        self._finished = not held
         return not self._finished
 
     def _end_after_an_error(self) -> None:
@@ -373,7 +403,7 @@ class Running:
                 self._relayed.all_at_once = True
             now = self._clock()
         self._close_terminal()
-        until = now + END_LIMIT
+        until = self._clock() + END_LIMIT
         while (left := end_all(self._spare)) and self._clock() < until:
             wait(END_EVERY, {})
         self._leave_place(left)

@@ -467,6 +467,7 @@ def more_than_the_places():
         words,
     )
     late = Agent(connect())
+    late.here.settimeout(100)
     late.send(start(uuid.uuid4().bytes), connected())
     word = late.answer()
     check("one that comes later is told so in place of the hello", word == "busy", word)

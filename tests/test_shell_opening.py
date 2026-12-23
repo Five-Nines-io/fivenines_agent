@@ -412,3 +412,48 @@ def test_what_a_term_means(fake):
     assert why_stopped(fake.machine, SEB) == 11
     off(fake)
     assert why_stopped(fake.machine, SEB) == 7
+
+
+def test_a_mark_that_cannot_be_read_is_not_the_right_to_open(fake, monkeypatch):
+    """At the hello, at the request, and at a TERM: `off` may be there."""
+    mark, real, fails = fake.machine.file("off"), os.lstat, []
+
+    def lstat(path, *arguments, **named):
+        if path == mark and fails:
+            raise OSError(5, "Input/output error")
+        return real(path, *arguments, **named)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    asked = Agent(fake)
+    hello = asked.hello()
+    told = Agent(fake)
+    told.hello()
+    fails.append(1)
+    assert mark in asked.refused(asked.send(request_for(hello)), "error")
+    told.opening.stop()
+    told.refused(told.said(), "error")
+    new = Agent(fake)
+    new.send(start())
+    assert mark in new.refused(new.send(connected(), 2.0), "error")
+    assert why_stopped(fake.machine, SEB) == 11
+    fails.clear()
+    assert Agent(fake).hello()
+
+
+def test_no_file_can_be_opened_at_a_term(fake, monkeypatch):
+    def full(machine):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(opening, "read_people", full)
+    assert why_stopped(fake.machine, SEB) == 11
+
+
+def test_the_agent_s_account_goes_away_meanwhile(fake):
+    """The page hears of it, and the place is free again."""
+    agent = Agent(fake)
+    hello = agent.hello()
+    del fake.accounts["fivenines"]
+    agent.refused(agent.send(request_for(hello)), "error")
+    assert os.stat(fake.path("run/places/1")).st_size == 0
+    agent = Agent(fake)  # nor can it be told whether the session is open
+    assert agent.send(start()) == [local.dial(local.MACHINE)]
