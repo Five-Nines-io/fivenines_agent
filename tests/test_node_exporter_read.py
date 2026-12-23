@@ -233,6 +233,13 @@ def test_a_page_shorter_than_it_said_is_cut():
         (b"HTTP/1.1 401 Unauthorized\r\n\r\n", "auth_failed"),
         (b"HTTP/1.1 403 Forbidden\r\n\r\n", "auth_failed"),
         (b"HTTP/1.1 500 Oops\r\n\r\n", "http_error"),
+        # Half a page, whole by its length and its last line: a Range header of
+        # the customer's, or a proxy. Its families would replace whole ones.
+        (
+            ok(b"node_load1 1\n").replace(b"200 OK", b"206 Partial Content"),
+            "http_error",
+        ),
+        (b"HTTP/1.1 204 No Content\r\n\r\n", "http_error"),
         (ok(b"go_goroutines 7\n"), "not_node_exporter"),
         (ok(b""), "not_node_exporter"),
         (ok(b"<html>Hello</html>\n"), "not_node_exporter"),

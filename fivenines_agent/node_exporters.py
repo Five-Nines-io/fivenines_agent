@@ -25,6 +25,7 @@ own date, and fills a chart.
 """
 
 import functools
+import heapq
 import json
 import math
 import os
@@ -77,6 +78,18 @@ CROWDED_AFTER = 3
 QUEUE_STOP = 64 * 1024 * 1024
 QUEUE_RESUME = 48 * 1024 * 1024
 
+# What the reads that wait here may hold, compressed: 300 servers of 2,000
+# samples keep their 3 reads in 24 MB, and one page can be 1.6 MB. Said when
+# reads are dropped for it, and when what is held is under the second figure.
+# Not in it: the reads of the tick itself, unpacked until results() is over, some
+# 0.3 MB each for those servers, and 3.5 MB for the largest page.
+MAX_WAITING_BYTES = 64 * 1024 * 1024
+WAITING_RESUME = 48 * 1024 * 1024
+# The CPU of the last good read of each target stays in memory for the next one,
+# compressed too. Beyond this, in JSON, it is not kept: 1,024 threads take under
+# 350 kB. 300 targets hold 100 MB at most, 2 MB when they have 64 threads.
+MAX_CPU_BYTES = 400 * 1024
+
 SILENT_THREADS = 15
 # In each lane, more than uptime_checks takes: a list of 300 names behind a
 # resolver that is dead keeps every one of them for its whole patience.
@@ -111,7 +124,8 @@ class _Good(NamedTuple):
 
     ended: float
     boot: object
-    cpu: dict
+    # Compressed. Empty: more than MAX_CPU_BYTES.
+    cpu: bytes
 
 
 class _State:
@@ -189,6 +203,8 @@ class NodeExporters:
         self._held_back = False
         # Payloads in a row that had no room for every read.
         self._crowded = 0
+        # The reads that wait passed their budget, and are not far under it.
+        self._dropping = False
         self._last_problems = None
 
     @_without_values
@@ -225,6 +241,7 @@ class NodeExporters:
         self._states = {}
         self._waiting = []
         self._crowded = 0
+        self._dropping = False
         self._last_problems = None
         for lane in (self._live, self._silent, self._test):
             lane.forget()
@@ -251,7 +268,10 @@ class NodeExporters:
             if state is not None:
                 state.left = tick_started
         del self._waiting[: len(sent)]
-        self._waiting = [_packed(one) for one in self._waiting]
+        # One at a time, each let go once it is packed.
+        for at, one in enumerate(self._waiting):
+            self._waiting[at] = _packed(one)
+        self._fit()
         self._say_crowded()
         return sent
 
@@ -272,6 +292,49 @@ class NodeExporters:
             left = -math.inf if state is None else state.left
             order.append((place, left, len(order), one))
         self._waiting = [one for _place, _left, _at, one in sorted(order)]
+
+    def _fit(self):
+        """Keep the reads that wait under MAX_WAITING_BYTES. First the oldest
+        read of the target that holds the most, until each has one; then the
+        oldest of all."""
+        total = sum(len(one.entry) for one in self._waiting)
+        held = {}
+        for one in sorted(self._waiting, key=lambda one: one.finished.ended):
+            held.setdefault(one.finished.check.id, []).append(one)
+        dropped = set()
+
+        def drop(one):
+            nonlocal total
+            total -= len(one.entry)
+            dropped.add(one.finished.run)
+
+        most = [_most(check_id, reads) for check_id, reads in held.items()]
+        heapq.heapify(most)
+        while total > MAX_WAITING_BYTES and most:
+            check_id = heapq.heappop(most)[-1]
+            if len(held[check_id]) > 1:
+                drop(held[check_id].pop(0))
+                heapq.heappush(most, _most(check_id, held[check_id]))
+        last = [reads[0] for reads in held.values()]
+        for one in sorted(last, key=lambda one: one.finished.ended):
+            if total > MAX_WAITING_BYTES:
+                drop(one)
+        self._waiting = [
+            one for one in self._waiting if one.finished.run not in dropped
+        ]
+        self._say_dropping(bool(dropped), total)
+
+    def _say_dropping(self, dropped, total):
+        if dropped and not self._dropping:
+            self._dropping = True
+            log(
+                f"node_exporters: the reads that wait pass {MAX_WAITING_BYTES >> 20} "
+                "MB, the oldest are dropped, first of the servers that hold the most",
+                "warn",
+            )
+        elif self._dropping and total <= WAITING_RESUME:
+            self._dropping = False
+            log("node_exporters: reads are no longer dropped", "info")
 
     def _say_crowded(self):
         if self._held_back:
@@ -514,14 +577,23 @@ def _note(state, finished, answer):
     state.failures = state.held = 0
     samples = answer.samples
     cpu = {name: samples[name] for name in CPU_FAMILIES if name in samples}
-    last, state.good = state.good, _Good(finished.ended, _boot_time(samples), cpu)
-    if last is None or not _same_boot(last.boot, state.good.boot):
+    text = json.dumps(cpu).encode()
+    kept = zlib.compress(text, 1) if len(text) <= MAX_CPU_BYTES else b""
+    last, state.good = state.good, _Good(finished.ended, _boot_time(samples), kept)
+    if last is None or not last.cpu or not _same_boot(last.boot, state.good.boot):
         return {}
-    before = {name: last.cpu[name] for name in cpu if name in last.cpu}
+    then = _inflated(last.cpu)
+    before = {name: then[name] for name in cpu if name in then}
     if not before:
         return {}
     age = round((finished.ended - last.ended) * 1000)
     return {"before": before, "before_age_ms": age}
+
+
+def _most(check_id, reads):
+    """The target that holds the most sorts first, then the oldest read."""
+    held = sum(len(one.entry) for one in reads)
+    return -held, reads[0].finished.ended, check_id
 
 
 def _packed(one):
@@ -532,7 +604,11 @@ def _packed(one):
 
 
 def _unpacked(entry):
-    return json.loads(zlib.decompress(entry)) if isinstance(entry, bytes) else entry
+    return _inflated(entry) if isinstance(entry, bytes) else entry
+
+
+def _inflated(data):
+    return json.loads(zlib.decompress(data))
 
 
 def _boot_time(samples):

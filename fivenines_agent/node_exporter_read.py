@@ -460,7 +460,8 @@ def _get(sock, target):
     try:
         if response.status in (401, 403):
             raise _Failed(AUTH_FAILED)
-        if not 200 <= response.status <= 299:
+        # As Prometheus: a 206 is a part of a page, and would pass for one.
+        if response.status != 200:
             raise _Failed(HTTP_ERROR)
         left = sock.deadline - time.monotonic()
         page = _Page(response)

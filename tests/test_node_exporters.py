@@ -12,6 +12,8 @@ import itertools
 import json
 import math
 import os
+import random
+import string
 import threading
 import time
 import uuid
@@ -563,10 +565,14 @@ class Lane:
             start = max(tick, heapq.heappop(self.free[by_name]))
             heapq.heappush(self.free[by_name], start + held)
             slot[2] = start + lasted
-            answer = GOOD if by_name or lasts >= 0 else SILENT
+            good = by_name or lasts >= 0
+            answer = self.good(check.id, tick) if good else SILENT
             error = check_scheduler.DNS_FAILED if by_name else None
             self.tell(check, start, slot[2], answer, error)
         self.slots = slots
+
+    def good(self, _name, _tick):
+        return GOOD
 
     def tell(self, check, start, end, result, error):
         self.finished_later.append(
@@ -851,6 +857,148 @@ def test_an_outage_of_two_hours(exporters, capsys):
     # And the first edge is the higher one again.
     world.run(many(20), 7920, queued=node_exporters.QUEUE_STOP)
     assert len(world.ended) == before + len(back) + 20
+
+
+def junk(size, seed):
+    """Labels that compress as badly as labels can."""
+    return "".join(random.Random(seed).choices(string.ascii_letters, k=size))
+
+
+def disks(size, seed):
+    rows = [(junk(size, seed), 1)]
+    family = {"labels": ["mountpoint"], "rows": rows}
+    return Answer("scraped", samples={"node_filesystem_size_bytes": family})
+
+
+def waiting(exporters):
+    """The minutes of the reads that wait, per target."""
+    found = {}
+    for one in sorted(exporters._waiting, key=lambda one: one.finished.ended):
+        minute = int(one.finished.ended // 60)
+        found.setdefault(one.finished.check.id, []).append(minute)
+    return found
+
+
+def bytes_waiting(exporters):
+    return sum(len(one.entry) for one in exporters._waiting)
+
+
+HEAVY = node_exporters.QUEUE_STOP + 1
+
+
+def test_the_reads_that_wait_have_a_budget(exporters, monkeypatch, capsys):
+    """An outage of two hours, and servers whose pages are heavy."""
+    sizes = {f"t{n}": 3000 if n % 3 else 6000 for n in range(90)}
+    pages = {name: disks(size, name) for name, size in sizes.items()}
+    monkeypatch.setattr(Lane, "good", lambda _self, name, _tick: pages[name])
+    world = World(exporters, lambda name, _now: 0.05 + int(name[1:]) / 1000)
+    world.run(many(90), 60)
+    # Room for a read of each and some more.
+    monkeypatch.setattr(node_exporters, "MAX_WAITING_BYTES", 360_000)
+    monkeypatch.setattr(node_exporters, "WAITING_RESUME", 270_000)
+    while world.now < 7200:
+        world.run(many(90), world.now + 60, queued=HEAVY)
+        assert bytes_waiting(exporters) <= 360_000
+    assert bytes_waiting(exporters) > 355_000
+    kept = waiting(exporters)
+    # The last read of each, before a second one of any.
+    assert len(kept) == 90
+    assert all(minutes[-1] == 119 for minutes in kept.values())
+    # Those that weigh the most gave theirs up first.
+    counts = {
+        size: {len(kept[name]) for name in kept if sizes[name] == size}
+        for size in (3000, 6000)
+    }
+    assert max(counts[6000]) == 1 and max(counts[3000]) == 2
+    said = capsys.readouterr().out
+    assert said.count("the oldest are dropped") == 1
+    assert "no longer dropped" not in said
+    # And back.
+    monkeypatch.setattr(node_exporters, "MAX_BLOCK_BYTES", 1 << 30)
+    world.run(many(90), 7260)
+    assert exporters._waiting == []
+    assert capsys.readouterr().out.count("no longer dropped") == 1
+
+
+def test_what_is_dropped_when_one_read_of_each_is_too_much(exporters, monkeypatch):
+    """The oldest read, whoever it is of: a test that ended long ago too."""
+    monkeypatch.setattr(Lane, "good", lambda _self, name, _tick: disks(3000, name))
+    # t0 ends first, and last every other minute.
+    world = World(
+        exporters, lambda name, now: 0.05 + abs(now % 120 // 6 - int(name[1:])) / 1000
+    )
+    entries = [*many(4), entry("x9", once=True)]
+    world.run(entries, 60, queued=HEAVY)
+    one = max(len(one.entry) for one in exporters._waiting)
+    monkeypatch.setattr(node_exporters, "MAX_WAITING_BYTES", 5 * one)
+    world.run(entries, 180, queued=HEAVY)
+    assert waiting(exporters) == {"t0": [2], "t1": [2], "t2": [2], "t3": [2], "x9": [0]}
+    monkeypatch.setattr(node_exporters, "MAX_WAITING_BYTES", 3 * one)
+    world.run(entries, 240, queued=HEAVY)
+    assert waiting(exporters) == {"t0": [3], "t1": [3], "t2": [3]}
+
+
+def test_no_ordinary_read_is_dropped(exporters, monkeypatch, capsys):
+    """300 servers of some 2,000 samples and 64 cores, for two hours."""
+    chance = random.Random(1).random
+    rows = [
+        (f"/dev/mapper/vg-lv{n}", "ext4", f"/srv/data{n}", 1e12 * chance())
+        for n in range(1500)
+    ]
+    cores = [(str(n // 8), "idle", 1e6 * chance()) for n in range(512)]
+    samples = {
+        "node_filesystem_size_bytes": {
+            "labels": ["device", "fstype", "mountpoint"],
+            "rows": rows,
+        },
+        "node_cpu_seconds_total": {"labels": ["cpu", "mode"], "rows": cores},
+    }
+    answer = Answer("scraped", samples=samples)
+    monkeypatch.setattr(Lane, "good", lambda _self, _name, _tick: answer)
+    world = World(exporters, lambda _name, _now: 0.05)
+    # A tenth of them, for a tenth of the budget: the test is a quick one.
+    monkeypatch.setattr(
+        node_exporters, "MAX_WAITING_BYTES", node_exporters.MAX_WAITING_BYTES // 10
+    )
+    world.run(many(30), 600, queued=HEAVY)
+    assert waiting(exporters) == {f"t{n}": [7, 8, 9] for n in range(30)}
+    assert "dropped" not in capsys.readouterr().out
+
+
+def test_the_cpu_kept_between_two_reads_is_bounded(exporters, answers):
+    """1,024 threads are remembered. Labels that no machine has are not: the
+    next read says nothing of that one."""
+    chance = random.Random(1).random
+    modes = "idle iowait irq nice softirq steal system user".split()
+
+    def cores(count):
+        rows = [
+            (str(n), mode, 1e9 * round(chance(), 11))
+            for n in range(count)
+            for mode in modes
+        ]
+        family = {"labels": ["cpu", "mode"], "rows": rows}
+        return Answer("scraped", samples={"node_cpu_seconds_total": family})
+
+    odd = Answer(
+        "scraped",
+        samples={
+            "node_cpu_seconds_total": {
+                "labels": ["cpu"],
+                "rows": [(junk(200, n), 1) for n in range(5000)],
+            }
+        },
+    )
+    said = []
+    for at, page in enumerate((cores(1024), cores(1024), odd, cores(4), cores(4))):
+        answers["10.0.0.1"] = page
+        (one,) = turn(exporters, [entry()], 60.0 * at)
+        said.append(len(cpu_rows(one)))
+    assert said == [0, 8192, 8192, 0, 32]
+
+
+def cpu_rows(one):
+    return one.get("before", {}).get("node_cpu_seconds_total", {}).get("rows", [])
 
 
 def test_the_largest_read_fits_in_a_payload():
