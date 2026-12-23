@@ -5,8 +5,10 @@ import hashlib
 import struct
 
 import pytest
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from fivenines_agent.shell import forms, handshake, recording, webauthn
 from fivenines_agent.shell.clock import Clock
@@ -113,6 +115,27 @@ def test_request_accepted(case):
             15,
         )
         assert opened.account.user == "shell-seb" and not opened.account.sudo
+
+
+def test_the_time_that_was_signed_is_the_one_that_counts():
+    made, accounts = offer_of(ACCEPTED[0])
+    assert made._hello["max_minutes"] == 60
+    opened = made.answer(reference.build_request({"max_minutes": 5}), accounts)
+    assert opened.max_minutes == 5
+
+
+def test_each_hello_draws_its_own_key_and_nonce():
+    accounts = [handshake.Account(reference.point(reference.PASSKEY), "shell-a", False)]
+    made = [
+        handshake.Offer(
+            reference.IDENTITY, reference.SESSION, "web-1", accounts, 60, 15, SITE
+        )
+        for _ in range(2)
+    ]
+    texts = [forms.strict_json(one.message[65:]) for one in made]
+    for drawn in ("nonce", "once_key"):
+        assert texts[0].pop(drawn) != texts[1].pop(drawn)
+    assert texts[0].pop("identity") == texts[1].pop("identity") and texts[0] == texts[1]
 
 
 def test_a_request_of_version_1_when_the_machine_speaks_2(monkeypatch):
@@ -460,6 +483,22 @@ def test_the_sealed_file_is_the_vector():
     for late in (b"x", b""):
         with pytest.raises(ValueError):
             sealed.chunk(late)
+
+
+def test_each_recording_draws_its_own_key():
+    recipient, machine = reference.RECIPIENT, reference.point(reference.IDENTITY)
+    files = []
+    for _ in range(2):
+        made = recording.SealedFile(recipient.public_key(), reference.SESSION, machine)
+        files.append(made.head + made.chunk(b"the same text", True))
+    for data in files:
+        assert reference.open_sealed(
+            data, recipient, reference.SESSION, reference.sha(machine)
+        ) == ("whole", b"the same text")
+        with pytest.raises(InvalidTag):
+            AESGCM(bytes(32)).decrypt(bytes(11) + b"\1", data[177 + 2 :], None)
+    # The same text at the same place: only another key makes other bytes.
+    assert files[0][177:] != files[1][177:]
 
 
 def test_a_signature_is_the_same_each_time():

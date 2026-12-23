@@ -344,6 +344,36 @@ def test_a_full_window_stops_the_terminal():
     assert page.closed == 1 and len(page.shown) == 8 * 32_768 and session.page_over
 
 
+@pytest.mark.parametrize(
+    "socket, most", [("to_page", 262_144), ("to_store", 1_048_576)]
+)
+def test_what_the_socket_has_not_taken_stops_the_terminal(socket, most):
+    """Whatever the other ends say that they hold."""
+    both = Both().start()
+    session = both.session
+    slow = getattr(session, socket)
+    waits, reads = 0, 0
+    data = random.Random(1).randbytes(32_768)
+    while session.reads_terminal:
+        assert waits < most
+        session.output(1.0, data)
+        reads += 1
+        waits = sum(map(len, slow))
+        all_ = struct.pack(">BQ", reference.STORED, session._storage.sealed)
+        session.store_message(1.0, all_)
+        all_ = struct.pack(">BQ", reference.ACK, session._transport._left)
+        session.page_message(1.0, all_)
+        for box in (session.to_page, session.to_store):
+            if box is not slow:
+                box.clear()
+    assert most <= waits < most + 200_000 and reads < 40
+    assert not session._sending.waits and not session._store_is_full
+    while sum(map(len, slow)) >= most:
+        assert not session.reads_terminal
+        del slow[0]
+    assert session.reads_terminal and session.reason is None
+
+
 # --- the machine hangs up when its close is acknowledged ---------------------------
 
 
@@ -699,6 +729,7 @@ def test_nothing_is_written_after_the_end_nor_cuts_what_waits(monkeypatch):
     both.carry(302.0)
     assert (both.store.verdict()[0], both.page.closed) == ("whole", 1)
 
+
 def test_an_output_that_cannot_be_sent_is_not_recorded():
     both = Both().start()
     for size in (0, 32_769):
@@ -762,6 +793,7 @@ def test_what_was_owed_waits_for_the_page_to_say_what_it_holds():
     session.page_message(2.2, both.page.back())
     session.tick(2.3)
     assert reference.ACK in [m[0] for m in empty(session.to_page)]
+
 
 def test_every_drop_has_its_mark_and_each_is_sealed_in_5_seconds():
     both = Both().start()

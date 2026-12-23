@@ -3,8 +3,15 @@
 It opens nothing and waits for nothing. The program around it brings what
 arrives, with the time of a clock that counts a suspended machine
 (CLOCK_BOOTTIME), calls `tick` at `next_time`, and carries away what is in
-`to_page`, `to_store` and `to_terminal`. It calls `tick` right before it gives
-`to_terminal` to the terminal too: typing that is too late is gone then.
+`to_page`, `to_store` and `to_terminal`.
+
+It calls `tick` right before it starts the terminal too, then asks
+`wants_terminal` again, which looks at no clock; and right before it gives
+`to_terminal` to the terminal: typing that is too late is gone then.
+
+It leaves in `to_page` and `to_store` what the socket has not taken yet. An
+`ack` and a `stored` prove nothing, so what is still there counts by itself:
+too much of it, and the terminal is not read.
 """
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -27,8 +34,8 @@ from fivenines_agent.shell.frames import (
 from fivenines_agent.shell.handshake import Opened
 from fivenines_agent.shell.recording import SealedFile, Text
 from fivenines_agent.shell.sending import EXITED, Sending
-from fivenines_agent.shell.storage import Storage
-from fivenines_agent.shell.transport import Transport
+from fivenines_agent.shell.storage import FULL, Storage
+from fivenines_agent.shell.transport import WINDOW, Transport
 
 CLOSED_BY_PERSON, TIME_LIMIT, IDLE, SILENT_PAGE = 2, 3, 4, 5
 RECORDING_FULL, NOT_STORED, ERROR = 6, 9, 12
@@ -124,6 +131,8 @@ class Session:
             and self.reason is None
             and not self._sending.waits
             and not self._store_is_full
+            and sum(map(len, self.to_page)) < WINDOW
+            and sum(map(len, self.to_store)) < FULL
         )
 
     @property
@@ -133,7 +142,8 @@ class Session:
     @property
     def recording_whole(self) -> bool:
         """The server said that it has every byte, once the end had left for it.
-        It then hangs up by itself: only that says that it read the end too."""
+        It then closes with 1000: only that says that it read the end too. The
+        program hangs up then, or at `store_until`, and not before."""
         return self._storage.whole
 
     @property

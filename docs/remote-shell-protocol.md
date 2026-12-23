@@ -252,6 +252,10 @@ the zeros and their number.
   first `stored` of the recording (section 10), 0 included. Typing that it reads before, even before that `alive`, is
   kept, and given to the terminal in order. **At 60 seconds after it accepted the request** and no terminal, the
   machine ends the session: `close` 9 without a `stored`, else 5. It looks at the time before it uses what arrives.
+- **The page shows bytes that are not UTF-8 as U+FFFD, exactly as the recording writes them** (section 9): one decoder
+  for the whole session, as the [WHATWG standard](https://encoding.spec.whatwg.org/#utf-8-decoder) says, and its text
+  goes to the terminal, never the bytes. A U+FEFF at the start is kept (`ignoreBOM: true` in a browser). So what the
+  person saw is what the recording shows.
 - **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
   limit. The page tells them apart.
 - **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
@@ -351,7 +355,7 @@ millisecond from the start of the session, then subtracted, so that the errors d
 
 | Code | |
 |---|---|
-| `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD |
+| `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD, as in the page (section 7) |
 | `r` | the new size, `COLUMNSxROWS`, when it is not the one before |
 | `m` | a mark: `connection_lost`, `connection_back` or `near_limit` |
 | `s` | the lasting key's signature, 64 bytes, of `label \|\| SHA-256(every byte of the file before this line)`, the line feeds and the earlier `s` lines included |
@@ -423,13 +427,15 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   which is 180 seconds at most, and 1,048,576 bytes at most, plus what one read of the terminal makes (under 200,000
   bytes). When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
   still be stored. The text stored since the last signature, 5 minutes at most, can be read but is not proven.
+  Once the session has ended, the machine goes on trying to store what is left for 600 seconds: a crash in that time
+  can lose more than 180 seconds of it, within the same bytes.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says
   `stored` each time, not at the end.
 - **When 1,048,576 bytes or more wait for their `stored`, the machine stops reading the terminal**, until fewer do.
   Text that is not sealed yet counts too. A resize that comes meanwhile is used at once, and written then, the last
-  one only.
+  one only. Each drop of the page's connection still adds its two marks, about 60 bytes each.
 - **The `recording end` leaves after the last byte**, and again on each later connection, after the server's first
   `stored`. The server answers it with one more `stored`, then closes with 1000: nothing is left to do.
 - **A byte waits 180 seconds at most for its `stored`**, counted from when its chunk was sealed, whether a connection
