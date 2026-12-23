@@ -608,7 +608,47 @@ def test_a_secret_installed_right_before_a_write_is_kept(world):
     world.stub.add_cluster(OTHER)
     assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
     assert world.api.held() == world.calls[-1][2] == OTHER
-    assert "something else changed it meanwhile" in texts(world, "error")[0]
+    assert texts(world, "error") == []
+
+
+def test_a_secret_changed_right_before_a_write_is_written_at_once(world):
+    """By what does not touch the secret: it is in this process alone until
+    then."""
+
+    def label():
+        if len(world.api.requests) == 2:
+            world.api.version += 1
+
+    world.api.before = label
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+    assert world.api.held() == world.calls[-1][2]
+    assert world.api.patches == [["tried_at"]] * 2 + [["cluster_uid", "secret"]]
+    assert texts(world, "error") == []
+
+
+def test_a_secret_that_keeps_changing_is_written_later(world):
+    def label():
+        if "tried_at" not in world.api.submitted[-1]:
+            world.api.version += 1
+
+    world.api.before = label
+    world.run(1)
+    # Twice, not for ever: the try, a write, a look, a write.
+    assert len(world.api.requests) == 4 and world.api.held() == ""
+    assert "something else keeps changing it" in texts(world, "error")[0]
+    world.api.before = lambda: None
+    world.run(1)
+    assert world.api.held() == world.calls[-1][2]
+
+
+def test_the_writes_of_a_secret_share_their_time(world, monkeypatch):
+    """The loop waits for all of them together."""
+    kept = vault.Vault(world.settings)
+    clock = types.SimpleNamespace(monotonic=iter([0, 0, 6]).__next__)
+    monkeypatch.setattr(vault, "time", clock)
+    with pytest.raises(vault.VaultError, match="takes too long"):
+        kept.save(OLD, UID, set(), WHEN, 10)
+    assert world.api.patches == [["tried_at"]]
 
 
 def test_a_refused_secret_is_written_all_the_same(world):

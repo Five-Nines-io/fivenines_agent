@@ -9,10 +9,11 @@ import base64
 import json
 import os
 import re
+import time
 import uuid
 
 from fivenines_agent.cluster.api import read_token
-from fivenines_agent.cluster.door import SECRET, NoAnswer, send
+from fivenines_agent.cluster.door import CONNECT_TIMEOUT, SECRET, NoAnswer, send
 
 MAX_FILE_BYTES = 4096
 # A Secret holds 1 MiB at most, a third more in base64.
@@ -27,6 +28,10 @@ class VaultError(Exception):
 
 class _NotASecret(VaultError):
     """The Secret holds something else."""
+
+
+class _Changed(VaultError):
+    """Something else wrote the Secret since its last answer."""
 
 
 def read_file(path):
@@ -48,8 +53,8 @@ class Vault:
             f"{settings.kubernetes_url}/api/v1/namespaces/{settings.namespace}"
             f"/secrets/{settings.secret_name}"
         )
-        # The version of the Secret its last answer showed; None once a write
-        # was refused or lost, and what it holds is not known any more.
+        # The version of the Secret its last answer showed; None when the last
+        # write was refused or lost, and what it holds is not known any more.
         self._version = None
 
     def read(self):
@@ -80,7 +85,7 @@ class Vault:
         """Prove that the Secret can be written, VaultError when it cannot,
         and return the secret it already holds, or None: the mounted file
         follows the API a minute or more late."""
-        kept = self._try(now, timeout)
+        kept = self._try(now, time.monotonic() + timeout)
         if "secret" not in kept:
             raise VaultError(
                 f"The Secret {self._name} has no field `secret`: not enrolling, "
@@ -93,24 +98,32 @@ class Vault:
         meanwhile; one of `spent` is not another one.
 
         The write names the version of the last answer: Kubernetes refuses it
-        with a 409 when anything changed since, and the next one begins by
-        looking at what is there. What is not a secret is written over."""
-        if self._version is None:
-            kept = self._try(now, timeout)
+        with a 409 when anything changed since. Without a version, or after
+        that 409 (once, at once: until it is written this process alone has
+        the secret), it looks at what is there first. What is not a secret is
+        written over. All of it within `timeout`."""
+        deadline = time.monotonic() + timeout
+        values = {"secret": secret, "cluster_uid": uid}
+        if self._version is not None:
             try:
-                held = self._secret_of(kept)
-            except _NotASecret:
-                held = None
-            if held not in (None, secret) and held not in spent:
-                return held
-        version, self._version = self._version, None
-        self._patch({"secret": secret, "cluster_uid": uid}, timeout, version)
+                self._patch(values, deadline, self._version)
+                return None
+            except _Changed:
+                pass
+        kept = self._try(now, deadline)
+        try:
+            held = self._secret_of(kept)
+        except _NotASecret:
+            held = None
+        if held not in (None, secret) and held not in spent:
+            return held
+        self._patch(values, deadline, self._version)
         return None
 
-    def _try(self, now, timeout):
+    def _try(self, now, deadline):
         """Each try writes a new value, whatever the clock says: a patch that
         changes nothing passes on a Secret that is immutable."""
-        return self._patch({"tried_at": f"{now} {uuid.uuid4()}"}, timeout)
+        return self._patch({"tried_at": f"{now} {uuid.uuid4()}"}, deadline)
 
     def _secret_of(self, kept):
         held = kept.get("secret") or ""
@@ -126,11 +139,15 @@ class Vault:
             )
         return secret or None
 
-    def _patch(self, values, timeout, version=None):
+    def _patch(self, values, deadline, version=None):
         """Write `values`, over that `version` alone when it is given, and
         return the Secret's data after it. VaultError too when the API answers
         200 without them: an admission webhook can change what is written, and
         a secret lost that way is missed at the next start only."""
+        self._version = None
+        left = deadline - time.monotonic()
+        if left <= CONNECT_TIMEOUT:
+            raise VaultError(self._cannot("the API takes too long to answer"))
         data = {
             key: base64.b64encode(value.encode("ascii")).decode("ascii")
             for key, value in values.items()
@@ -149,12 +166,14 @@ class Vault:
                 token,
                 json.dumps(body).encode("ascii"),
                 {"Content-Type": "application/merge-patch+json"},
-                timeout,
+                left,
                 MAX_ANSWER_BYTES,
                 verify=os.path.join(self._account, "ca.crt"),
             )
         except NoAnswer as e:
             raise VaultError(self._cannot(f"no answer: {e}")) from None
+        if status == 409:
+            raise _Changed(self._cannot("something else keeps changing it"))
         if status != 200:
             raise VaultError(self._cannot(_REASONS.get(status, f"HTTP {status}")))
         try:
@@ -183,5 +202,4 @@ _REASONS = {
     401: "the API refuses the service account's token",
     403: "the agent's Role must allow `patch` on it",
     404: "it does not exist",
-    409: "something else changed it meanwhile; looking at what it holds next",
 }

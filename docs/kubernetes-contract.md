@@ -88,8 +88,8 @@ mounted as a file. That Secret is created with the field present and empty: with
 - **The write fails after the enroll.** The agent goes on with the secret it has in memory and tries the write again each minute,
   also when the server refuses that secret meanwhile, since it can take it again.
 - **A write never takes the place of a secret somebody put there meanwhile.** It names the `resourceVersion` the last answer
-  showed, so Kubernetes refuses it (409) when anything changed since. The next one begins with a write under the agent's own key,
-  whose answer shows what is there now: a secret the agent never had is used, and stays.
+  showed, so Kubernetes refuses it (409) when anything changed since. The agent then writes under its own key, whose answer shows
+  what is there now: a secret it never had is used, and stays; otherwise its own is written at once, over that version.
 - **At start, the agent reads the file.** It holds a secret: the agent pushes with it. It is empty: the agent enrolls with the
   key, even if it had enrolled before and the write was lost, or the file is not up to date yet (a Secret mounted as a file is
   updated a little later): that is a lost answer. It is missing or cannot be read: that is not empty. The agent logs it, does not
