@@ -249,12 +249,13 @@ This directory builds the Windows MSI installer for the fivenines agent.
   `Get-AccountPlan` case by case on every run, and its
   `smoke-msi-domain-controller` job (about 25 minutes) installs Windows Server 2019
   in English and German in QEMU/KVM, promotes it, reproduces v1.22.0's failure
-  and plays every account scenario (`ci/windows-dc/`). It runs on a push when
+  and plays every account scenario (`ci/windows-dc/`). It runs on a pull request
+  that is not a draft, and on a push to main or a release branch, when
   `windows/installer/` or `windows/winsw/`, a `fivenines_*.ps1` bootstrap
   script, `ci/windows-dc/` or `windows.yml` changed (Markdown aside) since a
   cumulative base: main's latest v* tag, or where a branch left main. So once
-  a branch changes one of them, that push and every later push of the branch
-  run it, and on main every push does until the next v* tag; a head that is
+  a branch changes one of them, every such run of the branch includes it, and on
+  main every push does until the next v* tag; a head that is
   its own base (a branch at main's tip, a main commit that already carries
   the latest tag) is compared with its parent only. A run a newer push
   cancelled is covered by the newer push's run, except on main once the

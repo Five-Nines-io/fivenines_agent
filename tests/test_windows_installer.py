@@ -19,6 +19,7 @@ a Windows run is ever dispatched:
 """
 
 import fnmatch
+import json
 import os
 import re
 import shutil
@@ -250,10 +251,6 @@ def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     start = workflow.index("  smoke-msi-domain-controller:")
     job = workflow[start:]
     assert "needs: [build-msi, installer-changed]" in job
-    assert (
-        "(github.event_name == 'workflow_dispatch' && inputs.domain_controller)" in job
-    )
-    assert "needs.installer-changed.outputs.changed == 'true'" in job
     assert len(re.findall(r"iso_sha256: [0-9a-f]{64}\n", job)) == 2
     assert re.search(r"OLD_MSI_SHA256: [0-9a-f]{64}\n", job)
     assert "sha256sum -c -" in job
@@ -267,10 +264,6 @@ def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
 
     gate_start = workflow.index("  installer-changed:")
     gate = workflow[gate_start:start]
-    assert (
-        "if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')"
-        in gate
-    )
     paths = re.search(r"grep -E '\^\((.*)\)'", gate)
     assert paths, "installer-changed lost its path list"
     for watched in (
@@ -353,15 +346,28 @@ def _may_name_one_artifact(first, second):
     return a.startswith(b) or b.startswith(a)
 
 
+def _whole():
+    """windows.yml's rule for a run that does everything, on its own lines."""
+    rule = re.findall(
+        r"(?m)^    if: &whole >-\n((?: {6}.*\n)+)", _read(WINDOWS_WORKFLOW)
+    )
+    assert len(rule) == 1
+    return rule[0]
+
+
 def _job(workflow, name):
-    """Job `name` of a workflow, up to the next job's key."""
+    """Job `name` of a workflow, up to the next job's key, an `if:` that names
+    the anchored rule read as GitHub reads it: with the rule in its place."""
     lines = workflow.splitlines(keepends=True)
     start = lines.index("  %s:\n" % name)
     end = next(
         (i for i in range(start + 1, len(lines)) if re.match(r"  [\w-]+:\n", lines[i])),
         len(lines),
     )
-    return "".join(lines[start:end])
+    job = "".join(lines[start:end]).replace("    if: &whole >-\n", "    if: >-\n")
+    if "\n    if: *whole\n" in job:
+        job = job.replace("    if: *whole\n", "    if: >-\n" + _whole())
+    return job
 
 
 def _job_needs(job):
@@ -375,9 +381,11 @@ def _job_needs(job):
 
 
 def _job_condition(job):
-    """A job's if:, its folding and its ${{ }} wrapper undone."""
+    """A job's if:, its folding and its ${{ }} wrapper undone; without one,
+    GitHub's default."""
     match = re.search(r"(?m)^    if: (.*)$", job)
-    assert match, "the job has no if:"
+    if not match:
+        return "success()"
     value = match.group(1).strip()
     if value in (">", ">-"):
         folded = []
@@ -528,63 +536,185 @@ def _job_starts(job, contexts, needs, cancelled=False):
 DISPATCH = "workflow_dispatch"
 
 
-# Value: protects=when the DC job and its gate start, evaluated as GitHub does: an if: with no status function needs every job it needs to succeed; fails_when=!cancelled() goes (a dispatch never runs the DC job), the build-msi check goes, || and && swap, or the gate runs on a tag or a dispatch; why_new=the existing test finds the clauses as substrings and evaluates none; seam=none; no_claim=GitHub's whole expression language, only the operators these two conditions use
-@pytest.mark.parametrize(
-    "event, ref, asked, msi, cancelled, diff, gate_runs, dc_runs",
-    [
-        ("push", "refs/heads/fix/x", None, "success", False, "true", True, True),
-        ("push", "refs/heads/fix/x", None, "success", False, "false", True, False),
-        ("push", "refs/heads/main", None, "success", False, "true", True, True),
-        # build-release.yml's call on a tag: the caller's event and ref.
-        ("push", "refs/tags/v1.23.0", None, "success", False, "true", False, False),
-        # build-release.yml dispatched on a tag: windows.yml declares no
-        # workflow_call input, so inputs.domain_controller is null.
-        (DISPATCH, "refs/tags/v1.23.0", None, "success", False, "true", False, False),
-        (DISPATCH, "refs/heads/fix/x", True, "success", False, "true", False, True),
-        (DISPATCH, "refs/heads/fix/x", False, "success", False, "true", False, False),
-        ("push", "refs/heads/fix/x", None, "failure", False, "true", True, False),
-        (DISPATCH, "refs/heads/fix/x", True, "failure", False, "true", False, False),
-        ("push", "refs/heads/fix/x", None, "cancelled", True, "true", True, False),
-        # The run cancelled while build-msi had succeeded: only !cancelled()
-        # keeps the hour-long job from starting (always() would not).
-        ("push", "refs/heads/fix/x", None, "success", True, "true", True, False),
-    ],
-    ids=[
-        "push-changing-the-installer",
-        "push-changing-nothing-it-tests",
-        "push-to-main-changing-the-installer",
-        "release-call-on-a-tag",
-        "release-dispatch-on-a-tag",
-        "dispatch-asking-for-it",
-        "dispatch-not-asking",
-        "push-msi-build-failed",
-        "dispatch-msi-build-failed",
-        "push-run-cancelled",
-        "push-run-cancelled-after-the-msi",
-    ],
-)
-def test_dc_job_starts_on_an_installer_push_or_a_request_only(
-    event, ref, asked, msi, cancelled, diff, gate_runs, dc_runs
-):
-    workflow = _read(WINDOWS_WORKFLOW)
-    contexts = {
+def _contexts(event, ref, draft=None, asked=None):
+    return {
         "github.event_name": event,
         "github.ref": ref,
-        "github.ref_type": "tag" if ref.startswith("refs/tags/") else "branch",
-        "github.ref_name": ref.split("/", 2)[2],
+        "github.event.pull_request.draft": draft,
         "inputs.domain_controller": asked,
     }
-    gate = _job(workflow, "installer-changed")
-    assert _job_starts(gate, contexts, needs={}) == gate_runs
-    needs = {
-        "build-msi": {"result": msi, "outputs": {}},
-        "installer-changed": {
-            "result": "success" if gate_runs else "skipped",
-            "outputs": {"changed": diff if gate_runs else None},
+
+
+def _jobs(workflow):
+    return re.findall(r"(?m)^  ([\w-]+):$", workflow.split("\njobs:\n")[1])
+
+
+FINAL = "windows-checks"
+DC = "smoke-msi-domain-controller"
+PULL = "refs/pull/7/merge"
+
+
+# Value: protects=what each kind of run does: everything on a push, a request, a release and a pull request that is ready, the tests alone on a draft, and the DC job on its gate's yes; fails_when=a job loses the rule or gains one, a status function starts a job behind a failed or skipped one, the DC job starts without the gate's yes or in a cancelled run, or a job is left out of the final one's needs (a new job included); why_new=no run on a pull request existed, and nothing walked the jobs; seam=none; no_claim=GitHub's whole expression language, only the operators these conditions use
+@pytest.mark.parametrize(
+    "event, ref, draft, answer, broken, left_out",
+    [
+        ("push", "refs/heads/main", None, "true", None, set()),
+        ("push", "refs/heads/main", None, "false", None, {DC}),
+        # build-release.yml's call on a tag: the caller's event and ref.
+        ("push", "refs/tags/v1.23.0", None, "false", None, {DC}),
+        (DISPATCH, "refs/heads/ci-x", None, "true", None, set()),
+        ("pull_request", PULL, False, "true", None, set()),
+        ("pull_request", PULL, False, "false", None, {DC}),
+        ("pull_request", PULL, True, "true", None, "all but the tests"),
+        ("pull_request", PULL, False, "true", "build-msi", "all that needs it"),
+        ("pull_request", PULL, False, None, "installer-changed", {DC}),
+        ("pull_request", PULL, False, "true", "cancelled", {DC}),
+    ],
+)
+def test_what_each_run_does(event, ref, draft, answer, broken, left_out):
+    workflow = _read(WINDOWS_WORKFLOW)
+    results = {}
+    for name in _jobs(workflow):
+        job = _job(workflow, name)
+        if name == FINAL:
+            assert set(_job_needs(job)) == set(_jobs(workflow)) - {FINAL}
+        # The gate's yes, then the run is cancelled before the DC job starts.
+        starts = _job_starts(
+            job,
+            _contexts(event, ref, draft),
+            results,
+            cancelled=broken == "cancelled" and name in (DC, FINAL),
+        )
+        results[name] = {
+            "result": (
+                "skipped" if not starts else "failure" if name == broken else "success"
+            ),
+            "outputs": {
+                "domain_controller": (
+                    answer if starts and name == "installer-changed" else None
+                )
+            },
+        }
+    if left_out == "all but the tests":
+        left_out = set(results) - {"test-windows", FINAL}
+    elif left_out == "all that needs it":
+        left_out = {n for n in results if n.startswith("smoke-msi")}
+    skipped = {n for n, job in results.items() if job["result"] == "skipped"}
+    assert skipped == left_out
+
+
+# Value: protects=a check that cannot say yes for a job that did not pass: the final job's own script; fails_when=it takes a failed, cancelled, missing or skipped job for a pass, takes the DC job's skip without its gate's clear no, or says a draft's run was whole; why_new=the job is new, and its answer is what a required check rests on; seam=needs is the JSON GitHub gives; no_claim=the shape of that JSON, seen in the pull request's own runs
+@pytest.mark.parametrize(
+    "whole, answer, change, passed",
+    [
+        ("true", "true", {}, True),
+        ("true", "false", {DC: "skipped"}, True),
+        ("true", "true", {DC: "skipped"}, False),
+        ("true", None, {DC: "skipped"}, False),
+        ("true", "", {DC: "skipped"}, False),
+        ("true", "false", {DC: "failure"}, False),
+        ("true", "false", {DC: "cancelled"}, False),
+        ("true", "false", {DC: "skipped", "smoke-msi": "skipped"}, False),
+        ("true", "false", {DC: "skipped", "installer-changed": "failure"}, False),
+        ("true", "true", {"test-windows": "failure"}, False),
+        ("true", "true", {"smoke-msi-helper": "cancelled"}, False),
+        ("true", "true", {"build-msi": ""}, False),
+        ("false", None, "all skipped", True),
+        ("", None, "all skipped", False),
+        ("true", None, "all skipped", False),
+        ("false", None, {}, False),
+    ],
+)
+def test_the_final_check_is_red_unless_every_job_passed(
+    tmp_path, whole, answer, change, passed
+):
+    job = _job(_read(WINDOWS_WORKFLOW), FINAL)
+    needs = {n: {"result": "success", "outputs": {}} for n in _job_needs(job)}
+    if change == "all skipped":
+        change = {name: "skipped" for name in needs if name != "test-windows"}
+    for name, result in change.items():
+        needs[name]["result"] = result
+    if answer is not None:
+        needs["installer-changed"]["outputs"]["domain_controller"] = answer
+    done = subprocess.run(
+        [sys.executable, "-c", _step_script(job)],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "WHOLE": whole,
+            "NEEDS": json.dumps(needs),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         },
-    }
-    dc = _job(workflow, "smoke-msi-domain-controller")
-    assert _job_starts(dc, contexts, needs, cancelled=cancelled) == dc_runs
+    )
+    assert (done.returncode == 0) is passed, done.stdout + done.stderr
+    if passed:
+        said = "draft: tests only\n"
+        if whole == "true":
+            said = "Every job this run needed passed\n"
+        assert done.stdout == said == (tmp_path / "summary").read_text()
+    elif whole == "true" and change != {}:
+        assert "::error::" in done.stdout
+
+
+def test_the_final_check_always_runs_and_its_name_tells_a_draft():
+    """A skipped check counts as passed, and a pull request that leaves draft
+    keeps its commit: with one name the draft's green would pass for all."""
+    workflow = _read(WINDOWS_WORKFLOW)
+    job = _job(workflow, FINAL)
+    assert "\n    if: always()\n" in job and "\n    permissions: {}\n" in job
+    assert "          WHOLE: *whole\n" in job
+    assert "          NEEDS: ${{ toJSON(needs) }}\n" in job
+    name = re.search(r"(?m)^    name: >-\n((?: {6}.*\n)+)", job).group(1)
+    # The rule's own text: an anchor cannot be a part of a string.
+    rule, name = (
+        re.fullmatch(r"\$\{\{ (.*) \}\}", " ".join(text.split())).group(1)
+        for text in (_whole(), name)
+    )
+    assert name == (
+        "( %s ) && 'Windows checks' || 'Windows checks (tests only)'" % rule
+    )
+    said = _expression(name)
+    for event, draft, whole in (
+        ("push", None, True),
+        (DISPATCH, None, True),
+        ("pull_request", False, True),
+        ("pull_request", True, False),
+    ):
+        assert said(_contexts(event, PULL, draft)) == (
+            "Windows checks" if whole else "Windows checks (tests only)"
+        )
+
+
+def test_which_events_start_the_workflow():
+    workflow = _read(WINDOWS_WORKFLOW)
+    triggers = workflow.split("\non:\n")[1].split("\n# A literal group")[0]
+    triggers = "".join(re.findall(r"(?m)^ *[^ #\n].*\n?", triggers + "\n"))
+    assert triggers.startswith(
+        "  push:\n    branches:\n      - main\n      - 'release/**'\n"
+        "  pull_request:\n"
+        "    types: [opened, synchronize, reopened, ready_for_review]\n"
+        "  workflow_call:\n  workflow_dispatch:\n"
+    )
+    # A stranger's pull request runs these jobs: nothing to take, nothing that
+    # a run with more rights would trust.
+    code = re.sub(r"(?m)^\s*#.*$", "", workflow)
+    assert re.findall(r"permissions:.*(?:\n  \s*\S.*)?", code) == [
+        "permissions:\n  contents: read",
+        "permissions: {}\n    steps:",
+    ]
+    for word in ("pull_request_target", "secrets.", "github.token", "actions/cache"):
+        assert word not in code, word
+
+
+def test_no_job_hides_a_failure_nor_waits_for_nothing():
+    workflow = _read(WINDOWS_WORKFLOW)
+    assert "\n    continue-on-error:" not in workflow
+    for name in ("test-windows", "build-windows-binary", "installer-changed"):
+        assert _job_needs(_job(workflow, name)) == [], name
+    # No other check runs the bootstraps' whole MSI check.
+    signed = "- name: Verify the bootstraps' MSI check against a signed release\n"
+    assert _job(workflow, "smoke-msi-upgrade").count(signed) == 1
 
 
 def _step(job, step_id):
@@ -649,7 +779,9 @@ def test_release_publishes_only_after_the_windows_e2e(e2e, publishes):
 def test_installer_changed_compares_cumulatively(tmp_path):
     gate = _job(_read(WINDOWS_WORKFLOW), "installer-changed")
     output = re.search(
-        r"(?m)^      changed: \$\{\{ steps\.([\w-]+)\.outputs\.changed \}\}$", gate
+        r"(?m)^      domain_controller: "
+        r"\$\{\{ steps\.([\w-]+)\.outputs\.domain_controller \}\}$",
+        gate,
     )
     assert output, "installer-changed does not publish its step's answer"
     step = _step(gate, output.group(1))
@@ -696,23 +828,34 @@ def test_installer_changed_compares_cumulatively(tmp_path):
         git("commit", "-q", "-m", "change")
         return git("rev-parse", "HEAD")
 
-    def push(ref):
-        """The step's answer and the base it compared HEAD with."""
+    def answer(event, ref, asked=""):
+        """The step's answer, and what it printed."""
         github_output = tmp_path / "github_output"
         github_output.write_text("")
         run = subprocess.run(
             ["bash", "-e", str(script_file)],
             cwd=repo,
-            env=dict(env, GITHUB_REF=ref, GITHUB_OUTPUT=str(github_output)),
+            env=dict(
+                env,
+                GITHUB_EVENT_NAME=event,
+                GITHUB_REF=ref,
+                GITHUB_OUTPUT=str(github_output),
+                ASKED=asked,
+            ),
             capture_output=True,
             text=True,
         )
         assert run.returncode == 0, run.stderr
-        answers = re.findall(r"(?m)^changed=(.*)$", github_output.read_text())
-        assert len(answers) == 1, answers
-        compared = re.search(r"(?m)^Comparing (\w+) with (\w+)$", run.stdout)
-        assert compared and compared.group(2) == git("rev-parse", "HEAD"), run.stdout
-        return answers[0], compared.group(1)
+        answers = re.findall(r"(?m)^(\w+)=(.*)$", github_output.read_text())
+        assert [name for name, _ in answers] == ["domain_controller"], answers
+        return answers[0][1], run.stdout
+
+    def push(ref, event="push"):
+        """The step's answer and the base it compared HEAD with."""
+        said, printed = answer(event, ref)
+        compared = re.search(r"(?m)^Comparing (\w+) with (\w+)$", printed)
+        assert compared and compared.group(2) == git("rev-parse", "HEAD"), printed
+        return said, compared.group(1)
 
     branch = "refs/heads/fix/x"
     git("init", "-q")
@@ -755,6 +898,32 @@ def test_installer_changed_compares_cumulatively(tmp_path):
     # A branch at main's tip is its own base: compared with the commit before.
     git("checkout", "-q", "-B", "topic", main)
     assert push(branch) == ("true", root)
+
+    # A pull request's HEAD is its merge into main: what it changes, whatever
+    # main changed since it left, and also once main moved on again.
+    for path, changed in (
+        ("fivenines_agent/agent.py", "false"),
+        ("windows/installer/Package.wxs", "true"),
+    ):
+        git("checkout", "-q", "-B", "topic", root)
+        commit(path)
+        git("checkout", "-q", "-B", "merge", main)
+        git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+        assert push(PULL, "pull_request") == (changed, main), path
+        git("checkout", "-q", "-B", "later", main)
+        git("update-ref", "refs/remotes/origin/main", commit("windows/winsw/x.xml"))
+        git("checkout", "-q", "merge")
+        assert push(PULL, "pull_request") == (changed, main), path
+        git("update-ref", "refs/remotes/origin/main", main)
+    # On request whatever changed, and never on a release's call, which asks
+    # for nothing whether the release was pushed or started by hand.
+    for event, ref, asked, said in (
+        (DISPATCH, branch, "true", "true"),
+        (DISPATCH, branch, "false", "false"),
+        (DISPATCH, "refs/tags/v9.9.9", "", "false"),
+        ("push", "refs/tags/v9.9.9", "", "false"),
+    ):
+        assert answer(event, ref, asked)[0] == said, (event, ref, asked)
 
     # main is compared with its latest v* tag: every push until the next
     # release runs the job for an installer change since the last one.
