@@ -1932,7 +1932,7 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
 
 
 def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
-    """The E2E's four jobs share no machine: each renames the built-in groups
+    """The E2E's five jobs share no machine: each renames the built-in groups
     before its first install, or its installs would find them by their English
     names, and none waits for another."""
     workflow = _read(WINDOWS_WORKFLOW)
@@ -1941,6 +1941,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "smoke-msi-upgrade": "- name: Upgrade from v1.22.1",
         "smoke-msi-updater": "- name: The updater installs, switches back",
         "smoke-msi-helper": "- name: An install without UPDATEHELPER installs",
+        "smoke-msi-folder": "- name: Install, upgrade and remove the agent in named",
     }
     for name, step in first_install.items():
         job = _job(workflow, name)
@@ -1949,9 +1950,10 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         assert rename < job.index(step), name
         assert workflow.count(step) == 1, step
     # Uploading two artifacts of one name in a run fails.
-    names = re.findall(r"(?m)^          name: (msi-logs\S*)$", workflow)
+    names = re.findall(r"(?m)^          name: (msi-logs.*)$", workflow)
     assert sorted(names) == [
         "msi-logs",
+        "msi-logs-folder-${{ matrix.part }}",
         "msi-logs-helper",
         "msi-logs-updater",
         "msi-logs-upgrade",
@@ -1968,3 +1970,433 @@ def test_the_uninstall_step_fails_on_a_surviving_install_directory():
         r"[^}]*\n\s*throw ",
         step,
     )
+
+
+# The top-level names of every released MSI up to v1.24.11, read from their
+# File tables.
+RELEASED_TOP_LEVEL_NAMES = (
+    "_internal",
+    "CHECK_IMPORTS",  # v1.24.9 on
+    "CreateServiceAccount.ps1",
+    "DelegateWmiStorageNamespace.ps1",
+    "SetTokenFileAcl.ps1",  # up to v1.24.7
+    "fivenines-agent-service.exe",
+    "fivenines-agent-service.xml",
+    "fivenines-agent-windows-amd64.exe",
+    "fivenines_updater.ps1",  # v1.24.9 on
+)
+NAMED_FOLDER = "NOT Installed AND NOT INSTALLFOLDER ~= DefaultInstallFolder"
+
+
+def _folder_script(action):
+    """The inline PowerShell of CheckInstallFolder or SecureInstallFolder."""
+    found = re.findall(
+        r'<Property Id="%sScript" Value="([^"]*)" />' % action,
+        _xml_without_comments(PRODUCT_WXS),
+    )
+    assert len(found) == 1, f"expected one {action}Script"
+    return found[0].replace("&amp;", "&").replace("&gt;", ">").replace("&lt;", "<")
+
+
+def _command_setters(wxs):
+    """(attributes, value) of each SetProperty of WixQuietExecCmdLine, the
+    command every immediate WixQuietExec reads."""
+    setters = []
+    for element in re.findall(r"<SetProperty\s([^>]*)/>", wxs):
+        attributes = dict(re.findall(r'(\w+)="([^"]*)"', element))
+        if attributes["Id"] == "WixQuietExecCmdLine":
+            setters.append(attributes)
+    return setters
+
+
+# Value: protects=a folder named in INSTALLFOLDER is ready before a file is written in it or anything runs from it, and a refusal comes while nothing has changed; fails_when=either action is unchecked, deferred where it must be immediate or the reverse, scheduled after the installed release's stop, after InstallFiles, or on another condition, or an action running an installed file moves before InstallFiles; why_new=the smoke-msi-folder job installs only after a push and a build; seam=none; no_claim=that Windows Installer runs them in this order, which that job's logs show
+def test_a_named_install_folder_is_ready_before_a_file_is_written():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    for action, attributes in (
+        ("CheckInstallFolder", ('Execute="immediate"', 'Return="check"')),
+        (
+            "SecureInstallFolder",
+            ('Execute="deferred"', 'Impersonate="no"', 'Return="check"'),
+        ),
+    ):
+        custom = re.search(r'<CustomAction Id="%s"([^>]*)/>' % action, wxs)
+        assert custom, f"no CustomAction {action}"
+        for attribute in ('DllEntry="WixQuietExec"', *attributes):
+            assert attribute in custom.group(1), f"{action} lacks {attribute}"
+    schedule = {
+        action: (where, anchor, condition)
+        for action, where, anchor, condition in re.findall(
+            r'<Custom Action="(\w+)" (Before|After)="(\w+)" Condition="([^"]*)" />',
+            wxs,
+        )
+    }
+    assert len(schedule) == wxs.count("<Custom Action=")
+    assert schedule["CheckInstallFolder"] == (
+        "Before",
+        "SetWixQuietExecCmdLine",
+        NAMED_FOLDER,
+    )
+    assert schedule["StopAgentServiceForUpgrade"][:2] == (
+        "Before",
+        "RemoveExistingProducts",
+    )
+    assert schedule["SecureInstallFolder"] == ("Before", "InstallFiles", NAMED_FOLDER)
+    # Whatever runs an installed file comes after InstallServices (itself
+    # after InstallFiles), or belongs to a removal.
+    runs = re.findall(
+        r'<SetProperty Id="(\w+)"\s+Value="[^"]*\[(?:#\w+|INSTALLFOLDER)\][^"]*"', wxs
+    )
+    runs.remove("SecureInstallFolder")
+    assert len(runs) >= 7, runs
+    for action in runs:
+        where, anchor, condition = schedule[action]
+        if where == "Before":
+            assert anchor == "RemoveFiles", action
+            assert condition.startswith("REMOVE = &quot;ALL&quot;"), action
+            continue
+        while anchor != "InstallServices":
+            where, anchor, _ = schedule[anchor]
+            assert where == "After", action
+
+
+# Value: protects=the folder's actions run nothing from the folder and pass its name as data; fails_when=a script is run by path or in a script engine, is encoded, holds a character Windows Installer's formatting or the command line reads (a square bracket, a double quote, a number sign that would comment out the rest), the name is placed before the last statement, which exits, or a name holding a square bracket is let through; why_new=a formatted-away type name failed every named install with 1603, seen only on a Windows runner; seam=none; no_claim=that PowerShell reads such names as they are, which the smoke-msi-folder job's names show
+@pytest.mark.parametrize("action", ["CheckInstallFolder", "SecureInstallFolder"])
+def test_the_folder_actions_are_inline_and_read_the_name_as_data(action):
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    commands = {
+        "CheckInstallFolder": [
+            setter["Value"]
+            for setter in _command_setters(wxs)
+            if setter["Before"] == "CheckInstallFolder"
+        ],
+        "SecureInstallFolder": [_set_property(wxs, "SecureInstallFolder")],
+    }[action]
+    assert commands == [
+        "&quot;powershell.exe&quot; -NoProfile -NonInteractive"
+        " -ExecutionPolicy Bypass -Command"
+        f" &quot;[{action}Script] #|[INSTALLFOLDER]|&quot;"
+    ]
+    script = _folder_script(action)
+    assert not re.search(r'[\[\]"#]', script)
+    # Every statement ends in a semicolon: line ends are read as spaces.
+    # Both ways out exit, so what follows, a name's own line end included,
+    # is never reached.
+    ending = script.splitlines()[-4:]
+    assert (
+        ending[-1] == "exit 0;"
+        if action == "CheckInstallFolder"
+        else ending[-2:]
+        == [
+            "  exit 1;",
+            "}",
+        ]
+    ), ending
+    if action == "SecureInstallFolder":
+        body = script.split("\n} catch {\n")
+        assert len(body) == 2 and body[0].endswith("\n  exit 0;")
+    # The modules are PowerShell's own, set before a cmdlet is looked up.
+    assert script.splitlines()[:2] == [
+        "$ErrorActionPreference = 'Stop';",
+        "$env:PSModulePath = $PSHOME + '\\Modules';",
+    ]
+    assert "::CommandLine.Split('|')" in script
+    assert "$parts.GetValue($parts.Length - 2)" in script
+    assert not re.search(r"(?i)invoke-expression|\biex\b|scriptblock", script)
+    assert '<Launch Condition="Installed OR NOT INSTALLFOLDER &gt;&lt; ' in wxs
+    assert not re.search(r'(?i)Script="(vb|j)script"|VBScriptCall|JScriptCall', wxs)
+
+
+# Value: protects=the agent's folder: Administrators own it, nothing is inherited, SYSTEM and Administrators have full control and Users read and execute, by SID, before a file is written and until the removal; fails_when=the descriptor changes, is no longer given in the call that makes the folder, is not read back, the folder may hold something, or anything else in the package sets permissions or makes a folder there; why_new=the smoke-msi-folder job reads the result only after a push and a build; seam=none; no_claim=that NTFS gives the files the folder's entries, which that job compares one by one
+def test_the_install_folder_is_made_with_its_permissions():
+    script = _folder_script("SecureInstallFolder")
+    assert re.findall(r"\$sddl = '([^']*)';", script) == [
+        "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    ]
+    made = script.index("$null = $folders::CreateDirectory($folder, $security);")
+    confirms = [m.start() for m in re.finditer(r"& \$confirm;", script)]
+    entered = script.index("$environment::CurrentDirectory = $folder;")
+    read = script.index("if ($now -ne $sddl) { throw")
+    empty = script.index("if (@($folders::GetFileSystemEntries($folder)).Count)")
+    assert made < confirms[1] < entered < confirms[2] < read < empty
+    assert empty < script.index("is writable by administrators only.")
+    # What was there is moved beside it; only an empty folder is deleted.
+    assert "$aside = $folder + '.previous-' + (New-Guid).ToString('N');" in script
+    assert re.findall(r"\$(?:folders|files)::Delete\([^)]*\)", script) == [
+        "$folders::Delete($aside)"
+    ]
+    assert not re.search(r"(?i)remove-item|, \$true\)[^)]*delete", script)
+    # A folder that cannot be moved is checked, then emptied: its permissions
+    # are set after that, or Windows would give them to what it held.
+    held = script.index("if (-not $moved) {")
+    out = script.index("$folders::Move($entry, (Join-Path $aside")
+    assert held < confirms[0] < out < made < confirms[1]
+    assert confirms[1] < script.index("SetAccessControl($folder, $security)") < entered
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    for element in (
+        "PermissionEx",
+        "<Permission ",
+        "<CreateFolder",
+        "MsiLockPermissionsEx",
+        "icacls",
+        "SetAccessControl",
+    ):
+        want = 1 if element == "SetAccessControl" else 0
+        assert wxs.count(element) == want, element
+
+
+# Value: protects=an operator's folder: one the agent would share, or whose permissions cannot be the agent's alone, is refused with nothing changed and a message saying what to do, and so is what cannot be read; fails_when=a case is dropped or passes, an unread folder passes, the message loses its way out, or the check changes anything; why_new=the smoke-msi-folder job runs the cases only after a push and a build; seam=none; no_claim=that each case is told apart on a real volume, which that job shows
+def test_a_folder_that_cannot_be_the_agents_alone_is_refused():
+    script = _folder_script("CheckInstallFolder")
+    for reason in (
+        "is not a folder of a local drive",
+        "has a percent sign in its name",
+        "is the root of a volume",
+        "is on a volume without permissions (",
+        "is a junction or a symbolic link",
+        "is below a junction, a symbolic link or a mounted volume (",
+        "is where the agent keeps its data",
+        "is below a file (",
+        "is not a folder",
+        "holds other files (",
+        "cannot be checked: ",
+    ):
+        assert f"$why = '{reason}" in script, reason
+    assert "elseif ($folder -match '%') { $why = 'has a percent" in script
+    # Any error of the reading is a refusal; only a folder that is not there
+    # reads as absent.
+    assert "\n} catch { $why = 'cannot be checked: ' + $_.Exception.Message };" in (
+        script
+    )
+    assert re.findall(r"if \('([^)]*)' -notcontains .* \{ throw \}", script) == [
+        "FileNotFoundException', 'DirectoryNotFoundException"
+    ]
+    # Every folder above is read. Only a link's or a mounted volume's tag
+    # refuses (other features mark ordinary folders), and one that cannot be
+    # read does too.
+    assert (
+        "    $above = $paths::GetDirectoryName($folder);\n"
+        "    while ($above) {\n"
+        "      $kind = & $attributes $above;\n"
+        "      if ($null -ne $kind -and -not ($kind -band 0x10)) { $file = $above };\n"
+        "      if ($kind -band 0x400) {\n"
+        "        $tag = & fsutil.exe reparsepoint query $above;\n"
+        "        if ($LASTEXITCODE -ne 0) { throw $above + ' cannot be read' };\n"
+        "        if ($tag -match '0xA0000003|0xA000000C') { $link = $above };\n"
+        "      };\n"
+        "      $above = $paths::GetDirectoryName($above);\n"
+        "    };\n" in script
+    )
+    # Told before a folder that is not there passes: past that, a refusal
+    # would come after the installed release's removal.
+    absent = script.index("elseif ($null -eq $found) { }")
+    for name in ("$link", "$file", "$state"):
+        assert script.index("elseif (%s) { $why" % name) < absent, name
+    # The agent's data folders, which its account writes in, and all below.
+    assert (
+        "$state = 'fivenines_agent', 'fivenines_updater', 'fivenines_update_helper'"
+        " | Where-Object { ($folder + '\\').StartsWith((Join-Path $data $_) + '\\',"
+        " 'OrdinalIgnoreCase') };" in script
+    )
+    assert "GetFolderPath('CommonApplicationData')" in script
+    assert re.search(
+        r"if \(\$why\) \{\n  'The install folder ' \+ \$folder \+ ' ' \+ \$why \+ "
+        r"'\. Nothing was changed\. Name a new or an empty folder of its own for the "
+        r"agent in INSTALLFOLDER, or leave INSTALLFOLDER out\.';\n  exit 1;\n\};",
+        script,
+    )
+    # It reads only.
+    assert not re.search(
+        r"(?i)::(Create|Delete|Move|Set|Write)|(Set|New|Remove|Move|Copy)-Item|"
+        r"SetAccessControl|Set-Acl",
+        script,
+    )
+
+
+# Value: protects=an upgrade over the folder an earlier release used: none of the package's own names there, of any release, reads as another's file; fails_when=a name a released MSI installed leaves the check's list, Product.wxs installs a new top-level file the list lacks, or WinSW is set to write its logs in the folder; why_new=the smoke-msi-folder job upgrades from one release only; seam=none; no_claim=files an operator added, which the check refuses
+def test_the_folder_check_knows_every_name_a_release_installed():
+    script = _folder_script("CheckInstallFolder")
+    found = re.findall(r"\$ours = ('[^;]*');", script)
+    assert len(found) == 1, found
+    ours = re.findall(r"'([^']+)'", found[0])
+    assert len(ours) == len(set(ours))
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    installed = re.findall(r'<File Id="\w+"\s+Source="[^"]*"\s+Name="([^"]+)"', wxs)
+    assert len(installed) == wxs.count("<File Id=") >= 8, installed
+    assert set(ours) == set(RELEASED_TOP_LEVEL_NAMES) | set(installed)
+    # The one harvested directory.
+    assert re.findall(r'<Files Subdirectory="([^"]*)"', wxs) == ["_internal"]
+    assert wxs.count("<Files ") == 1
+    # Compared only over the installed service's own folder.
+    assert "Services\\fivenines-agent' -ErrorAction SilentlyContinue).ImagePath" in (
+        script
+    )
+    # WinSW's logs, its only files, are not in it.
+    assert re.findall(r"<logpath>([^<]*)</logpath>", _read(WINSW_XML)) == [
+        r"%ProgramData%\fivenines_agent\logs"
+    ]
+
+
+# Value: protects=the way out of an install that fails once the earlier release was removed; fails_when=the message stops naming the cause or what to do, or a failure passes; why_new=only the smoke-msi-folder job makes the step fail; seam=none; no_claim=that the second run works, which that job shows
+def test_a_folder_that_cannot_be_prepared_says_what_to_do():
+    script = _folder_script("SecureInstallFolder")
+    assert script.endswith(
+        "\n} catch {\n"
+        "  'The install folder could not be prepared: ' +"
+        " $_.Exception.GetBaseException().Message + ' Run the install again without"
+        " INSTALLFOLDER, or close what holds the folder, empty it and run the"
+        " install again.';\n"
+        "  exit 1;\n}"
+    )
+    # The cause ends as a sentence.
+    thrown = re.findall(r"throw \$folder \+ ([^}]*?);? \}", script)
+    assert len(thrown) == 5
+    for cause in thrown:
+        assert cause.endswith(".'"), cause
+
+
+# Value: protects=a folder a process holds, which is used as it is: only one SYSTEM or Administrators own and no other account can write in; fails_when=the owner, the link or a write right is no longer checked, the mask is narrower than UpdateHelper.ps1's, another account is trusted, or an error of the reading passes; why_new=the smoke-msi-folder job shows one owner and one right only; seam=none; no_claim=inherit-only entries, which give nothing on the folder itself and are replaced
+def test_a_held_folder_is_used_only_when_no_other_account_can_write_in_it():
+    script = _folder_script("SecureInstallFolder")
+    assert "  $trusted = 'S-1-5-18', 'S-1-5-32-544';\n" in script
+    confirm = script.split("  $confirm = {\n")[1].split("\n  };\n")[0]
+    assert "GetAttributes($folder) -as 'int') -band 0x400) { throw" in confirm
+    assert "if ($trusted -notcontains $acl.GetOwner($sid).Value) { throw" in confirm
+    assert "$acl.GetAccessRules($true, $true, $sid)" in confirm
+    helper = _code("windows/installer/UpdateHelper.ps1")
+    tree = helper.split("function Get-UnsafeInstallTreePath")[1]
+    mask = re.search(r"\$mask = (0x[0-9A-F]+)", tree).group(1)
+    assert mask == "0x520D0156"
+    assert (
+        "if ($rule.AccessControlType -eq 'Allow'"
+        " -and $rule.PropagationFlags -notmatch 'InheritOnly'"
+        " -and $trusted -notcontains $rule.IdentityReference.Value"
+        " -and (($rule.FileSystemRights -as 'int') -band %s)) { throw" % mask in confirm
+    )
+    assert "catch" not in confirm
+    # Only a folder that is not there passes the first reading.
+    assert re.findall(r"if \('([^)]*)' -notcontains [^{]* \{ throw \}", script) == [
+        "FileNotFoundException', 'DirectoryNotFoundException"
+    ]
+
+
+# Value: protects=the installed release's stop and the folder's check, two immediate actions reading one property for their command: each runs its own; fails_when=a command is set anywhere but right before its own action, a third one appears, or the check sits between the stop's command and the stop; why_new=nothing else sets the property twice, and an upgrade whose stop ran the check instead would fail only on Windows; seam=none; no_claim=that the stop works, which the upgrades' logs show
+def test_each_immediate_action_gets_its_own_command():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    setters = {setter["Before"]: setter for setter in _command_setters(wxs)}
+    assert sorted(setters) == ["CheckInstallFolder", "StopAgentServiceForUpgrade"]
+    assert len(_command_setters(wxs)) == 2
+    immediate = re.findall(
+        r'<CustomAction Id="(\w+)"\s+DllEntry="WixQuietExec"\s+Execute="immediate"', wxs
+    )
+    assert sorted(immediate) == sorted(setters)
+    check, stop = (
+        setters["CheckInstallFolder"],
+        setters["StopAgentServiceForUpgrade"],
+    )
+    assert check["Action"] == "SetCheckInstallFolder"
+    assert check["Condition"] == NAMED_FOLDER
+    # WiX names the other one Set<Id>, the check's anchor: check's command,
+    # check, stop's command, stop.
+    assert "Action" not in stop
+    # Each on its own action's condition.
+    assert stop["Condition"] == "WIX_UPGRADE_DETECTED"
+    assert "[CheckInstallFolderScript]" in check["Value"]
+    assert "sc.exe stop 'fivenines-agent'" in stop["Value"]
+
+
+# Value: protects=an install into the default folder, which keeps the permissions Windows gives it; fails_when=DefaultInstallFolder names another folder than the Directory element's, is set before the folders are known, or either script stops leaving the default folder alone under another spelling; why_new=the smoke-msi-folder job compares the default folder's permissions with v1.24.11's only after a build; seam=none; no_claim=the permissions themselves
+def test_the_default_install_folder_is_left_to_windows():
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    default = re.search(r'<SetProperty Id="DefaultInstallFolder"([^>]*)/>', wxs)
+    assert default
+    assert dict(re.findall(r'(\w+)="([^"]*)"', default.group(1))) == {
+        "Value": "[ProgramFiles64Folder]fivenines-agent\\",
+        "After": "CostFinalize",
+        "Sequence": "execute",
+    }
+    assert re.search(
+        r'<StandardDirectory Id="ProgramFiles64Folder">\s*'
+        r'<Directory Id="INSTALLFOLDER" Name="fivenines-agent" />',
+        wxs,
+    )
+    for action in ("CheckInstallFolder", "SecureInstallFolder"):
+        assert (
+            "if ($folder -eq (Join-Path $env:ProgramFiles 'fivenines-agent'))"
+            " { exit 0 };" in _folder_script(action)
+        ), action
+
+
+# Value: protects=the two checks of the folders above the agent's, which the installer leaves as they are: a task that runs as SYSTEM is not registered below a folder another account can change; fails_when=either script stops asking, or the helper's job stops showing the refusal below such a folder; why_new=the jobs show the refusals only after a push and a build; seam=none; no_claim=how the checks read a folder, which their own tests cover
+def test_the_folders_above_are_still_checked_for_the_tasks():
+    assert "$unsafe = Get-UnsafeScriptPath $ScriptPath" in _code(UPDATER)
+    assert "$unsafe = Get-UnsafeScriptPath $exe" in _code(
+        "windows/installer/UpdateHelper.ps1"
+    )
+    job = _job(_read(WINDOWS_WORKFLOW), "smoke-msi-helper")
+    step = job.split(
+        "- name: An install folder below one other accounts can change is refused"
+    )[1].split("\n      - name: ")[0]
+    assert '$folder = Join-Path $above "agent"' in step
+    assert '& icacls.exe $above /grant "*S-1-5-32-545:(OI)(CI)F"' in step
+    assert 'INSTALLFOLDER=`"$folder`"' in step
+    assert "canbechangedbyanotheraccountthanSYSTEMandAdministrators" in step
+    assert '-cne $before) { throw "the folder above was changed" }' in step
+
+
+# Value: protects=the smoke-msi-folder job: every part of ci/windows-install-folder.ps1 runs, on this build, and a failed check fails it; fails_when=a part is added to the script and not to the matrix, the exit code is dropped, or the packages are swapped; why_new=a part nothing runs would read as covered; seam=none; no_claim=what the parts check
+def test_the_folder_job_runs_every_part():
+    script = _read("ci/windows-install-folder.ps1")
+    declared = re.search(r"\[ValidateSet\(([^)]*)\)\]\[string\]\$Part", script)
+    parts = re.findall(r'"([^"]+)"', declared.group(1))
+    assert parts == re.findall(r'(?m)^    if \(\$Part -eq "([^"]+)"\) \{$', script)
+    job = _job(_read(WINDOWS_WORKFLOW), "smoke-msi-folder")
+    assert re.search(r"part: \[([^\]]*)\]", job).group(1).split(", ") == parts
+    assert "fail-fast: false" in job
+    assert (
+        "-File ci\\windows-install-folder.ps1 -Package fivenines-agent.msi"
+        " -Next fivenines-agent-next.msi -Old $msi -Logs folder-logs"
+        ' -Part "${{ matrix.part }}"\n          exit $LASTEXITCODE\n' in job
+    )
+    assert script.rstrip().endswith('    exit 1\n}\nWrite-Host "== every check passed"')
+    # It prints a check's name and an exit code, never what it read.
+    for line in re.findall(r"(?m)^.*\bAssert \".*$", script):
+        assert re.search(r'\)( "\(exit \$code\)")?( \})?$', line), line
+
+
+# Value: protects=the folder job's checks compare what they mean to: PowerShell ignores a name's case, so a part's $case would be $script:Case; fails_when=an assignment or a loop variable of ci/windows-install-folder.ps1 bears the name of a $script: variable without the prefix, or of a constant or a parameter in another case; why_new=two cases lost their owner and their reason that way, which a run shows only as red; seam=none; no_claim=a value read under the wrong name
+def test_the_folder_job_overwrites_none_of_its_own_variables():
+    script = _read("ci/windows-install-folder.ps1")
+    head = script[: script.index("function Start-Case")]
+    shared = {name.lower() for name in re.findall(r"\$script:(\w+)", script)}
+    assert {"case", "said", "log", "run", "failures"} <= shared
+    constants = set(re.findall(r"(?m)^\$(\w+)(?:, \$\w+)* = ", head))
+    constants |= set(re.findall(r"\[string\]\$(\w+)", head))
+    constants -= {"ErrorActionPreference"}
+    assert {"Expected", "Default", "Package", "Next", "Old", "Part"} <= constants
+    spelled = {name.lower(): name for name in constants}
+    assigned = re.findall(
+        r"(?m)(?:^|[\s;{(,])\$(\w+)(?=(?:, \$\w+)*\s*[-+]?=[^=])|\$(\w+)(?:\+\+|--)"
+        r"|foreach \(\$(\w+) in|\[[\w.\[\]]+\]\$(\w+)",
+        script,
+    )
+    names = {name for found in assigned for name in found if name}
+    assert {"folder", "code", "cause", "target", "p", "made", "read"} <= names
+    for name in names:
+        assert name.lower() not in shared, name
+        assert spelled.get(name.lower(), name) == name, name
+
+
+# Value: protects=what an operator reads before naming a folder: who can write in it, which folder to name, and that an update without the property goes to the default one; fails_when=a sentence goes from the README while the installer still behaves so; why_new=nothing else ties the README to INSTALLFOLDER; seam=none; no_claim=the rest of the section
+def test_the_readme_documents_the_install_folder():
+    rows = re.findall(r"(?m)^\| `INSTALLFOLDER` \| (.*) \|$", _read("README.md"))
+    assert len(rows) == 1
+    for sentence in (
+        "The installer keeps the agent's folder writable by administrators only,"
+        " wherever it is installed",
+        "Name a folder below ones that only administrators can change; below another"
+        " one, automatic updates stay off.",
+        "Name a new or an empty folder",
+        "An update that does not name `INSTALLFOLDER`, an automatic one included,"
+        " installs into the default folder.",
+    ):
+        assert sentence in rows[0], sentence
