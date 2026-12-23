@@ -575,6 +575,22 @@ def test_metrics_stand_in_for_a_kubelet(kubernetes, lines):  # noqa: F811
     assert "forbidden (HTTP 403): 1 node(s), shop-1 for one" in lines[0][1]
 
 
+def test_metrics_stand_in_for_a_kubelet_that_says_too_much(kubernetes):  # noqa: F811
+    cluster(kubernetes)
+    start = b"HTTP/1.1 200 OK\r\n\r\n"
+    kubernetes.fail(
+        kubelet.PATH, lambda handler: pour(handler.wfile.write, start, b"x" * 65536)
+    )
+    node, used, claims = figures(read(kubernetes))
+    assert (node["usage"]["source"], node["usage"]["error"]) == (
+        "metrics_api",
+        "bad_json",
+    )
+    assert node["usage"]["cpu_millis"] == 124
+    assert used["postgres-0"] == {"cpu_millis": 3, "memory_bytes": 1025 * 1024}
+    assert claims["data-postgres-0"] == ("shop-1", None, "kubelet_unread")
+
+
 @pytest.mark.parametrize("answer", [(404, ""), (503, ""), (403, "")], ids=str)
 def test_neither_kubelet_nor_metrics(kubernetes, lines, answer):  # noqa: F811
     cluster(kubernetes)

@@ -29,8 +29,8 @@ from fivenines_agent.cluster.values import obj, objects
 
 PATH = "/stats/summary"
 
-# All that is taken from one connection. A pod takes 2 to 6 KB of an answer,
-# and a node seldom has more than 250.
+# All that is taken from one connection. A pod of 3 containers and 3 volumes
+# takes 9 KB of an answer, pressure figures (PSI) included: 2.2 MB for 250 pods.
 RECEIVED_MAX = 4 * 1024 * 1024
 _PIECE = 64 * 1024
 
