@@ -72,7 +72,7 @@ of this repository and open the pull request from there.
 those jobs can write to our container registry, so somebody reads the change
 before it runs there. Once the quick tests have ended, read the last commit,
 click "Convert to draft", then "Ready for review": that click starts the whole
-run. After another push by Dependabot, read and click again.
+run. After another push, whoever made it, read and click again.
 
 ## Security checks
 
