@@ -197,10 +197,10 @@ class Opening:
     def _prepare(self) -> _Ready:
         machine = self._machine
         if machine.is_off():
-            raise Stop("off", f"root turned the shell off ({machine.file('off')})")
-        settings, notes = read_settings(machine)
+            raise self._off()
+        settings = read_settings(machine)
         people, wrong = read_people(machine)
-        for note in notes + wrong:
+        for note in wrong:
             self._log(note)
         if not people:
             raise Stop("no_key", f"no key in {machine.file('authorized_keys')}")
@@ -225,6 +225,9 @@ class Opening:
         )
         return _Ready(offer, settings, identity, places)
 
+    def _off(self) -> Stop:
+        return Stop("off", f"root turned the shell off ({self._machine.file('off')})")
+
     @staticmethod
     def _busy(settings: Settings) -> str:
         return f"{settings.max_sessions} sessions are open already (max_sessions)"
@@ -232,8 +235,9 @@ class Opening:
     # --- the request ------------------------------------------------------------
 
     def _request(self, ready: _Ready, message: bytes) -> None:
-        """The place comes first and the keys are read after. `remove` writes the
-        keys first and reads the places after: one of the two sees the other."""
+        """The place comes first, the mark of `off` and the keys are read after.
+        `off` and `remove` write their file first and look for the sessions after:
+        one of the two sees the other, whatever becomes of a signal."""
         try:
             key = fingerprint(cut_request(message)[0])
         except ValueError:
@@ -256,6 +260,8 @@ class Opening:
             self.accepted = Accepted(opened, ready.settings, ready.identity, place)
 
     def _accept(self, offer: Offer, message: bytes) -> Opened:
+        if self._machine.is_off():
+            raise self._off()
         people, _ = read_people(self._machine)
         opened = offer.answer(message, people)
         why = why_not(self._machine, opened.account.user)

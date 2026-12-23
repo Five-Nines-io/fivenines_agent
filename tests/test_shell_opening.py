@@ -125,6 +125,11 @@ def full(fake):
             "error",
             "no recording_key",
         ),
+        (
+            lambda f: f.write("etc/shell/config", f.config(max_minute=5)),
+            "error",
+            "'max_minute' is not a setting this release knows",
+        ),
         (lambda f: os.chmod(f.path("etc/shell"), 0o777), "error", "chmod go-w"),
         (
             lambda f: os.unlink(f.path("etc/shell/machine_key")),
@@ -145,11 +150,9 @@ def test_no_hello(fake, change, word, why):
 def test_what_is_wrong_in_the_files_is_said_and_the_rest_is_used(fake):
     with open(fake.path("etc/shell/authorized_keys"), "a", encoding="ascii") as f:
         f.write("ssh-ed25519 AAAA seb\n")
-    fake.write("etc/shell/config", fake.config(colour="blue"))
     agent = Agent(fake)
     agent.hello()
-    assert "'colour' is not a setting" in agent.lines[0]
-    assert "line 3 is not used" in agent.lines[1] and len(agent.lines) == 2
+    assert "line 3 is not used" in agent.lines[0] and len(agent.lines) == 1
 
 
 # --- a request that is refused ----------------------------------------------------
@@ -188,22 +191,43 @@ def test_a_key_removed_since_the_hello_opens_nothing(fake):
     agent.refused(agent.send(request), "key_unknown")
 
 
-def test_the_place_is_taken_before_the_keys_are_read(fake, monkeypatch):
-    """`remove` writes the keys, then reads the places: one of the two sees the
-    other."""
+def test_a_shell_turned_off_since_the_hello_opens_nothing(fake):
+    """Without a TERM: one can miss a session that is being opened."""
+    agent = Agent(fake)
+    request = request_for(agent.hello())
+    off(fake)
+    line = agent.refused(agent.send(request), "off")
+    assert "root turned the shell off" in line and "(the key SHA256:" in line
+    assert Places(fake.machine.run, fake.top, os.getuid()).has_room(1)
+
+
+def test_the_place_is_taken_before_root_s_files_are_read(fake, monkeypatch):
+    """`off` and `remove` write their file, then look for the sessions: one of the
+    two sees the other."""
     seen = []
-    read = opening.read_people
+    read, is_off = opening.read_people, type(fake.machine).is_off
+
+    def place():
+        name = fake.path("run/places/1")
+        if not os.path.exists(name):
+            return None
+        with open(name, encoding="ascii") as f:
+            return f.read()
 
     def looks(machine):
-        name = fake.path("run/places/1")
-        seen.append(os.path.exists(name) and open(name, encoding="ascii").read())
+        seen.append(place())
         return read(machine)
+
+    def looks_for_off(machine):
+        seen.append(place())
+        return is_off(machine)
 
     agent = Agent(fake)
     request = request_for(agent.hello())
     monkeypatch.setattr(opening, "read_people", looks)
+    monkeypatch.setattr(type(fake.machine), "is_off", looks_for_off)
     agent.send(request)
-    assert seen == [f"pid {os.getpid()}\nkey {SEB}\n"]
+    assert seen == [f"pid {os.getpid()}\nkey {SEB}\n"] * 2
 
 
 def test_the_last_place_taken_since_the_hello(fake):

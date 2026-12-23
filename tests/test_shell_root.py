@@ -119,9 +119,9 @@ def test_no_descriptor_is_left_behind(fake):
 
 
 def test_the_usual_settings(fake):
-    found, notes = read_settings(fake.machine)
+    found = read_settings(fake.machine)
     assert (found.name, found.max_minutes, found.idle_minutes) == ("web-1", 60, 15)
-    assert found.max_sessions == 3 and notes == []
+    assert found.max_sessions == 3
     assert (found.site.rp_id, found.site.origin) == (reference.RP_ID, reference.ORIGIN)
     assert point_of(found.recipient) == reference.point(reference.RECIPIENT)
 
@@ -129,19 +129,19 @@ def test_the_usual_settings(fake):
 def test_what_root_writes_is_what_counts(fake):
     text = "# ours\n\n  name   db_1.example \nmax_minutes 1440\r\nidle_minutes 1\n"
     fake.write("etc/shell/config", text + fake.config(max_sessions=10))
-    found, notes = read_settings(fake.machine)
-    assert (found.name, found.max_minutes, notes) == ("db_1.example", 1440, [])
+    found = read_settings(fake.machine)
+    assert (found.name, found.max_minutes) == ("db_1.example", 1440)
     assert (found.idle_minutes, found.max_sessions) == (1, 10)
 
 
 def test_the_site_is_ours_unless_root_names_another(fake):
     fake.write("etc/shell/config", fake.config(rp_id=None, origin=None))
-    site = read_settings(fake.machine)[0].site
+    site = read_settings(fake.machine).site
     assert site.rp_id == "shell.fivenines.io"
     assert site.origin == "https://shell.fivenines.io"
     more = {"rp_id": "example.test", "origin": "https://shell.example.test:8443"}
     fake.write("etc/shell/config", fake.config(**more))
-    assert read_settings(fake.machine)[0].site.origin == more["origin"]
+    assert read_settings(fake.machine).site.origin == more["origin"]
 
 
 @pytest.mark.parametrize(
@@ -169,6 +169,9 @@ def test_the_site_is_ours_unless_root_names_another(fake):
         ({"recording_key": RECORDING_KEY + " x"}, "recording_key must be"),
         ({"recording_key": "p384:AAAA"}, "recording_key must be"),
         ({"max_minutes": "60\nmax_minutes 60"}, "max_minutes is there twice"),
+        ({"max_minute": "5"}, "'max_minute' is not a setting this release knows"),
+        ({"Max_minutes": "5"}, "'Max_minutes' is not a setting"),
+        ({"recording_keys": RECORDING_KEY}, "'recording_keys' is not a setting"),
         ({"name": b"caf\xc3\xa9".decode()}, "something else than plain ASCII"),
     ],
 )
@@ -186,12 +189,6 @@ def test_a_host_name_that_cannot_be_shown_asks_for_a_name(fake):
         read_settings(fake.machine)
 
 
-def test_a_setting_of_a_newer_version_is_said_and_ignored(fake):
-    fake.write("etc/shell/config", fake.config(colour="blue"))
-    _, notes = read_settings(fake.machine)
-    assert len(notes) == 1 and "'colour' is not a setting" in notes[0]
-
-
 def test_without_a_recording_key_nothing_opens(fake, monkeypatch):
     """This release has none of its own until the real one exists."""
     assert settings.RELEASE_RECORDING_KEY == ""
@@ -203,10 +200,10 @@ def test_without_a_recording_key_nothing_opens(fake, monkeypatch):
         read_settings(fake.machine)
     # Once it has one, root's own still comes first.
     monkeypatch.setattr(settings, "RELEASE_RECORDING_KEY", RECORDING_KEY)
-    recipient = read_settings(fake.machine)[0].recipient
+    recipient = read_settings(fake.machine).recipient
     assert point_of(recipient) == reference.point(reference.RECIPIENT)
     fake.write("etc/shell/config", fake.config(recording_key="p256:" + KEY))
-    recipient = read_settings(fake.machine)[0].recipient
+    recipient = read_settings(fake.machine).recipient
     assert point_of(recipient) == reference.point(reference.PASSKEY)
 
 

@@ -127,17 +127,16 @@ def _recipient(path: str, given: dict[str, str]) -> ec.EllipticCurvePublicKey:
     return load_point(point)
 
 
-def read_settings(machine: Machine) -> tuple[Settings, list[str]]:
-    """The settings, and what to log: a name this version does not know is said
-    and ignored, since a newer version can have written it."""
+def read_settings(machine: Machine) -> Settings:
+    """A name this release does not know opens nothing, as a wrong value: root
+    would believe in a limit that is not there."""
     path = machine.file("config")
     given: dict[str, str] = {}
     known = {"name", "max_minutes", "idle_minutes", "max_sessions"}
     known |= {"rp_id", "origin", "recording_key"}
-    unknown = []
     for name, value in lines(path, machine.read("config") or b""):
         if name not in known:
-            unknown.append(f"{path}: {name!r} is not a setting this release knows")
+            raise Unusable(f"{path}: {name!r} is not a setting this release knows")
         elif name in given:
             raise Unusable(f"{path}: {name} is there twice")
         else:
@@ -149,7 +148,7 @@ def read_settings(machine: Machine) -> tuple[Settings, list[str]]:
             "and underscore, a letter or a digit at both ends; without it the "
             "host name is used, and it must fit too"
         )
-    settings = Settings(
+    return Settings(
         name=name,
         max_minutes=_number(path, given, "max_minutes", 60, MAX_MINUTES),
         idle_minutes=_number(path, given, "idle_minutes", 15, MAX_MINUTES),
@@ -157,7 +156,6 @@ def read_settings(machine: Machine) -> tuple[Settings, list[str]]:
         site=_site(path, given),
         recipient=_recipient(path, given),
     )
-    return settings, unknown
 
 
 # --- the machine's lasting key ------------------------------------------------
