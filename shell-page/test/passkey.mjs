@@ -1,0 +1,53 @@
+// A passkey in software, for the browsers whose own a test cannot hold. It runs in the page,
+// in the place of navigator.credentials, and answers as an authenticator does. A test sets
+// what it does wrong in `passkeyFault`; `passkeyAsked` keeps what the page asked for.
+export const softPasskey = () => {
+  const url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+  const ES256 = { name: 'ECDSA', namedCurve: 'P-256' }
+  const kept = JSON.parse(localStorage.getItem('test:passkeys') ?? '{}')
+  globalThis.passkeyAsked = []
+
+  const authenticatorData = async (rpId) => {
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId))
+    return new Uint8Array([...new Uint8Array(hash), globalThis.passkeyFault === 'unverified' ? 1 : 5, 0, 0, 0, 0]).buffer
+  }
+  const refuse = () => { if (globalThis.passkeyFault === 'closed') throw new DOMException('closed', 'NotAllowedError') }
+  const der = (raw) => {
+    const number = (bytes) => {
+      let digits = [...bytes]
+      while (digits.length > 1 && digits[0] === 0 && digits[1] < 128) digits = digits.slice(1)
+      if (digits[0] > 127) digits = [0, ...digits]
+      return [2, digits.length, ...digits]
+    }
+    const both = [...number(raw.slice(0, 32)), ...number(raw.slice(32))]
+    return new Uint8Array([0x30, both.length, ...both]).buffer
+  }
+
+  const credentials = {
+    create: async ({ publicKey }) => {
+      passkeyAsked.push(publicKey)
+      refuse()
+      const pair = await crypto.subtle.generateKey(ES256, true, ['sign', 'verify'])
+      const rawId = crypto.getRandomValues(new Uint8Array(16)).buffer
+      kept[url(rawId)] = await crypto.subtle.exportKey('jwk', pair.privateKey)
+      localStorage.setItem('test:passkeys', JSON.stringify(kept))
+      const spki = await crypto.subtle.exportKey('spki', pair.publicKey)
+      const data = await authenticatorData(publicKey.rp.id)
+      const algorithm = globalThis.passkeyFault === 'algorithm' ? -257 : -7
+      return { rawId, response: { getPublicKey: () => spki, getPublicKeyAlgorithm: () => algorithm, getAuthenticatorData: () => data } }
+    },
+    get: async ({ publicKey }) => {
+      passkeyAsked.push(publicKey)
+      refuse()
+      const jwk = kept[url(publicKey.allowCredentials[0].id)]
+      if (!jwk) throw new DOMException('not here', 'NotAllowedError')
+      const key = await crypto.subtle.importKey('jwk', jwk, ES256, false, ['sign'])
+      const authData = await authenticatorData(publicKey.rpId)
+      const clientDataJSON = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge: url(publicKey.challenge), origin: location.origin, crossOrigin: false })).buffer
+      const signed = new Uint8Array([...new Uint8Array(authData), ...new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataJSON))])
+      return { response: { authenticatorData: authData, clientDataJSON, signature: der(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, signed))) } }
+    }
+  }
+  if (globalThis.passkeyFault !== 'absent') Object.defineProperty(navigator, 'credentials', { configurable: true, value: credentials })
+  else Object.defineProperty(navigator, 'credentials', { configurable: true, value: undefined })
+}
