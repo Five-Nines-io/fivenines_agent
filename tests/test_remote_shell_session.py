@@ -924,8 +924,9 @@ def test_the_connections_share_one_allowance(certificate):
 
 
 def test_a_flood_on_one_connection_does_not_hold_the_others(certificate):
-    """They read in turn."""
-    taken = []
+    """They read in turn. Counted in messages of the flood, not in seconds: a slow
+    machine changes nothing."""
+    taken, passed = [], []
 
     async def scenario(world):
         noisy = await world.started()
@@ -942,11 +943,12 @@ def test_a_flood_on_one_connection_does_not_hold_the_others(certificate):
         swallowing = asyncio.create_task(swallow())
         await asyncio.sleep(0.3)
         for _ in range(3):
-            since = time.monotonic()
+            before = len(taken)
             await link.send(ACK)
             assert await quiet.read() == (ACK[0], ACK[1:])
-            assert time.monotonic() - since < 0.5
+            passed.append(len(taken) - before)
         assert len(taken) < 6000  # the flood still goes on
+        assert max(passed) < 1000  # a few pieces of it, of 186 each
         swallowing.cancel()
         flood.cancel()
 
@@ -1327,6 +1329,48 @@ def test_an_error_in_a_session_ends_that_one_alone(certificate, monkeypatch, lin
 
     play(certificate, scenario)
     assert any(line.endswith("over: ValueError: broken line") for _, line in lines)
+
+
+def test_a_root_side_that_leaves_while_a_message_waits_for_it(
+    certificate, monkeypatch, lines
+):
+    """It read nothing for a while, so give() waits for room in its socket. It
+    leaves with bytes unread: the wait ends with an error, always."""
+    waiting, raised = [], []
+    real = session_module.Session.give
+
+    async def give(session, message):
+        waiting.append(session)
+        try:
+            await real(session, message)
+        except BaseException as e:
+            raised.append(e)
+            raise
+        waiting.pop()
+
+    monkeypatch.setattr(session_module.Session, "give", give)
+
+    def is_stuck():
+        return (
+            waiting and waiting[0]._writer.transport.get_write_buffer_size() > 1 << 16
+        )
+
+    async def scenario(world):
+        root = await world.started()
+        await root.dial(MACHINE)
+        link = await world.link()
+        root.reader._transport.pause_reading()
+        frames = [FRAME[:1] + bytes(60000)] * 20
+        flood = asyncio.create_task(in_a_hurry(link, frames))
+        await eventually(is_stuck)
+        root.writer.transport.abort()
+        await eventually(lambda: not world.sessions._tasks)
+        await asyncio.wait_for(link.wait_closed(), 5)
+        await asyncio.gather(flood, return_exceptions=True)
+
+    play(certificate, scenario)
+    assert raised == [] and waiting == []
+    assert lines[-1] == ("info", f"Remote shell: session {SID} over")
 
 
 def test_a_root_side_that_leaves_while_the_relay_speaks(certificate):

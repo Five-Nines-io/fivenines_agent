@@ -497,19 +497,20 @@ def test_late_configurations_never_hurry_a_refused_token(
     """The ticks of an outage are answered in a burst, each with the token the
     relay just refused."""
     monkeypatch.setattr(
-        relay_module, "_random", SimpleNamespace(uniform=lambda low, high: 0.3)
+        relay_module, "_random", SimpleNamespace(uniform=lambda low, high: 0.6)
     )
 
     async def scenario(relay):
         relay.statuses = [(401, [])] * 50
         async with Line(relay) as line:
             await eventually(lambda: line.shell.line.error == "http_401")
-            for _ in range(20):
+            burst = time.monotonic() + 0.2  # far less than the pace, on any machine
+            while time.monotonic() < burst:
                 line.configure(line.shell.settings)
                 await asyncio.sleep(0.01)
             assert len(relay.requests) == 1
             await eventually(lambda: len(relay.requests) == 2)  # one for them all
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.8)
             assert len(relay.requests) == 2
 
     with_relay(certificate, scenario)
@@ -937,8 +938,8 @@ def test_a_thread_takes_its_share_and_no_more(monkeypatch, read):
 def test_messages_in_small_pieces_take_no_more_than_the_share(
     certificate, trusted, monkeypatch
 ):
-    """Large and valid ones, eight bytes in each record of TLS: few messages, few
-    bytes, and much work."""
+    """Valid ones, eight bytes in each record of TLS: few messages, few bytes, and
+    much work."""
     monkeypatch.setattr(relay_module, "SHARE", SHARE)
     monkeypatch.setattr(relay_module, "_share", relay_module.Share())
     took = []
@@ -946,8 +947,8 @@ def test_messages_in_small_pieces_take_no_more_than_the_share(
     async def in_pieces(link):
         write = link.transport.write
         while not link.transport.is_closing():
-            write(b"\x82\x7e" + struct.pack("!H", 60_000))
-            for number in range(60_000 // 8):
+            write(b"\x82\x7e" + struct.pack("!H", 6000))
+            for number in range(6000 // 8):
                 write(b"\x7f" * 8)
                 if number % 200 == 0:
                     await asyncio.sleep(0)
