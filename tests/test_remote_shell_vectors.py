@@ -1,7 +1,6 @@
 """The vectors of docs/remote-shell-protocol.md are what the reference makes,
 and each says what it claims: a good one passes, a bad one breaks ONE rule."""
 
-import base64
 import json
 import os
 
@@ -129,6 +128,28 @@ def test_the_windows():
             assert then == step["then"], case["name"]
 
 
+def test_what_waits_to_be_stored():
+    for case in VECTORS["kept"]:
+        kept = reference.Kept()
+        for step in case["steps"]:
+            then = kept.step(step["at"], step["event"], step["n"])
+            assert then == step["then"], case["name"]
+
+
+def test_the_start_of_the_terminal():
+    for case in VECTORS["start"]:
+        start = reference.Start()
+        for step in case["steps"]:
+            assert start.step(step["at"], step["event"]) == step["then"], case["name"]
+
+
+def test_nothing_happens_after_the_end():
+    for section in ("window", "kept", "start"):
+        for case in VECTORS[section]:
+            ends = [step["then"].endswith("over") for step in case["steps"]]
+            assert True not in ends[:-1], case["name"]
+
+
 def test_the_transport():
     for case in VECTORS["transport"]:
         side = reference.Transport()
@@ -136,18 +157,14 @@ def test_the_transport():
             assert side.step(step["event"], step.get("n", 0)) == step["then"]
 
 
-def test_the_authorized_keys():
-    case = VECTORS["authorized_keys"]
+@pytest.mark.parametrize("case", named(VECTORS["authorized_keys"]))
+def test_the_authorized_keys(case):
     keys, logged = reference.authorized_keys(case["text"].encode())
     assert [{"key": k.hex(), "label": label} for k, label in keys] == case["keys"]
-    assert logged == case["logged_lines"]
+    assert logged == case["logged_lines"] and len(keys) <= 50
 
 
-def test_fifty_keys_at_most():
-    keys = [reference.point(reference.fixed_key(str(n))) for n in range(51)]
-    lines = [f"p256:{base64.b64encode(key).decode()} seb\n" for key in keys]
-    found, logged = reference.authorized_keys("".join(lines).encode())
-    assert ([key for key, _ in found], logged) == (keys[:50], [51])
+def test_a_line_that_is_not_utf_8_is_logged():
     assert reference.authorized_keys(b"\xff\n") == ([], [1])
 
 

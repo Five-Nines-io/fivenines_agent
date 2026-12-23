@@ -245,25 +245,29 @@ the zeros and their number.
 
 - **The start**, in this order. The machine accepts the request and sends a keepalive, its first frame. The page
   sends nothing, and takes no typing, before it has opened it. Then it sends a resize, its first frame, and the
-  `alive` that answers the keepalive, then what it likes. The machine starts the terminal, at that size, when it
-  has opened that `alive`: it proves that the page has the keys. Typing that the machine reads before the terminal
-  is there is kept, and given to it in order.
+  `alive` that answers the keepalive, then what it likes. The machine starts the terminal, at that size, when two
+  things are there: that `alive`, which proves that the page has the keys, and the first `stored` of the recording
+  (section 10), 0 included. Typing that it reads before is kept, and given to the terminal in order. **At 60 seconds
+  after it accepted the request** and no terminal, the machine ends the session: `close` 9 without a `stored`, else
+  5. It looks at the time before it uses what arrives.
 - **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
   limit. The page tells them apart.
 - **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
   comes, up or down: typing and `stay` show in the next, and the idle clock can stand still.
 - **`close` is the last frame of its direction.** Without one, the page says that the session was cut, not
-  that it ended.
+  that it ended. When the shell exited (1), the output that waits for the window (section 8) leaves first, then the
+  `close`. For any other reason the `close` leaves at once, and what waits is thrown away.
 - **The 180 seconds.** The machine ends the session 180 seconds after it **sent** the newest keepalive that was
   answered; before any answer, after it sent the first one. Sent means sealed, whether a connection was there
   or not. **It looks at the time before it uses a frame of the page**: at 180 seconds or later the frame is not used,
   whatever it is, an `alive` included. So a drop, a silence and a delay have one limit. The time since the last
   frame *received* would not do: old frames let through one by one would keep it going.
-- **What a person typed is used within 240 seconds, or never**: at most 60 in the page, waiting for the window
-  (section 8), and 180 on the way.
+- **What a person typed is given to the terminal within 240 seconds, or never**: at most 60 in the page, waiting
+  for the window (section 8), and 180 on the way. One thing can hold it longer, as at any terminal: a program that
+  does not read what is typed.
 - **When the page gives up.** It stops trying, forgets its keys and says that the session was cut 180 seconds
   after the last keepalive it opened arrived, or after it sent the request when none came. That keepalive was
-  sent before it arrived, so the machine has ended by then.
+  sent before it arrived, so the machine has ended by then. When none came, no terminal was started.
 - **The clocks.** The machine counts the time it was suspended: on Linux `CLOCK_BOOTTIME`, not `CLOCK_MONOTONIC`.
   The page counts these 180 seconds, and the 60 of section 8, on two clocks, one that never jumps
   (`performance.now()`) and the time of day, and takes the longer: a browser may stop the first in its sleep.
@@ -302,9 +306,13 @@ It brings the frames across a connection that drops. It knows nothing of what is
 - **In the page, a frame waits 60 seconds at most.** At 60 the page throws away all that waits, sends `close`, and
   says that the session was cut. It looks at the time before it uses an `ack`: one that comes at 60 seconds or
   later frees nothing.
+- **In the machine, a frame waits 180 seconds at most for its `ack`**, counted from when it was sealed, whether a
+  connection was there or not. At 180 it ends the session (`close` 5). It looks at the time before it uses an `ack`,
+  here too.
 - An `ack` should leave within 50 ms of a frame, and at once when half of the other's window is held. This is
   an aim: a browser slows the timers of a hidden tab to one a second, then to one a minute. A late `ack` makes
-  the other side wait, and never ends a session. The page acknowledges output once it is drawn.
+  the other side wait, and never ends a session before those 180 seconds. The page acknowledges output once it is
+  drawn.
 
 ## 9. The recording
 
@@ -343,20 +351,20 @@ than the file. Without the fingerprint it can still read, but the file alone doe
 - `unchecked`: the same, but the reader was given no fingerprint. It shows the one of the first line, says that
   it was not checked, and **never says `whole`**.
 - `cut`: what is there is good, and the end is missing. The beginning of a good file, even an empty one, is
-  always `cut`.
+  always `cut`. Without the fingerprint, the reader says here too that the signer was not checked.
 - `changed`: anything else.
 
 The first line is good when it is an object with `version` 3; `term`, with `cols` and `rows`, integers from 1 to
 1,000, and `type`, a text; `timestamp`, an integer; and `fivenines`, with `v` 1, `session`, the one asked for, `name`
 and `user`, texts, and `machine`, a point, whose fingerprint is the one given. More members are ignored.
 
-Any other line is good when it is **exactly a list of three**: a finite number from 0, one of the four codes, and a
-text. For an `s`, the text is a good signature. An empty line, an unknown code or a fourth value is `changed`, and so is
-anything after the last signature, even part of a line. Elsewhere, a last line without its line feed is a line cut
+Any other line is good when it is **exactly a list of three**: a number from 0 to 1,000,000,000, one of the four
+codes, and a text. For an `s`, the text is a good signature. An empty line, an unknown code or a fourth value is
+`changed`, and so is anything after the last signature, even part of a line. Elsewhere, a last line without its line feed is a line cut
 short, and is not read. No input makes a reader fail: it always answers one of these words.
 
-**What is proven** is the file up to its last good signature, that line included, whatever the answer. Without the
-fingerprint nothing is.
+**What is proven** is the file up to its last good signature, that line included, whatever the answer. Only the time
+written in that last line is covered by no signature. Without the fingerprint nothing is proven.
 
 ## 10. The sealed recording
 
@@ -391,12 +399,14 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
 - **The text is not compressed.** The size of compressed text tells whether it repeats something shown before,
   to somebody who sees the sizes and can put words on the screen.
 - A chunk leaves at the latest 5 seconds after the first of its text. What a crash loses is that much.
-- Offsets, `stored`, and the 4 MB that may wait for a `stored` count bytes of the file. They are kept until
+- Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
-- **The server stores as the bytes come, and says `stored` each time**, not at the end. At 4 MB not stored the
-  machine stops reading the terminal until a `stored` frees some. When bytes wait and no `stored` moves
-  forward for 180 seconds, it ends the session with `close` 9. So does a `stored` lower than the last one, or higher
-  than what was sent.
+- **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says
+  `stored` each time, not at the end.
+- **When 1,048,576 bytes or more wait for their `stored`, the machine stops reading the terminal**, until fewer do.
+- **A byte waits 180 seconds at most for its `stored`**, counted from when its chunk was sealed, whether a connection
+  was there or not. At 180 the machine ends the session (`close` 9); it looks at the time before it uses a `stored`.
+  A `stored` lower than the last one, or higher than what was sealed, ends the session the same way.
 - Whoever has the recipient's public key can seal a file. **Only the signatures inside say who wrote it.**
 
 A reader is given the session and the machine's fingerprint here too. It looks at the head, then opens the chunks in
@@ -407,7 +417,8 @@ order and stops at the first fault. Its answer covers the file and the text in i
   does not open; a size that no chunk has; a kind, a text size or a padding that is not as above; something after the
   last chunk; a first line that does not name the session and the machine of the head, whether the reader was given
   the fingerprint or not; or a text that is `changed`.
-- `cut`: the beginning of a good file, and no more. Or a last chunk whose text has no last signature.
+- `cut`: the beginning of a good file, and no more, even when all the text is there and only the last chunk is
+  missing. Or a last chunk whose text has no last signature.
 - `whole`, or `unchecked` without the fingerprint: the last chunk is there, and so is the text to its end.
 
 Text read before a fault can be shown, with the answer. What is proven in it is as in section 9.

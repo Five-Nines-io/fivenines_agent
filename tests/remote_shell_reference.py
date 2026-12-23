@@ -16,7 +16,6 @@ import codecs
 import hashlib
 import hmac
 import json
-import math
 import os
 import re
 import struct
@@ -75,6 +74,7 @@ BLOCK = 128
 MAGIC = b"FNSHELL1"
 MORE, LAST = 0x01, 0x02
 MAX_LINE = 262_144  # of a recording, its line feed included
+MAX_WAIT = 1_000_000_000  # seconds, between two of its lines
 
 LABEL = r"[a-z][a-z0-9-]{0,23}"
 NAME = r"[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?"
@@ -579,47 +579,99 @@ class Window:
 
     SIZE = {"page": 65_536, "machine": 262_144}
     WAITS = ("typed", "answer", "stay", "resize", "output")
-    PATIENCE = 60  # the page's alone
+    PATIENCE = 60  # the page's: how long a frame waits to be sealed
+    LIMIT = 180  # the machine's: how long a sealed frame waits for its ack
+    EXIT = 1
 
     def __init__(self, who: str) -> None:
-        self.who, self.sent = who, 0
-        self.sizes: dict[int, int] = {}
-        self.waiting: list[tuple[int, int]] = []
+        self.who, self.sent, self.over = who, 0, False
+        self.held: dict[int, tuple[int, int]] = {}  # number: sealed at, size
+        self.waiting: list[tuple[int, str, int]] = []
 
-    def leave(self) -> list[int]:
+    def seal(self, at: int, kind: str, size: int) -> int:
+        self.sent += 1
+        self.held[self.sent] = at, size
+        self.over = kind == "close"
+        return self.sent
+
+    def leave(self, at: int) -> list[int]:
         """The numbers of what was waiting and can be sealed now."""
         left = []
         while self.waiting:
-            size = self.waiting[0][1]
-            if sum(self.sizes.values()) + size > self.SIZE[self.who]:
+            _, kind, size = self.waiting[0]
+            taken = sum(size for _, size in self.held.values())
+            if kind != "close" and taken + size > self.SIZE[self.who]:
                 break
             self.waiting.pop(0)
-            left.append(self.seal(size))
+            left.append(self.seal(at, kind, size))
         return left
 
-    def seal(self, size: int) -> int:
-        self.sent += 1
-        self.sizes[self.sent] = size
-        return self.sent
+    def too_late(self, at: int) -> bool:
+        if self.who == "page":
+            return bool(self.waiting) and at - self.waiting[0][0] >= self.PATIENCE
+        return any(at - sealed >= self.LIMIT for sealed, _ in self.held.values())
 
     def step(self, at: int, event: str, n: int = 0) -> str:
-        """`n` is the size of the body of a frame, or the number of an ack."""
-        if self.who == "page" and self.waiting:
-            if at - self.waiting[0][0] >= self.PATIENCE:
-                return f"throws it away, sends {self.seal(9 + 128 + 16)}, over"
-        if event == "ack":
-            self.sizes = {k: v for k, v in self.sizes.items() if k > n}
-            left = self.leave()
-        elif event in self.WAITS:
-            self.waiting.append((at, 9 + len(plaintext(0, bytes(n))) + 16))
-            left = self.leave()
+        """`n` is the size of the body of a frame, the number of an ack, or why
+        the machine closes."""
+        size = 9 + len(plaintext(0, bytes(1 if event == "close" else n))) + 16
+        left = []
+        exited = event == "close" and self.who == "machine" and n == self.EXIT
+        if self.too_late(at) or event == "close" and not exited:
+            left = [self.seal(at, "close", 153)]  # what waits is thrown away
+        elif event == "ack":
+            self.held = {k: v for k, v in self.held.items() if k > n}
+            left = self.leave(at)
+        elif event in self.WAITS or event == "close":
+            self.waiting.append((at, event, size))
+            left = self.leave(at)
             if self.waiting:
                 return "waits"
-        elif event == "time":
-            left = []
-        else:
-            left = [self.seal(9 + len(plaintext(0, bytes(n))) + 16)]
-        return "sends " + (",".join(map(str, left)) or "-")
+        elif event != "time":
+            left = [self.seal(at, event, size)]
+        return f"sends {','.join(map(str, left)) or '-'}{', over' * self.over}"
+
+
+class Kept:
+    """The bytes of the sealed file that wait for a `stored`: section 10."""
+
+    FULL = 1_048_576
+    LIMIT = 180
+
+    def __init__(self) -> None:
+        self.sent = self.stored = 0
+        self.chunks: list[tuple[int, int]] = []  # sealed at, where it ends
+
+    def step(self, at: int, event: str, n: int = 0) -> str:
+        """`n` is how many bytes are sealed now, or the number of a `stored`."""
+        if self.chunks and at - self.chunks[0][0] >= self.LIMIT:
+            return "over"
+        if event == "sealed":
+            self.sent += n
+            self.chunks.append((at, self.sent))
+        elif event == "stored":
+            if not self.stored <= n <= self.sent:
+                return "over"
+            self.stored = n
+            self.chunks = [(when, end) for when, end in self.chunks if end > n]
+        return "stops" if self.sent - self.stored >= self.FULL else "reads"
+
+
+class Start:
+    """When the terminal starts: section 7. The request was accepted at 0."""
+
+    LIMIT = 60
+
+    def __init__(self) -> None:
+        self.there: set[str] = set()
+
+    def step(self, at: int, event: str) -> str:
+        if self.there >= {"alive", "stored"}:
+            return "goes on"
+        if at >= self.LIMIT:
+            return "over"
+        self.there.add(event)
+        return "starts" if self.there >= {"alive", "stored"} else "waits"
 
 
 # --- the sealed recording ---------------------------------------------------
@@ -816,7 +868,7 @@ def event(line: bytes) -> tuple[str, str] | None:
     if type(value) is not list or [type(x) for x in value[1:]] != [str, str]:
         return None
     after, kind, text = value
-    if type(after) not in (int, float) or not 0 <= after < math.inf:
+    if type(after) not in (int, float) or not 0 <= after <= MAX_WAIT:
         return None
     return (kind, text) if kind in ("o", "r", "m", "s") else None
 
@@ -1538,16 +1590,82 @@ def window_cases() -> list[Any]:
             [(0, "typed", 32_765), (3600, "typed", 1)],
         ),
         (
-            "the machine's window: output waits, a keepalive and a close do not",
+            "the machine's window: output waits, a keepalive does not",
             "machine",
             [(0, "keepalive", 8)]
             + [(0, "output", 32_765)] * 7
             + [
                 (1, "output", 32_765),
                 (10, "keepalive", 8),
-                (500, "ack", 2),
-                (501, "close", 1),
+                (100, "ack", 2),
+                (101, "ack", 10),
+                (102, "output", 1),
             ],
+        ),
+        (
+            "an ack after 179 seconds",
+            "machine",
+            [(0, "output", 32_765)] * 7
+            + [(1, "output", 32_765), (1, "output", 32_765), (179, "ack", 7)]
+            + [(180, "time", 0)],
+        ),
+        (
+            "an ack after 180 seconds is too late",
+            "machine",
+            [(0, "output", 32_765)] * 7
+            + [(1, "output", 32_765), (1, "output", 32_765), (180, "ack", 7)],
+        ),
+        (
+            "every frame has its own 180 seconds",
+            "machine",
+            [
+                (0, "keepalive", 8),
+                (10, "keepalive", 8),
+                (20, "keepalive", 8),
+                (170, "ack", 1),
+                (189, "ack", 2),
+                (199, "output", 1),
+                (200, "ack", 3),
+            ],
+        ),
+        (
+            "the shell exited: what waits leaves first, then the close",
+            "machine",
+            [(0, "output", 32_765)] * 7
+            + [
+                (1, "output", 32_765),
+                (1, "output", 32_765),
+                (2, "close", 1),
+                (10, "keepalive", 8),
+                (11, "ack", 1),
+                (12, "ack", 2),
+            ],
+        ),
+        (
+            "the shell exited, and no ack comes",
+            "machine",
+            [(0, "output", 32_765)] * 7
+            + [(1, "output", 32_765), (2, "close", 1), (180, "time", 0)],
+        ),
+        (
+            "the shell exited, and nothing waits",
+            "machine",
+            [(0, "output", 32_765), (1, "close", 1)],
+        ),
+        (
+            "the shell exited: a full window does not hold the close",
+            "machine",
+            [(0, "output", 32_765)] * 7 + [(1, "output", 32_509), (2, "close", 1)],
+        ),
+        (
+            "the time limit: the close passes what waits",
+            "machine",
+            [(0, "output", 32_765)] * 7 + [(1, "output", 32_765), (2, "close", 3)],
+        ),
+        (
+            "the person closes: what waits is thrown away",
+            "page",
+            [(0, "typed", 32_765), (1, "typed", 32_765), (2, "close", 0)],
         ),
     ]
     cases = []
@@ -1560,6 +1678,97 @@ def window_cases() -> list[Any]:
                 "steps": [
                     {"at": at, "event": e, "n": n, "then": window.step(at, e, n)}
                     for at, e, n in steps
+                ],
+            }
+        )
+    return cases
+
+
+def kept_cases() -> list[Any]:
+    chunk = 32_914  # the largest, with its size
+    scripts: list[tuple[str, list[tuple[int, str, int]]]] = [
+        (
+            "stored as it goes",
+            [
+                (0, "stored", 0),
+                (0, "sealed", 323),
+                (1, "stored", 323),
+                (5, "sealed", 146),
+                (300, "stored", 469),
+            ],
+        ),
+        (
+            "stored after 179 seconds",
+            [(0, "sealed", 323), (179, "stored", 323), (500, "time", 0)],
+        ),
+        (
+            "stored after 180 seconds is too late",
+            [(0, "sealed", 323), (180, "stored", 323)],
+        ),
+        (
+            "a byte at a time: the oldest one counts",
+            [
+                (0, "sealed", 323),
+                (99, "sealed", 146),
+                (100, "stored", 1),
+                (179, "stored", 2),
+                (180, "stored", 3),
+            ],
+        ),
+        (
+            "every chunk has its own 180 seconds",
+            [
+                (0, "sealed", 323),
+                (100, "sealed", 146),
+                (179, "stored", 323),
+                (279, "time", 0),
+                (280, "stored", 469),
+            ],
+        ),
+        (
+            "1,048,576 bytes that wait stop the terminal",
+            [(0, "sealed", chunk)] * 31
+            + [
+                (1, "sealed", 28_242 - 1),
+                (2, "sealed", 1),
+                (3, "stored", 1),
+                (4, "stored", chunk),
+            ],
+        ),
+        ("stored goes back", [(0, "sealed", 323), (1, "stored", 9), (2, "stored", 8)]),
+        ("stored was never sent", [(0, "sealed", 323), (1, "stored", 324)]),
+    ]
+    cases = []
+    for name, steps in scripts:
+        kept = Kept()
+        cases.append(
+            {
+                "name": name,
+                "steps": [
+                    {"at": at, "event": e, "n": n, "then": kept.step(at, e, n)}
+                    for at, e, n in steps
+                ],
+            }
+        )
+    return cases
+
+
+def start_cases() -> list[Any]:
+    scripts: list[tuple[str, list[tuple[int, str]]]] = [
+        ("the answer, then the server", [(1, "alive"), (2, "stored"), (70, "typed")]),
+        ("the server, then the answer", [(1, "stored"), (59, "alive")]),
+        ("typing is no answer", [(1, "stored"), (2, "typed"), (3, "alive")]),
+        ("no server in 60 seconds", [(1, "alive"), (2, "typed"), (60, "stored")]),
+        ("no answer in 60 seconds", [(1, "stored"), (60, "alive")]),
+    ]
+    cases = []
+    for name, steps in scripts:
+        start = Start()
+        cases.append(
+            {
+                "name": name,
+                "steps": [
+                    {"at": at, "event": e, "then": start.step(at, e)} for at, e in steps
                 ],
             }
         )
@@ -1617,6 +1826,8 @@ def message_cases() -> list[Any]:
         ("the end of a recording", "machine", "recording", number(END, 1000, b"\1")),
         ("an end without its reason", "machine", "recording", number(END, 1000)),
         ("stored", "server", "recording", number(STORED, 1000)),
+        ("stored of 8 bytes", "server", "recording", number(STORED, 1000)[:-1]),
+        ("stored of 10 bytes", "server", "recording", number(STORED, 1000, b"\0")),
         ("stored from the machine", "machine", "recording", number(STORED, 0)),
         ("recording data on the session", "machine", "session", number(DATA, 0, b"x")),
     ):
@@ -1747,6 +1958,14 @@ def recording_cases() -> list[Any]:
         ("a line that is an object", recording_with(b'{"a":1,"b":2,"c":3}\n'), ours),
         ("a code nobody knows", recording_with(b'[1,"i","x"]\n'), ours),
         ("a time before the last", recording_with(b'[-1,"o","x"]\n'), ours),
+        ("the longest time", recording_with(b'[1000000000,"o","x"]\n'), ours),
+        ("a time over it", recording_with(b'[1000000000.5,"o","x"]\n'), ours),
+        ("a time of 1e999", recording_with(b'[1e999,"o","x"]\n'), ours),
+        (
+            "a time of 400 digits",
+            recording_with(b"[" + b"9" * 400 + b',"o","x"]\n'),
+            ours,
+        ),
         ("a time that is true", recording_with(b'[true,"o","x"]\n'), ours),
         ("a time that is NaN", recording_with(b'[NaN,"o","x"]\n'), ours),
         ("a text that is a number", recording_with(b'[1,"o",5]\n'), ours),
@@ -1852,6 +2071,10 @@ def sealed_cases() -> dict[str, Any]:
         ("cut inside a chunk", head + b"".join(good)[:-1]),
         ("cut after one byte of a size", head + first + good[1][:1]),
         ("the largest chunk, then cut", head + b"".join(big)),
+        (
+            "the whole recording, but no last chunk",
+            head + chunks((MORE, recording_with()))[0],
+        ),
         (
             "a last chunk, but the recording inside has no end",
             head + b"".join(chunks((MORE, parts[0]), (LAST, text[293:521]))),
@@ -2146,28 +2369,39 @@ LATER_HELLO = compact({**HELLO_VALUES, "v": 2})
 KEYS_LISTED = [{"key": k.hex(), **a} for k, a in ACCOUNTS.items()]
 
 
-def authorized_keys_case() -> dict[str, Any]:
-    seb, ada, twice = (
-        f"p256:{b64encode(point(k)).decode()} "
-        for k in (PASSKEY, OTHER_PASSKEY, STRANGER)
-    )
-    lines = [
-        "# who may open a shell here",
-        "",
-        seb + "seb",
-        twice + "seb",
-        "p256:not-a-key seb",
-        ada + "ada",
-        " " + ada + "ada",
-        twice + "eve",
-        "#" + twice + "eve",
-    ]
-    keys, logged = authorized_keys("\n".join(lines).encode())
-    return {
-        "text": "\n".join(lines),
-        "keys": [{"key": k.hex(), "label": label} for k, label in keys],
-        "logged_lines": logged,
+def authorized_keys_cases() -> list[Any]:
+    def line(key: ec.EllipticCurvePrivateKey, label: str) -> str:
+        return f"p256:{b64encode(point(key)).decode()} {label}"
+
+    ada, twice = line(OTHER_PASSKEY, "ada"), line(STRANGER, "eve")
+    files = {
+        "comments, bad lines, and a point on two lines": [
+            "# who may open a shell here",
+            "",
+            line(PASSKEY, "seb"),
+            line(STRANGER, "seb"),
+            "p256:not-a-key seb",
+            ada,
+            " " + ada,
+            twice,
+            "#" + twice,
+        ],
+        "51 keys: the last one is not used": [
+            line(fixed_key(f"key number {n}"), "seb") for n in range(51)
+        ],
     }
+    cases = []
+    for name, lines in files.items():
+        keys, logged = authorized_keys("\n".join(lines).encode())
+        cases.append(
+            {
+                "name": name,
+                "text": "\n".join(lines),
+                "keys": [{"key": k.hex(), "label": label} for k, label in keys],
+                "logged_lines": logged,
+            }
+        )
+    return cases
 
 
 def build() -> dict[str, Any]:
@@ -2196,7 +2430,7 @@ def build() -> dict[str, Any]:
             )
         },
         "key_lines": key_line_cases(),
-        "authorized_keys": authorized_keys_case(),
+        "authorized_keys": authorized_keys_cases(),
         "codes": {
             "about": "The code of a machine, from its lasting key and its name.",
             "printed": [
@@ -2271,6 +2505,8 @@ def build() -> dict[str, Any]:
         "messages": message_cases(),
         "transport": transport_cases(),
         "window": window_cases(),
+        "kept": kept_cases(),
+        "start": start_cases(),
         "clock": {"machine": clock_cases(), "page": lateness_cases()},
         "recording": recording_cases(),
         "long_lines": long_line_cases(),
