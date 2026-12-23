@@ -1885,7 +1885,7 @@ fi
 # Value: protects=--from-system, whose uninstaller takes the remote shell off, is refused under an open session with nothing changed, says before it starts that the shell goes, and says not a word on a machine that never had it;
 #   fails_when=the check goes on under a session, is dropped from the preflight or comes after the first change;
 #   why_new=the shell's removal is new; seam=systemctl stubbed, the system paths rewritten; no_claim=a real session (ci/remote_shell_real.py)
-sed -n '/^exit_with_error()/,/^}/p;/^print_warning()/,/^}/p;/^check_remote_shell()/,/^}/p' "$ROOT/fivenines_setup_user.sh" \
+sed -n '/^RED=/p;/^YELLOW=/p;/^NC=/p;/^exit_with_error()/,/^}/p;/^print_error()/,/^}/p;/^print_warning()/,/^}/p;/^check_remote_shell()/,/^}/p' "$ROOT/fivenines_setup_user.sh" \
   | sed "s|/run/systemd/system|$MOVE/fs-booted|g;s|/etc/|$MOVE/fs-etc/|g" > "$MOVE/remoteshell.sh"
 from_system_shell() {
   rm -rf "$MOVE/fs-booted" "$MOVE/fs-etc"
