@@ -4,6 +4,7 @@ root side is what the test says, message by message."""
 
 import asyncio
 import shutil
+import socket
 import ssl
 import struct
 import tempfile
@@ -1092,11 +1093,34 @@ def test_a_relay_has_its_time_once_the_root_side_reads_again(monkeypatch):
     assert dropped == []
 
 
-@pytest.mark.parametrize("ours", [False, True])
-def test_a_connection_lost_in_the_middle_of_a_flood(certificate, lines, ours):
-    """By the relay, or by the root side that dials again: what was waiting is
-    lost with it, and nothing is given to a connection that is over."""
-    broken = []
+@pytest.mark.parametrize("cut", ["reset", "closed", "dialled again"])
+def test_a_connection_lost_in_the_middle_of_a_flood(
+    certificate, lines, monkeypatch, cut
+):
+    """By the relay, in two ways, or by the root side that dials again: what was
+    read arrived once and in order, what was waiting is lost with the connection,
+    and nothing is given to one that is over. The agent holds after three pieces
+    and the cut comes then: neither side has to be faster than the other."""
+    broken, links, pieces, ends = [], [], [], []
+    made = relay_module.Link.connection_made
+    recv_into = relay_module.Socket.recv_into
+
+    def seen(link, transport):
+        links.append(link)
+        made(link, transport)
+
+    def read(sock, *args):
+        size = recv_into(sock, *args)
+        if not size:
+            ends.append(sock)
+        return size
+
+    def turn(now):
+        pieces.append(now)
+        return now if len(pieces) <= 3 else now + 3600
+
+    monkeypatch.setattr(relay_module.Link, "connection_made", seen)
+    monkeypatch.setattr(relay_module.Socket, "recv_into", read)
 
     async def scenario(world):
         asyncio.get_running_loop().set_exception_handler(
@@ -1104,19 +1128,44 @@ def test_a_connection_lost_in_the_middle_of_a_flood(certificate, lines, ours):
         )
         root = await world.started()
         await root.dial(MACHINE)
-        link = await world.link()
-        await in_a_hurry(link, acks(4000))
-        if ours:
+        link, agent = await world.link(), links[0]
+        held = relay_module.Reading()
+        held.turn = turn
+        monkeypatch.setattr(relay_module, "_reading", held)
+        await in_a_hurry(link, acks(1000))  # three pieces hold 558 at most
+        got = [await root.read()]
+        await eventually(lambda: agent._later is not None)
+        assert agent._unread
+        await in_a_hurry(link, acks(1000, 1000))  # behind it, not read at all
+
+        monkeypatch.setattr(relay_module, "_reading", relay_module.Reading())
+        if cut == "dialled again":
             root.write(DIAL, MACHINE)
-            over = CONNECTED
+        elif cut == "reset":
+            linger = struct.pack("ii", 1, 0)
+            sock = link.transport.get_extra_info("socket")
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+            link.transport.abort()
         else:
             link.transport.abort()
-            over = LOST
-        read = 0
-        while (await root.read())[0] != over:
-            read += 1
-        assert read < 4000
-        await asyncio.sleep(0.6)  # past what the flood is worth of rest
+            await eventually(lambda: ends)
+            agent._turn = 0  # it learns of it by reading on
+            agent._feed()
+        while (message := await root.read())[0] == ACK[0]:
+            got.append(message)
+        assert message[0] == (CONNECTED if cut == "dialled again" else LOST)
+        assert got == [(ack[0], ack[1:]) for ack in acks(len(got))]
+        assert len(got) < 2000
+
+        await eventually(lambda: agent.state.name == "CLOSED")
+        assert not agent._unread  # nothing of it is kept
+        agent._turn = 0
+        agent._feed()  # the turn it was waiting for comes all the same
+        if cut != "dialled again":
+            await root.dial(MACHINE)
+        after = acks(1, 5000)[0]
+        await (await world.link(2)).send(after)
+        assert await root.read() == (after[0], after[1:])
 
     play(certificate, scenario)
     assert all(level == "info" for level, _ in lines)
