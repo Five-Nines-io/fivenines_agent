@@ -504,7 +504,9 @@ using System.ServiceProcess;
 using System.Threading;
 public class CrashService : ServiceBase {
     protected override void OnStart(string[] args) {
-        string flag = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "crash");
+        string dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        string flag = Path.Combine(dir, "crash");
+        if (File.Exists(flag)) { File.AppendAllText(Path.Combine(dir, "starts"), "x"); }
         Thread thread = new Thread(delegate() {
             Thread.Sleep(500);
             if (File.Exists(flag)) { Process.GetCurrentProcess().Kill(); }
@@ -537,6 +539,11 @@ public class CrashService : ServiceBase {
         Assert-True ($waited.Elapsed.TotalSeconds -lt 30) "the wait for the service did not stop at its third end"
         Remove-Item -Path function:Get-Service
         Assert-True ((Get-ServiceCrashCount $since) -ge 3) ("ends counted after {0} s: {1}" -f $i, (Get-ServiceCrashCount $since))
+        # Each end counts once.
+        $starts = (Get-Item -LiteralPath (Join-Path $dir "starts")).Length
+        $counted = Get-ServiceCrashCount $since
+        Write-Host ("  {0} ends counted, {1} processes started" -f $counted, $starts)
+        Assert-True ($counted -le $starts + 1) "an end was counted twice"
         $CrashGapMax = 0
         Assert-Equal (Get-ServiceCrashCount $since) 1 "ends further apart than the gap"
         $CrashGapMax = 120

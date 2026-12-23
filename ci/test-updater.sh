@@ -152,6 +152,7 @@ make_updater() {
         -e "s|^PVE_CEPH_CONF=.*|PVE_CEPH_CONF=$SBX/etc/pve/ceph.conf|" \
         -e "s|^SYSTEMD_DIR=.*|SYSTEMD_DIR=$SBX/etc/systemd/system|" \
         -e "s|^OPENRC_DIR=.*|OPENRC_DIR=$SBX/etc/init.d|" \
+        -e "s|^OPENRC_VALUES=.*|OPENRC_VALUES=$SBX/run/openrc|" \
         -e "s|^R2_URL=.*|R2_URL=\"http://127.0.0.1:$PORT/r2\"|" \
         -e "s|^GITHUB_URL=.*|GITHUB_URL=\"http://127.0.0.1:$PORT/gh\"|" \
         -e "s|^SAFE_PATH=.*|SAFE_PATH=$SBX/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
