@@ -1,0 +1,282 @@
+"""Starts the image of the Kubernetes agent the way a pod does, against the
+stub of our server (tests/kubernetes_stub.py) and a small cluster
+(tests/kubernetes_api.py):
+
+    python -m tests.kubernetes_image NAME [--summary FILE]
+
+Read-only, without a capability, in 256 MiB: it enrolls, pushes twice, 30
+seconds apart, says that it is alive and stops when asked to. Its memory and
+what it started as go to the summary. tests/test_kubernetes_image.py runs the
+same thing on the program itself, without Docker.
+"""
+
+import argparse
+import base64
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from tests import kubernetes_api, kubernetes_objects, kubernetes_stub
+from tests.test_cluster_reading import one_of_each
+
+KEY = "example-key-planted"
+NODE = "shop-1"
+# The two pushes, of which the second comes 30 seconds after the first.
+PATIENCE = 90
+MEMORY = 256 * 1024 * 1024
+PROGRAM = "fivenines_agent.cluster"
+
+
+class _WithSecret(kubernetes_api._Handler):
+    """The API server of a cluster where the agent's Secret can be written."""
+
+    def do_PATCH(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        api = self.server.api
+        api.secret.update(body["data"])
+        assert self.path == "/api/v1/namespaces/fivenines/secrets/fivenines-agent"
+        api.answers[self.path] = [(200, {"kind": "Secret", "data": api.secret})]
+        self.do_GET()
+
+
+@contextlib.contextmanager
+def world(directory):
+    """(the stub, what the pod's environment says, {path in the pod: path
+    here}). The files can be read by the image's own user."""
+    parts = {name: directory / name for name in ("api", "account", "key", "secret")}
+    for part in parts.values():
+        part.mkdir()
+    kubernetes_api.certificates(parts["api"])
+    for name in ("ca.crt", "token"):
+        shutil.copy(parts["api"] / name, parts["account"])
+    (parts["account"] / "namespace").write_text("fivenines")
+    (parts["key"] / "key").write_text(KEY + "\n")
+    # What a Secret with an empty entry looks like, mounted.
+    (parts["secret"] / "secret").write_text("")
+    for part in parts.values():
+        part.chmod(0o755)
+        for file in part.iterdir():
+            file.chmod(0o644)
+    with (
+        kubernetes_stub.KubernetesStub(key=KEY) as stub,
+        kubernetes_api.KubernetesApi(parts["api"]) as cluster,
+    ):
+        cluster.secret = {"secret": ""}
+        cluster._server.RequestHandlerClass = _WithSecret
+        one_of_each(cluster)
+        cluster.lists["nodes"] = [kubernetes_objects.node(**cluster.kubelet)]
+        cluster.summary = kubernetes_objects.summary()
+        stub.cluster = cluster
+        environ = {
+            "API_URL": stub.url,
+            "NODE_NAME": NODE,
+            "CHART_VERSION": "1.0.0",
+            "KUBERNETES_SERVICE_HOST": "127.0.0.1",
+            "KUBERNETES_SERVICE_PORT": str(cluster.port),
+        }
+        mounts = {
+            "/var/run/secrets/kubernetes.io/serviceaccount": parts["account"],
+            "/etc/fivenines/key": parts["key"],
+            "/etc/fivenines/secret": parts["secret"],
+        }
+        yield stub, environ, mounts
+
+
+def _docker(*args, **options):
+    options = {"check": True, "stdout": subprocess.PIPE, "timeout": 60, **options}
+    return subprocess.run(["docker", *args], text=True, **options)
+
+
+class Container:
+    """The image, as a pod with a strict security context runs it. Nothing says
+    which user it runs as: that is the image's to say."""
+
+    name = "kubernetes-image-test"
+
+    def __init__(self, image, environ, mounts):
+        options = ["--read-only", "--cap-drop=ALL", "--network=host"]
+        options += ["--security-opt=no-new-privileges"]
+        options += [f"--memory={MEMORY}", f"--memory-swap={MEMORY}"]
+        # An emptyDir.
+        options += ["--tmpfs=/run/fivenines:mode=0777"]
+        for name, value in environ.items():
+            options += ["--env", f"{name}={value}"]
+        for path, here in mounts.items():
+            options += ["--volume", f"{here}:{path}:ro"]
+        _docker("run", "-d", "--pull=never", f"--name={self.name}", *options, image)
+        self.id = self._inspect("{{.Id}}")
+        self.pid = self._inspect("{{.State.Pid}}")
+
+    def _inspect(self, what):
+        return _docker("inspect", "-f", what, self.name).stdout.strip()
+
+    def running(self):
+        return self._inspect("{{.State.Running}}") == "true"
+
+    def probe(self, **environ):
+        """The exit status of the liveness probe."""
+        options = [f"--env={name}={value}" for name, value in environ.items()]
+        command = ["python3.11", "-m", f"{PROGRAM}.alive"]
+        return _docker("exec", *options, self.name, *command, check=False).returncode
+
+    def stop(self):
+        """Its exit status, once asked to stop."""
+        _docker("stop", "--time=20", self.name)
+        return int(self._inspect("{{.State.ExitCode}}"))
+
+    def log(self):
+        return _docker("logs", self.name, stderr=subprocess.STDOUT).stdout
+
+    def remove(self):
+        _docker("rm", "-f", self.name, check=False)
+
+    def figures(self):
+        """What the kernel says of it."""
+        status = _status(self.pid)
+        assert status["Uid"].split() == ["65532"] * 4, status["Uid"]
+        assert int(status["CapEff"], 16) == int(status["CapBnd"], 16) == 0
+        assert status["NoNewPrivs"].strip() == "1"
+        group = Path(f"/sys/fs/cgroup/system.slice/docker-{self.id}.scope")
+        peak = int((group / "memory.peak").read_text()) / 1024 / 1024
+        rest = int(status["VmRSS"].split()[0]) / 1024
+        return f"{rest:.0f} MiB at rest, {peak:.0f} MiB at most with its files"
+
+
+class Process:
+    """The program without its image: `command` instead of the image's own."""
+
+    def __init__(self, command, environ, mounts):
+        self.command = command
+        account, key, secret = mounts.values()
+        self.directory = key.parent
+        self.environ = {
+            "PATH": os.environ["PATH"],
+            "LIVENESS_FILE": str(self.directory / "alive"),
+            "SERVICE_ACCOUNT_DIR": str(account),
+            "KEY_FILE": str(key / "key"),
+            "SECRET_DIR": str(secret),
+            **environ,
+        }
+        self.out = open(self.directory / "log", "w+", encoding="utf-8")
+        self.agent = self._start(PROGRAM)
+
+    def _start(self, program, **environ):
+        return subprocess.Popen(
+            [*self.command, program],
+            env={**self.environ, **environ},
+            stdout=self.out,
+            stderr=subprocess.STDOUT,
+        )
+
+    def running(self):
+        return self.agent.poll() is None
+
+    def probe(self, **environ):
+        return self._start(f"{PROGRAM}.alive", **environ).wait(20)
+
+    def stop(self):
+        self.agent.terminate()
+        return self.agent.wait(20)
+
+    def log(self):
+        self.out.seek(0)
+        return self.out.read()
+
+    def remove(self):
+        self.agent.kill()
+        self.agent.wait()
+        self.out.close()
+
+    def figures(self):
+        rest = int(_status(self.agent.pid)["VmRSS"].split()[0]) / 1024
+        return f"{rest:.0f} MiB at rest"
+
+
+def _status(pid):
+    lines = Path(f"/proc/{pid}/status").read_text().splitlines()
+    return dict(line.split(":", 1) for line in lines)
+
+
+def _two_pushes(stub, agent):
+    """Wait for them."""
+    end = time.monotonic() + PATIENCE
+    while [request["call"] for request in stub.requests].count("collect") < 2:
+        assert agent.running(), "the agent ended by itself"
+        assert time.monotonic() < end, f"no second push within {PATIENCE} seconds"
+        time.sleep(0.05)
+
+
+def _is_right(stub, version):
+    """What our server and the cluster received."""
+    assert stub.refused == []
+    calls = [request["call"] for request in stub.requests]
+    assert calls[:3] == ["enroll", "collect", "collect"] and "enroll" not in calls[1:]
+    first, second = (request["body"] for request in stub.requests[1:3])
+    for body, seq in ((first, 1), (second, 2)):
+        assert body["agent"]["version"] == version, body["agent"]
+        assert body["agent"]["seq"] == seq and body["agent"]["node"] == NODE
+        found = {body[name]["status"] for name in kubernetes_stub.SECTIONS}
+        assert found == {"ok"}, found
+        assert body["nodes"]["items"][0]["usage"]["cpu_millis"] == 412
+    assert first["agent"]["run_id"] == second["agent"]["run_id"]
+
+
+def run(start, directory, version):
+    """Start the agent with start(environ, mounts) and look at all of it; its
+    figures."""
+    stored = kubernetes_stub.ANSWERS["collect_200_stored"]["body"]["config"]
+    usual = stored["interval_seconds"]
+    stored["interval_seconds"] = 30  # the least the contract allows
+    try:
+        with world(directory) as (stub, environ, mounts):
+            agent = start(environ, mounts)
+            try:
+                _two_pushes(stub, agent)
+                figures = agent.figures()
+                assert agent.probe() == 0, "the probe says that it is not alive"
+                assert agent.probe(LIVENESS_FILE="/nowhere") == 1
+                begin = time.monotonic()
+                assert agent.stop() == 0, "it did not end well"
+                assert time.monotonic() - begin < 10, "it was slow to stop"
+                _is_right(stub, version)
+                secret = base64.b64decode(stub.cluster.secret["secret"]).decode()
+                log = agent.log()
+                for hidden in (KEY, kubernetes_api.TOKEN, secret, "Traceback"):
+                    assert hidden and hidden not in log
+            except BaseException:
+                print(agent.log(), file=sys.stderr)
+                raise
+            finally:
+                agent.remove()
+    finally:
+        stored["interval_seconds"] = usual
+    return figures
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("image")
+    parser.add_argument("--summary", default="/dev/null")
+    args = parser.parse_args()
+    label = "{{index .Config.Labels " + '"org.opencontainers.image.version"' + "}}"
+    version = _docker("inspect", "-f", label, args.image).stdout.strip()
+    with tempfile.TemporaryDirectory() as directory:
+
+        def start(environ, mounts):
+            return Container(args.image, environ, mounts)
+
+        figures = run(start, Path(directory), version)
+    line = f"{os.uname().machine}, version {version}: {figures}"
+    print(line)
+    with open(args.summary, "a", encoding="utf-8") as summary:
+        summary.write(f"Kubernetes image, {line}\n\n")
+
+
+if __name__ == "__main__":
+    main()
