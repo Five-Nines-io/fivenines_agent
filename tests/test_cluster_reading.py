@@ -757,5 +757,18 @@ def test_the_newest_warnings_are_kept_and_the_others_lose_their_text(
     ]
 
 
+def test_a_read_that_found_no_thread_says_so(kubernetes, monkeypatch):
+    def start(_thread):
+        raise RuntimeError("can't start new thread")
+
+    reader = reader_of(kubernetes)
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", start)
+        assert read(kubernetes, reader)["cluster"]["api"]["status"] == "unreachable"
+    assert reader.no_thread is True
+    read(kubernetes, reader)
+    assert reader.no_thread is False
+
+
 def test_dates_are_the_clocks():
     assert abs(reading._now() - time.time()) < 5

@@ -137,20 +137,23 @@ class Loop:
     api_cert_not_after, api}} and the sections, before `deadline` on the
     monotonic clock. A call that read() gave up on and that still runs is what
     `left_behind()` gives, a thread or None: read() comes back in time all the
-    same, so nothing else says that it is stuck. `clock` is what the time
-    module is."""
+    same, so nothing else says that it is stuck. Nor does it say more than
+    "unreachable" when it found no thread to ask in, which `no_thread()` tells
+    of the last one. `clock` is what the time module is."""
 
     def __init__(
         self,
         settings,
         read,
         left_behind=lambda: None,
+        no_thread=lambda: False,
         clock=time,
         bounded=call_bounded,
     ):
         self.settings = settings
         self._reader = read
         self._left_behind = left_behind
+        self._no_thread = no_thread
         self._clock = clock
         self._call_bounded = bounded
         self._vault = Vault(settings)
@@ -166,9 +169,14 @@ class Loop:
         # one. The mounted file can still hold one of them, which nobody put
         # there since.
         self._spent = set()
+        # The secret the server gave last, when another one found in the Secret
+        # serves instead: another agent can have put it there, already replaced.
+        self._set_aside = None
         self._uid = None
         self._workers = {}  # what -> (worker left running, since when)
         self._no_worker_since = None  # since when none can start
+        # (the first, the last) of the readings in a row that found no thread
+        self._starved = None
         self._said = {}  # subject -> (text, when)
 
     def run(self):
@@ -243,8 +251,9 @@ class Loop:
         now = self._clock.monotonic()
         # Each time: a reading that outlives its own time leaves it later.
         self._watch_left_behind()
-        since = self._no_worker_since
-        if since is not None and now - since > STUCK_SECONDS:
+        since = now if self._no_worker_since is None else self._no_worker_since
+        first, last = self._starved or (0, 0)
+        if max(now - since, last - first) > STUCK_SECONDS:
             self._say("liveness", "No thread can start: waiting to be restarted")
             return
         for what, (worker, since) in self._workers.items():
@@ -351,6 +360,9 @@ class Loop:
             self._say("defect", failure("The reading failed: nothing is pushed", e))
             return None
         self._fine("reading")
+        now = self._clock.monotonic()
+        first, _last = self._starved or (now, now)
+        self._starved = (first, now) if self._no_thread() else None
         return reading
 
     def _watch_left_behind(self):
@@ -401,11 +413,26 @@ class Loop:
                 self._copy = False
                 self._spent.add(credential)
                 self._refused = True
+                if self._set_aside is not None:
+                    order = self._take_back()
             elif answer.http_status == 200:
                 self._spent.discard(credential)
+                self._set_aside = None
         if order.secret is None:
             self._say("server", order.text, order.level)
         return order
+
+    def _take_back(self):
+        """The secret found in the Secret is refused: the one the server gave
+        is tried and written again, once."""
+        self._take(self._set_aside)
+        self._set_aside, self._unsaved = None, True
+        return door.Order(
+            MINUTE,
+            "The secret found in the Secret is refused: going back to the one "
+            "the server gave this agent",
+            "warn",
+        )
 
     def _due(self, started, order):
         now = self._clock.monotonic()
@@ -474,7 +501,7 @@ class Loop:
         # Nothing is logged before the secret is written: a stdout that nobody
         # reads would block here, and the answer be lost.
         self._take(order.secret)
-        self._unsaved = True
+        self._set_aside, self._unsaved = None, True
         self._save()
         self._say("server", order.text, order.level)
         return self._push(started, reading) if order.push else self._due(started, order)
@@ -544,6 +571,7 @@ class Loop:
             return False
         if held is not None:
             self._take_other(held)
+            self._set_aside = None if secret in spent else secret
             return True
         self._unsaved = False
         self._say("secret", "The cluster's secret is kept in its Secret", "info")

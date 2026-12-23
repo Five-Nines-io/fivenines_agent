@@ -149,6 +149,8 @@ class ApiClient:
         self.silent = True
         # The call the budget cut, when it still runs.
         self.abandoned = None
+        # The last call found no thread to be made in.
+        self.no_thread = False
         # The end of the API server's certificate, in seconds since 1970.
         self.certificate_end = None
 
@@ -184,11 +186,13 @@ class ApiClient:
             found, error = call_bounded(
                 lambda: self._answer(path, params, accept, left), left, "kubernetes-api"
             )
+            self.no_thread = False
         except WorkerTimeout as e:
             self.abandoned = e.worker
             error = ReadError("deadline", "cut")
         except RuntimeError:
             # The pod may not start another thread.
+            self.no_thread = True
             error = ReadError("unreachable", "no thread")
         if error is None:
             return found

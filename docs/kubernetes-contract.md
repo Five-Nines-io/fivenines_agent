@@ -89,7 +89,9 @@ mounted as a file. That Secret is created with the field present and empty: with
   also when the server refuses that secret meanwhile, since it can take it again.
 - **A write never takes the place of a secret somebody put there meanwhile.** It names the `resourceVersion` the last answer
   showed, so Kubernetes refuses it (409) when anything changed since. The agent then writes under its own key, whose answer shows
-  what is there now: a secret it never had is used, and stays; otherwise its own is written at once, over that version.
+  what is there now: a secret it never had is used, and stays; otherwise its own is written at once, over that version. Another
+  agent of the same cluster can have put it there, and the server have replaced it since: should the server refuse it (401)
+  before it ever took it, the agent goes back to the one it was given, next minute.
 - **At start, the agent reads the file.** It holds a secret: the agent pushes with it. It is empty: the agent enrolls with the
   key, even if it had enrolled before and the write was lost, or the file is not up to date yet (a Secret mounted as a file is
   updated a little later): that is a lost answer. It is missing or cannot be read: that is not empty. The agent logs it, does not

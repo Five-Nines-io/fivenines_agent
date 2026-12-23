@@ -116,6 +116,9 @@ class Vault:
         except _NotASecret:
             held = None
         if held not in (None, secret) and held not in spent:
+            # The caller may have given this up, and then does not know: the
+            # next write looks again.
+            self._version = None
             return held
         self._patch(values, deadline, self._version)
         return None

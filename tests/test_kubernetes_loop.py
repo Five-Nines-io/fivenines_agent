@@ -597,6 +597,84 @@ def test_a_late_write_never_takes_the_place_of_a_secret_installed_since(world):
     assert texts(world)[-1] == "The Secret holds another secret: using it"
 
 
+def test_a_write_given_up_too_early_takes_the_place_of_nothing(world):
+    """It found another secret, and nobody waited for its answer any more."""
+    world.api.only_tries = True
+    world.run(1)
+    world.api.only_tries = False
+    world.api.put(OTHER)
+    world.stub.add_cluster(OTHER)
+    bounded, given_up = world.loop._call_bounded, []
+
+    def hasty(call, seconds, what):
+        found = bounded(call, seconds, what)
+        if "write" in what and not given_up:
+            given_up.append(found)
+            raise WorkerTimeout(threading.Thread(), seconds)
+        return found
+
+    world.loop._call_bounded = hasty
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert given_up == [OTHER]
+    assert world.api.held() == world.calls[-1][2] == OTHER
+
+
+def test_two_agents_that_enroll_at_once_do_not_lock_each_other_out(world, monkeypatch):
+    """Two pods of one copy, during an update: the server gives each a secret,
+    and the last one it gave is the only one that works."""
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=2)
+    first, second = world.loop, loop.Loop(world.settings, world.read, clock=world.clock)
+    for agent in (first, second):
+        agent._turn(world.clock.now)
+    post = door.post
+
+    def at_once(url, call, *rest):
+        # The first one enrolls and keeps its secret while the second one,
+        # which saw none, enrolls.
+        monkeypatch.setattr(door, "post", post)
+        first._turn(world.clock.now)
+        return post(url, call, *rest)
+
+    monkeypatch.setattr(door, "post", at_once)
+    second._turn(world.clock.now)
+    (_, _, old), (_, _, again) = world.calls[2:]
+    assert old == again == OLD
+    assert second._secret == first._secret == world.api.held()
+    # Refused: it goes back to its own, writes it, and is heard.
+    world.clock.now += QUARTER
+    assert second._turn(world.clock.now) == world.clock.now + MINUTE
+    assert world.answers()[-1] == "401_unauthorized"
+    assert "going back to the one the server gave" in texts(world, "warn")[-1]
+    world.clock.now += MINUTE
+    second._turn(world.clock.now)
+    assert world.answers()[-1] == "collect_202_pending"
+    assert world.api.held() == world.calls[-1][2] == second._secret != first._secret
+    # The first one finds it there.
+    first._turn(world.clock.now)
+    assert world.answers()[-1] == "401_unauthorized"
+    world.api.sync()
+    first._turn(world.clock.now)
+    assert world.answers()[-1] == "collect_202_pending"
+
+
+def test_a_secret_that_worked_is_not_given_up_for_the_one_before(world):
+    """A person installed it: revoked later, it stays the one that is asked."""
+
+    def install():
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    world.api.before = install
+    world.stub.add_cluster(OTHER)
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+    world.stub.revoke()
+    calls = world.run(HOUR + 61)
+    assert calls[:2] == [(0, "collect"), (HOUR, "collect")]
+    assert {credential for *_, credential in world.calls[1:]} == {OTHER}
+    assert world.api.held() == OTHER
+
+
 def test_a_secret_installed_right_before_a_write_is_kept(world):
     """Between the look and the write."""
 
@@ -681,6 +759,17 @@ def test_a_secret_found_while_writing_a_refused_one_is_used_at_once(world):
     calls = world.run(HOUR)
     assert calls[:2] == [(0, "enroll"), (0, "collect")]
     assert 1000 < calls[2][0] <= 1080 and world.calls[2][2] == OTHER
+    assert world.api.held() == OTHER
+
+
+def test_a_refused_secret_is_not_taken_back_for_another_refused_one(world):
+    world.api.only_tries = True
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    world.run(1)
+    world.api.only_tries = False
+    world.api.put(OTHER)
+    assert world.run(HOUR + 1) == [(0, "collect"), (HOUR, "collect")]
+    assert {credential for *_, credential in world.calls[2:]} == {OTHER}
     assert world.api.held() == OTHER
 
 
@@ -1386,6 +1475,29 @@ def test_a_pod_where_no_thread_can_start(world):
     assert sum("No thread can start" in text for text in texts(world)) == 1
     full[0] = False
     world.run(61)
+    assert world.alive.exists()
+
+
+def test_a_pod_where_only_the_reading_finds_a_thread(world):
+    """It comes back at once with an API that it could not ask."""
+    world.hold()
+    full = [True]
+    world.start(no_thread=lambda: full[0])
+    world.run(241)
+    assert world.alive.exists()
+    world.alive.unlink()
+    world.run(61)
+    assert not world.alive.exists()
+    assert sum("No thread can start" in text for text in texts(world)) == 1
+    full[0] = False
+    world.run(61)
+    assert world.alive.exists()
+    # Once, before a long wait, says nothing of the time since.
+    full[0] = True
+    world.run(1)
+    world.alive.unlink()
+    world.clock.now += DAY
+    world.loop._touch()
     assert world.alive.exists()
 
 
@@ -2175,7 +2287,7 @@ def read(deadline):
     if os.environ.get("BLOCK"):
         time.sleep(60)
     return json.load(open(os.environ["READING"]))
-reader = types.SimpleNamespace(read=read, left_behind=None)
+reader = types.SimpleNamespace(read=read, left_behind=None, no_thread=False)
 entry.Reader = types.SimpleNamespace(of=lambda _settings: reader)
 sys.exit(entry.main())
 """

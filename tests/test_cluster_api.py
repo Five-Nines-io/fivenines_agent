@@ -359,8 +359,14 @@ def test_a_pod_that_may_not_start_a_thread(kubernetes, monkeypatch):
 
     with monkeypatch.context() as patched:
         patched.setattr(threading.Thread, "start", start)
-        found = failure(kubernetes.server)
-    assert found[:2] == ("unreachable", "no thread")
+        with client(kubernetes.server) as reader:
+            with pytest.raises(ReadError) as raised:
+                reader.get(PODS)
+            assert reader.no_thread is True
+            patched.undo()
+            reader.get(PODS)
+            assert reader.no_thread is False
+    assert (raised.value.error, raised.value.cause) == ("unreachable", "no thread")
 
 
 class Watched(dict):

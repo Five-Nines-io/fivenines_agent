@@ -51,7 +51,12 @@ def main():
     log(f"Kubernetes agent {VERSION} on node {settings.node}, for {settings.url}")
     try:
         reader = Reader.of(settings)
-        Loop(settings, reader.read, lambda: reader.left_behind).run()
+        Loop(
+            settings,
+            reader.read,
+            left_behind=lambda: reader.left_behind,
+            no_thread=lambda: reader.no_thread,
+        ).run()
     except Exception as e:
         log(failure("The Kubernetes agent stopped", e), "error")
     return 1

@@ -149,6 +149,8 @@ class Reader:
         # The call to the API server that a read gave up on, a thread. The loop
         # judges how long it may last.
         self.left_behind = None
+        # Whether the last read ended without a thread to ask in.
+        self.no_thread = False
 
     @classmethod
     def of(cls, settings):
@@ -185,6 +187,7 @@ class Reader:
                 reading = _Pass(self, api).run()
             finally:
                 self.left_behind = api.abandoned or self.left_behind
+                self.no_thread = api.no_thread
         fit(reading)
         return reading
 
