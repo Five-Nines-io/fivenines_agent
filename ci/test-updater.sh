@@ -245,8 +245,11 @@ load_manifest() {
 
 latest_version_hint() {
     if [ -s "$SBX/request_during_read" ]; then
-        printf 'version=%s\n' "\$(cat "$SBX/request_during_read")" > "$CFG/update_request"
-        "$REAL_CHOWN" fivenines:fivenines "$CFG/update_request"
+        # Renamed into place, as the agent does: written over, it could keep
+        # its inode, size and second, and not read as a new one.
+        printf 'version=%s\n' "\$(cat "$SBX/request_during_read")" > "$CFG/update_request.tmp"
+        "$REAL_CHOWN" fivenines:fivenines "$CFG/update_request.tmp"
+        mv -f "$CFG/update_request.tmp" "$CFG/update_request"
         rm -f "$SBX/request_during_read"
     fi
     latest_version_hint_real
