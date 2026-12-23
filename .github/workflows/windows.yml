@@ -39,9 +39,11 @@ on:
 
 # A literal group, not github.workflow: in a called workflow that names the
 # CALLER, and sharing build-release.yml's group would make the call wait for
-# its own caller.
+# its own caller. A draft has its own: made ready before its tests end, it lets
+# them end beside the whole run, since a cancelled check would stay on the
+# commit and read as a failure.
 concurrency:
-  group: windows-build-${{ github.ref }}
+  group: windows-build-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Nothing here writes to the repository, whatever the default token allows.
@@ -4571,8 +4573,8 @@ jobs:
       }}
     needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, installer-changed, smoke-msi-domain-controller]
     # Also when a job failed or the run was cancelled: a skipped check counts
-    # as passed. All but a draft's cancelled run: the pull request made ready
-    # before its tests ended would keep that red beside the whole run's check.
+    # as passed. All but a draft's cancelled run, which a newer push or
+    # somebody's hand ended: nobody reads a red there.
     if: >-
       ${{
       !cancelled() ||

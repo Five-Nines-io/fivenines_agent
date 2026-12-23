@@ -711,7 +711,9 @@ def test_which_events_start_the_workflow():
         "  pull_request:\n"
         "    types: [opened, synchronize, reopened, ready_for_review]\n"
         "  workflow_call:\n  workflow_dispatch:\n"
+        "    inputs:\n      domain_controller:\n        description: "
     )
+    assert triggers.endswith("\n        type: boolean\n        default: false\n")
     # A stranger's pull request runs these jobs: nothing to take, nothing that
     # a run with more rights would trust.
     code = re.sub(r"(?m)^\s*#.*$", "", workflow)
@@ -721,14 +723,41 @@ def test_which_events_start_the_workflow():
     ]
     for word in ("pull_request_target", "secrets.", "github.token", "actions/cache"):
         assert word not in code, word
+    # No checkout names a commit: a pull request's run tests its merge.
+    assert not re.search(r"(?m)^\s+ref:", code)
+
+
+# Value: protects=a draft made ready keeps its short run's green check, a newer push still cancels the run before it, and a tag's run is never cancelled; fails_when=a draft and the same pull request made ready share a group, two pushes to one of them do not, a push or a tag changes group, or a tag's run can be cancelled; why_new=nothing read the concurrency group; seam=none; no_claim=GitHub's own queueing
+@pytest.mark.parametrize(
+    "event, ref, draft, group, cancels",
+    [
+        ("pull_request", PULL, True, PULL + "-draft", True),
+        ("pull_request", PULL, False, PULL, True),
+        ("push", "refs/heads/main", None, "refs/heads/main", True),
+        (DISPATCH, "refs/heads/ci-x", None, "refs/heads/ci-x", True),
+        ("push", "refs/tags/v1.23.0", None, "refs/tags/v1.23.0", False),
+    ],
+)
+def test_which_run_a_newer_one_cancels(event, ref, draft, group, cancels):
+    block = _read(WINDOWS_WORKFLOW).split("\nconcurrency:\n")[1].split("\n\n")[0]
+    lines = dict(line.strip().split(": ", 1) for line in block.splitlines())
+    assert set(lines) == {"group", "cancel-in-progress"}
+    contexts = _contexts(event, ref, draft)
+    contexts["startsWith()"] = lambda text, prefix: text.startswith(prefix)
+
+    def value(text):
+        return _expression(text)(contexts)
+
+    named = re.sub(r"\$\{\{ (.*?) \}\}", lambda m: value(m[1]), lines["group"])
+    assert named == "windows-build-" + group
+    assert value(lines["cancel-in-progress"][4:-3]) is cancels
 
 
 def test_no_job_hides_a_failure_nor_waits_for_nothing():
     workflow = _read(WINDOWS_WORKFLOW)
-    assert "\n    continue-on-error:" not in workflow
-    # The one step whose failure is the last check's: never skipped nor excused.
-    final = _job(workflow, FINAL)
-    assert "continue-on-error" not in final and "\n        if:" not in final
+    assert "continue-on-error" not in workflow
+    # The one step whose failure is the last check's: never skipped.
+    assert "\n        if:" not in _job(workflow, FINAL)
     for name in ("test-windows", "build-windows-binary", "installer-changed"):
         assert _job_needs(_job(workflow, name)) == [], name
     # No other check runs the bootstraps' whole MSI check.
