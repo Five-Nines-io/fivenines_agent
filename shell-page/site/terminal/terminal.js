@@ -51,13 +51,15 @@ const clampCounts = (terminal) => {
   }
   clamp('LMST', () => terminal.rows)
   clamp('IZ', () => terminal.cols)
-  // A character counts with the marks put on it.
+  // A character counts with the marks put on it. In insert mode each one moves the rest of its
+  // line, so a line of them is enough.
   clamp('b', () => {
     const { active } = terminal.buffer
     const { cursorX, cursorY, baseY } = active
     const line = active.getLine(baseY + cursorY)
     const longest = Math.max(1, ...[1, 2].map((back) => line.getCell(cursorX - back)?.getChars().length ?? 0))
-    return Math.max(1, Math.floor(terminal.rows * terminal.cols / longest))
+    const room = terminal.modes.insertMode ? terminal.cols : terminal.rows * terminal.cols
+    return Math.max(1, Math.floor(room / longest))
   })
 }
 
@@ -77,6 +79,22 @@ const thinned = () => {
     })
     if (text && !last.test(text)) count = 0
     return kept
+  }
+}
+
+// An order that ends badly hides its letters from the library, which then goes on putting
+// accents on the same cell. So they are counted a second time where it joins them: the parts
+// of its answer that say nothing hold the count, and beyond 16 an accent no longer joins.
+const JOINS = 1
+const COUNT = 3 // the first of those bits
+const limitJoins = (terminal) => {
+  const widths = terminal._core.unicodeService._activeProvider
+  const properties = widths.charProperties.bind(widths)
+  widths.charProperties = (code, before) => {
+    const value = properties(code, before)
+    if (!(value & JOINS)) return value
+    const marks = (before >> COUNT) + 1
+    return marks > MOST_BARE ? 0 : value | marks << COUNT
   }
 }
 
@@ -117,6 +135,7 @@ const start = async (port) => {
   // A machine names no address behind another text (OSC 8): the text is shown, as text.
   terminal.parser.registerOscHandler(8, () => true)
   clampCounts(terminal)
+  limitJoins(terminal)
 
   terminal.open(box)
 

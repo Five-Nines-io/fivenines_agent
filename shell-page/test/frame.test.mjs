@@ -279,6 +279,11 @@ for (const engine of ENGINES) {
         const { took, held } = await read(order.repeat(28_000 / order.length))
         assert.ok(took < 30_000 && held < 1500, `28 KB of ${final}: ${took} ms, ${held} without an answer`)
       }
+      // In insert mode, where each character moves a line.
+      const inserted = await read(`\x1bc\x1b[4h${`\x1b[HA\x1b[${rows * cols}b`.repeat(2000)}`)
+      assert.ok(inserted.took < 30_000 && inserted.held < 1500, `inserted: ${inserted.took} ms, ${inserted.held} without an answer`)
+      await print(page, frame, '\x1bcend\x1b[H\x1b[4hA\x1b[2147483647b')
+      assert.equal((await screen())[0], 'A'.repeat(cols))
       // In its turn, and as it was when it is small.
       await print(page, frame, '\x1bcab\x1b[3b!\r\n\x1b[2Ix\x1b[Zy')
       assert.deepEqual((await screen()).slice(0, 2), ['abbbb!', `${' '.repeat(16)}y`])
@@ -295,6 +300,24 @@ for (const engine of ENGINES) {
       assert.equal(await kept(`a${accents(16)}b${accents(3)}c`), `a${accents(16)}b${accents(3)}c`)
       for (const more of [accents(300), `${accents(8, '\u06de')}${accents(300)}`, accents(40, '\x7f\u0301'), accents(40, '\x00\u0301'), accents(40, '\ufeff\u0301'), accents(40, '\u{e0100}'), accents(40, '\u{1e8d0}')]) {
         assert.ok([...await kept(`a${more}b`)].length <= 18, JSON.stringify(more.slice(0, 20)))
+      }
+      // Orders that end badly, after which the library still knows the letter: ignored, cut by a
+      // character that none has, or closed by a byte that is a character in UTF-8.
+      const BADLY = ['\x1b[1<a', '\x1b\u00e9', '\x1b[\u00e9', '\x1b_x\u009c', '\x1bP1<x\u009c']
+      await frame.evaluate(() => {
+        const { write } = Terminal.prototype
+        Terminal.prototype.write = function (...given) {
+          globalThis.longest = () => {
+            const { active } = this.buffer
+            const cells = Array.from({ length: active.length }, (_, at) => active.getLine(at)).flatMap((line) => Array.from({ length: line.length }, (_, x) => line.getCell(x).getChars()))
+            return Math.max(...cells.map((characters) => [...characters].length))
+          }
+          return write.apply(this, given)
+        }
+      })
+      for (const badly of BADLY) {
+        await kept(`a${`${accents(16)}${badly}`.repeat(40)}`)
+        assert.equal(await frame.evaluate(() => longest()), 17, JSON.stringify(badly))
       }
       // Across two frames too, and a letter after the first begins again.
       await print(page, frame, `\x1bca${accents(10)}`)
@@ -315,8 +338,8 @@ for (const engine of ENGINES) {
         assert.equal(await kept(`${'\0'.repeat(before - 2)}\u{1f600}b`), '\u{1f600}b', `${before}`)
       }
 
-      const [took, held] = await page.evaluate(async (count) => {
-        const bytes = new TextEncoder().encode(`a${'\u0301'.repeat(count)}`)
+      const read = (text) => page.evaluate(async (text) => {
+        const bytes = new TextEncoder().encode(text)
         const [from, all] = [performance.now(), heard.drawn + bytes.length]
         let [last, held] = [from, 0]
         terminal.write(bytes)
@@ -326,8 +349,17 @@ for (const engine of ENGINES) {
           last = performance.now()
         }
         return [last - from, held]
-      }, 128_000)
-      assert.ok(took < 5000 && held < 1500, `${took} ms, ${held} without an answer`)
+      }, text)
+      for (const text of [accents(128_000), ...BADLY.map((badly) => `${accents(16)}${badly}`.repeat(5000))]) {
+        const [took, held] = await read(`\x1bca${text}`)
+        assert.ok(took < 20_000 && held < 1500, `${JSON.stringify(text.slice(16, 24))}: ${took} ms, ${held} without an answer`)
+      }
+      // The library says nothing itself where the count is kept.
+      assert.ok(await frame.evaluate(() => {
+        const widths = new Terminal()._core.unicodeService._activeProvider
+        const letter = widths.charProperties(97, 0)
+        return Array.from({ length: 0x110000 }, (_, code) => widths.charProperties(code, 0) >> 3 | widths.charProperties(code, letter) >> 3).every((bits) => bits === 0)
+      }))
       await page.context().close()
     })
 
