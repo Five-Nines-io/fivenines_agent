@@ -89,8 +89,9 @@ jobs:
 
   # The Python tests, on the system the agent mostly runs on, with the 100%
   # coverage CONTRIBUTING.md asks for. Those of windows.yml run the same suite
-  # on Windows, where the Linux-only tests skip and 100% is out of reach. One
-  # process, on purpose: some tests time threads and signals.
+  # on Windows, where the Linux-only tests skip and 100% is out of reach. The
+  # agent's own tests stay in one process, on purpose: some time threads and
+  # signals. The others run beside them.
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
