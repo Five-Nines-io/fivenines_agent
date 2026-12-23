@@ -741,6 +741,12 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
   agent's account. With `API_URL` set, the agent trusts the system's certificate
   list (the machine's Root and Intermediate stores on Windows), the public list
   it ships with, and this file.
+- On Windows, keep that file in `%ProgramData%\fivenines_agent`, beside `.env`,
+  and write its path in full and without quotes
+  (`API_CA_FILE=C:\ProgramData\fivenines_agent\ca.crt`): between double quotes a
+  backslash starts an escape. Never keep it in the folder the agent is installed
+  in: one named in `INSTALLFOLDER` must hold the agent's own files only, or the
+  next install over it is refused.
 - The certificate is always checked; there is no setting to turn that off.
 - On a new machine, write the two lines before you install the agent: the
   installers start it, and until it reads `API_URL` it reports to fivenines.io
