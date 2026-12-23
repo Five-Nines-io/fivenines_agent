@@ -592,8 +592,15 @@
         }
       },
       "else": {
-        "description": "the text of any other reason stays in the cluster",
-        "properties": { "message": { "type": "null" } }
+        "if": { "properties": { "reason": { "const": "Failed" } } },
+        "then": {
+          "description": "only the text of a failed pull: any other can quote the container's command line",
+          "properties": { "message": { "pattern": "^Failed to pull image " } }
+        },
+        "else": {
+          "description": "the text of any other reason stays in the cluster",
+          "properties": { "message": { "type": "null" } }
+        }
       }
     },
     "images": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/string" } },

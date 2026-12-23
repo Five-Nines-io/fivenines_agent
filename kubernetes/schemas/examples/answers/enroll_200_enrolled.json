@@ -1,0 +1,14 @@
+{
+  "calls": [
+    "enroll"
+  ],
+  "http_status": 200,
+  "headers": {},
+  "body": {
+    "status": "enrolled",
+    "secret": "example-only-not-a-secret-000000000000000000",
+    "config": {
+      "interval_seconds": 60
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 401,
+  "headers": {},
+  "body": {
+    "status": "error",
+    "error": "unauthorized",
+    "message": "Unknown or revoked credential."
+  }
+}

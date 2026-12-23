@@ -1,0 +1,241 @@
+{
+  "contract": 1,
+  "sent_at": "2026-12-23T10:00:04Z",
+  "agent": {
+    "version": "1.25.0",
+    "chart_version": "1.0.0",
+    "run_id": "ba46384c-ed8b-5beb-8341-fc3254e1528d",
+    "seq": 1874,
+    "node": "prod-2"
+  },
+  "cluster": {
+    "uid": "a3dee9b5-4399-58ce-93bc-98bc449f5301",
+    "git_version": "v1.37.4",
+    "api_cert_not_after": "2027-09-14T08:12:29Z",
+    "api": {
+      "status": "ok",
+      "error": null
+    }
+  },
+  "nodes": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 2,
+    "error": null,
+    "items": [
+      {
+        "uid": "eb147540-e9cb-58c9-bcdb-4d0f2b456fb7",
+        "name": "prod-2",
+        "created_at": "2026-09-14T08:12:31Z",
+        "ready": "true",
+        "ready_changed_at": "2026-12-02T06:40:18Z",
+        "ready_reason": "KubeletReady",
+        "pressure": {
+          "memory": false,
+          "disk": false,
+          "pid": false
+        },
+        "unschedulable": false,
+        "roles": [],
+        "kubelet_version": "v1.37.4",
+        "os_image": "Ubuntu 24.04.3 LTS",
+        "kernel_version": "6.8.0-79-generic",
+        "container_runtime": "containerd://2.2.1",
+        "arch": "amd64",
+        "os": "linux",
+        "provider": null,
+        "internal_ip": "203.0.113.12",
+        "boot_digest": "b8c60983a774fa90ec4d4ff3615d7bd07b871fa09d35b567b14ae3a4d3653e99",
+        "virtual": false,
+        "capacity": {
+          "cpu_millis": 4000,
+          "memory_bytes": 8322527232,
+          "pods": 110
+        },
+        "allocatable": {
+          "cpu_millis": 4000,
+          "memory_bytes": 8322527232,
+          "pods": 110
+        },
+        "kubelet_cert_not_after": null,
+        "usage": {
+          "source": "metrics_api",
+          "error": "tls_error",
+          "cpu_millis": 518,
+          "memory_bytes": 3104505856,
+          "disk_used_bytes": null,
+          "disk_capacity_bytes": null,
+          "image_disk_used_bytes": null,
+          "image_disk_capacity_bytes": null
+        }
+      },
+      {
+        "uid": "40f4910d-277d-56e5-946c-853e73acdc1a",
+        "name": "prod-1",
+        "created_at": "2026-09-14T08:12:31Z",
+        "ready": "true",
+        "ready_changed_at": "2026-12-02T06:40:18Z",
+        "ready_reason": "KubeletReady",
+        "pressure": {
+          "memory": false,
+          "disk": false,
+          "pid": false
+        },
+        "unschedulable": false,
+        "roles": [
+          "control-plane"
+        ],
+        "kubelet_version": "v1.37.4",
+        "os_image": "Ubuntu 24.04.3 LTS",
+        "kernel_version": "6.8.0-79-generic",
+        "container_runtime": "containerd://2.2.1",
+        "arch": "amd64",
+        "os": "linux",
+        "provider": null,
+        "internal_ip": "203.0.113.11",
+        "machine_digest": "a081f406cd8f913f53f16eacccbc57801861b2276dccf7e3c9239d526bb713f0",
+        "boot_digest": "e9f293eb611b6e45c9facf323eea2ea8f4ddb307dbfde9109ffb14392e522468",
+        "virtual": false,
+        "capacity": {
+          "cpu_millis": 4000,
+          "memory_bytes": 8322527232,
+          "pods": 110
+        },
+        "allocatable": {
+          "cpu_millis": 4000,
+          "memory_bytes": 8322527232,
+          "pods": 110
+        },
+        "kubelet_cert_not_after": null,
+        "usage": {
+          "source": "metrics_api",
+          "error": "tls_error",
+          "cpu_millis": 518,
+          "memory_bytes": 3104505856,
+          "disk_used_bytes": null,
+          "disk_capacity_bytes": null,
+          "image_disk_used_bytes": null,
+          "image_disk_capacity_bytes": null
+        }
+      }
+    ]
+  },
+  "deployments": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 1,
+    "error": null,
+    "items": [
+      {
+        "uid": "fce08945-be9a-58c3-a194-acacee2a5a1b",
+        "namespace": "web",
+        "name": "storefront",
+        "created_at": "2026-10-08T07:30:12Z",
+        "desired": 1,
+        "ready": 1,
+        "available": 1,
+        "updated": 1,
+        "images": [
+          "registry.example.com/web/storefront:3.2.0"
+        ],
+        "paused": false,
+        "rollout": "complete",
+        "settled": true
+      }
+    ]
+  },
+  "statefulsets": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "daemonsets": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "cronjobs": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  },
+  "jobs": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "problems_complete": true,
+    "items": []
+  },
+  "pods": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 1,
+    "error": null,
+    "problems_complete": true,
+    "items": [
+      {
+        "uid": "bb50badf-502c-5c95-b02e-584ffd366db6",
+        "namespace": "web",
+        "name": "storefront-6b8f9c7d4-m2x7d",
+        "node": "prod-2",
+        "created_at": "2026-12-19T14:20:55Z",
+        "deleting_since": null,
+        "phase": "Running",
+        "ready": true,
+        "owner": {
+          "kind": "Deployment",
+          "name": "storefront",
+          "uid": "fce08945-be9a-58c3-a194-acacee2a5a1b"
+        },
+        "restarts": 0,
+        "requests": {
+          "cpu_millis": 100,
+          "memory_bytes": 134217728
+        },
+        "limits": {
+          "cpu_millis": 250,
+          "memory_bytes": 268435456
+        },
+        "usage": {
+          "cpu_millis": 12,
+          "memory_bytes": 95420416
+        },
+        "last_oom": null,
+        "problem": null
+      }
+    ]
+  },
+  "volumes": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 1,
+    "error": null,
+    "items": [
+      {
+        "uid": "77d1dc7f-39ce-5315-9336-eb7b05b81cf9",
+        "namespace": "web",
+        "name": "cache",
+        "phase": "Bound",
+        "storage_class": "standard",
+        "requested_bytes": 21474836480,
+        "node": "prod-2",
+        "usage": null,
+        "usage_missing": "kubelet_unread"
+      }
+    ]
+  },
+  "warnings": {
+    "status": "ok",
+    "read_at": "2026-12-23T10:00:02Z",
+    "total": 0,
+    "error": null,
+    "items": []
+  }
+}
