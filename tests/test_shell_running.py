@@ -33,7 +33,7 @@ from fivenines_agent.shell.session import Session
 from fivenines_agent.shell.transport import WINDOW
 from tests import remote_shell_reference as reference
 from tests.shell_agent import Agent, here, is_alive, lost, wait_for, way_back
-from tests.shell_machine import WORKS, FakeMachine
+from tests.shell_machine import WORKS, FakeMachine, endless
 
 ACCOUNT = "shell-seb"
 AUDIT = 4_000_000_001
@@ -965,6 +965,25 @@ def test_whether_one_may_still_run(monkeypatch):
     assert running._may_run((os.getpid(), began))
 
 
+@pytest.mark.parametrize("ends", ["a TERM", "a close"])
+def test_a_table_that_does_not_end(fake, agent, monkeypatch, ends):
+    """The session goes on, and it ends."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    monkeypatch.setattr(running, "UNSURE_LIMIT", 0.7)
+    endless(monkeypatch, packages)
+    pids = started(agent.open())  # what is typed runs, and shows
+    began = time.monotonic()
+    if ends == "a TERM":
+        agent.program.wake.stop()
+    else:
+        agent.type("close")
+    agent.end()
+    assert agent.page.closed == (11 if ends == "a TERM" else 2)
+    assert time.monotonic() - began < 15
+    assert not any(map(is_alive, pids))
+    nothing_is_left(fake)
+
+
 def test_a_table_that_cannot_be_read(fake, agent, lock, monkeypatch):
     assert running.UNSURE_LIMIT == 10.0
     monkeypatch.setattr(running, "UNSURE_LIMIT", 0.7)
@@ -1204,7 +1223,7 @@ STEPS = [
 ]
 
 
-@pytest.mark.parametrize("event", ["a TERM", "a limit"])
+@pytest.mark.parametrize("event", ["a TERM", "a limit", "a word of the server"])
 @pytest.mark.parametrize("step", range(len(STEPS)), ids=[name for _, name in STEPS])
 def test_an_end_before_each_step(fake, agent, monkeypatch, tmp_path, step, event):
     ran, order, moved = tmp_path / "ran", [], [0.0]
@@ -1218,8 +1237,10 @@ def test_an_end_before_each_step(fake, agent, monkeypatch, tmp_path, step, event
                 order.append(number)
                 if number == step and event == "a TERM":
                     agent.program.wake.stop()
-                elif number == step:
+                elif number == step and event == "a limit":
                     moved[0] = session.START_LIMIT + 1
+                elif number == step:
+                    agent.lose(local.MACHINE, 4003, "right_lost")
             return real(*arguments, **more)
 
         return does
@@ -1228,9 +1249,10 @@ def test_an_end_before_each_step(fake, agent, monkeypatch, tmp_path, step, event
         monkeypatch.setattr(where, name, before(number, getattr(where, name)))
     agent.send(agent.request())
     agent.type("resize", b"\0\x50\0\x18")
-    # The clock is read right before `tick`, and a TERM is asked for right after it.
+    # The agent is heard and the clock is read right before `tick`, and a TERM is
+    # asked for right after it. The page of the last one is not told.
     late = step > (7 if event == "a TERM" else 6)
-    why = 11 if event == "a TERM" else session.SILENT_PAGE
+    why = {"a TERM": 11, "a limit": session.SILENT_PAGE}.get(event)
     if late and event == "a limit":  # that one is for a start, and it has started
         agent.shows(b"$ " if os.getuid() else b"# ")
         agent.type("close")

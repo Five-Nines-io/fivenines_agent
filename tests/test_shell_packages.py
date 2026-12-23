@@ -27,7 +27,7 @@ from fivenines_agent.shell import (
 from fivenines_agent.shell.places import Places
 from tests import remote_shell_reference as reference
 from tests.shell_agent import wait_for
-from tests.shell_machine import WORKS, FakeMachine
+from tests.shell_machine import WORKS, FakeMachine, endless
 
 
 @pytest.fixture
@@ -135,12 +135,43 @@ def test_the_table_is_read_again(fake, lock, monkeypatch, at):
     monkeypatch.setattr(
         packages,
         "open",
-        lambda path: real(next(tables) if path == "/proc/locks" else path),
+        lambda path, *how, **more: real(
+            next(tables) if path == "/proc/locks" else path, *how, **more
+        ),
         raising=False,
     )
     with worker(lock) as child:
         assert held(fake.machine, sure=True) == {child.pid: lock}
         assert next(tables, None) is None
+        open(lock + ".go", "w").close()
+
+
+def test_a_table_that_does_not_end(fake, lock, monkeypatch):
+    """The look ends, and says that it is not whole; the files of a process still
+    tell."""
+    endless(monkeypatch, packages)
+    with worker(lock) as child:
+        began = time.monotonic()
+        held, missed = packages.holders(fake.machine)
+        assert not held and missed.errno == errno.ETIMEDOUT
+        assert time.monotonic() - began < 2
+        held, missed = packages.holders(fake.machine, sure=True)
+        assert [pid for pid, _ in held] == [child.pid] and missed
+        assert time.monotonic() - began < 6
+        open(lock + ".go", "w").close()
+
+
+def test_a_process_with_very_many_files(fake, lock, monkeypatch):
+    """The person can start one that is root's (`su`) with all that it has open."""
+    monkeypatch.setattr(packages, "SURE_LIMIT", 0.0)
+    with worker(lock) as child:
+        assert packages.holders(fake.machine, sure=True).missed.errno == errno.ETIMEDOUT
+        real, looked = os.readlink, []
+        monkeypatch.setattr(os, "readlink", lambda p: looked.append(p) or real(p))
+        failed = []
+        files, _ = packages._files(fake.machine, failed)
+        assert packages._in_files(child.pid, files, 0.0, failed) is None
+        assert failed and not looked
         open(lock + ".go", "w").close()
 
 

@@ -18,18 +18,37 @@ from collections.abc import Callable, Iterator
 from fivenines_agent.shell.files import Unusable, open_directory
 
 WAIT_TRIES, WAIT_EACH = 100, 0.01
+LOOK_TRIES = 20
 # For all that killed sessions left. A person waits for the first; `reap` has the
 # second, less than TimeoutStopSec (20 s).
 OPEN_LIMIT, REAP_LIMIT = 2.0, 10.0
 AUDIT = re.compile(rb"^audit ([0-9]{1,10})$", re.MULTILINE)
 
 
-def _lock(fd: int) -> bool:
+def _tries(fd: int, how: int) -> bool:
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, how | fcntl.LOCK_NB)
     except BlockingIOError:
         return False
     return True
+
+
+def _is_free(fd: int) -> bool:
+    """For those that only look: they can be many, and one that takes the place
+    (`_lock`) tells them from its owner."""
+    return _tries(fd, fcntl.LOCK_SH)
+
+
+def _lock(fd: int) -> bool:
+    """Whether it is ours now. One that only looks is gone in a moment."""
+    for _ in range(LOOK_TRIES):
+        if _tries(fd, fcntl.LOCK_EX):
+            return True
+        if not _tries(fd, fcntl.LOCK_SH):
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        time.sleep(WAIT_EACH)
+    return False
 
 
 class Place:
@@ -106,16 +125,19 @@ class Places:
         held = set()
         for number, fd in self._files(directory):
             # One that says a number of the audit was not free after `sweep`.
-            if not _lock(fd) or AUDIT.search(os.read(fd, 4096)):
+            if not _is_free(fd) or AUDIT.search(os.read(fd, 4096)):
                 held.add(number)
             else:
                 os.ftruncate(fd, 0)
         return held
 
-    def _left(self, directory: int) -> Iterator[tuple[int, list[bytes]]]:
-        """The places of the sessions that were killed, each locked by us in turn."""
+    def _left(
+        self, directory: int, ours: Callable[[int], bool]
+    ) -> Iterator[tuple[int, list[bytes]]]:
+        """The places of the sessions that were killed, each in turn, when it is
+        `ours`."""
         for _, fd in self._files(directory):
-            if AUDIT.search(os.pread(fd, 4096, 0)) and _lock(fd):
+            if AUDIT.search(os.pread(fd, 4096, 0)) and ours(fd):
                 yield fd, AUDIT.findall(os.pread(fd, 4096, 0))
 
     def sweep(self, limit: float) -> None:
@@ -126,8 +148,8 @@ class Places:
         until = time.monotonic() + limit
         directory = self._directory()
         try:
-            many = sum(len(numbers) for _, numbers in self._left(directory))
-            for fd, numbers in self._left(directory):
+            many = sum(len(numbers) for _, numbers in self._left(directory, _is_free))
+            for fd, numbers in self._left(directory, _lock):
                 clean = True
                 for number in numbers:
                     share = (until - time.monotonic()) / max(many, 1)

@@ -3,6 +3,7 @@
 import json
 import os
 import pwd
+import time
 
 from fivenines_agent.shell import local
 from fivenines_agent.shell.forms import write_key_line
@@ -41,6 +42,32 @@ if daemon:  # as the script of a package that stops what it started
 print("all is set" + " up", flush=True)
 open(sys.argv[1] + ".done", "w").close()
 """
+
+
+class EndlessTable:
+    """The kernel's table of locks when it is very long: as slow to read, and its
+    end never comes."""
+
+    def __init__(self, *_, **__):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def read(self, _):
+        time.sleep(0.001)
+        return b"1: POSIX  ADVISORY  WRITE 4194305 fe:01:7 0 EOF\n" * 80
+
+
+def endless(monkeypatch, module):
+    def opens(path, *how, **more):
+        there = EndlessTable if path == "/proc/locks" else open
+        return there(path, *how, **more)
+
+    monkeypatch.setattr(module, "open", opens, raising=False)
 
 
 class FakeMachine:

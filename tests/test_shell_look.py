@@ -40,7 +40,8 @@ class World:
     """Who runs. Each read of the look is counted, and `events` come before theirs:
     `{the number of the read: [an event, ...]}`."""
 
-    def __init__(self, held, events):
+    def __init__(self, held, events, locks=tuple(LOCKS)):
+        self.locks = locks  # that this kind of system has
         self.all = {
             1: One(0, 0),
             OTHER: One(1, 5),
@@ -59,6 +60,7 @@ class World:
         self.had = {one for one in self.all.values() if one.lock}
         self.took = set()  # and no table said it yet: nobody can know it
         self.ever = set(self.had)
+        self.seconds = 0.0  # that a slow machine takes
 
     # --- what happens -----------------------------------------------------------------
 
@@ -71,7 +73,7 @@ class World:
 
     def take(self, pid):
         held = {one.lock for one in self.all.values()}
-        free = [lock for lock in LOCKS if lock not in held]
+        free = [lock for lock in self.locks if lock not in held]
         if pid in self.all and self.all[pid].runs and free:
             self.all[pid].lock = free[0]
             self.took.add(self.all[pid])
@@ -100,6 +102,10 @@ class World:
 
     def fail(self, what, often):
         self.fails[what] += often
+
+    def is_slow(self):
+        """More than any look may take."""
+        self.seconds += 10.0
 
     def leave_out(self, pid):
         self.left_out.add(pid)
@@ -130,7 +136,7 @@ class World:
             raise FileNotFoundError(2, "No such file or directory", path)
         return pid, self.all[pid]
 
-    def open(self, path, mode="r"):
+    def open(self, path, mode="r", buffering=-1):
         if path == "/proc/locks":
             self._read("the table")
             rows = [
@@ -148,7 +154,7 @@ class World:
             self.named |= seen
             self.hidden = {self.all[pid] for pid in self.left_out if pid in self.all}
             self.left_out.clear()
-            return io.StringIO("".join(rows))
+            return io.BytesIO("".join(rows).encode())
         pid, one = self._one(path)
         what = path.split("/")[3]
         if what == "stat":
@@ -181,6 +187,8 @@ class World:
     def stat(self, path):
         if path in LOCKS:
             self._read("a lock's file")
+            if path not in self.locks:
+                raise FileNotFoundError(2, "No such file or directory", path)
         else:
             path = self._file(path)
         return types.SimpleNamespace(st_ino=LOCKS[path], st_dev=1)
@@ -216,13 +224,17 @@ def put(monkeypatch, world):
     for module in (packages, processes):
         monkeypatch.setattr(module, "os", world)
         monkeypatch.setattr(module, "open", world.open, raising=False)
-    clock = types.SimpleNamespace(CLOCK_BOOTTIME=7, clock_gettime=world.clock_gettime)
+    clock = types.SimpleNamespace(
+        CLOCK_BOOTTIME=7,
+        clock_gettime=world.clock_gettime,
+        monotonic=lambda: world.seconds,
+    )
     monkeypatch.setattr(packages, "time", clock, raising=False)
 
 
-def wrong(monkeypatch, held, events):
+def wrong(monkeypatch, name, events):
     """What does not hold, or None."""
-    world = World(held, events)
+    world = World(HELD[name], events, THERE.get(name, tuple(LOCKS)))
     put(monkeypatch, world)
     here, now = session(world), 0.0
 
@@ -248,10 +260,12 @@ def wrong(monkeypatch, held, events):
 HELD = {
     "nobody": {},
     "one": {APT: FRONT},
+    "one, and there is no other lock": {APT: FRONT},
     "the one below": {DPKG: LOCK},
     "two": {APT: FRONT, DPKG: LOCK},
     "one that is not ours": {OTHER: FRONT},
 }
+THERE = {"one, and there is no other lock": (FRONT,)}
 EVENTS = [
     *((name, pid) for pid in (APT, DPKG, OTHER) for name in ("let_go", "take", "end")),
     *(("end", pid, False) for pid in (APT, DPKG)),  # dead, and not taken away
@@ -259,6 +273,7 @@ EVENTS = [
     *(("give", pid, to) for pid in (SUDO, APT, DPKG, OTHER) for to in (ME, 1)),
     *(("start", pid) for pid in (60, 200)),
     *(("leave_out", pid) for pid in (APT, DPKG, OTHER)),
+    ("is_slow",),
     *(
         ("fail", what, often)
         for what in (SUDO, APT, DPKG, OTHER, "the table", "the list", "a lock's file")
@@ -269,7 +284,7 @@ EVENTS = [
 
 # Before the first read it had no lock, or was not there. But the first table can
 # leave one out, or fail, as each other one.
-AT_FIRST = [event for event in EVENTS if event[0] in ("leave_out", "fail")]
+AT_FIRST = [event for event in EVENTS if event[0] in ("leave_out", "fail", "is_slow")]
 
 
 @pytest.fixture(autouse=True)
@@ -298,7 +313,7 @@ def test_an_event_between_any_two_reads(monkeypatch, held):
     found = []
     for at in range(places(monkeypatch, HELD[held]) + 1):
         for event in EVENTS if at else AT_FIRST:
-            what = wrong(monkeypatch, HELD[held], {at: [event]})
+            what = wrong(monkeypatch, held, {at: [event]})
             if what:
                 found.append((held, (at, event), what))
     assert not found, said(found)
@@ -312,6 +327,11 @@ def test_an_event_between_any_two_reads(monkeypatch, held):
         ("one", ("fail", "the table", ONCE), ("let_go", APT)),
         ("one", ("fail", "the list", ONCE), ("let_go", APT)),
         ("one", ("fail", "a lock's file", ONCE), ("let_go", APT)),
+        (
+            "one, and there is no other lock",
+            ("fail", "a lock's file", ONCE),
+            ("let_go", APT),
+        ),
         ("one that is not ours", ("give", OTHER, ME), ("take", OTHER)),
     ],
 )
@@ -324,7 +344,7 @@ def test_two_events_that_belong_together(monkeypatch, held, first, then):
             continue
         events = {one: [first]}
         events.setdefault(two, []).append(then)
-        broken = wrong(monkeypatch, HELD[held], events)
+        broken = wrong(monkeypatch, held, events)
         if broken:
             found.append((held, events, broken))
     assert not found, said(found)
@@ -341,7 +361,7 @@ def test_two_events(monkeypatch):
         for at in sorted(draw.randint(0, most[name]) for _ in range(2)):
             event = draw.choice(EVENTS if at else AT_FIRST)
             events.setdefault(at, []).append(event)
-        what = wrong(monkeypatch, HELD[name], events)
+        what = wrong(monkeypatch, name, events)
         if what:
             found.append((name, events, what))
     assert not found, said(found)

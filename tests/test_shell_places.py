@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -120,6 +121,39 @@ def test_others_come_and_go_while_what_a_killed_one_left_is_ended(run):
         f.write("audit 4000000001\n")
     every.sweep(5.0)
     assert said == [4_000_000_001] and text(run, 1) == ""
+
+
+def test_one_that_only_looks_takes_no_place(run, monkeypatch):
+    """Another session that counts, at the moment at which what a killed one left
+    is looked for, or at which this one counts."""
+    ended = []
+    every = Places(run, run, os.getuid(), lambda audit, _: not ended.append(audit))
+    place = every.take(3, 1, KEY)
+    place.leave()
+    looks = os.open(f"{run}/places/1", os.O_RDWR)
+    module.fcntl.flock(looks, module.fcntl.LOCK_SH)
+    assert every.has_room(1) and not ended
+
+    module.fcntl.flock(looks, module.fcntl.LOCK_UN)
+    place = every.take(3, 1, KEY)
+    place.add(audit=77)
+    place.leave(clean=False)
+    module.fcntl.flock(looks, module.fcntl.LOCK_SH)
+    gone = threading.Timer(0.05, module.fcntl.flock, (looks, module.fcntl.LOCK_UN))
+    gone.start()
+    every.sweep(5.0)
+    gone.join()
+    assert ended == [77] and text(run, 1) == ""
+
+    # One that stays is not waited for: the next that looks finds it.
+    with open(f"{run}/places/1", "a", encoding="ascii") as f:
+        f.write("audit 78\n")
+    module.fcntl.flock(looks, module.fcntl.LOCK_SH)
+    monkeypatch.setattr(module, "WAIT_EACH", 0.0001)
+    every.sweep(5.0)
+    assert ended == [77] and not every.has_room(1)
+    os.close(looks)
+    assert every.has_room(1) and ended == [77, 78]
 
 
 def test_one_that_cannot_be_ended_costs_the_others_nothing(run, monkeypatch):

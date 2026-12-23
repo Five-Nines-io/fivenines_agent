@@ -273,6 +273,7 @@ class Running:
         if number is None or number == audit_session("self"):
             raise OSError(errno.ENOTSUP, NO_NUMBER)
         self._place.add(audit=number)
+        self._listen()  # to a word of our server, or a close of the page
         self._began = self._clock()
         self._relayed.tick(self._began)
         if self._session.reason is not None:
