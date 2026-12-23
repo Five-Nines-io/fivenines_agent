@@ -237,6 +237,10 @@ def test_a_paused_deployment_scaled_to_0():
         ["reg.example/xapp-controller:1", "reg.example/xapp-monitoring:1"],
         ["reg.example/api:xapp-2026-12-23", "reg.example/api:xapp-2026-12-24"],
         [f"reg.example/api:npm_{commit * 5}" for commit in ("0a1b2c3d", "4e5f6a7b")],
+        [
+            f"reg.example/api:glpat-rotator-{commit * 5}"
+            for commit in ("0a1b2c3d", "4e5f6a7b")
+        ],
     ],
 )
 def test_two_images_that_begin_as_a_token_does_stay_two(images):

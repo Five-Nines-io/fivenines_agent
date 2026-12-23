@@ -177,7 +177,19 @@ def test_only_objects_come_out_of_a_list():
         ("https://h.example/a?b='planted' x", "https://h.example/a[REDACTED]"),
         (r"\"https://h.example/a?b=c\" x", r"\"https://h.example/a\" x"),
         (r'"https://h.example/a?b=c\" planted" x', '"https://h.example/a[REDACTED]'),
-        ("is it there? no", "is it there? no"),
+        ("is it there? no", "is it there[REDACTED]"),
+        ("is it there?", "is it there"),
+        # What is closed before a query says nothing of its end.
+        ('image "x" (y) of reg/x?a=b now', 'image "x" (y) of reg/x now'),
+        (r"image \"x\" of reg/x?a=b now", r"image \"x\" of reg/x now"),
+        ('"image of reg/x?a=b" x', '"image of reg/x" x'),
+        (r"\"image of reg/x?a=b\" x", r"\"image of reg/x\" x"),
+        ("(image of reg/x?a=b) x", "(image of reg/x) x"),
+        (r"x\" \"image of reg/x?a=b\" x", r"x\" \"image of reg/x\" x"),
+        ("'image of reg/x?a=b' x", "'image of reg/x' x"),
+        ("can't get 'x' of reg/x?a=b now", "can't get 'x' of reg/x now"),
+        ("can't get reg/x?a=b now", "can't get reg/x now"),
+        ("reg/x?a=&b=", "reg/x"),
         (f"(azure.BearerAuthorizer#WithAuthorization: {REFRESH}",) * 2,
         (f"https://h.example/a azure.BearerAuthorizer#WithAuthorization: {REFRESH}",)
         * 2,
@@ -367,6 +379,39 @@ LEAKS = [
     'image "a:pla\\"nted@reg/x:1" bad',
     'image "a:pla ?nted@reg/x:1" bad',
     'image "reg/x?sig=pla nted" bad',
+    'Failed to apply default image tag "reg/x? sig=planted": invalid reference format',
+    'image "reg/x? X-Amz-Signature=planted" bad',
+    'image "reg y? sig=planted" bad',
+    'image "reg y?sig=pla nted" bad',
+    r"image \"reg y?sig=pla nted\" bad",
+    "repository name (reg y?sig=pla nted) must be lowercase",
+    "x) (reg y?sig=pla nted) must be lowercase",
+    "(x (y) reg y?sig=pla nted) must be lowercase",
+    "image 'reg y?sig=pla nted' bad",
+    "image \"x 'y' reg/x?sig=pla nted\" bad",
+    r"image \"x 'y' reg/x?sig=pla nted\" bad",
+    "`reg y?sig=pla nted` bad",
+    '"no such host?Get pla nted"',
+    "Get reg/x?a=b& X-Amz-Signature=planted x",
+    'Get "https://h.example/a?password="b" planted" x',
+    "reg/x# planted",
+    "Get https://h.example/x%3Fsig=planted now",
+    'image "reg/x%3fsig=planted" bad',
+    'image "reg/x%23planted" bad',
+    'image "x" and " reg/x?a=b c=planted now',
+    r"image \"x\" and \" reg/x?a=b c=planted now",
+    r"\"\"invalid reg/x?a=b c=planted now",
+    "x token :planted two",
+    "x509--password planted two",
+    "bob@h.example.password: planted two",
+    "bob@h.example.Authorization: Basic planted",
+    "a.Client# planted",
+    "a.Client#sig=planted: no",
+    'invalid port "my-planted [x y" after host',
+    'invalid URL escape "%pl planted" x',
+    'invalid character "$" in host name planted',
+    "reading https://planted$x now",
+    "reading [https://planted] now",
     'image "a:pla nted@reg/x:1',
     'Failed to apply default image tag "app:v1?sig=planted": bad',
     'image "a:b/Planted:x@reg/x": repository name (Planted) must be canonical',
@@ -471,6 +516,7 @@ TOKENS = [
     f"ghp_{RUN[:36]}",
     f"github_pat_{RUN[:22]}_{RUN}",
     f"glpat-{RUN[:20]}",
+    f"glpat-{RUN[:20]}-{COMMIT}",
     f"glagent-{RUN[:24]}-{RUN[:24]}_",
     f"dckr_pat_{RUN[:27]}",
     f"xoxb-{RUN[:12]}-{RUN[:24]}",
@@ -479,6 +525,7 @@ TOKENS = [
     f"xapp-1-A0{RUN[:11].upper()}-1234567890123-{'0a1b2c3d' * 8}",
     f"npm_{RUN[:36]}",
     f"npm_{COMMIT[:36]}",
+    f"npm_{COMMIT}{COMMIT[:24]}",
     f"pypi-AgEIcHlwaS5vcmc{RUN}",
     f"sk_live_{RUN[:24]}",
     f"sk-proj-{RUN[:36]}",
@@ -527,10 +574,12 @@ def test_a_token_that_says_what_it_is_goes(token):
         f"reg.example/shop/api:xapp-2026-12-23-{COMMIT}",
         f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}",
         f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}{COMMIT[:24]}",
-        f"reg.example/shop/api:npm_{COMMIT}",
         f"reg.example/shop/api:npm_{COMMIT}_amd64",
-        f"reg.example/shop/api:npm_{COMMIT}{COMMIT[:24]}",
-        f"reg.example/shop/api:hf_{COMMIT}",
+    ]
+    + [
+        f"reg.example/shop/api:{prefix}{words}{COMMIT}"
+        for prefix in ("npm_", "hf_", "ghp_", "glpat-", "dop_v1_", "hvs.", "sk-ant-")
+        for words in ("", "rotator-")
     ],
 )
 def test_the_name_of_an_image_is_no_token(image):
@@ -563,7 +612,8 @@ def test_a_long_text_takes_no_time():
 @pytest.mark.parametrize(
     "piece",
     ["a", "a b ", "a.-", "pass", "-pass", "token-", "x-token.", "token= "]
-    + ["pass='a' ", 'pass="a" ', "secret -v ", "--password x ", "pass    "],
+    + ["pass='a' ", 'pass="a" ', "secret -v ", "--password x ", "pass    "]
+    + ['"x?a" ', "(x?a=b) ", "x?a ", 'x"?', "://a ", "a-", "'x' y?a ", "%3F"],
 )
 def test_what_a_text_costs_follows_its_length(piece):
     """A push can have 10,000 of them, and a read has 45 seconds. Four times

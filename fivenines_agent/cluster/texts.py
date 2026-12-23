@@ -29,12 +29,13 @@ _ARGS_RE = re.compile(
     r"\bargs: \[(?:.*(?=\] stderr:|\], rbd error output:)|.*)", re.DOTALL
 )
 _OPTIONS_RE = re.compile(r"\boptions:\(.*?(?:(?=\serrcode:\()|\Z)", re.DOTALL)
+_LABEL = (
+    r"(?:pass|pwd|secret|token|credential|authorization"
+    r"|(?:api|access|account|private|client)[_.-]?key)"
+)
 # A whole word that holds a label. Each word is looked at once, from its start:
 # from each label in it, a long one would cost the square of its length.
-_LABELLED = (
-    r"(?<![\w.-])(?=[\w.-]*?(?:pass|pwd|secret|token|credential|authorization"
-    r"|(?:api|access|account|private|client)[_.-]?key))[\w.-]*+"
-)
+_LABELLED = rf"(?<![\w.-])(?=[\w.-]*?{_LABEL})[\w.-]*+"
 # Between two words of a command, quoted or not.
 _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
 # What programs write behind "token: " and the like when no secret follows it.
@@ -58,16 +59,19 @@ _PHRASE_START_RE = re.compile(
     rf"(?<=:\s)(?={_KNOWN_PHRASES})|(?<=bearer\s)(?=token:\s+invalid\ status\ code\b)",
     re.IGNORECASE,
 )
-# What announces a secret: "password=", "password: ", "--password ", the setting
+# What announces a secret: "password=", "password: ", "password :", "--password ",
+# with a word stuck before it or not, the setting
 # of an iSCSI session ("...password -v "), and a key of a JSON text whose value
 # is quoted too, those of a registry's credentials included: 'secret "x-token":
-# not found' names a secret and holds none.
+# not found' names a secret and holds none. And the port, the escape or the
+# character an address was refused for, which can be a part of its password.
 _ASSIGNED_RE = re.compile(
-    rf"{_LABELLED}\s*(?:=|:\s++(?!{_KNOWN_PHRASES})|:(?=\\*[\"']))"
-    rf"|(?=-){_LABELLED}{_NEXT}"
+    rf"{_LABELLED}\s*(?:=|:\s++(?!{_KNOWN_PHRASES})|:(?=\\*[\"'])|(?<=\s):(?=\S))"
+    rf"|(?<![\w.-])(?=-|[\w.]*--){_LABELLED}{_NEXT}"
     rf"""|{_LABELLED}{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
     rf"|(?:{_LABELLED}|\"(?:auth|identitytoken|registrytoken))"
-    r"\\*\"\s*:\s*(?=\\*\")",
+    r"\\*\"\s*:\s*(?=\\*\")"
+    r"|invalid (?:port|URL escape|character) (?=\\*\")",
     re.IGNORECASE,
 )
 
@@ -78,20 +82,23 @@ _NO_USER_RE = re.compile(
     r"|(?<![^\s\"'])(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|fs-[0-9a-f]+\.fsx\.[\w.-]+)"
     r"@(?:tcp|o2ib)[0-9]*:(?=[/\s])"
 )
-# A mail address that is a word of its own: an account, in a refusal.
-_MAIL = r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+"
+# A mail address that is a word of its own: an account, in a refusal. No label
+# ends one: "bob@h.example.password: x".
+_MAIL = rf"[\w.%+-]+@[\w-]+(?:\.[\w-]+)*\.(?![\w-]*(?i:{_LABEL}))[\w-]+"
 _MAIL_RE = re.compile(
     rf"(?<!\S)(?:{_MAIL}|\"{_MAIL}\"|'{_MAIL}'|\({_MAIL}\)|<{_MAIL}>)(?=[.,;:]?(?!\S))"
 )
-# "?" and "#" in a word: a query or a fragment begins there. But not in the name
-# Azure's own programs give a call: "azure.BearerAuthorizer#WithAuthorization".
-_QUERY_RE = re.compile(r"\?|#(?=\S)")
-_CALL_RE = re.compile(r"""[\\"'(]*[\w.]+(?:Client|Authorizer)""")
+# "?" and "#", escaped or not: a query or a fragment begins there, before a blank
+# too. But not in
+# the name Azure's own programs give a call:
+# "azure.BearerAuthorizer#WithAuthorization: ".
+_QUERY_RE = re.compile(r"[?#]|%(?:3F|23)", re.IGNORECASE)
+_CALL_RE = re.compile(r"""[\\"'(]*[\w.]+(?:Client|Authorizer)#[A-Z][A-Za-z]*:\s""")
 # What can be open before one, and what closes it.
 _OPENING_RE = re.compile(r"""\\*["'`]|\(""")
 _HOST_RE = re.compile(r"://([^\s\"'`\\/?#]*)")
 # What can be read as a host and its port, and what closes the words around it.
-_AUTHORITY_RE = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[^:\[\]]*+)(?::[0-9]*)?[:,;.)>\]}]*")
+_AUTHORITY_RE = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[\w.-]*+)(?::[0-9]*)?[:,;.)>}]*")
 _BLANK_RE = re.compile(r"\s|\Z")
 
 # An ordinary image: its digest is no token.
@@ -100,8 +107,7 @@ _IMAGE_RE = re.compile(
     r"(@sha(256|512):[0-9a-f]{64,128})?"
 )
 # A commit's id, as a tag: it reads as a token, and says which version runs.
-_COMMIT = r"[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9A-Za-z])"
-_COMMIT_RE = re.compile(rf"(?<![0-9A-Za-z]){_COMMIT}")
+_COMMIT_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}([0-9a-f]{24})?(?![0-9A-Za-z])")
 
 # What the kubelet says of a container it cannot configure, when it names an
 # object and not what the container holds: another of its texts quotes the path
@@ -116,7 +122,10 @@ _CONFIG_RE = re.compile(
 # The tokens that say what they are, by what services put before them. Long
 # enough each that no name of an image reads as one.
 _TOKEN_RE = re.compile(
-    r"(?<![0-9A-Za-z])(?:"
+    r"(?<![0-9A-Za-z])"
+    # Not a commit's id behind a few short words, "glpat-rotator-<commit>": none
+    # of these tokens is 40 hexadecimal digits, and the words cannot hold one.
+    r"(?!(?:[0-9A-Za-z]{1,8}[-_.]){1,3}[0-9a-f]{40}(?![0-9A-Za-z]))(?:"
     # GitHub; what follows a dot is a part of the longest ones.
     r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
     # GitLab; "glagent-kubernetes-controller-RC1" names an image.
@@ -131,8 +140,7 @@ _TOKEN_RE = re.compile(
     # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
     # version, with a commit's id behind it or not.
     r"|xapp-[0-9]-[0-9A-Z]+-[0-9]+-[0-9A-Za-z]{20,}"
-    # npm (36 characters) and Hugging Face (34): never as long as a commit's id.
-    rf"|(?:npm|hf)_(?!{_COMMIT})[0-9A-Za-z]{{30,}}"
+    r"|(?:npm|hf)_[0-9A-Za-z]{30,}"  # npm, Hugging Face
     r"|pypi-AgE[\w-]{30,}"
     r"|[rs]k_(?:live|test)_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z+/=]{20,}"  # Stripe
     r"|sk-(?:ant|proj|svcacct|admin|or)-[\w-]{30,}"  # Models
@@ -173,14 +181,38 @@ def _names_a_user(text):
 
 
 def _query_end(text, start, head):
-    """Where the query that begins at `start`, behind `head` in its word, ends;
-    None when nothing tells."""
+    """Where the query read from `start`, behind `head` in its word, ends; None
+    when nothing tells."""
+    if not text[start : start + 1].strip():
+        # A blank: a query cut in two, or the end of a sentence.
+        return None if text[start:].strip() else len(text)
     opened = _OPENING_RE.findall(head)
     if not opened:
+        # One opened in a word before: a parenthesis, a plain quote, an escaped
+        # one, or the last quote of any kind if it is where one opens a word. The
+        # wrong one of two finds no end.
+        escaped = text.count('\\"', 0, start)
+        parts = text.count("(", 0, start) - text.count(")", 0, start)
+        if parts > 0 or text.rfind("(", 0, start) > text.rfind(")", 0, start):
+            opened = ["("]
+        elif (text.count('"', 0, start) - escaped) % 2:
+            opened = ['"']
+        elif escaped % 2:
+            opened = ['\\"']
+        else:
+            last = max(text.rfind(quote, 0, start) for quote in "\"'`")
+            before = text[:last].rstrip("\\") if last >= 0 else "x"
+            if not before[-1:].strip(" \n\t([{=:,\"'`"):
+                opened = [text[len(before) : last + 1]]
+    if not opened:
         end = _BLANK_RE.search(text, start).start()
-        return None if _OPENING_RE.search(text, start, end) else end
+        cut = end < len(text) and text[end - 1] in "&=;"
+        return None if cut or _OPENING_RE.search(text, start, end) else end
     mark = ")" if opened[-1] == "(" else opened[-1]
-    closed = re.compile(rf"\S*?(?<!\\)(?={re.escape(mark)}[.,;:)\]}}>]*(?:\s|\Z))")
+    # A quote in it closes nothing for sure.
+    closed = re.compile(
+        rf"[^\s\"'`]*?(?<!\\)(?={re.escape(mark)}[.,;:)\]}}>]*(?:\s|\Z))"
+    )
     found = closed.match(text, start)
     return found and found.end()
 
@@ -195,15 +227,10 @@ def _without_secrets(text):
             break
     while (query := _QUERY_RE.search(text, at, stop)) is not None:
         head = re.split(r"\s", text[at : query.start()])[-1]
-        if query[0] == "#":
-            begins = not _CALL_RE.fullmatch(head)
-        else:
-            # Behind a word, "?" ends a sentence.
-            begins = "://" in head or text[query.end() : query.end() + 1].strip()
-        if not begins:
+        if query[0] == "#" and _CALL_RE.match(text, query.start() - len(head)):
             at = query.end()
             continue
-        end = _query_end(text, query.start(), head)
+        end = _query_end(text, query.end(), head)
         if end is None:
             stop = query.start()
             break

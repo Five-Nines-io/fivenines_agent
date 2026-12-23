@@ -212,7 +212,8 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
   (`Failed to pull image`). A token is a long run without a break, or what a known service's prefix begins: a name or a tag
   made of words joined by `-` or `_` stays.
 - `images` are cleaned the same way: a workload can be created with a URL as its image, password included. A commit's id
-  (40 or 64 hexadecimal digits) in a tag stays, though it looks like a long token: it says which version runs.
+  (40 or 64 hexadecimal digits) in a tag stays, though it looks like a long token: it says which version runs. Behind what
+  begins a known service's tokens, only one of 40 digits does: some of these tokens are 64 hexadecimal digits.
 
 ## 4. The rows
 
