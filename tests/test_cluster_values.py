@@ -238,6 +238,7 @@ TOKENS = [
     f"ghp_{RUN[:36]}",
     f"github_pat_{RUN[:22]}_{RUN}",
     f"glpat-{RUN[:20]}",
+    f"glagent-{RUN[:24]}-{RUN[:24]}_",
     f"dckr_pat_{RUN[:27]}",
     f"xoxb-{RUN[:12]}-{RUN[:24]}",
     f"xapp-1-A0{RUN[:11].upper()}-1234567890123-{'0a1b2c3d' * 8}",
@@ -272,6 +273,7 @@ def test_a_token_that_says_what_it_is_goes(token):
     [
         "reg.example/sk-learn-serving-with-a-long-name-here:1",
         "reg.example/ops/glagent-kubernetes-controller:1",
+        "reg.example/shop/api:glagent-kubernetes-controller-RC1",
         f"reg.example/ops/glagent-kubernetes-controller:{COMMIT}",
         "reg.example/glance-api-ubuntu-jammy-with-a-long-tag:2026.1",
         "reg.example/hf_transformers_text_generation_inference:3",
@@ -437,6 +439,14 @@ def test_two_secrets_side_by_side_go_however_they_are_written():
                 if "planted" in message(said):
                     left.append(said)
     assert left == []
+
+
+def test_a_text_with_very_long_names_goes_whole():
+    # Python keeps the patterns made of them, written as an address writes them.
+    long = "\U0001f600" * 60
+    assert message(f"Get https://bob$:pl{long}@h.example/a: refused") == "[REDACTED]"
+    text = f"Get https://bob$:{'planted-' * 20}@h.example/a: refused"
+    assert message(text) == "Get https://h.example/a: refused"
 
 
 def test_a_text_without_an_address_is_not_searched_for_names(monkeypatch):

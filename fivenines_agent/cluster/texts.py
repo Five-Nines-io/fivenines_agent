@@ -19,6 +19,8 @@ _READ_MAX = 2000
 # How many user names, passwords and parts of them are looked for in the rest of
 # a text. An error has a few; each one more is looked for at every place.
 _NAMES_MAX = 60
+# And in characters: Python keeps the last 512 patterns it made.
+_NAMES_LENGTH_MAX = 1000
 
 _REDACTED = "[REDACTED]"
 # What quotes a volume's mountOptions, which can hold a password:
@@ -101,9 +103,9 @@ _TOKEN_RE = re.compile(
     r"(?<![0-9A-Za-z])(?:"
     # GitHub; what follows a dot is a part of the longest ones.
     r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
-    # GitLab; "glagent-kubernetes-controller" names an image, without a capital.
-    r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|soat|ffct)-(?=[\w.-]*[A-Z])"
-    r"[\w.-]{20,}"
+    # GitLab; "glagent-kubernetes-controller-RC1" names an image.
+    r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|soat|ffct)-[\w.-]{20,}"
+    r"|glagent-(?=[\w-]*[A-Z])[\w-]{50,}"
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
     r"|xox[a-z]-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"  # Slack
     # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
@@ -277,7 +279,7 @@ def _names(text):
                 whole |= forms
             found.update(re.split(r"[^\w.%+~-]+", written))
             found.update(re.split(r"[^\w.%+~-]+", plain))
-        if len(found) > _NAMES_MAX:
+        if len(found) > _NAMES_MAX or sum(map(len, found)) > _NAMES_LENGTH_MAX:
             return None
     found.discard("REDACTED")
     # Before an "@", it stands in its own address: _bare knows what to keep.
