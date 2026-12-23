@@ -1,5 +1,9 @@
 """The node_exporters an agent reads for its neighbours: the contract
-replayed, whose turn it is, and what leaves."""
+replayed, whose turn it is, and what leaves.
+
+tests/fixtures/node_exporter_contract_payload.json is the server's
+spec/fixtures/node_exporter_contract_payload.json, byte for byte, from
+fivenines_server 46c30ed524: a change goes there first, then is copied here."""
 
 import copy
 import heapq
@@ -118,6 +122,10 @@ def cert(tmp_path_factory):
     return path, certificate(path, "web-02.lan")
 
 
+def silence(connection):
+    connection.recv(1)
+
+
 def scenario(name):
     return CONTRACT["scenarios"][name]["payload"]["node_exporters"]
 
@@ -154,7 +162,7 @@ def test_each_failure_of_the_contract(name, exporters, cert, monkeypatch):
     if error == "timeout":
         changes["timeout"] = 1
         # Long enough that the agent gives up first.
-        answer = lambda connection: connection.recv(1)  # noqa: E731
+        answer = silence
     elif error == "auth_failed":
         answer = b"HTTP/1.1 401 Unauthorized\r\n\r\n"
     elif error == "http_error":

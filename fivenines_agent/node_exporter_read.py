@@ -263,7 +263,7 @@ class _Timed:
     def recv_into(self, *args):
         # What http.client reads through, whatever it reads.
         self.hurry()
-        return super().recv_into(*args)  # type: ignore[misc]
+        return super().recv_into(*args)  # type: ignore[misc]  # diff-guard-ok: a mixin, always before a socket class, which has recv_into
 
 
 class _Socket(_Timed, socket.socket):
