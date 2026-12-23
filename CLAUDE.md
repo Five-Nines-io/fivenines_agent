@@ -177,7 +177,7 @@ poetry run fivenines_agent --check-imports [MODULE ...]
 - Add new metrics here rather than modifying the agent loop
 
 **Shell page (`shell-page/`)**
-- The site of shell.fivenines.io, apart from the agent: plain files served as they are written, no Python, tests and workflow of its own (`shell-page.yml`). `shell-page/README.md` holds its rules: what the page accepts from a link, why the terminal lives in a frame without an origin, and what each header is for. Its French and German sentences are the only files of the repository that are not ASCII
+- The site of shell.fivenines.io, apart from the agent: plain files served as they are written, no Python, tests and workflow of its own (`shell-page.yml`). `shell-page/README.md` holds its rules: why the terminal lives in a frame without an origin, and what each header is for. Its French and German sentences are the only files of the repository that are not ASCII
 
 ### Metric Collectors
 

@@ -4,6 +4,9 @@
 //
 //   from the page: { write: Uint8Array } | { focus: true }
 //   to the page:   { cols, rows } | { drawn: bytes } | { typed: text }
+//
+// `typed` is all that goes to the machine: a person's typing, and what the terminal answers
+// by itself when the machine asks (where its cursor is, what it can do).
 const FONT = '"JetBrains Mono"'
 const THEME = {
   background: '#121214', foreground: '#edebe8', cursor: '#9b9bf4', cursorAccent: '#121214', selectionBackground: '#4a4a86',
@@ -12,9 +15,14 @@ const THEME = {
   brightCyan: '#2dd4bf', brightWhite: '#ffffff'
 }
 
+const MOST = 1000 // columns or rows, as the page takes them
+const SCROLLBAR = 14 // drawn by xterm.js over its right edge
+
 const start = async (port) => {
-  // Measured before the first line: a terminal opened on another font keeps its widths.
-  // Where fonts are blocked, the browser's own does.
+  const box = document.getElementById('terminal')
+  // A terminal opened before it is shown, or on another font, keeps the widths it measured
+  // then. Where fonts are blocked, the browser's own does.
+  if (!box.clientWidth) await new Promise((shown) => new ResizeObserver(() => box.clientWidth && shown()).observe(box))
   await Promise.allSettled([400, 700].map((weight) => document.fonts.load(`${weight} 13px ${FONT}`)))
 
   const terminal = new Terminal({
@@ -27,21 +35,27 @@ const start = async (port) => {
   // A machine names no address behind another text (OSC 8): the text is shown, as text.
   terminal.parser.registerOscHandler(8, () => true)
 
-  const box = document.getElementById('terminal')
   terminal.open(box)
 
+  let said
   const fit = () => {
-    const screen = box.querySelector('.xterm-screen').getBoundingClientRect()
     const style = getComputedStyle(box)
-    const room = (side, ...paddings) => side - paddings.reduce((sum, name) => sum + parseFloat(style[name]), 0)
-    const cols = Math.floor(room(box.clientWidth, 'paddingLeft', 'paddingRight') / (screen.width / terminal.cols))
-    const rows = Math.floor(room(box.clientHeight, 'paddingTop', 'paddingBottom') / (screen.height / terminal.rows))
-    // A frame not shown yet has no size: the last one stays.
-    if (cols >= 2 && rows >= 1) terminal.resize(cols, rows)
+    const width = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - SCROLLBAR
+    const height = box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+    // xterm.js rounds the width of all its columns together, so few of them tell the width
+    // of one badly: the second pass measures on about as many as there will be.
+    for (let pass = 0; pass < 2; pass++) {
+      const screen = box.querySelector('.xterm-screen').getBoundingClientRect()
+      const cols = Math.min(MOST, Math.floor(width / (screen.width / terminal.cols)))
+      const rows = Math.min(MOST, Math.floor(height / (screen.height / terminal.rows)))
+      // A frame that is hidden has no size: the last one stays.
+      if (cols >= 2 && rows >= 1) terminal.resize(cols, rows)
+    }
+    const { cols, rows } = terminal
+    if (said !== `${cols}x${rows}`) port.postMessage({ cols, rows })
+    said = `${cols}x${rows}`
   }
   fit()
-  port.postMessage({ cols: terminal.cols, rows: terminal.rows })
-  terminal.onResize(({ cols, rows }) => port.postMessage({ cols, rows }))
   terminal.onData((typed) => port.postMessage({ typed }))
   new ResizeObserver(fit).observe(box)
 
@@ -52,8 +66,9 @@ const start = async (port) => {
 }
 
 // From our page, at the top of its tab: a frame made inside this one gets no terminal.
+// Nor does a document that has an origin: the headers of this address did not reach it.
 addEventListener('message', function take(event) {
-  if (event.source !== parent || parent !== top || event.ports.length !== 1) return
+  if (event.source !== parent || parent !== top || self.origin !== 'null' || event.ports.length !== 1) return
   removeEventListener('message', take)
   start(event.ports[0])
 })

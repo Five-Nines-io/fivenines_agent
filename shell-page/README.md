@@ -29,15 +29,15 @@ A terminal library reads whatever a machine prints. It runs in a frame (`site/te
 that is sandboxed without an origin, so that a fault in it gives nothing else:
 
 - it cannot read the page, its storage or its keys, nor use its passkey;
-- its policy lets it connect to nothing, and it goes nowhere: a frame that loads a second
-  document is closed;
+- it can load nothing from elsewhere and send no request, and it goes nowhere: a frame that
+  loads a second document is closed, and it cannot move the tab through its history;
 - the page and the frame share one message port, handed over once. The page takes three
   facts from it, checks the shape of each, and listens to no other message;
 - a link, a title or a clipboard order printed by the machine does nothing.
 
 The content policy refuses `<style>` elements and `style` attributes, which the library
 writes. `site/terminal/policy.js` hands the same rules to the CSS object model instead, so
-the policy needs no exception. It also removes WebRTC, which no content policy governs.
+the policy needs no exception. It also removes WebRTC, which no content policy governs, and the tab's history.
 
 ## The headers
 
