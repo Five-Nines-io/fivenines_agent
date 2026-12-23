@@ -13,6 +13,7 @@ if sys.platform != "linux":
 from fivenines_agent.shell import opening, packages, processes, program, wayback
 from fivenines_agent.shell.places import Places
 from tests import remote_shell_reference as reference
+from tests.shell_agent import wait_for
 from tests.shell_machine import WORKS, FakeMachine
 
 
@@ -55,6 +56,23 @@ def test_a_child_that_holds_it(fake, lock, call):
 def test_a_lock_of_one_that_can_only_read_it(fake, lock):
     with worker(lock, "r", "flock"):
         assert packages.holder(fake.machine) is None
+        open(lock + ".go", "w").close()
+
+
+def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
+    """On two disks: each is looked at, whichever comes last."""
+    one = os.stat(lock)
+    other = os.stat_result((*one[:2], one.st_dev + 1, *one[3:]))
+
+    def two(path, *arguments, real=os.stat):
+        return other if path == "other" else real(path, *arguments)
+
+    with worker(lock) as child:
+        monkeypatch.setattr(packages.os, "stat", two)
+        for paths in ((lock, "other"), ("other", lock)):
+            object.__setattr__(fake.machine, "package_locks", paths)
+            assert packages.holder(fake.machine) == (child.pid, lock)
+        monkeypatch.undo()
         open(lock + ".go", "w").close()
 
 
@@ -153,7 +171,9 @@ def test_what_a_killed_session_left_is_ended(fake, monkeypatch):
 def test_the_next_session_ends_it_too(fake, monkeypatch):
     """`reap` did not come yet: the place must not be taken over in silence."""
     child, ended = left(fake), []
-    monkeypatch.setattr(opening, "end_audit_session", lambda n: ended.append(n) or 1)
+    monkeypatch.setattr(
+        opening, "end_audit_session", lambda n: (ended.append(n) or 1, True)
+    )
     every = opening.places_of(fake.machine, print)
     assert every.take(1, 2, "B" * 43) and every.take(1, 3, "C" * 43) is None
     with open(fake.path("run/places/1")) as f:
@@ -165,14 +185,62 @@ def test_the_next_session_ends_it_too(fake, monkeypatch):
 def test_one_that_the_kernel_holds_does_not_stop_us(monkeypatch):
     signals = []
     audits(monkeypatch, {5: AUDIT})
-    monkeypatch.setattr(processes, "_table", lambda: {5: (1, 5), 6: (1, 6)})
+    monkeypatch.setattr(processes, "_table", lambda dead: {5: (1, 5), 6: (1, 6)})
     monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
-    assert processes.end_audit_session(AUDIT, 0.05) == 1
+    assert processes.end_audit_session(AUDIT, 0.05) == (1, False)
     assert {pid for pid, _ in signals} == {5}
     table = {5: (1, 5)}
-    monkeypatch.setattr(processes, "_table", lambda: table)
+    monkeypatch.setattr(processes, "_table", lambda dead: dict(table))
     monkeypatch.setattr(processes, "_signal", lambda *_: table.clear())
-    assert processes.end_audit_session(AUDIT, 20.0) == 1  # it ended: no more waiting
+    # It ended: no more waiting.
+    assert processes.end_audit_session(AUDIT, 20.0) == (1, True)
+
+
+def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch):
+    """The one that had it ends after the look, and a stranger gets it."""
+    signals, owners = [], iter([AUDIT, 7])
+    monkeypatch.setattr(processes, "_table", lambda dead: {5: (1, 5)})
+    monkeypatch.setattr(processes, "audit_session", lambda pid: next(owners, 7))
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    assert processes.end_audit_session(AUDIT, 20.0) == (1, True)
+    assert signals == [(5, signal.SIGSTOP)]
+
+
+def test_one_that_starts_another_and_ends_is_found(monkeypatch):
+    """It was between two looks: the list of the first one did not have it yet."""
+    tables = iter([{}, {}, {5: (1, 5)}])
+    signals = []
+    audits(monkeypatch, {5: AUDIT})
+    monkeypatch.setattr(processes, "_table", lambda dead: next(tables, {}))
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    assert processes.end_audit_session(AUDIT, 20.0) == (1, True) and signals
+
+
+def test_a_program_whose_first_thread_ended_is_not_dead(monkeypatch):
+    """The kernel says `Z` for it, as for one that nobody took away."""
+    text = (
+        "import ctypes, platform, threading, time\n"
+        "threading.Thread(target=time.sleep, args=(60,)).start()\n"
+        "number = {'x86_64': 60, 'aarch64': 93}[platform.machine()]\n"
+        "ctypes.CDLL(None).syscall(number, 0)\n"
+    )
+    child = subprocess.Popen([sys.executable, "-c", text])
+    audits(monkeypatch, {child.pid: AUDIT})
+    with open(f"/proc/{child.pid}/stat") as f:
+        wait_for(lambda: f.seek(0) == 0 and ") Z " in f.read())
+    assert processes.end_audit_session(AUDIT, 20.0) == (1, True)
+    assert child.wait(20) == -signal.SIGKILL
+
+
+def test_a_place_is_not_free_while_something_of_it_runs(fake, monkeypatch):
+    child, answers, lines = left(fake), iter([(1, False), (1, True)]), []
+    monkeypatch.setattr(opening, "end_audit_session", lambda n: next(answers))
+    every = opening.places_of(fake.machine, lines.append)
+    assert every.take(1, 2, "B" * 43) is None
+    assert "not all of them end" in lines[0]
+    assert every.take(1, 2, "B" * 43)
+    child.kill()
+    child.wait()
 
 
 def test_the_dead_when_there_is_no_child(monkeypatch):

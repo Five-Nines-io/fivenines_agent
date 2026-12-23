@@ -19,6 +19,7 @@ from fivenines_agent.shell import (
     local,
     opening,
     processes,
+    program,
     relayed,
     running,
     session,
@@ -45,6 +46,7 @@ def agent(fake, monkeypatch):
     """Without root the shell stays the user of the test."""
     monkeypatch.setattr(terminal, "_give", lambda *_: None)
     monkeypatch.setattr(terminal, "_become", lambda *_: None)
+    monkeypatch.setattr(terminal, "_name_in_the_audit", lambda *_: None)
     before = signal.getsignal(signal.SIGCHLD)
     kernel.keep_descendants()
     agent = here(fake)
@@ -199,17 +201,25 @@ def test_what_a_shell_left_when_it_exited_is_shown(agent, monkeypatch):
 
 
 @pytest.fixture
-def stalled(fake, agent):
+def stalled(fake, agent, monkeypatch):
     """The window is full, and the program does not read the terminal any more.
     `later` moves the clock of the program."""
     clock, moved = agent.program._clock, [0.0]
     agent.program._clock = lambda: clock() + moved[0]
+    made, real = [], running.Session
+    monkeypatch.setattr(
+        running, "Session", lambda *a: made.append(real(*a)) or made[-1]
+    )
     agent.open()
     agent.acks = False
     # Without the echo of what is typed meanwhile, which falls inside the lines.
     many = b"stty -echo; yes 1234567 | head -n 200000; echo $((60 + 6))\n"
     agent.type("typed", many)
-    agent.until(lambda: len(agent.page.shown) > WINDOW - 40_000)
+    # Not a number of bytes shown: small reads fill the window with less.
+    while not made[0]._sending.waits:
+        assert not agent.gone
+        if agent.waiting or select.select([agent.here], [], [], 0.05)[0]:
+            agent.step()
     while agent.waiting or select.select([agent.here], [], [], 0.3)[0]:
         agent.step()  # up to the last that the window lets through
     agent.later = lambda seconds: moved.__setitem__(0, seconds)
@@ -741,23 +751,37 @@ def test_a_table_that_cannot_be_read(fake, agent, lock):
 
 
 def test_the_place_says_the_number_of_the_audit(fake, agent, monkeypatch):
-    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
-    asked, audit_number = [], 4_000_000_001
+    """Before the person can run anything: a kill can come right after."""
+    number, noted = 4_000_000_001, []
+    monkeypatch.setattr(
+        running, "audit_session", lambda pid: 7 if pid == "self" else number
+    )
+    real = session.Session.terminal_started
 
-    def audit(pid):
-        asked.append(pid)
-        return 7 if pid == "self" or len(asked) < 6 else audit_number
+    def started(*arguments):
+        with open(fake.path("run/places/1")) as f:
+            noted.extend(f.read().split("\n")[-2:])
+        real(*arguments)
 
-    monkeypatch.setattr(running, "audit_session", audit)
+    monkeypatch.setattr(session.Session, "terminal_started", started)
     agent.open()
-    for _ in range(4):
-        agent.type("typed", b"echo a$((1 + 1))\n")
-        agent.shows(b"a2")
-        agent.page.shown = b""
-    agent.type("typed", b"echo b$((1 + 1))\n")
-    agent.shows(b"b2")
-    with open(fake.path("run/places/1")) as f:
-        assert f.read().split("\n")[-2:] == [f"audit {audit_number}", ""]
+    assert noted == [f"audit {number}", ""]
+
+
+def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
+    """The look takes time on a busy machine, and the limits count that time."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    agent.open()
+
+    def slow(self):
+        if self._session.to_terminal:
+            self._clock = lambda: program.now() + 200.0
+
+    monkeypatch.setattr(running.Running, "_holder", slow)
+    late = fake.path("run/late")
+    agent.type("typed", f"touch {late}\n".encode())
+    agent.end()
+    assert not os.path.exists(late)
 
 
 # --- as a process of its own -----------------------------------------------------------
@@ -771,7 +795,7 @@ from tests.shell_machine import FakeMachine
 from fivenines_agent.shell import program, terminal
 os.environ.clear()
 os.environ.update(__main__.SHELL_ENVIRONMENT)
-terminal._give = terminal._become = lambda *_: None
+terminal._give = terminal._become = terminal._name_in_the_audit = lambda *_: None
 fake = FakeMachine(sys.argv[1])
 sys.exit(program.serve(int(sys.argv[2]), fake.machine, leave_network=lambda: None))
 """

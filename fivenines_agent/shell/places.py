@@ -49,10 +49,11 @@ class Places:
         run: str,
         top: str = "/",
         owner: int = 0,
-        ends: Callable[[int], None] = lambda audit: None,
+        ends: Callable[[int], bool] = lambda audit: True,
     ) -> None:
         """`run` is there already: systemd made it for the socket. `ends` is called
-        with the audit's number of each session that was killed."""
+        with the audit's number of each session that was killed, and says whether
+        nothing of it is left: its place is not free before."""
         self._ends = ends
         self._path = os.path.join(run, "places")
         above = open_directory(run, top, owner)
@@ -87,10 +88,12 @@ class Places:
                 fd = os.open(name, flags, dir_fd=directory)
                 if not _lock(fd):
                     held.add(int(name))
-                else:
-                    for number in AUDIT.findall(os.read(fd, 4096)):
-                        self._ends(int(number))
+                elif all(
+                    [self._ends(int(n)) for n in AUDIT.findall(os.read(fd, 4096))]
+                ):
                     os.ftruncate(fd, 0)
+                else:  # it is looked for again the next time
+                    held.add(int(name))
                 os.close(fd)
         return held
 

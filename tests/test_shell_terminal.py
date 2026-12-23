@@ -129,8 +129,8 @@ def test_the_new_process_gives_up_everything_in_order(fake, monkeypatch):
         "dup2",
         "dup2",
         "enter_network",
-        "closerange",
         "open",
+        "closerange",  # and whoever forked us goes on
         "setgroups",
         "setresgid",
         "setresuid",  # nothing of root is left from here on

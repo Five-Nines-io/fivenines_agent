@@ -13,6 +13,7 @@ This program plays the agent, as its account, with the relay, the page and the
 server that stores of the tests behind it. PYTHON needs `cryptography`.
 """
 
+import contextlib
 import os
 import pathlib
 import pwd
@@ -320,17 +321,17 @@ def a_program_that_is_killed():
     agent = session()
     starts_what_stays(agent)
     # Not in our unit any more: only the audit's number tells it.
-    away = "sudo -n systemd-run --scope setsid sleep 1000"
+    away = "sudo -n systemd-run --scope setsid sleep 1001"
     runs(agent, f"({away} > /dev/null 2>&1 &)")
-    wait_for(lambda: "audit " in (RUN / "places/1").read_text())
     unit = instances()[0]
 
     def escaped():
-        return [
-            pid
-            for pid in said("pgrep", "-x", "sleep").split()
-            if unit not in pathlib.Path(f"/proc/{pid}/cgroup").read_text()
-        ]
+        found = []
+        for pid in said("pgrep", "-fx", "(/usr/bin/)?sleep 1001").split():
+            with contextlib.suppress(OSError):  # it ended meanwhile
+                if unit not in pathlib.Path(f"/proc/{pid}/cgroup").read_text():
+                    found.append(pid)
+        return found
 
     wait_for(escaped)
     os.kill(int(show("MainPID", unit)), signal.SIGKILL)
@@ -338,7 +339,7 @@ def a_program_that_is_killed():
     wait_for(lambda: not instances(), 30)
     check("no way back is left of it", not WAY_BACK.exists())
     check("nor what its place said", (RUN / "places/1").read_text() == "")
-    after = said("pgrep", "-fa", "sleep 1000")
+    after = said("pgrep", "-fa", "sleep 100[01]")
     check(
         "systemd ends the rest", not after and not said("pgrep", "-u", ACCOUNT), after
     )

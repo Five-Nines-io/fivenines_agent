@@ -444,9 +444,9 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   and its last chunk comes only then. The 600 seconds above count from that chunk. **From the end of the session to the
   last try to store, 1,200 seconds at most, whatever drops or starts again in between.** Of that output, the text over
   8 MiB, or that comes while 1,048,576 bytes wait for their `stored`, is read and thrown away, under one mark
-  `output_left_out` each time it begins: a program that nobody reads would wait, and be stopped after all. Nothing is
-  waited for when the machine stops, the key is removed, the shell is turned off, or our server does not say that it
-  ended the session for the person.
+  `output_left_out` each time it begins (a character that is cut there is a U+FFFD, before the mark): a program that
+  nobody reads would wait, and be stopped after all. Nothing is waited for when the machine stops, the key is
+  removed, the shell is turned off, or our server does not say that it ended the session for the person.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says

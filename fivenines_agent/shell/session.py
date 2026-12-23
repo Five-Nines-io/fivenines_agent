@@ -273,12 +273,14 @@ class Session:
         check_output(data)
         if self.reason is None or self._text is None or self.recording_hash:
             raise ValueError("not the time of the last output")
+        if not whole and self._last + len(data) > LAST_MOST:
+            self._last = LAST_MOST  # full from now on, for a shorter one too
         room = self._last < LAST_MOST and not self._store_is_full
         if whole or room:
             self._last += len(data)
             self._text.output(now, data)
         elif not self._left_out:
-            self._text.mark(now, "output_left_out")
+            self._text.left_out(now)
         self._left_out = not (whole or room)
         self._record(now)
 

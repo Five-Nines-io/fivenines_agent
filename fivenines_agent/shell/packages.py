@@ -39,18 +39,23 @@ def _writes_to(pid: int, wanted: os.stat_result) -> bool:
 
 def holder(machine: Machine) -> tuple[int, str] | None:
     """The process of this session that holds one, and which. None: nobody."""
-    files = {}
+    files = []
     for path in machine.package_locks:
         try:
             found = os.stat(path)
         except OSError:
             continue  # another kind of system
-        files[found.st_ino] = path, found
+        files.append((path, found))
     if not files:
         return None
     with open(machine.locks) as f:
         rows = [row for line in f if (row := HELD.fullmatch(line.rstrip("\n")))]
-    held = [(int(row[1]), *files[int(row[2])]) for row in rows if int(row[2]) in files]
+    held = [
+        (int(row[1]), path, found)
+        for row in rows
+        for path, found in files
+        if int(row[2]) == found.st_ino
+    ]
     ours = below() if held else ()
     for pid, path, wanted in held:
         try:

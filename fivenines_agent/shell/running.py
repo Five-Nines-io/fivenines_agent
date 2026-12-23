@@ -84,7 +84,6 @@ class Running:
         self._clean_until = self._seal_until = NEVER
         self._more_dead = False
         self._locks_at = now
-        self._audit: int | None = None
         self._holds: tuple[int, str] | None = None
         self._finish_until = NEVER
         self._finished = False  # nobody is waited for any more
@@ -120,13 +119,13 @@ class Running:
             key = fingerprint(self._opened.account.point)
             why = why_stopped(self._machine, key)
             self._relayed.stop(self._clock(), why)
-        # Read here, after all that can take time: what was typed too long ago
-        # never reaches the terminal.
         now = self._clock()
         if self._terminal and self._session.reason is None and now >= self._locks_at:
             self._locks_at = now + LOCKS_EVERY
             self._session.hold_idle(now, self._holder() is not None)
-            self._note_audit(self._terminal.pid)
+        # Read here, after all that can take time: what was typed too long ago
+        # never reaches the terminal.
+        now = self._clock()
         self._relayed.tick(now)
         self._work(now)
         self._relayed.tick(now)
@@ -205,18 +204,16 @@ class Running:
             self._say(f"no terminal could be opened: {error}")
             session.end(now, ERROR)
             return
+        self._note_audit(self._terminal.pid)
         session.terminal_started(now, int(time.time()))
         session.output(now, FIRST_LINE)
         self._say(f"the shell of {user} is process {self._terminal.pid}")
 
     def _note_audit(self, pid: int) -> None:
-        """Written in the place, for the one that looks after a kill (`places_of`).
-        The shell gets it once it runs, so not at once."""
-        if self._audit is None:
-            number = audit_session(pid)
-            if number is not None and number != audit_session("self"):
-                self._audit = number
-                self._place.add(audit=number)
+        """Written in the place, for the one that looks after a kill (`places_of`)."""
+        number = audit_session(pid)
+        if number is not None and number != audit_session("self"):
+            self._place.add(audit=number)
 
     def _carry(self, now: float, terminal: Terminal) -> None:
         session = self._session

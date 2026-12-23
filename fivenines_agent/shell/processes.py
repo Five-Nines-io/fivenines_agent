@@ -4,19 +4,22 @@ The program is a "subreaper" (kernel.py), so whatever a shell started stays
 below it in the tree, even a program that went to the background by itself.
 """
 
+import itertools
 import os
 import signal
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 STOP_ROUNDS = 20
 CATCH_ROUNDS = 200
+QUIET_LOOKS = 3
 TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
 
 
-def _table() -> dict[int, tuple[int, int]]:
-    """Each process: its parent, and its group."""
+def _table(dead: bool = True) -> dict[int, tuple[int, int]]:
+    """Each process: its parent, and its group. One whose first thread alone ended
+    reads as dead too, and is not."""
     table = {}
     for name in os.listdir("/proc"):
         if not name.isdigit():
@@ -27,7 +30,8 @@ def _table() -> dict[int, tuple[int, int]]:
                 fields = f.read().rpartition(b")")[2].split()
         except OSError:
             continue  # it ended meanwhile
-        table[int(name)] = int(fields[1]), int(fields[2])
+        if dead or fields[0] not in (b"Z", b"X") or int(fields[17]) > 1:
+            table[int(name)] = int(fields[1]), int(fields[2])
     return table
 
 
@@ -139,22 +143,30 @@ def audit_session(pid: int | str) -> int | None:
     return None if number == NO_AUDIT else number
 
 
-def end_audit_session(number: int, limit: float = 0.5) -> int:
-    """For a session whose program was killed: nothing is below it any more. How
-    many were found."""
+def end_audit_session(number: int, limit: float = 5.0) -> tuple[int, bool]:
+    """For a session whose program was killed: nothing is below it any more."""
+    return end_those(lambda pid: audit_session(pid) == number, limit)
+
+
+def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
+    """Those that are not below us: how many were found, and whether none is left.
+
+    Each is asked for right before its signal: the number of one that ended is
+    given to another. And one look that finds nobody proves nothing, since one that
+    starts another and ends can have been between the two. A dead one is not left:
+    only its parent, who may be anybody, can take it away."""
     seen: set[int] = set()
-    until = time.monotonic() + limit
-    while time.monotonic() < until:
-        found = {pid for pid in _table() if audit_session(pid) == number}
-        found.discard(os.getpid())
-        for word in (signal.SIGSTOP, signal.SIGKILL):
-            for pid in found:
+    quiet, until = 0, time.monotonic() + limit
+    words = itertools.cycle((signal.SIGSTOP, signal.SIGKILL))
+    while quiet < QUIET_LOOKS and time.monotonic() < until:
+        quiet, word = quiet + 1, next(words)
+        for pid in _table(dead=False):
+            if pid != os.getpid() and is_one(pid):
                 _signal(pid, word)
-        seen |= found
-        if not found:
-            break
+                seen.add(pid)
+                quiet = 0
         time.sleep(0.01)
-    return len(seen)
+    return len(seen), quiet == QUIET_LOOKS
 
 
 def end_all(spare: Collection[int]) -> int:

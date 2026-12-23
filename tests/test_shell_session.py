@@ -833,6 +833,35 @@ def test_what_has_no_room_after_the_end_is_left_out_with_a_mark():
     assert outputs(text) == "x" * (256 * len(late)) + "the very end"
 
 
+def test_what_is_left_out_never_makes_a_character():
+    """Half of one before the gap, half of another one after it."""
+    both = Both().start()
+    session = both.session
+    session.end(2.0, 2)
+    session.last_output(2.0, b"\xe2")
+    session._last = module.LAST_MOST
+    session.last_output(2.0, b"\x82\xac", whole=False)
+    session.last_output(2.0, b"\x82\xac")
+    session.seal(2.0)
+    both.carry(2.0)
+    verdict, text, _ = both.store.verdict()
+    assert verdict == "whole" and marks(text) == ["output_left_out"]
+    assert outputs(text) == "\ufffd" * 3
+
+
+def test_the_allowance_after_the_end_is_never_passed():
+    both = Both().start()
+    session = both.session
+    session.end(2.0, 2)
+    session._last = module.LAST_MOST - 3
+    session.last_output(2.0, b"four", whole=False)
+    session.last_output(2.0, b"two", whole=False)  # it stays full
+    session.seal(2.0)
+    both.carry(2.0)
+    _, text, _ = both.store.verdict()
+    assert marks(text) == ["output_left_out"] and outputs(text) == ""
+
+
 def test_the_last_chunk_is_the_only_last_one():
     both = Both().start()
     both.run(0.0, 6.0)

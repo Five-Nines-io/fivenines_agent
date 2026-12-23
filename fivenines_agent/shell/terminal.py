@@ -72,12 +72,16 @@ def _signals_as_new() -> None:
     signal.pthread_sigmask(signal.SIG_SETMASK, [])
 
 
-def _become(account: pwd.struct_passwd, groups: list[int]) -> None:
-    try:  # the audit then names this account, under sudo too
+def _name_in_the_audit(account: pwd.struct_passwd) -> None:
+    """The audit then names this account, under sudo too."""
+    try:
         with open("/proc/self/loginuid", "w") as f:
             f.write(str(account.pw_uid))
     except OSError:
         pass  # a kernel without audit
+
+
+def _become(account: pwd.struct_passwd, groups: list[int]) -> None:
     os.setgroups(groups)
     os.setresgid(account.pw_gid, account.pw_gid, account.pw_gid)
     os.setresuid(account.pw_uid, account.pw_uid, account.pw_uid)
@@ -99,7 +103,8 @@ def _run_shell(
             os.dup2(slave, fd)
         if network is not None:
             kernel.enter_network(network)
-        os.closerange(3, 1024)  # each is closed by the exec too
+        _name_in_the_audit(account)
+        os.closerange(3, 1024)  # with `named`; each is closed by the exec too
         _become(account, groups)
         os.umask(0o022)
         try:
@@ -173,17 +178,25 @@ def start_shell(
     account = machine.user(name)
     groups = os.getgrouplist(name, account.pw_gid)
     variables = environment(machine, account)
+    named = theirs = -1
     master, slave = os.openpty()
     try:
+        named, theirs = os.pipe()
         os.set_blocking(master, False)
         _set_size(master, size)
         _give(slave, account)
         pid = os.fork()
         if pid == 0:
             _run_shell(slave, account, groups, variables, network)
+        # Before it runs a program of the person, the audit has a number for it, and
+        # whoever called us can write it down: it closes the pipe then, or ends.
+        os.close(theirs)
+        theirs = -1
+        os.read(named, 1)
     except BaseException:
         os.close(master)
         raise
     finally:
-        os.close(slave)
+        for fd in {slave, named, theirs} - {-1}:
+            os.close(fd)
     return Terminal(master, pid, size)
