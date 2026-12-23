@@ -14,7 +14,7 @@ import pytest
 from fivenines_agent.cluster import kubelet, reading, usage
 from fivenines_agent.cluster.api import ApiServer, ReadError
 from fivenines_agent.cluster.kubelet import KubeletClient, KubeletError, Summary, Volume
-from fivenines_agent.cluster.reading import PATHS
+from fivenines_agent.cluster.reading import KUBE_SYSTEM, PATHS
 from tests import kubernetes_objects as k
 from tests.kubernetes_api import TOKEN, KubernetesApi, certificates, uid
 from tests.test_cluster_reading import (  # noqa: F401 (fixtures)
@@ -223,8 +223,9 @@ def test_the_kubelet_of_another_node(kubernetes):  # noqa: F811
     raised = failed(kubernetes.server, kubernetes.port)
     # Nor is that certificate the one of the node asked for.
     assert (raised.error, raised.certificate_end) == ("unreachable", None)
+    # A kubelet names its node always: what does not is something else.
     del kubernetes.summary["node"]["nodeName"]
-    assert ask(kubernetes.server, kubernetes.port).usage["cpu_millis"] == 412
+    assert failed(kubernetes.server, kubernetes.port).error == "unreachable"
 
 
 def test_nobody_waits_for_another_answer_past_its_time(kubernetes):  # noqa: F811
@@ -628,12 +629,10 @@ def test_a_defect_in_one_answer_costs_that_node_alone(scripted):
 
 def cluster(running, **more):
     """A node, a pod with a claim, whose kubelet `running` is too."""
-    mounts = [
-        {"name": "data", "persistentVolumeClaim": {"claimName": "data-postgres-0"}}
-    ]
+    mounts = k.mounting("data-postgres-0")
     running.lists.update(
         nodes=[k.node(**running.kubelet)],
-        pods=[k.pod("postgres-0", spec={"volumes": mounts}), k.pod("etcd-shop-1")],
+        pods=[k.pod("postgres-0", spec=mounts), k.pod("etcd-shop-1")],
         volumes=[k.claim(), k.claim("spare")],
         node_metrics=[
             {
@@ -877,6 +876,9 @@ def test_no_volume_figure_without_the_pods(kubernetes):  # noqa: F811
         ("10Gi", 80 * GIB, "node_disk"),
         ("80Gi", 80 * GIB, "node_disk"),
         ("10Gi", 12 * GIB + 1, "shared"),
+        # Past what a float tells apart.
+        ("1Ei", 6 * 2**60 // 5, "own"),
+        ("7Pi", 42 * 2**50 // 5 + 1, "shared"),
         ("10Gi", None, None),
         (None, 12 * GIB, None),
     ],
@@ -979,6 +981,8 @@ def test_the_document_names_every_right_a_read_needs():
         group = "" if group == "api" else group
         assert (group, resource) in granted, path
     assert "resources: [nodes/stats], verbs: [get]}" in text
+    one = KUBE_SYSTEM.rpartition("/")[2]
+    assert f"resources: [namespaces], resourceNames: [{one}], verbs: [get]}}" in text
 
 
 @pytest.mark.parametrize("name", ["node_metrics", "pod_metrics"])

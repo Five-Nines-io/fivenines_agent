@@ -185,14 +185,27 @@ def test_the_claims_a_pod_mounts():
         {"name": "cache", "ephemeral": {"volumeClaimTemplate": {}}},
         {"name": "settings", "configMap": {"name": "x"}},
     ]
-    item = k.pod(spec={"volumes": volumes})
-    assert pods.claims(item) == [
+    named = [{"name": volume["name"]} for volume in volumes]
+    spec = {"volumes": volumes, "containers": [k.container(volumeMounts=named)]}
+    assert pods.claims(k.pod(spec=spec)) == [
         ("data-postgres-0", "shop-1"),
         ("checkout-1-cache", "shop-1"),
     ]
-    assert pods.claims(k.pod(spec={"volumes": volumes, "nodeName": None})) == []
-    over = k.pod(spec={"volumes": volumes}, status={"phase": "Succeeded"})
-    assert pods.claims(over) == []
+    assert pods.claims(k.pod(spec={**spec, "nodeName": None})) == []
+    assert pods.claims(k.pod(spec=spec, status={"phase": "Succeeded"})) == []
+
+
+@pytest.mark.parametrize(
+    "containers", ["containers", "initContainers", "ephemeralContainers"]
+)
+@pytest.mark.parametrize("places", ["volumeMounts", "volumeDevices"])
+def test_a_claim_counts_when_a_container_names_its_volume(containers, places):
+    """The kubelet does not mount one that none names."""
+    volumes = k.mounting("data-0")["volumes"]
+    assert pods.claims(k.pod(spec={"volumes": volumes})) == []
+    using = k.container("other", **{places: [{"name": "data"}]})
+    item = k.pod(spec={"volumes": volumes, containers: [using]})
+    assert pods.claims(item) == [("data-0", "shop-1")]
 
 
 @pytest.mark.parametrize(
@@ -208,10 +221,9 @@ def test_the_claims_a_pod_mounts():
     ],
 )
 def test_a_pending_pod_may_still_wait_for_its_volume(state, mounted):
-    volumes = [{"name": "data", "persistentVolumeClaim": {"claimName": "data"}}]
     containers = [status_of(ready=False, state=state)]
     item = k.pod(
-        spec={"volumes": volumes},
+        spec=k.mounting("data"),
         status={"phase": "Pending", "initContainerStatuses": containers},
     )
     item["status"]["containerStatuses"] = None
@@ -220,14 +232,13 @@ def test_a_pending_pod_may_still_wait_for_its_volume(state, mounted):
 
 @pytest.mark.parametrize("ready, mounted", [("True", True), ("False", False)])
 def test_a_pending_pod_that_pulls_its_image_has_its_volume(ready, mounted):
-    volumes = [{"name": "data", "persistentVolumeClaim": {"claimName": "data"}}]
     creating = status_of(ready=False, state=waiting("ContainerCreating"))
     status = {
         "phase": "Pending",
         "conditions": [k.condition("PodReadyToStartContainers", ready)],
         "containerStatuses": [creating],
     }
-    item = k.pod(spec={"volumes": volumes}, status=status)
+    item = k.pod(spec=k.mounting("data"), status=status)
     assert pods.claims(item) == ([("data", "shop-1")] if mounted else [])
 
 
@@ -328,6 +339,12 @@ def test_a_loop_keeps_the_date_it_began():
     loops = {uid("shop/checkout-1"): ago(45)}
     assert row_of(item)["problem"]["since"] == ago(1)
     assert row_of(item, loops)["problem"]["since"] == ago(45)
+
+
+def test_nothing_began_in_the_future():
+    """The clock of a node can be ahead of this pod's."""
+    item = k.pod(status=stopped(waiting("ImagePullBackOff"), at=ago(-3)))
+    assert row_of(item)["problem"]["since"] == ago(0)
 
 
 def test_a_loop_whose_last_end_is_not_known():

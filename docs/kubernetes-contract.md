@@ -207,7 +207,9 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
   wrong counts as absent.
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
   holds them to null. The agent removes user names, passwords and queries from their URLs, what follows `password=` or the
-  like, long tokens, and the parts of such a user name or password that the text repeats elsewhere, before it cuts them.
+  like, tokens, and such a user name or password when the text repeats it elsewhere, whole, in part, or as it is written in an
+  address, before it cuts them. A token is a long run without a break, or what a known service's prefix begins: a name or a tag
+  made of words joined by `-` or `_` stays.
 - `images` are cleaned the same way: a workload can be created with a URL as its image, password included. A commit's id
   (40 or 64 hexadecimal digits) in a tag stays, though it looks like a long token: it says which version runs.
 
@@ -287,7 +289,8 @@ Both carry `uid`, `namespace`, `name`, `images`. `jobs` lists only the Jobs no C
 
 ### 4.4 `pods`
 
-Not listed, by definition: a pod that succeeded, and one that failed more than 24 h ago.
+Not listed, by definition: a pod that succeeded, and one that failed more than 24 h ago; one that failed at a time nothing tells
+is taken to be as old as the pod.
 
 | Field | Rule |
 |---|---|
@@ -298,7 +301,7 @@ Not listed, by definition: a pod that succeeded, and one that failed more than 2
 | `ready` | the `Ready` condition |
 | `owner` | `{kind, name, uid}` of its workload, through its ReplicaSet or Job. Null for a pod nobody owns, a static pod included. An owner gone between two reads keeps its `kind` and `uid`, `name` null: it is no workload's copy, nor a pod of its own. An `ownerReference` can hold anything: an owner whose uid is not a UUID is read as no owner |
 | `restarts` | summed over its containers, init containers included |
-| `requests`, `limits` | `{cpu_millis, memory_bytes}`, summed over the containers that run together: its own and its sidecars, not the other init containers. No request counts as 0. A limit is null when one of them has none |
+| `requests`, `limits` | `{cpu_millis, memory_bytes}`, summed over the containers that run together: its own and its sidecars, not the other init containers. No request counts as 0. A limit is null when one of them has none. What the pod itself asks for or is limited to, when it says so, takes the place of the sum |
 | `usage` | `{cpu_millis, memory_bytes}`, the sum of its containers as `kubectl top pod` shows it, or null when it was not read |
 | `last_oom` | `{container, finished_at}` of its last kill for lack of memory, or null: one kill, one identity |
 | `problem` | null, or `{code, container, reason, message, since, exit_code, memory_limit_bytes}` |
@@ -329,7 +332,7 @@ the kubelet quotes a `subPathExpr` with its environment variables expanded.
   and when no container is to blame (a dead node).
 - `reason`: Kubernetes' word, that of the waiting container or of the condition; null when there is none.
 - `since`: when the pod stopped being ready; for `unplaced`, when `PodScheduled` changed; for `oom`, when the container was
-  killed; for `stuck_deleting`, `deleting_since`. Null when unknown.
+  killed; for `stuck_deleting`, `deleting_since`. Null when unknown; the time of the reading when a node's clock says later.
 - `exit_code`: that of the last end. `memory_limit_bytes`: the limit of the container that was killed.
 
 For a `crash_loop`, `reason` is the word of the last end (`Error`, `OOMKilled`, `StartError`), as `exit_code` is its code, and
@@ -351,7 +354,8 @@ One row per PersistentVolumeClaim.
 | `usage` | `{used_bytes, capacity_bytes, space}`, or null |
 | `usage_missing` | null when `usage` is there; else `not_mounted`, `kubelet_unread` (its node's kubelet was not read, or the pods were not: nothing tells then which nodes mount it) or `not_reported` (it was, and says nothing of this volume) |
 
-A pod that still waits for its volume does not mount it: `node` is null and `usage_missing` is `not_mounted`.
+A pod that still waits for its volume does not mount it, nor does one that no container of it names: `node` is null and
+`usage_missing` is `not_mounted`.
 
 `usage.space` says whose space the figures are, the first that applies: `node_disk` when the capacity is the size of one of that
 node's own filesystems (k3s' `local-path`: the claim's size limits nothing); `own` when it is at most 1.2 times the claim; else

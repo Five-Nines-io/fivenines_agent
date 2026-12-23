@@ -1,4 +1,5 @@
-"""Cuts a reading to what one push may weigh (contract, 3.1)."""
+"""How a body is written, and what is cut from a reading so that one push can
+hold it (contract, 3.1)."""
 
 import json
 
@@ -41,9 +42,31 @@ def _is_healthy(name, row):
     )
 
 
+def pieces(value, levels=3):
+    """`value` as JSON, in pieces: down to one row of a section, since the whole
+    text at once would take several times what the reading does. In UTF-8,
+    where a character weighs 4 bytes at most, and up to 12 escaped."""
+    ends = {dict: b"{}", list: b"[]"}.get(type(value)) if levels else None
+    if ends is None:
+        text = json.dumps(
+            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        )
+        yield text.encode("utf-8", errors="replace")
+        return
+    yield ends[:1]
+    for number, part in enumerate(value):
+        if number:
+            yield b","
+        if ends == b"{}":
+            yield from pieces(part, 0)
+            yield b":"
+            part = value[part]
+        yield from pieces(part, levels - 1)
+    yield ends[1:]
+
+
 def _weight(value):
-    # json's own separators and ASCII: any other way to write it is shorter.
-    return len(json.dumps(value))
+    return sum(map(len, pieces(value)))
 
 
 def fit(reading, limit=BODY_MAX):
@@ -60,7 +83,7 @@ def fit(reading, limit=BODY_MAX):
             for row in reversed(section["items"] or ()):
                 if excess > 0 and _is_healthy(name, row) is healthy:
                     left -= 1
-                    excess -= _weight(row) + (len(", ") if left else 0)
+                    excess -= _weight(row) + (len(",") if left else 0)
                     if section["status"] == "ok":
                         section["status"] = "truncated"
                         excess += len("truncated") - len("ok")

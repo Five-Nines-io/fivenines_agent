@@ -68,7 +68,8 @@ def is_listed(item, now):
 
 
 def claims(item):
-    """The names of the claims a running pod mounts, and its node."""
+    """The names of the claims a running pod mounts, and its node. A volume
+    that none of its containers names is never mounted."""
     spec, status = obj(item.get("spec")), obj(item.get("status"))
     node = values.string(spec.get("nodeName"))
     phase = status.get("phase")
@@ -77,8 +78,17 @@ def claims(item):
     if phase == "Pending" and not _has_volumes(item):
         return []
     pod = obj(item.get("metadata")).get("name")
+    named = {
+        values.string(place.get("name"))
+        for containers in ("initContainers", "containers", "ephemeralContainers")
+        for container in objects(spec.get(containers))
+        for places in ("volumeMounts", "volumeDevices")
+        for place in objects(container.get(places))
+    }
     found = []
     for volume in objects(spec.get("volumes")):
+        if values.string(volume.get("name")) not in named:
+            continue
         name = obj(volume.get("persistentVolumeClaim")).get("claimName")
         if "ephemeral" in volume:
             # Its claim is made with the pod, under this name.
@@ -133,7 +143,11 @@ def pod(item, now, loops):
         "last_oom": kill
         and {"container": kill[1], "finished_at": values.moment(kill[0])},
     }
-    row["problem"] = _problem(item, row, kill, now, loops.get(keys["uid"]))
+    problem = _problem(item, row, kill, now, loops.get(keys["uid"]))
+    if problem and problem["since"]:
+        # A node's clock can be ahead of this one: nothing began in the future.
+        problem["since"] = min(problem["since"], values.moment(now))
+    row["problem"] = problem
     return row
 
 

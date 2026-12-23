@@ -1,6 +1,9 @@
 """How Kubernetes' values and texts become the contract's."""
 
+import random
+import string
 import time
+from urllib.parse import quote
 
 import pytest
 
@@ -228,6 +231,92 @@ def test_message(text, expected):
     assert message(text) == (expected and expected.strip())
 
 
+RUN = "0a1B2c3D4e5F6g7H8i9J" * 2  # 40 characters
+TOKENS = [
+    f"ghp_{RUN[:36]}",
+    f"github_pat_{RUN[:22]}_{RUN}",
+    f"glpat-{RUN[:20]}",
+    f"dckr_pat_{RUN[:27]}",
+    f"xoxb-{RUN[:12]}-{RUN[:24]}",
+    f"npm_{RUN[:36]}",
+    f"pypi-AgEIcHlwaS5vcmc{RUN}",
+    f"sk_live_{RUN[:24]}",
+    f"sk-proj-{RUN[:36]}",
+    f"hf_{RUN[:34]}",
+    f"hvs.{RUN[:24]}",
+    f"dop_v1_{'0a1b2c3d' * 8}",
+    f"shpat_{'0a1b2c3d' * 4}",
+    f"glsa_{RUN[:32]}_0a1b2c3d",
+    f"AIza{RUN[:35]}",
+    f"ya29.{RUN[:30]}",
+    "AKIA" + "0A1B2C3D" * 2,
+    f"SG.{RUN[:22]}.{RUN}",
+]
+
+
+@pytest.mark.parametrize("token", TOKENS, ids=lambda token: token[:4])
+def test_a_token_that_says_what_it_is_goes(token):
+    for around in ("token %s expired", "refused (%s)", "reg/x:%s", "got '%s'"):
+        found = message(around % token)
+        assert token[4:16] not in found and "REDACTED" in found
+        assert found.startswith(around.partition("%s")[0])
+    assert token[4:16] not in image_name(f"reg.example/shop/app:{token}")
+    assert token[4:16] not in image_name(f"reg.example/{token}/app:1")
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "reg.example/sk-learn-serving-with-a-long-name-here:1",
+        "reg.example/glance-api-ubuntu-jammy-with-a-long-tag:2026.1",
+        "reg.example/hf_transformers_text_generation_inference:3",
+        "reg.example/npm_proxy_cache_of_the_whole_company_x86:1",
+        "reg.example/team/gho_st-writer:release-2026-12-23-build-1234567",
+        "ghcr.io/example/xapp:1",
+    ],
+)
+def test_the_name_of_an_image_is_no_token(image):
+    assert image_name(image) == image
+
+
+@pytest.mark.parametrize(
+    "text, left",
+    [
+        # As it was written before it went into the address, and after.
+        (
+            'pull "bob:pl&nted$x@reg/a": sent pl%26nted%24x',
+            'pull "[REDACTED]@reg/a": sent [REDACTED]',
+        ),
+        (
+            "bob:pl;nted%25@reg/a sent as pl;nted%25 and as pl%3Bnted%25",
+            "[REDACTED]@reg/a sent as [REDACTED] and as [REDACTED]",
+        ),
+        # Whole, though one of its parts is another word of the text.
+        (
+            "https://bob:not/planted@reg/a: not/planted is not it",
+            "https://[REDACTED] [REDACTED] is [REDACTED] it",
+        ),
+        # A token in the place of the user, a file that is named by one.
+        ("https://pl%2Fnted@reg/a: ./pl/nted.txt", "https://reg/a: ./[REDACTED].txt"),
+        ("https://bob:!pl!@h.example/a: a!pl!b", "https://h.example/a: a[REDACTED]b"),
+        ("https://bob:ab@h.example/a: ab is short", "https://h.example/a: ab is short"),
+    ],
+)
+def test_a_password_goes_however_the_text_says_it_again(text, left):
+    assert message(text) == left
+
+
+@pytest.mark.parametrize("mark", ["@", "&"])
+def test_a_password_goes_as_it_was_and_as_an_address_writes_it(mark):
+    """Go keeps "&" as it is in an address, and not "/"."""
+    letters = ["".join(random.choices(string.ascii_lowercase, k=8)) for _ in "123"]
+    password = f"{letters[0]}{mark}{letters[1]}/{letters[2]}"
+    address = f"https://bob:{quote(password, '')}@h.example/v2"
+    for said in (password, quote(password, ""), quote(password, "&")):
+        left = message(f"Get {address}: {said} refused")
+        assert left == "Get https://h.example/v2: [REDACTED] refused"
+
+
 def test_a_long_text_loses_the_word_it_was_cut_in():
     text = "Back-off " + "a b " * 495 + "planted" * 10
     assert len(text) > texts._READ_MAX
@@ -246,7 +335,22 @@ def test_a_long_text_takes_no_time():
         assert image_name(text) == "[REDACTED]"
         message(text[:1999])
         image_name(text[:1999])
+    # Many addresses, each with another user and another password.
+    message(" ".join(f"u%{n:02x}n{n}:p%{n:02x}{n}@h" for n in range(16, 116)))
     assert time.monotonic() - begun < 10
+
+
+def test_what_a_text_costs_follows_its_length():
+    """A pod has 10,000 of them, and a read 45 seconds."""
+
+    def cost(text):
+        begun = time.process_time()
+        message(text)
+        return time.process_time() - begun
+
+    for piece in ("a", "a b ", "a.-", "pass", "token-"):
+        text = piece * 4000
+        assert min(cost(text) for _ in range(3)) < 0.25
 
 
 MOUNT = 'MountVolume.SetUp failed for volume "media" : '
@@ -351,6 +455,13 @@ def test_a_text_that_only_names_a_secret_stays_whole(text):
         ('API_KEY="planted two', "API_KEY=[REDACTED]"),
         ("https://a:password=pl@nted/b", "https://[REDACTED]"),
         ("the password is wrong", "the password is wrong"),
+        ('password: "planted two" x', "password=[REDACTED] x"),
+        (r"api_key : \'planted two\' x", "api_key=[REDACTED] x"),
+        ('db-secret.key = "planted two" x', "db-secret.key=[REDACTED] x"),
+        (
+            'loading "a secret: \\"planted two\\" x": no',
+            'loading "a secret=[REDACTED]": no',
+        ),
         # A quote inside the value, and a value inside quotes.
         (r'password="a\"b planted" x', "password=[REDACTED] x"),
         (r"failed: \"password=\"a planted\"\" x", r'failed: \"password=[REDACTED]" x'),

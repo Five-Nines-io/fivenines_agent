@@ -289,6 +289,19 @@ def test_a_statefulset_whose_last_copy_does_not_start(strategy, ready, rollout):
     assert made("statefulset", item)["rollout"] == rollout
 
 
+@pytest.mark.parametrize("kind", ["statefulset", "daemonset"])
+@pytest.mark.parametrize(
+    "strategy, rollout", [("RollingUpdate", "progressing"), ("OnDelete", None)]
+)
+def test_a_version_that_kubernetes_has_not_seen_yet(kind, strategy, rollout):
+    """The counters are those of the version before it."""
+    item = getattr(k, kind)(
+        metadata={"generation": 2}, spec={"updateStrategy": {"type": strategy}}
+    )
+    row = made(kind, item)
+    assert (row["settled"], row["rollout"]) == (False, rollout)
+
+
 @pytest.mark.parametrize(
     "strategy, updated, rollout",
     [

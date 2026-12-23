@@ -465,8 +465,15 @@ class _Pass:
             group[1] += count
         for key, (at, count, text) in groups.items():
             kept.add((key, at, count, text), -at)
+
+        def row(event):
+            # A text can take a while, and no call looks at the clock here.
+            if self._api.left() <= -_LAST_WORK / 2:
+                raise ReadError("deadline", "cut")
+            return rows.warning_row(event)
+
         # The texts are read last, for the few that leave.
-        kept.map(rows.warning_row)
+        kept.map(row)
 
 
 def _drop_old_texts(groups):

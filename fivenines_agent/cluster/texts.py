@@ -6,6 +6,7 @@ beside its address, and long tokens, before they are cut.
 """
 
 import re
+from urllib.parse import quote, unquote
 
 from fivenines_agent.cluster.values import STRING_MAX, clean
 from fivenines_agent.logs import redact
@@ -33,12 +34,12 @@ _REPEATED_RE = re.compile(
 _LABEL = r"(?:pass|pwd|secret|token|credential|api[_-]?key)"
 # Between two words of a command, quoted or not.
 _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
-# What comes before a password: "password=", "--password ", the setting of an
-# iSCSI session ("...password -v "), and a key of a JSON text whose value is
-# quoted too, those of a registry's credentials included: 'secret "x-token":
-# not found' names a secret and holds none.
+# What comes before a password: "password=", "password: " before a quote,
+# "--password ", the setting of an iSCSI session ("...password -v "), and a key
+# of a JSON text whose value is quoted too, those of a registry's credentials
+# included: 'secret "x-token": not found' names a secret and holds none.
 _ASSIGNED_RE = re.compile(
-    rf"{_LABEL}\w*\s*=\s*"
+    rf"{_LABEL}[\w.-]*\s*(?:=\s*|:\s*(?=\\*[\"']))"
     rf"|(?<![\w.-])-[\w.-]*{_LABEL}[\w.-]*{_NEXT}"
     rf"""|{_LABEL}[\w.-]*{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
     rf"|(?:{_LABEL}[\w.-]*|\"(?:auth|identitytoken|registrytoken))"
@@ -72,6 +73,27 @@ _CONFIG_RE = re.compile(
     r"|couldn't find key [^ ]+ in (Secret|ConfigMap) "
     r"|container has runAsNonRoot and "
     r"|container's runAsUser breaks non-root policy "
+)
+
+# The tokens that say what they are, by what services put before them. Long
+# enough each that no name of an image reads as one.
+_TOKEN_RE = re.compile(
+    r"(?<![0-9A-Za-z])(?:"
+    r"gh[oprsu]_[0-9A-Za-z_]{30,}|github_pat_[0-9A-Za-z_]{30,}"  # GitHub
+    r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|soat|ffct)-[\w.-]{20,}"  # GitLab
+    r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
+    r"|xox[a-z]-[\w.-]{10,}|xapp-[\w-]{10,}"  # Slack
+    r"|npm_[0-9A-Za-z]{30,}|pypi-AgE[\w-]{30,}"
+    r"|[rs]k_(?:live|test)_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z+/=]{20,}"  # Stripe
+    r"|sk-(?:ant|proj|svcacct|admin|or)-[\w-]{30,}|hf_[0-9A-Za-z]{30,}"  # Models
+    r"|hv[bsr]\.[\w-]{20,}"  # Vault
+    r"|do[opr]_v1_[0-9a-f]{40,}"  # DigitalOcean
+    r"|shp(?:at|ca|pa|ss)_[0-9A-Fa-f]{32,}"  # Shopify
+    r"|gl(?:sa|c)_[\w+/=]{32,}"  # Grafana
+    r"|AIza[\w-]{35}|ya29\.[\w-]{20,}"  # Google
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"  # AWS
+    r"|SG\.[\w-]{16,}\.[\w-]{16,}"  # SendGrid
+    r")"
 )
 
 PULL_FAILED = "Failed to pull image "
@@ -135,18 +157,18 @@ def _open_quote(text, end):
     """The match of the quote that is open at `end`, its backslashes included;
     None when none is."""
     opened = None
-    for quote in re.finditer(r"""\\*["']""", text[:end]):
+    for found in re.finditer(r"""\\*["']""", text[:end]):
         if opened is None:
-            opened = _OPENING_RE.match(text, quote.start())
-        elif quote[0] == opened[0]:
+            opened = _OPENING_RE.match(text, found.start())
+        elif found[0] == opened[0]:
             opened = None
     return opened
 
 
-def _closing(quote, text, start):
-    """Where the next `quote` stands and where it ends, or the end of `text`.
+def _closing(mark, text, start):
+    """Where the next `mark` stands and where it ends, or the end of `text`.
     Behind one more backslash it is another one, inside the value."""
-    found = re.compile(rf"(?<!\\){re.escape(quote)}").search(text, start)
+    found = re.compile(rf"(?<!\\){re.escape(mark)}").search(text, start)
     return found.span() if found else (len(text), len(text))
 
 
@@ -168,17 +190,48 @@ def _without_assigned(text):
     return "".join(kept) + text[at:]
 
 
+def _redact(text):
+    """Without tokens: those that say what they are, then those that look like
+    one."""
+    return redact(_TOKEN_RE.sub(_REDACTED, text))
+
+
+def _alone(part):
+    """A pattern for `part`, but not inside a longer word."""
+    before = r"(?<!\w)" if re.match(r"\w", part) else ""
+    after = r"(?!\w)" if re.search(r"\w\Z", part) else ""
+    return f"{before}{re.escape(part)}{after}"
+
+
+def _any(parts, after=""):
+    """A pattern for any of `parts`, or None; the longest first, since one can
+    be a part of another."""
+    parts = [part for part in sorted(parts, key=len, reverse=True) if len(part) > 2]
+    return re.compile(f"(?:{'|'.join(map(_alone, parts))}){after}") if parts else None
+
+
 def _names(text):
-    """A pattern for each part of a user name or a password in `text`: an
-    error can repeat one elsewhere, as the port or the host it took it for."""
-    found = set()
+    """Two patterns for the user names and the passwords in `text`: an error can
+    repeat one elsewhere, as it was before it went into an address, or after.
+    The first is for a whole one, which can read as an address too; the second
+    also for its parts, since the error can take one for a port or a host."""
+    whole, found = set(), set()
     for address in [q[1] for q in _QUOTED_RE.finditer(text)] + _WORD_RE.findall(text):
-        end = _user_end(address)
-        named = address[: max(end - 1, 0)]
-        found.update(re.split(r"[^\w.%+~-]+", named.partition("://")[2] or named))
+        named = address[: max(_user_end(address) - 1, 0)]
+        named = named.partition("://")[2] or named
+        user, _colon, password = named.partition(":")
+        for written in {named, user, password}:
+            plain = unquote(written)
+            # Go keeps some characters as they are in an address.
+            forms = {written, plain, quote(plain, ""), quote(plain, "$&+,;=")}
+            found |= forms
+            if written != user or not password:
+                whole |= forms
+            found.update(re.split(r"[^\w.%+~-]+", written))
+            found.update(re.split(r"[^\w.%+~-]+", plain))
     found.discard("REDACTED")
-    parts = "|".join(re.escape(part) for part in found if len(part) > 2)
-    return re.compile(rf"(?<!\w)(?:{parts})(?!\w)") if parts else None
+    # Before an "@", it stands in its own address: _bare knows what to keep.
+    return _any(whole, "(?!@)"), _any(found)
 
 
 def message(value):
@@ -189,16 +242,19 @@ def message(value):
     if len(value) > _READ_MAX:
         # Without its last word, nor what a quote opens before the cut: half a
         # token no longer looks like one.
-        value = re.sub(r"\S+\Z", "", value[:_READ_MAX])
+        value = value[:_READ_MAX]
+        value = value[: len(value) - len(re.split(r"\s", value)[-1])]
         opened = _open_quote(value, len(value))
         value = value[: opened.start()] if opened else value
     value = _without_assigned(_REPEATED_RE.sub(_without_repeated, value))
-    names = _names(value)
+    whole, names = _names(value)
+    if whole:
+        value = whole.sub(_REDACTED, value)
     value = _QUOTED_RE.sub(_quoted, value)
     value = _WORD_RE.sub(lambda word: _bare(word[0]), value)
     if names:
         value = names.sub(_REDACTED, value)
-    return clean(redact(value), MESSAGE_MAX)
+    return clean(_redact(value), MESSAGE_MAX)
 
 
 def _without_repeated(match):
@@ -230,7 +286,8 @@ def image_name(value):
         return None
     if len(value) > _READ_MAX:
         return _REDACTED
-    if len(value) <= STRING_MAX and _IMAGE_RE.fullmatch(value):
+    known = len(value) <= STRING_MAX and _IMAGE_RE.fullmatch(value)
+    if known and not _TOKEN_RE.search(value):
         # Piece by piece: a long path is no token.
         *path, last = value.partition("@")[0].split("/")
         name, colon, tag = last.partition(":")
