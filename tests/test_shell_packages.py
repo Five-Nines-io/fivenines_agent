@@ -106,6 +106,18 @@ def test_the_table_is_read_again(fake, lock, monkeypatch):
         open(lock + ".go", "w").close()
 
 
+def test_only_root_s_processes_are_looked_at(fake, lock, monkeypatch):
+    """The person's can have so many files that a look at them never ends."""
+    with worker(lock) as child:
+        assert packages.holder(fake.machine) == (child.pid, lock)
+        object.__setattr__(fake.machine, "root", os.getuid() + 1)
+        looked, real = [], os.listdir
+        monkeypatch.setattr(os, "listdir", lambda p: looked.append(p) or real(p))
+        assert packages.holder(fake.machine, sure=True) is None
+        assert set(looked) == {"/proc"}
+        open(lock + ".go", "w").close()
+
+
 def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
     """On two disks: each is looked at, whichever comes last."""
     one = os.stat(lock)
@@ -276,6 +288,17 @@ def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch, held):
     assert stranger.wait(20) == -signal.SIGKILL
     assert not kernel.signal_one(stranger.pid, signal.SIGKILL, lambda pid: True)
     assert set(os.listdir("/proc/self/fd")) == before
+
+
+def test_one_that_ends_before_the_signal_was_there(monkeypatch):
+    """That look did not find nobody: what it started can be there."""
+    looks = []
+    monkeypatch.setattr(
+        processes, "_table", lambda dead: looks.append(1) or {5: (1, 5)}
+    )
+    monkeypatch.setattr(processes, "signal_one", lambda *_: False)
+    assert processes.end_those(lambda pid: len(looks) == 3, 20.0) == (0, True)
+    assert len(looks) == 3 + processes.QUIET_LOOKS
 
 
 def test_one_that_starts_another_and_ends_is_found(monkeypatch):

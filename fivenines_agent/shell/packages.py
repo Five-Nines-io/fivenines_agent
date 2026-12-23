@@ -9,7 +9,7 @@ import os
 import re
 from collections.abc import Iterable
 
-from fivenines_agent.shell.processes import below
+from fivenines_agent.shell.processes import accounts_of, below
 from fivenines_agent.shell.settings import Machine
 
 # `1: POSIX  ADVISORY  WRITE 1234 fe:01:131097 0 EOF`. One that still waits for
@@ -24,52 +24,46 @@ SURE = 3
 Files = list[tuple[str, os.stat_result]]
 
 
-def _writes_to(pid: int, wanted: os.stat_result, locked: bool = False) -> bool:
-    """Whether it has this very file open for writing, and `locked`. The table gives a
-    number that a file of another disk can have too, and a lock of rpm is open to all
-    who can read it."""
+def _writes_to(pid: int, files: Files, root: int, locked: bool = False) -> str | None:
+    """Which of these very files it has open for writing, and `locked`. The table
+    gives a number that a file of another disk can have too, and a lock of rpm is open
+    to all who can read it. Of root's processes alone: the others can have any number
+    of files, and be long to look at."""
+    if accounts_of(pid)[1:2] != [root]:  # the one it acts as
+        return None
     for fd in os.listdir(f"/proc/{pid}/fd"):
+        there = f"/proc/{pid}/fd/{fd}"
         try:
-            found = os.stat(f"/proc/{pid}/fd/{fd}")
-            if not os.path.samestat(found, wanted):
+            found = os.stat(there)
+            for path, wanted in files:
+                if os.path.samestat(found, wanted):
+                    break
+            else:
                 continue
             with open(f"/proc/{pid}/fdinfo/{fd}") as f:
                 text = f.read()
             # Still the same: the number of one that is closed is given again.
-            if not os.path.samestat(os.stat(f"/proc/{pid}/fd/{fd}"), wanted):
+            if not os.path.samestat(os.stat(there), wanted):
                 continue
         except OSError:
             continue  # closed meanwhile
         flags = FLAGS.search(text)
         if flags and int(flags[1], 8) & os.O_ACCMODE:
             if not locked or LOCKED.search(text):
-                return True
-    return False
+                return path
+    return None
 
 
 def _first(
-    held: Iterable[tuple[int, str, os.stat_result]], locked: bool = False
+    pids: Iterable[int], files: Files, root: int, locked: bool = False
 ) -> tuple[int, str] | None:
-    for pid, path, wanted in held:
+    for pid in pids:
         try:
-            if _writes_to(pid, wanted, locked):
+            if path := _writes_to(pid, files, root, locked):
                 return pid, path
         except OSError:
             pass  # it ended meanwhile
     return None
-
-
-def _in_the_table(machine: Machine, files: Files) -> tuple[int, str] | None:
-    with open(machine.locks) as f:
-        rows = [row for line in f if (row := HELD.fullmatch(line.rstrip("\n")))]
-    held = [
-        (int(row[1]), path, found)
-        for row in rows
-        for path, found in files
-        if int(row[2]) == found.st_ino
-    ]
-    ours = below() if held else ()
-    return _first(one for one in held if one[0] in ours)
 
 
 def holder(machine: Machine, sure: bool = False) -> tuple[int, str] | None:
@@ -86,9 +80,13 @@ def holder(machine: Machine, sure: bool = False) -> tuple[int, str] | None:
             continue  # another kind of system
     if not files:
         return None
+    numbers = {found.st_ino for _, found in files}
     for _ in range(SURE if sure else 1):
-        if found := _in_the_table(machine, files):
+        with open(machine.locks) as f:
+            rows = [HELD.fullmatch(line.rstrip("\n")) for line in f]
+        held = {int(row[1]) for row in rows if row and int(row[2]) in numbers}
+        if held and (found := _first(held & below(), files, machine.root)):
             return found
     if not sure:
         return None
-    return _first(((pid, *one) for pid in below() for one in files), locked=True)
+    return _first(below(), files, machine.root, locked=True)

@@ -162,6 +162,17 @@ def audit_session(pid: int | str) -> int | None:
     return None if number == NO_AUDIT else number
 
 
+def accounts_of(pid: int) -> list[int]:
+    """The four numbers of its account: who started it, whom it acts as, the one kept
+    aside, and the one for files. Empty when it ended."""
+    try:
+        with open(f"/proc/{pid}/status", "rb") as f:
+            rows = [line.split() for line in f if line.startswith(b"Uid:")]
+    except OSError:
+        return []
+    return [int(number) for row in rows for number in row[1:]]
+
+
 def end_audit_session(number: int, limit: float = 5.0) -> tuple[int, bool]:
     """For a session whose program was killed: nothing is below it any more."""
     return end_those(lambda pid: audit_session(pid) == number, limit)
@@ -182,9 +193,9 @@ def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
         for pid in _table(dead=False):
             if pid == os.getpid() or not is_one(pid):
                 continue
+            quiet = 0  # even when it ends by itself before the signal
             if signal_one(pid, signal.SIGKILL, is_one):
                 seen.add(pid)
-                quiet = 0
         time.sleep(0.01)
     return len(seen), quiet == QUIET_LOOKS
 
