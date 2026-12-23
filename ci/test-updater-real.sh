@@ -112,6 +112,16 @@ show_user_state() {
     tail -n 20 "$UINST/agent.log" 2> /dev/null | sed 's/^/    | /'
 }
 
+# Whether the updater's log names an agent process that ended before its
+# first report (watch_main_process).
+early_ends_logged() {
+    if [ "$INIT" = systemd ]; then
+        journalctl -u fivenines-agent-updater --no-pager 2> /dev/null
+    else
+        cat /var/log/fivenines-agent-updater.log 2> /dev/null
+    fi | grep -q 'ended before its first report'
+}
+
 show_state() {
     echo "    --- status"
     sed 's/^/    | /' /var/lib/fivenines-updater/status 2> /dev/null
@@ -367,14 +377,18 @@ printf '9.0.1\n' > "$API/target"
 # The path unit can start the updater, and the switch end, before a poll here
 # sees the request: the updater's record of a run toward 9.0.1 counts too.
 check "the agent relays the request" "wait_for 60 'grep -qx version=9.0.1 /etc/fivenines_agent/update_request 2> /dev/null || [ \"\$(status_of last_version)\" = 9.0.1 ]'"
-wait_for 120 'judging 9.0.1'
-if [ "$INIT" = systemd ]; then
-    systemctl restart fivenines-agent.service
-else
-    rc-service fivenines-agent restart > /dev/null 2>&1
-fi
-echo "    an operator restarted the agent, the updater at: $(grep '^phase=' /var/lib/fivenines-updater/journal)"
+check "the updater is judging 9.0.1 when an operator restarts the agent" "wait_for 120 'judging 9.0.1'"
+for restart in 1 2 3; do
+    if [ "$INIT" = systemd ]; then
+        systemctl restart fivenines-agent.service
+    else
+        rc-service fivenines-agent restart > /dev/null 2>&1
+    fi
+    echo "    an operator's restart $restart, the updater at: $(grep '^phase=' /var/lib/fivenines-updater/journal)"
+    sleep 3
+done
 check "9.0.1 is installed and committed" "wait_for 420 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = installed ]'"
+check "no restart of the operator's counted as a crash" "! early_ends_logged"
 check "the launcher points at 9.0.1" "[ \"\$(live_version)\" = 9.0.1 ]"
 check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"9.0.1\\\"\" \"$API/agent_update\"'"
 check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
@@ -400,6 +414,7 @@ check "9.0.4, whose agent ends before its first tick, is rolled back" "wait_for 
 early_took=$(($(date +%s) - early_started))
 echo "    9.0.4 rolled back ${early_took} s after its service was restarted"
 check "the reason is the crash loop, found within 90 seconds" "grep -qx 'reason=crash_loop' /var/lib/fivenines-updater/journal && [ $early_took -le 90 ]"
+check "the updater's log names the processes that ended" "early_ends_logged"
 check "the launcher points at 9.0.1 again after 9.0.4" "[ \"\$(live_version)\" = 9.0.1 ] && ! grep -rq 'CONFIG_DIR=/nonexistent' /etc/systemd/system/fivenines-agent.service /etc/init.d/fivenines-agent 2> /dev/null"
 check "9.0.1 runs and reports again after 9.0.4" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 : > "$API/target"

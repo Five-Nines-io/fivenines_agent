@@ -306,6 +306,12 @@ def test_health_numbers_match_the_linux_updater(ps, sh):
     assert _ps_constant(ps) == _sh_constant(sh)
 
 
+# Value: protects=an agent that waits for agent.lock before it ends is slow, never a crash, for both updaters (#499); fails_when=the agent's wait or an updater's limit changes without the other; why_new=new limits; seam=none; no_claim=that the limits tell every slow start from a crash
+def test_a_wait_for_the_agent_lock_is_never_a_crash():
+    assert int(_sh_constant("CRASH_LIFE_MAX")) < agent_update.LOCK_WAIT
+    assert int(_ps_constant("CrashGapMax")) <= agent_update.LOCK_WAIT
+
+
 # Value: protects=the status file the agent reports (agent_update.updater_status) and the closed vocabulary the server reads; fails_when=a key is renamed, the updater kind is not one the agent knows, or a result or reason word is outside the agent's grammar (it would ship null); why_new=new writer; seam=none; no_claim=what the server does with them
 def test_status_and_outcomes_are_what_the_agent_reads():
     status = _function(UPDATER, "Write-UpdaterStatus")

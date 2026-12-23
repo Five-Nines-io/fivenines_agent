@@ -2058,7 +2058,6 @@ await_health() {
         if await_health_once "$@"; then
             ah_decided=1
         elif [ -n "$ah_watch" ] && watch_main_process; then
-            log "${ah_early} agent processes crashed before their first report"
             H_VERDICT=crash_loop
             ah_decided=1
         fi
@@ -2177,6 +2176,7 @@ watch_main_process() {
         return 1
     fi
     ah_early=$((ah_early + 1))
+    log "agent process ${SM_PID} ended before its first report (${ah_early} of ${CRASH_PIDS_MAX})"
     [ "$ah_early" -ge "$CRASH_PIDS_MAX" ]
 }
 

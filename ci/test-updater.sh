@@ -397,7 +397,7 @@ for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "
     "1.31.0 healthy" "1.31.2 network" "1.31.3 idle" "1.42.0 healthy" "1.43.0 healthy" \
     "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" "1.44.6 healthy" \
     "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 slow" "1.45.3 hourly" \
-    "1.45.5 crash" "1.45.6 crashtwice" "1.45.7 slowstart" "1.45.8 slowstart" "1.45.9 longcrash" \
+    "1.45.5 crash" "1.45.6 crashtwice" "1.45.7 slowstart" "1.45.8 slowstart" "1.45.9 longcrash" "1.45.10 crash" \
     "1.46.0 healthy" "1.46.1 answer" "1.46.2 healthy" "1.46.3 healthy" "1.46.4 healthy" "1.46.5 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
@@ -738,16 +738,47 @@ for early_i in 1 2 3; do
 done
 wait "$early_run"
 check "restarted three times by an operator before its first report: installed" \
-    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = installed ]"
+    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = installed ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
 # Processes that last longer than CRASH_LIFE_MAX (an agent waiting for
 # agent.lock) are no crash loop: the window runs to its end.
-make_updater 26
+make_updater 35
 request 1.45.9
 run_updater
 check "processes that end after a long wait: the window runs to its end" \
     "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ]"
+# Only the run that made the switch counts them: one that resumes it judges
+# the records alone, until the window ends.
+make_updater 20
+: > "$SBX/crash_at_restarted"
+request 1.45.10
+run_updater
+check "crash at restarted, a release that crashes at every start: the run died there" \
+    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.10 ]"
+run_updater
+check "the run that resumes it waits for the window's end" \
+    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
 make_updater
 rm -f "$SBX/restart_delay"
+# What supervise-daemon's child_pid tells under OpenRC: a process gone while
+# its PID is still there ended by itself; no child_pid is a stopped service.
+# Prints "<PID known> <ended>".
+openrc_main() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    sh -c 'eval "$1"; INIT=openrc; OPENRC_VALUES=$2; service_main_process; echo "${SM_PID:+pid} ${SM_ENDED:-0}"' sh \
+        "$(sed -n -e '/^kv_text() {/,/^}/p' -e '/^valid_uint() {/,/^}/p' -e '/^service_main_process() {/,/^}/p' "$UPDATER")" "$SBX/openrc"
+}
+mkdir -p "$SBX/openrc"
+sleep 0.1 &
+early_dead=$!
+wait "$early_dead"
+printf '%s' "$$" > "$SBX/openrc/child_pid"
+early_live=$(openrc_main)
+printf '%s' "$early_dead" > "$SBX/openrc/child_pid"
+early_ended=$(openrc_main)
+rm -f "$SBX/openrc/child_pid"
+early_none=$(openrc_main)
+check "OpenRC: a live process, one that ended, a stopped service" \
+    "[ '$early_live|$early_ended|$early_none' = 'pid 0|pid 1| 0' ]"
 
 echo "=== Ceph on Proxmox VE: the copy each switch rewrites (#410) ==="
 # The node's configuration as pmxcfs serves it (.version beside it), read by
