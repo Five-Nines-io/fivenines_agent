@@ -875,6 +875,12 @@ if expected 9; then
   SHELL_TS=$(vm_sudo "env LC_ALL=C date '+%x %T'")
   SHELL_STATUS=0
   vm_sudo "sh -c 'cd /root/shell-src && python3.11 -m ci.remote_shell_selinux'" || SHELL_STATUS=$?
+  # Many connections at once: systemd starts 32 programs side by side.
+  if ! vm_sudo "sh -c 'cd /root/shell-src && time python3.11 -m ci.remote_shell_real --again a_burst'"; then
+    SHELL_STATUS=1
+    vm_sudo "systemctl list-units --all --no-pager 'fivenines-shell@*'" || true
+    vm_sudo "journalctl _UID=0 -u 'fivenines-shell@*' --no-pager -n 300" || true
+  fi
   # Before the verdict: a denial says why a check failed.
   if ! AVC_SHELL=$(vm_sudo "sh /tmp/avc_search.sh . $SHELL_TS"); then
     echo "[FAIL] The audit log could not be searched"
