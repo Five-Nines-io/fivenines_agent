@@ -168,19 +168,16 @@ class Reader:
         fit(reading)
         return reading
 
-    def note(self, what, failure=None, detail=None):
+    def note(self, what, failure=None, detailed=None):
         """Say that `what` was not read, once for as long as it lasts, whatever
-        becomes of `detail`."""
+        becomes of `detailed`, the longer way to say it."""
         if failure is None:
             if self._failures.pop(what, None) is not None:
                 log(f"kubernetes: {what} read again", "info")
             return
         level = "debug" if self._failures.get(what) == str(failure) else "error"
         self._failures[what] = str(failure)
-        log(
-            f"kubernetes: {what} not read: {failure}{f': {detail}' if detail else ''}",
-            level,
-        )
+        log(f"kubernetes: {what} not read: {detailed or failure}", level)
 
 
 class _Pass:

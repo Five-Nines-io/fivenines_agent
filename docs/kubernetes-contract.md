@@ -223,6 +223,10 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 `usage.source` is `kubelet`, `metrics_api` or null (neither could be read: every figure is null). From `metrics_api` the four disk
 figures are null. `error`, a word of 3.2, says why the kubelet was not used; null when it was.
 
+An answer of a kubelet over 4 MB, which some 450 pods on one node make, is not read, and `error` is `bad_json`. That node then has
+the processor and memory figures of `metrics_api`, or none in a cluster without it, and never those of its disks; its volumes have
+no `usage`, and `usage_missing` is `kubelet_unread`. The agent's own log names the node and gives the size as the reason.
+
 The agent checks a kubelet's certificate against the cluster's CA before it sends its token. When that fails it sends nothing,
 and `metrics_api` is used, if the cluster has it. One setting of its environment, off by default, drops that check:
 `KUBELET_INSECURE_SKIP_VERIFY=true`. The agent's token then goes to whatever answers at a node's address. With it, one can read

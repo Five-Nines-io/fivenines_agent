@@ -30,7 +30,8 @@ from fivenines_agent.cluster.values import obj, objects
 PATH = "/stats/summary"
 
 # All that is taken from one connection. A pod of 3 containers and 3 volumes
-# takes 9 KB of an answer, pressure figures (PSI) included: 2.2 MB for 250 pods.
+# takes 9 KB of an answer, pressure figures (PSI) included: 2.2 MB for 250 pods,
+# and some 450 pods are as many as fit.
 RECEIVED_MAX = 4 * 1024 * 1024
 _PIECE = 64 * 1024
 
@@ -197,7 +198,7 @@ class _Tls(io.RawIOBase):
             raise _HungUp
         self._received += len(piece)
         if self._received > RECEIVED_MAX:
-            raise ReadError("bad_json", "too large")
+            raise ReadError("bad_json", f"answer over {RECEIVED_MAX >> 20} MB")
         self._incoming.write(piece)
 
     def send(self, data):

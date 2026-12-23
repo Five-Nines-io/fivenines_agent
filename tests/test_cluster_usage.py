@@ -180,14 +180,16 @@ def test_no_more_is_taken_than_an_answer_can_be(kubernetes, start):  # noqa: F81
     kubernetes.fail(
         kubelet.PATH, lambda handler: pour(handler.wfile.write, start, b"x" * 65536)
     )
-    assert str(failed(kubernetes.server, kubernetes.port)) == "bad_json (too large)"
+    assert (
+        str(failed(kubernetes.server, kubernetes.port)) == "bad_json (answer over 4 MB)"
+    )
 
 
 def test_a_handshake_that_never_ends(kubernetes):  # noqa: F811
     """Records of empty messages, which OpenSSL drops without a word."""
     record = b"\x16\x03\x03\x40\x00" + b"\0" * 16384
     port = listening(lambda connection: pour(connection.sendall, b"", record * 16))
-    assert str(failed(kubernetes.server, port)) == "bad_json (too large)"
+    assert str(failed(kubernetes.server, port)) == "bad_json (answer over 4 MB)"
 
 
 def test_a_failure_does_not_keep_the_answer(kubernetes):  # noqa: F811
@@ -575,7 +577,9 @@ def test_metrics_stand_in_for_a_kubelet(kubernetes, lines):  # noqa: F811
     assert "forbidden (HTTP 403): 1 node(s), shop-1 for one" in lines[0][1]
 
 
-def test_metrics_stand_in_for_a_kubelet_that_says_too_much(kubernetes):  # noqa: F811
+def test_metrics_stand_in_for_a_kubelet_that_says_too_much(
+    kubernetes, lines  # noqa: F811
+):
     cluster(kubernetes)
     start = b"HTTP/1.1 200 OK\r\n\r\n"
     kubernetes.fail(
@@ -589,6 +593,19 @@ def test_metrics_stand_in_for_a_kubelet_that_says_too_much(kubernetes):  # noqa:
     assert node["usage"]["cpu_millis"] == 124
     assert used["postgres-0"] == {"cpu_millis": 3, "memory_bytes": 1025 * 1024}
     assert claims["data-postgres-0"] == ("shop-1", None, "kubelet_unread")
+    ((level, line),) = lines
+    assert level == "error"
+    assert line.endswith("bad_json (answer over 4 MB): 1 node(s), shop-1 for one")
+
+
+def test_each_reason_names_a_node():
+    late, big = kubelet.KubeletError("timeout", "b"), kubelet.KubeletError(
+        "bad_json", "a"
+    )
+    assert usage.describe({"n-3": late, "n-2": late, "n-9": big}) == (
+        "bad_json (a), timeout (b)",
+        "bad_json (a): 1 node(s), n-9 for one; timeout (b): 2 node(s), n-2 for one",
+    )
 
 
 @pytest.mark.parametrize("answer", [(404, ""), (503, ""), (403, "")], ids=str)

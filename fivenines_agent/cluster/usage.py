@@ -78,10 +78,15 @@ def ask_kubelets(server, verify, endpoints, first, deadline):
 
 
 def describe(failed):
-    """(why kubelets were not read, how many and one of them)."""
-    causes = collections.Counter(str(error) for error in failed.values())
-    detail = f"{len(failed)} node(s), {min(failed)} for one"
-    return ", ".join(sorted(causes)), detail
+    """(why kubelets were not read, the same with how many and one of them)."""
+    names = collections.defaultdict(list)
+    for name, error in failed.items():
+        names[str(error)].append(name)
+    causes = sorted(names)
+    return ", ".join(causes), "; ".join(
+        f"{cause}: {len(names[cause])} node(s), {min(names[cause])} for one"
+        for cause in causes
+    )
 
 
 class Metrics:
