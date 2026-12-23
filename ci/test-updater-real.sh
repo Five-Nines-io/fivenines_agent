@@ -297,6 +297,14 @@ judging() {
         && grep -qx "target=$1" /var/lib/fivenines-updater/journal
 }
 
+# Did the updater finish rolling back from release $1? Read from its journal:
+# the request's next run replaces the status within a second (#456).
+rolled_back_from() {
+    grep -qx "target=$1" /var/lib/fivenines-updater/journal 2> /dev/null \
+        && grep -qx 'phase=rolled_back' /var/lib/fivenines-updater/journal \
+        && grep -qx 'finished=1' /var/lib/fivenines-updater/journal
+}
+
 # wait_for SECONDS CONDITION
 wait_for() {
     wf_end=$(($(date +%s) + $1))
@@ -388,10 +396,10 @@ check "high-water still 9.0.1, 9.0.2 in the failed set" "[ \"\$(status_of high_w
 printf '9.0.4\n' > "$API/target"
 check "9.0.4 is switched to" "wait_for 180 'judging 9.0.4'"
 early_started=$(date +%s)
-check "9.0.4, whose agent ends before its first tick, is rolled back" "wait_for 600 '[ \"\$(status_of last_version)\" = 9.0.4 ] && [ \"\$(status_of last_result)\" = rolled_back ]'"
+check "9.0.4, whose agent ends before its first tick, is rolled back" "wait_for 600 'rolled_back_from 9.0.4'"
 early_took=$(($(date +%s) - early_started))
 echo "    9.0.4 rolled back ${early_took} s after its service was restarted"
-check "the reason is the crash loop, found within 90 seconds" "[ \"\$(status_of last_reason)\" = crash_loop ] && [ $early_took -le 90 ]"
+check "the reason is the crash loop, found within 90 seconds" "grep -qx 'reason=crash_loop' /var/lib/fivenines-updater/journal && [ $early_took -le 90 ]"
 check "the launcher points at 9.0.1 again after 9.0.4" "[ \"\$(live_version)\" = 9.0.1 ] && ! grep -rq 'CONFIG_DIR=/nonexistent' /etc/systemd/system/fivenines-agent.service /etc/init.d/fivenines-agent 2> /dev/null"
 check "9.0.1 runs and reports again after 9.0.4" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 : > "$API/target"
