@@ -1,0 +1,13 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 402,
+  "headers": {},
+  "body": {
+    "status": "error",
+    "error": "subscription_inactive",
+    "message": "The Fivenines subscription is inactive."
+  }
+}

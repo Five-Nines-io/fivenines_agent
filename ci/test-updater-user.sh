@@ -338,7 +338,7 @@ live_is() {
 echo "=== releases ==="
 for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "1.30.3 crash" \
     "1.31.0 healthy" "1.32.0 healthy" "1.45.5 slow" \
-    "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" \
+    "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" "1.44.6 slow" \
     "1.45.0 healthy" "1.45.2 slow" "1.45.3 healthy" "1.46.0 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
@@ -394,7 +394,7 @@ run_updater
 check "1.30.2 rolled back: api_error, one agent on 1.30.1" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = api_error ]"
 check "1.30.2 is in the failed set, the high-water unchanged" "grep -q '^1.30.2 ' '$INST/updater/failed' && [ \"\$(status_of high_water)\" = 1.30.1 ]"
 run_updater
-check "a failed version is refused again" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = failed_before ]"
+check "a failed version is refused again, its rollback still on record" "live_is 1.30.1 && grep -q 'refusing 1.30.2: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result) \$(status_of last_reason)\" = 'rolled_back api_error' ]"
 
 echo "=== a crash loop: the new agent exits at once ==="
 request 1.30.3
@@ -409,6 +409,11 @@ for case in "1.30.4 check_imports" "1.30.5 signature" "1.30.6 hash" "1.30.9 vers
     request "$1"
     run_updater
     check "$1 refused: $2" "live_is 1.30.1 && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = $2 ]"
+    if [ "$1" = 1.30.4 ]; then
+        # In the failed set: refused again, the reason still on record (#512).
+        run_updater
+        check "$1 refused again: $2 still on record" "grep -q 'refusing $1: failed_before' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused $2' ]"
+    fi
 done
 check "no staging directory is left behind" "! ls -A '$INST/releases' | grep -q '^\.staging'"
 request 1.29.0
@@ -562,6 +567,33 @@ check "the agent gone: rolled back as a crash loop, one agent on 1.44.5" "live_i
 sh "$INST/stop.sh" > /dev/null 2>&1
 sh "$INST/start.sh" > /dev/null 2>&1
 check "stop.sh and start.sh still drive the agent" "live_is 1.44.5"
+
+echo "=== a user who restarts the agent while a release is judged (#517) ==="
+# Three processes of the release, each restarted once the updater saw its
+# record, then a fourth left alone (a tick every 10 s, two needed). A window
+# wide enough for them, in this updater alone: the release brings its own.
+sed -i -e 's|^HEALTH_MIN=.*|HEALTH_MIN=60|' -e 's|^HEALTH_MAX=.*|HEALTH_MAX=60|' "$INST/fivenines_updater.sh"
+request 1.44.6
+timeout 180 sh "$INST/fivenines_updater.sh" --once > "$SBX/bg.log" 2>&1 < /dev/null &
+BG=$!
+bg_i=0
+restarts=0
+restarted_pid=""
+while [ "$restarts" -lt 3 ] && [ "$bg_i" -lt 120 ]; do
+    new_pid=$(sed -n 's/^pid=//p' "$CFG/progress" 2> /dev/null)
+    if grep -qx 'version=1.44.6' "$CFG/progress" 2> /dev/null && [ "$new_pid" != "$restarted_pid" ]; then
+        restarted_pid=$new_pid
+        sleep 2.5
+        sh "$INST/stop.sh" > /dev/null 2>&1
+        sh "$INST/start.sh" > /dev/null 2>&1
+        restarts=$((restarts + 1))
+    fi
+    sleep 0.5
+    bg_i=$((bg_i + 1))
+done
+wait "$BG"
+cp "$SBX/bg.log" "$SBX/last.log"
+check "restarted three times by the user, each process having reported: installed, one agent" "[ $restarts -eq 3 ] && live_is 1.44.6 && [ \"\$(status_of last_result)\" = installed ]"
 
 echo "=== a signal during the switch ==="
 # A TERM (an installer's Ctrl-C reaches its whole process group) between

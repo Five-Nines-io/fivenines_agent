@@ -96,7 +96,7 @@ TICK_MARGIN=120
 HEALTH_POLL=5
 # Answer-class failures with no success that roll back before the timeout.
 ANSWER_FAILURES_MAX=3
-# Distinct agent processes of the new version that make a crash loop.
+# Processes of the new version that ended by themselves: a crash loop.
 CRASH_PIDS_MAX=3
 # A process of the service that ended before it reported anything crashed
 # only when it did not last this long: one that waits for agent.lock
@@ -2274,19 +2274,23 @@ health_timeout() {
 # ran before; an API outage never stalls it). Records are read at least once,
 # even past the deadline: a run that resumes a transaction late (the timer,
 # an hour on) judges what the agent wrote meanwhile.
-# A window this run opened (SW_RESTARTED) also counts the service's
-# processes that crashed before they reported (watch_main_process); a rollback's
-# wait and a transaction a later run resumes read the records alone.
+# The service's processes that end by themselves are counted meanwhile
+# (watch_main_process): those that never reported in a window this run opened
+# only (SW_RESTARTED), not in a transaction a later run resumes; none in a
+# rollback's wait, which one report ends.
 await_health() {
     ah_seen=""
     ah_count=0
-    ah_early=0
+    ah_ends=0
     ah_main=""
     ah_main_since=""
     ah_main_ended=""
     ah_watch=""
     if [ "${3:-}" != "local" ]; then
-        ah_watch=${SW_RESTARTED:-}
+        ah_watch=reported
+        if [ -n "${SW_RESTARTED:-}" ]; then
+            ah_watch=all
+        fi
     fi
     ah_want=""
     if [ "${2:-}" != "at" ]; then
@@ -2341,7 +2345,7 @@ await_health() {
         sleep "$HEALTH_POLL"
     done
     # Timed out: what the last records of the new process say.
-    log "health window over: progress pid=${AH_PID:-none} ticks=${AH_TICKS} idle=${AH_IDLE}, agent processes seen ${ah_count}, crashed before a report ${ah_early}"
+    log "health window over: progress pid=${AH_PID:-none} ticks=${AH_TICKS} idle=${AH_IDLE}, agent processes seen ${ah_count}, ended by themselves ${ah_ends}"
     H_VERDICT="timeout"
     if [ "$ah_count" -lt 1 ] || ! agent_process_running "$AH_PID" "$1" "${2:-}"; then
         return 0
@@ -2399,12 +2403,25 @@ service_main_process() {
     fi
 }
 
+# Did process $1 report as the version judged? Its own record says so (PID,
+# version, boot), read while it ran (ah_seen) or left behind: the service's
+# PID alone could be a process of before.
+process_reported() {
+    case " $ah_seen " in
+        *" $1 "*) return 0 ;;
+    esac
+    read_progress && [ "$P_PID" = "$1" ] && [ "$P_BOOT" = "$(boot_id)" ] || return 1
+    [ -z "$ah_want" ] || [ "$P_VERSION" = "$ah_want" ]
+}
+
 # One look at the service's main process (await_health): 0 once
-# CRASH_PIDS_MAX distinct ones crashed before they reported. The init system
-# starts a crashed agent again 5 seconds later, so a release that dies before
-# its first tick shows only here. One that stays alive is a slow start,
-# whatever crashed before it. One that reported is await_health_once's to
-# count (ah_seen); one that lasted CRASH_LIFE_MAX seconds is slow, no crash.
+# CRASH_PIDS_MAX distinct ones ended by themselves. The init system starts
+# such an agent again 5 seconds later; an operator's restart is never one
+# (#517), whether the process had reported or not. One that stays alive is a
+# slow start, whatever crashed before it. One that never reported counts only
+# in the run that restarted the service, and not once it lasted
+# CRASH_LIFE_MAX seconds: it is slow then, no crash. An end that falls
+# between two looks is missed: the rollback then comes later, never wrongly.
 watch_main_process() {
     service_main_process
     wmp_now=$(uptime_s)
@@ -2420,15 +2437,16 @@ watch_main_process() {
         return 1
     fi
     ah_main_ended=1
-    case " $ah_seen " in
-        *" $SM_PID "*) return 1 ;;
-    esac
-    if [ "$((wmp_now - ah_main_since))" -ge "$CRASH_LIFE_MAX" ]; then
+    if process_reported "$SM_PID"; then
+        wmp_when="after it reported"
+    elif [ "$ah_watch" = "all" ] && [ "$((wmp_now - ah_main_since))" -lt "$CRASH_LIFE_MAX" ]; then
+        wmp_when="before its first report"
+    else
         return 1
     fi
-    ah_early=$((ah_early + 1))
-    log "agent process ${SM_PID} ended before its first report (${ah_early} of ${CRASH_PIDS_MAX})"
-    [ "$ah_early" -ge "$CRASH_PIDS_MAX" ]
+    ah_ends=$((ah_ends + 1))
+    log "agent process ${SM_PID} ended ${wmp_when} (${ah_ends} of ${CRASH_PIDS_MAX})"
+    [ "$ah_ends" -ge "$CRASH_PIDS_MAX" ]
 }
 
 # One look at the records (await_health): 0 with H_VERDICT set once decided.
@@ -2451,10 +2469,6 @@ await_health_once() {
     AH_IDLE=$P_IDLE
     AH_VERSION=$P_VERSION
     AH_INTERVAL=$P_INTERVAL
-    if [ "$ah_count" -ge "$CRASH_PIDS_MAX" ]; then
-        H_VERDICT=crash_loop
-        return 0
-    fi
     if [ "${3:-}" = "local" ]; then
         if [ "$P_TICKS" -ge 1 ] || [ "$P_IDLE" -ge 1 ]; then
             H_VERDICT=healthy
@@ -3243,7 +3257,13 @@ at=$(now)
             clear_backoff "$TARGET"
             log "retrying ${TARGET} (new retry nonce)"
         else
-            refuse "$TARGET" "$hr_live" failed_before
+            if failure_recorded "$TARGET"; then
+                # The agent may not have reported it yet: kept whole, its
+                # time included (#512).
+                log "refusing ${TARGET}: failed_before"
+            else
+                refuse "$TARGET" "$hr_live" failed_before
+            fi
             return 1
         fi
     fi
@@ -3301,6 +3321,18 @@ at=$(now)
     J_MODE=update
     J_SIGNED=1
     run_switch
+}
+
+# Does the last record already say how version $1, in the failed set, failed
+# here? The refusals named are those that put a release in it before a switch.
+# Never a `failed` one: that is a later try an installer made of it, which
+# something else ended (a full disk, an interruption).
+failure_recorded() {
+    [ "$(kv "${STATE_DIR}/last" version)" = "$1" ] || return 1
+    case "$(kv "${STATE_DIR}/last" result) $(kv "${STATE_DIR}/last" reason)" in
+        rolled_back\ * | "refused check_imports" | "refused migration_hook" | "refused version_mismatch") return 0 ;;
+    esac
+    return 1
 }
 
 refuse() {

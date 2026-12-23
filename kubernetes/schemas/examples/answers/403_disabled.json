@@ -1,0 +1,13 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 403,
+  "headers": {},
+  "body": {
+    "status": "error",
+    "error": "disabled",
+    "message": "This cluster is disabled in Fivenines."
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fivenines.io/schemas/kubernetes/answer.v1.json",
+  "title": "The server's answers to the Kubernetes agent, version 1 (both calls)",
+  "description": "One definition per answer; docs/kubernetes-contract.md says which HTTP status carries which. An answer is what a server of version 1 sends: the agent ignores a key it does not know.",
+  "anyOf": [
+    { "$ref": "#/$defs/enrolled" },
+    { "$ref": "#/$defs/enroll_pending" },
+    { "$ref": "#/$defs/stored" },
+    { "$ref": "#/$defs/waiting" },
+    { "$ref": "#/$defs/refused" },
+    { "$ref": "#/$defs/invalid" }
+  ],
+  "$defs": {
+    "enrolled": {
+      "description": "enroll, 200",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "secret", "config"],
+      "properties": {
+        "status": { "const": "enrolled" },
+        "secret": { "$ref": "#/$defs/secret" },
+        "config": { "$ref": "#/$defs/config" }
+      }
+    },
+    "enroll_pending": {
+      "description": "enroll, 202: a copy, with the secret it pushes with from now on",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "secret", "message"],
+      "properties": {
+        "status": { "const": "pending" },
+        "secret": { "$ref": "#/$defs/secret" },
+        "message": { "$ref": "#/$defs/message" }
+      }
+    },
+    "stored": {
+      "description": "collect, 200: stored, or read and left aside",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "config"],
+      "properties": {
+        "status": { "enum": ["stored", "already_stored", "superseded"] },
+        "config": { "$ref": "#/$defs/config" }
+      }
+    },
+    "waiting": {
+      "description": "202: verifying on both calls, pending on collect",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "message"],
+      "properties": {
+        "status": { "enum": ["pending", "verifying"] },
+        "message": { "$ref": "#/$defs/message" }
+      }
+    },
+    "refused": {
+      "description": "any 4xx but 422, and 503",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "error", "message"],
+      "properties": {
+        "status": { "const": "error" },
+        "error": {
+          "enum": [
+            "bad_json",
+            "unauthorized",
+            "subscription_inactive",
+            "disabled",
+            "no_room",
+            "copy",
+            "ignored",
+            "too_large",
+            "rate_limited",
+            "unavailable"
+          ]
+        },
+        "message": { "$ref": "#/$defs/message" }
+      }
+    },
+    "invalid": {
+      "description": "422",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "error", "message", "fields"],
+      "properties": {
+        "status": { "const": "error" },
+        "error": { "const": "invalid" },
+        "message": { "$ref": "#/$defs/message" },
+        "fields": {
+          "description": "JSON pointers to what was refused, never its value",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "type": "string", "maxLength": 255 }
+        }
+      }
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interval_seconds"],
+      "properties": { "interval_seconds": { "type": "integer", "minimum": 30, "maximum": 3600 } }
+    },
+    "secret": {
+      "description": "opaque to the agent",
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 255,
+      "not": { "pattern": "[^A-Za-z0-9._-]" }
+    },
+    "message": {
+      "description": "for a person, in English; carries no credential and no value of the request",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "not": { "pattern": "[\\u0000-\\u001f\\u007f]" }
+    }
+  }
+}

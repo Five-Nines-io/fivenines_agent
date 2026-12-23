@@ -1,0 +1,15 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 429,
+  "headers": {
+    "Retry-After": "30"
+  },
+  "body": {
+    "status": "error",
+    "error": "rate_limited",
+    "message": "Too many requests."
+  }
+}

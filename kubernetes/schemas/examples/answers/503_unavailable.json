@@ -1,0 +1,15 @@
+{
+  "calls": [
+    "enroll",
+    "collect"
+  ],
+  "http_status": 503,
+  "headers": {
+    "Retry-After": "120"
+  },
+  "body": {
+    "status": "error",
+    "error": "unavailable",
+    "message": "Temporarily unavailable."
+  }
+}
