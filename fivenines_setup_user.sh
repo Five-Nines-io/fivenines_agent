@@ -1899,6 +1899,19 @@ fetch_system_uninstaller() {
     verify_from_manifest "$UNINSTALLER" "fivenines_uninstall.sh"
 }
 
+# The remote shell belongs to the system installation, and its uninstaller takes
+# it off: never under a session somebody works in, and said before. Not a word
+# on a machine that never had it.
+check_remote_shell() {
+    if [ -d /run/systemd/system ] \
+        && [ -n "$(systemctl list-units --no-legend --plain --state=activating,active,deactivating 'fivenines-shell@*' 2>/dev/null)" ]; then
+        exit_with_error "A session of the remote shell is open, and the move would end it. Nothing was changed: re-run once it is closed."
+    fi
+    if [ -e /etc/fivenines_shell ] || [ -e /etc/systemd/system/fivenines-shell.socket ]; then
+        print_warning "A user-level installation has no remote shell: this machine's is taken off with the system installation."
+    fi
+}
+
 # Before anything is installed, so a refusal leaves the host as it was.
 preflight_system_takeover() {
     if [ "$(id -u)" = "0" ]; then
@@ -1935,6 +1948,7 @@ preflight_system_takeover() {
     if ! as_root 'test -f "$1" && test -s "$1"' "$SYSTEM_CONFIG_DIR/TOKEN"; then
         exit_with_error "No system installation found: $SYSTEM_CONFIG_DIR/TOKEN is missing or empty."
     fi
+    check_remote_shell
     ensure_work_dir
     fetch_system_uninstaller || exit_with_error "Could not get a verified fivenines_uninstall.sh: nothing was changed."
     print_success "Moving the system installation to the user-level installation of $(id -un) ($INSTALL_DIR)"

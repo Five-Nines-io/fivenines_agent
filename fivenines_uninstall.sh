@@ -320,6 +320,274 @@ linked_dir_target() {
     printf '%s\n' "$ldt_target"
 }
 
+# The remote shell (systemd only), when this machine has it or had it. On one
+# that never did, nothing below is run and not a line is printed.
+shell_was_here() {
+  for swh_path in /etc/fivenines_shell /run/fivenines-shell \
+    /etc/systemd/system/fivenines-shell.socket /etc/systemd/system/fivenines-shell@.service; do
+    if [ -e "$swh_path" ] || [ -L "$swh_path" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Was this script started in a session of the remote shell? By the cgroup, and
+# by the kernel's audit session, which sudo, tmux and nohup do not change:
+# with some sudo configurations a command leaves the session's cgroup. The
+# program writes the number of each open session in a file of its own.
+in_shell_session() {
+  if grep -q '/fivenines-shell@' /proc/self/cgroup 2> /dev/null; then
+    return 0
+  fi
+  iss_audit=$(cat /proc/self/sessionid 2> /dev/null)
+  case "$iss_audit" in
+    "" | *[!0-9]* | 4294967295) return 1 ;;
+  esac
+  grep -qx "audit $iss_audit" /run/fivenines-shell/places/* 2> /dev/null
+}
+
+# The accounts of the shell's own list that exist here, a line each: name, the
+# number the list gives it ("-" for none), its number now. Status 1 when there
+# is a list and not only root could have written it.
+shell_accounts() {
+  sa_list=/etc/fivenines_shell/accounts
+  if [ ! -e "$sa_list" ] && [ ! -L "$sa_list" ]; then
+    return 0
+  fi
+  if [ ! -f "$sa_list" ] || ! root_only_chain "$sa_list"; then
+    return 1
+  fi
+  while read -r sa_name sa_uid sa_more || [ -n "$sa_name" ]; do
+    case "$sa_name" in
+      *[!a-z0-9-]*) continue ;;
+      shell-[a-z]*) ;;
+      *) continue ;;
+    esac
+    case "$sa_uid" in
+      "" | *[!0-9]*) sa_uid="-" ;;
+    esac
+    if sa_now=$(id -u "$sa_name" 2> /dev/null); then
+      printf '%s %s %s\n' "$sa_name" "$sa_uid" "$sa_now"
+    fi
+  done < "$sa_list"
+}
+
+# Said before anything of it is done.
+say_shell_removal() {
+  echo "This machine's remote shell is taken off too:"
+  echo "- Its open sessions end now, and no new one opens."
+  echo "- Its keys, its settings and its sudo rules are removed."
+  ssr_ours=""
+  ssr_sudo=""
+  while read -r ssr_name ssr_uid ssr_now; do
+    if [ -z "$ssr_name" ]; then
+      continue
+    elif [ "$ssr_uid" != "$ssr_now" ] || [ "$ssr_now" = 0 ]; then
+      echo "- The account $ssr_name (number $ssr_now) is not known to be one it made: it is left as it is."
+      continue
+    fi
+    ssr_ours="$ssr_ours $ssr_name"
+    if [ -e "/etc/sudoers.d/fivenines-shell-${ssr_name#shell-}" ] \
+      || grep -q "^$ssr_name .*sudo" /etc/fivenines_shell/accounts; then
+      ssr_sudo="$ssr_sudo $ssr_name"
+    fi
+  done << EOF
+$SHELL_ACCOUNTS
+EOF
+  if [ -n "$ssr_ours" ]; then
+    echo "- The accounts it made stay, locked, with their home directories. What runs under them"
+    echo "  is ended, their crontabs and at jobs are removed. To delete one, with its home:"
+    for ssr_name in $ssr_ours; do
+      echo "    userdel -r $ssr_name"
+    done
+    echo "  Their list stays in /etc/fivenines_shell/accounts until this script runs after the last is deleted."
+  fi
+  if [ -n "$ssr_sudo" ]; then
+    echo "- With sudo until now:$ssr_sudo. What was changed as root stays as it is."
+  fi
+}
+
+# The program's own way to turn the shell off: the open sessions say goodbye,
+# and the end of their recordings leaves through the agent, which still runs.
+# Status 2: this release has no such command (or no program root may run).
+shell_off() {
+  so_agent=/opt/fivenines/fivenines_agent
+  if [ ! -x "$so_agent" ] || ! root_only_chain "$so_agent"; then
+    return 2
+  fi
+  so_tries=1
+  while :; do
+    so_rc=0
+    so_out=$(env -i PATH="$PATH" timeout -k 5 120 "$so_agent" shell off < /dev/null 2>&1) || so_rc=$?
+    # 1 can be another command of the shell at work: asked again, once.
+    if [ "$so_rc" -ne 1 ] || [ "$so_tries" -ge 2 ]; then
+      break
+    fi
+    so_tries=2
+    sleep 5
+  done
+  if [ "$so_rc" -ne 2 ] && [ -n "$so_out" ]; then
+    printf '%s\n' "$so_out"
+  fi
+  return "$so_rc"
+}
+
+open_shell_sessions() {
+  systemctl list-units --no-legend --plain --state=activating,active,deactivating 'fivenines-shell@*' 2> /dev/null \
+    | grep -o 'fivenines-shell@[^ ]*\.service'
+}
+
+# The same by hand, for a release without that command (a rollback leaves the
+# units above an older program). The unit refuses "systemctl stop", so its
+# program gets the signal itself, and all of the unit the last one.
+end_shell_by_hand() {
+  mkdir -p /etc/fivenines_shell && : > /etc/fivenines_shell/off
+  systemctl stop fivenines-shell.socket > /dev/null 2>&1 || true
+  esh_seconds=0
+  while [ -n "$(open_shell_sessions)" ]; do
+    for esh_unit in $(open_shell_sessions); do
+      case "$esh_seconds" in
+        0) systemctl kill --kill-who=main -s TERM "$esh_unit" > /dev/null 2>&1 || true ;;
+        20) systemctl kill -s KILL "$esh_unit" > /dev/null 2>&1 || true ;;
+      esac
+    done
+    if [ "$esh_seconds" -ge 25 ]; then
+      return 1
+    fi
+    sleep 1
+    esh_seconds=$((esh_seconds + 1))
+  done
+  # What a session started and sudo moved out of its unit. 4294967295 is no
+  # session at all: every service of the machine has it.
+  # shellcheck disable=SC2013 # one word a line, here and below
+  for esh_audit in $(sed -n 's/^audit \([0-9][0-9]*\)$/\1/p' /run/fivenines-shell/places/* 2> /dev/null); do
+    if [ "$esh_audit" = 4294967295 ]; then
+      continue
+    fi
+    # shellcheck disable=SC2013
+    for esh_file in $(grep -lx "$esh_audit" /proc/[0-9]*/sessionid 2> /dev/null); do
+      esh_file="${esh_file%/*}"
+      kill -KILL "${esh_file##*/}" 2> /dev/null || true
+    done
+  done
+}
+
+# The processes running under the account of that number, the dead left out.
+account_processes() {
+  # shellcheck disable=SC2013 # one path a line, without a space
+  for ap_file in $(grep -lE "^Uid:.*[[:space:]]$1([[:space:]]|\$)" /proc/[0-9]*/status 2> /dev/null); do
+    if grep -q '^State:[[:space:]]*[A-Y]' "$ap_file" 2> /dev/null; then
+      ap_file="${ap_file%/*}"
+      echo "${ap_file##*/}"
+    fi
+  done
+}
+
+# An account the shell made: it stays, and nothing can be run under it. Its
+# home is not touched.
+close_shell_account() {
+  usermod --expiredate 1 --lock "$1" || step_failed "could not lock the account $1."
+  if [ -d /run/systemd/system ]; then
+    loginctl disable-linger "$1" > /dev/null 2>&1 || true
+    loginctl terminate-user "$1" > /dev/null 2>&1 || true
+  fi
+  # As files: crontab and at refuse an account that has expired.
+  for csa_file in "/var/spool/cron/$1" "/var/spool/cron/crontabs/$1" "/var/spool/cron/tabs/$1"; do
+    if [ -e "$csa_file" ] || [ -L "$csa_file" ]; then
+      rm -f "$csa_file" || step_failed "could not remove $csa_file."
+    fi
+  done
+  for csa_file in /var/spool/at/* /var/spool/cron/atjobs/* /var/spool/atjobs/*; do
+    if [ -f "$csa_file" ] && [ "$(stat -c '%u' "$csa_file" 2> /dev/null)" = "$2" ]; then
+      rm -f "$csa_file" || step_failed "could not remove $csa_file."
+    fi
+  done
+  csa_tries=0
+  while csa_pids=$(account_processes "$2") && [ -n "$csa_pids" ]; do
+    if [ "$csa_tries" -ge 10 ]; then
+      step_failed "programs of the account $1 still run."
+      return
+    fi
+    # shellcheck disable=SC2086 # numbers, one word each
+    kill -KILL $csa_pids 2> /dev/null || true
+    csa_tries=$((csa_tries + 1))
+    sleep 1
+  done
+}
+
+take_shell_off() {
+  tso_list=known
+  if ! SHELL_ACCOUNTS=$(shell_accounts); then
+    step_failed "/etc/fivenines_shell/accounts is not a file only root can change: it is left, and so are the accounts it names."
+    tso_list=unknown
+  fi
+  tso_kept=""
+  say_shell_removal
+
+  if [ -d /run/systemd/system ]; then
+    echo "Turning the remote shell off..."
+    tso_rc=0
+    shell_off || tso_rc=$?
+    if [ "$tso_rc" -ne 0 ]; then
+      if [ "$tso_rc" -ne 2 ]; then
+        echo "WARNING: its own command failed (exit status $tso_rc): this script turns it off instead."
+      fi
+      end_shell_by_hand || step_failed "a session of the remote shell did not end: $(open_shell_sessions | tr '\n' ' ')"
+    fi
+    systemctl disable --now fivenines-shell.socket > /dev/null 2>&1 || true
+  fi
+  for tso_path in /etc/systemd/system/fivenines-shell.socket /etc/systemd/system/fivenines-shell@.service; do
+    if [ -e "$tso_path" ] || [ -L "$tso_path" ]; then
+      echo "Removing $tso_path..."
+      rm -f "$tso_path" || step_failed "could not remove $tso_path."
+    fi
+  done
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl reset-failed 'fivenines-shell*' > /dev/null 2>&1 || true
+  fi
+  remove_as_owner /run/fivenines-shell || step_failed "could not remove /run/fivenines-shell."
+
+  # The rights first, whatever account they name: only the shell writes these.
+  for tso_path in /etc/sudoers.d/fivenines-shell-*; do
+    if [ -e "$tso_path" ] || [ -L "$tso_path" ]; then
+      echo "Removing $tso_path..."
+      rm -f "$tso_path" || step_failed "could not remove $tso_path."
+    fi
+  done
+  while read -r tso_name tso_uid tso_now; do
+    if [ -n "$tso_name" ] && [ "$tso_uid" = "$tso_now" ] && [ "$tso_now" != 0 ]; then
+      echo "Closing the account $tso_name..."
+      close_shell_account "$tso_name" "$tso_uid"
+      tso_kept="${tso_kept}${tso_name} ${tso_uid}
+"
+    fi
+  done << EOF
+$SHELL_ACCOUNTS
+EOF
+
+  if [ ! -d /etc/fivenines_shell ] && [ ! -L /etc/fivenines_shell ]; then
+    return
+  fi
+  echo "Removing the remote shell's keys and settings..."
+  if [ -z "$tso_kept" ] && [ "$tso_list" = known ]; then
+    remove_as_owner /etc/fivenines_shell || step_failed "could not remove /etc/fivenines_shell."
+    return
+  fi
+  for tso_path in /etc/fivenines_shell/* /etc/fivenines_shell/.[!.]* /etc/fivenines_shell/..?*; do
+    if [ "$tso_path" != /etc/fivenines_shell/accounts ] && { [ -e "$tso_path" ] || [ -L "$tso_path" ]; }; then
+      remove_as_owner "$tso_path" || step_failed "could not remove $tso_path."
+    fi
+  done
+  # Nobody of the list has sudo any more.
+  if [ "$tso_list" = known ] \
+    && ! { (umask 077 && printf '%s' "$tso_kept" > /etc/fivenines_shell/.accounts.new) \
+      && mv -f /etc/fivenines_shell/.accounts.new /etc/fivenines_shell/accounts; }; then
+    step_failed "could not write /etc/fivenines_shell/accounts."
+  fi
+}
+
 # Test mode: skip service management for CI testing
 if [ "${FIVENINES_TEST_MODE:-}" = "1" ]; then
   echo "WARNING: Test mode enabled - skipping service management"
@@ -337,6 +605,14 @@ step_failed() {
   echo "ERROR: $1"
   UNINSTALL_FAILED=1
 }
+
+# Before anything is touched: the uninstall ends the open sessions, and would
+# end itself halfway in one of them.
+if in_shell_session; then
+  echo "ERROR: This runs in a session of the remote shell, which the uninstall ends. Nothing was removed."
+  echo "Run it from another login: ssh, or the machine's console."
+  exit 1
+fi
 
 # The updater first: stopped while it switched or rolled back, it would
 # otherwise start the agent again after the stop below.
@@ -420,6 +696,11 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     done
   fi
 fi
+# While the agent still runs: the end of a session's recording leaves through it.
+if shell_was_here; then
+  take_shell_off
+fi
+
 # Clean up SELinux contexts before removing files
 cleanup_selinux_contexts
 

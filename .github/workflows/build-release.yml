@@ -1162,6 +1162,10 @@ jobs:
       - name: Run the sessions
         run: sudo "$(poetry env info --executable)" -m ci.remote_shell_real
 
+      # Last: the uninstaller takes the agent and the shell off this machine.
+      - name: Take the release, then everything, away under a session
+        run: sudo "$(poetry env info --executable)" -m ci.remote_shell_removal
+
   # The one check to require on a pull request. A name of its own for every
   # other run: a pull request that leaves draft keeps its commit, so with one
   # name the draft's green check, or that of a push to its feature/** branch
