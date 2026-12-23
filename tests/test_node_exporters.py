@@ -14,6 +14,7 @@ import math
 import os
 import random
 import string
+import sys
 import threading
 import time
 import uuid
@@ -23,7 +24,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from fivenines_agent import agent as agent_module
-from fivenines_agent import check_scheduler, node_exporter_read, node_exporters
+from fivenines_agent import (
+    check_scheduler,
+    node_exporter_read,
+    node_exporters,
+    server_address,
+)
 from fivenines_agent.agent import Agent
 from fivenines_agent.check_scheduler import CheckScheduler, Finished
 from fivenines_agent.node_exporter_read import Answer
@@ -308,7 +314,10 @@ def test_the_local_switch(exporters, answers, monkeypatch, capsys, value):
         (name, "not_scraped", "switched_off") for name in ("a", "b", "before", "c")
     ]
     assert answers["read"] == []
-    assert "NODE_EXPORTER_TARGETS is off, 4 entries" in capsys.readouterr().out
+    assert (
+        "NODE_EXPORTER_TARGETS is off or cannot be read, 4 entries"
+        in capsys.readouterr().out
+    )
     # On again: they are read at their next turn.
     monkeypatch.setenv("NODE_EXPORTER_TARGETS", "on")
     turn(exporters, entries[:2], 1060.0)
@@ -344,6 +353,19 @@ def test_the_local_switch(exporters, answers, monkeypatch, capsys, value):
         (b"\xef\xbb\xbfNODE_EXPORTER_TARGETS: off", False),
         # The last line that names it counts.
         (b"NODE_EXPORTER_TARGETS: off\nNODE_EXPORTER_TARGETS=on", True),
+        (b"NODE_EXPORTER_TARGETS=on\nNODE_EXPORTER_TARGETS=off", False),
+        # Two files written by PowerShell, put end to end.
+        (b"A=1\n\xef\xbb\xbfNODE_EXPORTER_TARGETS=off", False),
+        (b"A=1\n\xef\xbb\xbfNODE_EXPORTER_TARGETS=on", True),
+        (b"A=1\n\xef\xbb\xbfNODE_EXPORTER_TARGETS: off", False),
+        (b"A=1\n\xef\xbb\xbfexport NODE_EXPORTER_TARGETS=off", False),
+        (b"A=1\n\xef\xbb\xbf NODE_EXPORTER_TARGETS=off", False),
+        (b"\xef\xbb\xbf\xef\xbb\xbfNODE_EXPORTER_TARGETS=off", False),
+        # One of the two spellings refuses, wherever it is.
+        (b"NODE_EXPORTER_TARGETS=on\n\xef\xbb\xbfNODE_EXPORTER_TARGETS=off", False),
+        (b"NODE_EXPORTER_TARGETS=off\n\xef\xbb\xbfNODE_EXPORTER_TARGETS=on", False),
+        # A value taken from another name, as python-dotenv does.
+        (b"A=off\nNODE_EXPORTER_TARGETS=${A}", False),
     ],
 )
 @pytest.mark.parametrize("already", [None, "on", "off"])
@@ -356,6 +378,54 @@ def test_the_local_switch_as_the_env_file_gives_it(
     (tmp_path / ".env").write_bytes(line + b"\n")
     load_env_file(str(tmp_path / ".env"))
     assert node_exporters.allowed() is (on if already is None else already == "on")
+
+
+@pytest.mark.parametrize("mark", [b"", b"\xef\xbb\xbf"])
+@pytest.mark.parametrize(
+    "text, on",
+    [
+        ("UPPER=off", False),
+        ("lower=off", False),
+        ("lower=on", True),
+        ("UPPER=off\nlower=on\nUPPER=off", False),
+        ("UPPER=off\nlower=on", False),
+        ("lower=on\nUPPER=off", False),
+        ("UPPER: off\nlower=on", False),
+        ("UPPER=on\nlower=yes", True),
+    ],
+)
+def test_the_local_switch_on_windows_which_reads_a_name_in_any_case(
+    monkeypatch, tmp_path, mark, text, on
+):
+    monkeypatch.setattr(server_address, "is_windows", lambda: True)
+    monkeypatch.setattr(os, "environ", {})
+    text = text.replace("UPPER", "NODE_EXPORTER_TARGETS")
+    text = text.replace("lower", "node_exporter_targets")
+    (tmp_path / ".env").write_bytes(mark + b"LOG_LEVEL=info\n" + text.encode())
+    load_env_file(str(tmp_path / ".env"))
+    assert node_exporters.allowed() is on
+
+
+@pytest.mark.parametrize(
+    "environment, on",
+    [
+        ({}, True),
+        ({"\ufeffNODE_EXPORTER_TARGETS": "off"}, False),
+        ({"\ufeffNODE_EXPORTER_TARGETS": "on"}, True),
+        # The same bytes where the locale is not UTF-8.
+        pytest.param(
+            {"\udcef\udcbb\udcbfNODE_EXPORTER_TARGETS": "off"},
+            False,
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX names"),
+        ),
+        ({"\ufeffNODE_EXPORTER_TARGETS": "off", "NODE_EXPORTER_TARGETS": "on"}, True),
+    ],
+)
+def test_the_local_switch_behind_a_mark_in_the_environment(
+    monkeypatch, environment, on
+):
+    monkeypatch.setattr(os, "environ", environment)
+    assert node_exporters.allowed() is on
 
 
 def test_forgotten_targets_leave_nothing(exporters, answers):

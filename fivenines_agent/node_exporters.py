@@ -45,7 +45,7 @@ from fivenines_agent.node_exporter_read import (
     number,
     target,
 )
-from fivenines_agent.server_address import NODE_EXPORTER_SWITCH
+from fivenines_agent.server_address import NODE_EXPORTER_SWITCH, is_yes
 from fivenines_agent.uptime_checks import HARVEST_DEADLINE
 
 OVER_LIMIT = "over_limit"
@@ -177,11 +177,15 @@ def _without_values(method):
 
 def allowed():
     """The local veto of whoever runs this machine: "off" and no request
-    leaves. Only an empty value or a plain yes leaves the reads on: somebody who
-    wrote another word there wanted them off, and so did somebody whose line in
-    .env cannot be read (server_address.load_env_file)."""
-    value = os.environ.get(NODE_EXPORTER_SWITCH, "")
-    return value.strip().lower() in ("", "1", "true", "on", "yes")
+    leaves. `.env` is part of the environment (server_address.load_env_file). A
+    name behind a byte order mark counts when there is no other: compared as
+    bytes, since a locale that is not UTF-8 shows the mark otherwise."""
+    value = os.environ.get(NODE_EXPORTER_SWITCH)
+    if value is None:
+        marked = ("\ufeff" + NODE_EXPORTER_SWITCH).encode()
+        named = (v for name, v in os.environ.items() if os.fsencode(name) == marked)
+        value = next(named, "")
+    return is_yes(value)
 
 
 class NodeExporters:
@@ -431,7 +435,8 @@ class NodeExporters:
         total, dropped, refused, over_limit, switched_off = problems
         if switched_off:
             log(
-                f"node_exporters: {NODE_EXPORTER_SWITCH} is off, {total} entries refused",
+                f"node_exporters: {NODE_EXPORTER_SWITCH} is off or cannot be read, "
+                f"{total} entries refused",
                 "warn",
             )
         if dropped or refused or over_limit:

@@ -91,6 +91,7 @@ _REFUSED = [
         "fd00:ec2::254/128",
         "fd00:c1::a9fe:a9fe/128",
         "fd00:42::42/128",
+        "fd00:a9fe:a9fe::1/128",
         "fd20:ce::254/128",
     )
 ]
@@ -501,9 +502,9 @@ class _Page:
     def _read(self, chunk_size):
         try:
             return self._response.read(chunk_size)
-        except (ValueError, OverflowError):
-            # A chunk whose size is below -1: http.client asks for that many,
-            # or below what the platform's integer holds.
+        except (ValueError, OverflowError, http.client.LineTooLong):
+            # A chunk whose size is below -1 (http.client asks for that many),
+            # below what the platform's integer holds, or on a line without end.
             raise _Failed(HTTP_ERROR) from None
 
     @property
