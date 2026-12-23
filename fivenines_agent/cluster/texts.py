@@ -49,12 +49,12 @@ _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
 # of a JSON text whose value is quoted too, those of a registry's credentials
 # included: 'secret "x-token": not found' names a secret and holds none.
 _ASSIGNED_RE = re.compile(
-    rf"(?:{_LABELLED}\s*(?:=\s*|:\s+|:(?=\\*[\"']))"
+    rf"({_LABELLED}\s*(?:=\s*|:\s+|:(?=\\*[\"']))"
     rf"|(?=-){_LABELLED}{_NEXT}"
     rf"""|{_LABELLED}{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
     rf"|(?:{_LABELLED}|\"(?:auth|identitytoken|registrytoken))"
     r"\\*\"\s*:\s*(?=\\*\"))"
-    # What comes before a credential, and is none.
+    # What can come before a credential. It goes too: it can be the password.
     r"(?:(?:bearer|basic|digest|negotiate|ntlm)\s+)*",
     re.IGNORECASE,
 )
@@ -107,7 +107,7 @@ _TOKEN_RE = re.compile(
     r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
     # GitLab; "glagent-kubernetes-controller-RC1" names an image.
     r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|soat|ffct)-[\w.-]{20,}"
-    r"|glagent-[\w-]{50}(?![\w-])"
+    r"|glagent-(?![\w-]{10}[0-9a-f]{40})[\w-]{50}(?![\w-])"
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
     r"|xox[a-z]-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"  # Slack
     # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
@@ -212,7 +212,7 @@ def _without_assigned(text):
     while label := _ASSIGNED_RE.search(text, after):
         start = label.end()
         if label.start() >= at:
-            kept += [text[at:start], _REDACTED]
+            kept += [text[at : label.end(1)], _REDACTED]
         # From the last label on, not from the start of the text each time.
         around, seen = _open_quote(text, start, seen, around), start
         own = _OPENING_RE.match(text, start)

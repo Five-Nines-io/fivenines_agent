@@ -275,6 +275,7 @@ def test_a_token_that_says_what_it_is_goes(token):
         "reg.example/ops/glagent-kubernetes-controller:1",
         "reg.example/shop/api:glagent-kubernetes-controller-RC1",
         f"reg.example/shop/api:glagent-kubernetes-controller-RC1-{COMMIT}",
+        f"reg.example/shop/api:glagent-collector-{COMMIT}",
         f"reg.example/ops/glagent-kubernetes-controller:{COMMIT}",
         "reg.example/glance-api-ubuntu-jammy-with-a-long-tag:2026.1",
         "reg.example/hf_transformers_text_generation_inference:3",
@@ -588,10 +589,12 @@ def test_a_text_that_only_names_a_secret_stays_whole(text):
         # What says how a credential is written is not the credential.
         (
             "invalid credentials: Bearer planted x",
-            "invalid credentials: Bearer [REDACTED] x",
+            "invalid credentials: [REDACTED] x",
         ),
-        ("token=basic planted x", "token=[REDACTED] [REDACTED] x"),
+        ("token=basic planted x", "token=[REDACTED] x"),
         ("a-token=/a,Authorization: NTLM planted x", "a-token=[REDACTED] x"),
+        ("run --password basic --size 3", "run --password [REDACTED] 3"),
+        ("token: Bearer 'planted two' x", "token=[REDACTED] x"),
         # Another label in the value of the first.
         ('token-file=/a,password="planted two" x', "token-file=[REDACTED] x"),
         ("--api-key-file=/a;--password planted x", "--api-key-file=[REDACTED] x"),
