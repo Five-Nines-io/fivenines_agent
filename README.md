@@ -745,7 +745,8 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
   installers start it, and until it reads `API_URL` it reports to fivenines.io
   with the token you gave it. The same goes for a
   [move between the two kinds of installation](#switching-between-user-level-and-system-installation),
-  which leaves `.env` behind: write it in the new place first.
+  which leaves `.env` and the certificate file behind: put both in the new
+  place first, with the file's new path in `API_CA_FILE`.
 - UNRAID rebuilds `/etc` at every boot, and the agent's boot script puts back
   only its token and machine identity: without `.env` the agent reports to
   fivenines.io again after a reboot. Keep `.env` and the certificate file on the
@@ -761,10 +762,11 @@ API_CA_FILE=/etc/fivenines_agent/ca.crt
 Restart the agent after a change of either line, of the file, or of the system's
 list. With a value it cannot use, the agent sends nothing, writes one line that
 starts with `[CRITICAL]` in its log and exits; its service starts it again a few
-seconds later. Nothing does on UNRAID, on Synology or for a user-level agent:
-start it yourself. `.env` is a UTF-8 file: the UTF-16 one that `>` writes in
-Windows PowerShell stops the agent with a Python error instead. A server it cannot reach
-or whose certificate it refuses is an `[ERROR]` line with the reason.
+seconds later (up to a minute on Windows). Nothing does on UNRAID, on Synology
+or for a user-level agent: start it yourself. `.env` is a UTF-8 file: the
+UTF-16 one that `>` writes in Windows PowerShell stops the agent with a Python
+error instead. A server it cannot reach or whose certificate it refuses is an
+`[ERROR]` line with the reason.
 
 ### Cloning VMs or building golden images
 
