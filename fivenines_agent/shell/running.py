@@ -24,7 +24,9 @@ from fivenines_agent.shell.terminal import Terminal, start_shell
 FIRST_LINE = b"[fivenines] This session is recorded.\r\n"
 OUT_MOST = 131_072  # what waits for the agent, beside what the session keeps
 WRITE_MOST = 4096
-LAST_READS = 4  # of 32,768 bytes: what a shell that exits leaves behind
+# Of 32,768 bytes each. The kernel holds less than one of them for a terminal (8 KB, and
+# the 4 KB of the line discipline): the others are for a read that comes back short.
+LAST_READS = 4
 END_EVERY = 0.05
 END_LIMIT = 10.0  # for a process that the kernel holds
 SEAL_LIMIT = 2.0  # for the recording, which does not wait for that one
