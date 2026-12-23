@@ -523,6 +523,14 @@ def test_a_text_that_only_names_a_secret_stays_whole(text):
         ("https://a:password=pl@nted/b", "https://[REDACTED]"),
         ("the password is wrong", "the password is wrong"),
         ('password: "planted two" x', "password=[REDACTED] x"),
+        (
+            'msg="cannot refresh token: " password="planted two" x',
+            'msg="cannot refresh token=[REDACTED] x',
+        ),
+        (
+            "msg='no token: ' password='planted two' x",
+            "msg='no token=[REDACTED] x",
+        ),
         (r"api_key : \'planted two\' x", "api_key=[REDACTED] x"),
         ('db-secret.key = "planted two" x', "db-secret.key=[REDACTED] x"),
         (

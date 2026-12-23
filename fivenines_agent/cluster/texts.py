@@ -60,6 +60,8 @@ _MARK_RE = re.compile(r"""\\*["']""")
 _UNTIL_BLANK_RE = re.compile(r"\S*")
 # After what was taken for a value, and was the key of one.
 _THEN_RE = re.compile(r"\s*:\s*(?=\\*\")")
+# At the end of what was taken for a value: the quote that ended it opens one.
+_LABEL_LAST_RE = re.compile(rf"{_LABELLED}\s*[=:]\s*\Z", re.IGNORECASE)
 # Go's %q, or what is left of one in a text cut short.
 _QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
 _WORD_RE = re.compile(r"[^\s\"]+")
@@ -202,11 +204,16 @@ def _without_assigned(text):
         around, seen = _open_quote(text, start, seen, around), start
         own = _OPENING_RE.match(text, start)
         if own and (around is None or around[0] == own[0]):
-            at = _closing(own[0], text, own.end())[1]
-            while then := _THEN_RE.match(text, at):
-                kept += [then[0], _REDACTED]
-                own = _OPENING_RE.match(text, then.end())
-                at = _closing(own[0], text, own.end())[1]
+            while own:
+                begin = own.end()
+                last, at = _closing(own[0], text, begin)
+                if then := _THEN_RE.match(text, at):
+                    kept += [then[0], _REDACTED]
+                    own = _OPENING_RE.match(text, then.end())
+                elif _LABEL_LAST_RE.search(text, begin, last):
+                    own = _OPENING_RE.match(text, last)
+                else:
+                    own = None
         elif around:
             at = _closing(around[0], text, start)[0]
         else:
