@@ -22,6 +22,7 @@ from fivenines_agent.shell.settings import Machine
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LANG = re.compile(r"""LANG=(["']?)([A-Za-z0-9_.@-]{1,64})\1""")
 READ_MOST = 32_768  # what one message of the output holds
+WORD_LIMIT = 10.0  # for the new process, which has some calls of the kernel to make
 
 
 def _language(machine: Machine) -> str:
@@ -206,6 +207,7 @@ def start_shell(
             ours.close()
             _run_shell(slave, account, groups, variables, network, gate.fileno())
         gate.close()
+        ours.settimeout(WORD_LIMIT)
         if ours.recv(1):  # else it ended, and the terminal shows why
             note(pid)
             ours.send(b"1")

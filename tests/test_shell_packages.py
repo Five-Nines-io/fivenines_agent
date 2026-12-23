@@ -1,5 +1,6 @@
 """Who holds the package manager's lock, and what a killed session leaves."""
 
+import errno
 import os
 import re
 import signal
@@ -136,6 +137,40 @@ def test_a_file_with_another_name_is_not_looked_at(fake, lock, tmp_path, monkeyp
         open(lock + ".go", "w").close()
 
 
+@pytest.mark.parametrize("where", ["a file", "a process", "the list", "none"])
+def test_what_cannot_be_looked_at_is_not_nobody(fake, lock, monkeypatch, where):
+    """And whoever holds it is found all the same, when another one is unreadable."""
+    real, below = os.readlink, packages.below
+
+    def fails(path):
+        raise OSError(5, "Input/output error")
+
+    if where == "a file":
+        monkeypatch.setattr(packages.os, "readlink", fails)
+    elif where == "a process":
+        monkeypatch.setattr(packages, "accounts_of", fails)
+    elif where == "the list":
+        monkeypatch.setattr(packages, "below", lambda: (set(), False))
+    with worker(lock) as child:
+        if where == "none":
+            assert packages.holder(fake.machine, sure=True) == (child.pid, lock)
+        else:
+            with pytest.raises(OSError):
+                packages.holder(fake.machine, sure=True)
+        if where == "a process":  # nor can it be known whether it ended
+            monkeypatch.setattr(packages, "started_at", fails)
+            with pytest.raises(OSError):
+                packages.holder(fake.machine, sure=True)
+        monkeypatch.setattr(packages, "below", lambda: ({1, child.pid}, False))
+        monkeypatch.setattr(
+            packages, "accounts_of", lambda n: fails(n) if n == 1 else [0, os.getuid()]
+        )
+        monkeypatch.setattr(packages.os, "readlink", real)
+        assert packages.holder(fake.machine, sure=True) == (child.pid, lock)
+        monkeypatch.setattr(packages, "below", below)
+        open(lock + ".go", "w").close()
+
+
 def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
     """On two disks: each is looked at, whichever comes last."""
     one = os.stat(lock)
@@ -195,7 +230,7 @@ def test_one_that_ends_while_it_is_looked_at(fake, lock, monkeypatch):
             raise FileNotFoundError(2, "No such file or directory", path)
 
         monkeypatch.setattr(packages.os, "listdir", ended)
-        monkeypatch.setattr(packages, "below", lambda: {child.pid})
+        monkeypatch.setattr(packages, "below", lambda: ({child.pid}, True))
         assert packages.holder(fake.machine) is None
         monkeypatch.undo()
         monkeypatch.setattr(packages.os, "stat", lambda p, s=os.stat: _gone(p, s))
@@ -283,7 +318,7 @@ def test_the_next_session_ends_it_too(fake, monkeypatch):
 def test_one_that_the_kernel_holds_does_not_stop_us(monkeypatch):
     signals, table = [], {5: (1, 5), 6: (1, 6)}
     audits(monkeypatch, {5: AUDIT})
-    monkeypatch.setattr(processes, "_table", lambda dead: dict(table))
+    monkeypatch.setattr(processes, "_table", lambda dead: (dict(table), True))
     monkeypatch.setattr(processes, "signal_one", lambda *a: not signals.append(a))
     assert processes.end_audit_session(AUDIT, 0.05) == (1, False)
     assert {a[:2] for a in signals} == {(5, signal.SIGKILL)}
@@ -301,9 +336,15 @@ def test_a_look_that_fails_does_not_find_nobody(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(processes, "open", full, raising=False)
         assert processes.end_audit_session(AUDIT, 0.05) == (0, False)
-    monkeypatch.setattr(processes, "_table", lambda dead: {5: (1, 5)})
+    monkeypatch.setattr(processes, "_table", lambda dead: ({5: (1, 5)}, True))
     monkeypatch.setattr(processes, "open", full, raising=False)
     assert processes.end_audit_session(AUDIT, 0.05) == (0, False)
+    # One that cannot be read does not keep the others from their end.
+    signals = []
+    monkeypatch.setattr(processes, "_table", lambda dead: ({5: 0, 6: 0}, True))
+    monkeypatch.setattr(processes, "signal_one", lambda *a: signals.append(a[0]))
+    is_one = lambda pid: full() if pid == 5 else True  # noqa: E731
+    assert processes.end_those(is_one, 0.05) == (0, False) and set(signals) == {6}
     for look in (processes.started_at, processes.accounts_of, processes.audit_session):
         with pytest.raises(OSError):
             look(5)
@@ -317,7 +358,9 @@ def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch, held):
     stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     before = set(os.listdir("/proc/self/fd"))
     answers = iter([True, False])
-    monkeypatch.setattr(processes, "_table", lambda dead: {stranger.pid: (1, 1)})
+    monkeypatch.setattr(
+        processes, "_table", lambda dead: ({stranger.pid: (1, 1)}, True)
+    )
     is_one = lambda pid: next(answers, False)  # noqa: E731
     assert processes.end_those(is_one, 20.0) == (0, True)
     assert stranger.poll() is None
@@ -327,11 +370,27 @@ def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch, held):
     assert set(os.listdir("/proc/self/fd")) == before
 
 
+def test_no_signal_when_nobody_can_be_held(monkeypatch):
+    """Not an old kernel: its number can be another's when the signal comes."""
+    child = subprocess.Popen(["sleep", "60"])
+    for number in (errno.EMFILE, errno.ESRCH):
+        monkeypatch.setattr(kernel.ctypes, "get_errno", lambda: number)
+        monkeypatch.setattr(kernel, "PIDFD_OPEN", 0xFFFF)
+        if number == errno.ESRCH:  # it ended already
+            assert not kernel.signal_one(child.pid, signal.SIGKILL, lambda pid: True)
+            continue
+        with pytest.raises(OSError, match="pidfd_open"):
+            kernel.signal_one(child.pid, signal.SIGKILL, lambda pid: True)
+    assert child.poll() is None
+    child.kill()
+    child.wait()
+
+
 def test_one_that_ends_before_the_signal_was_there(monkeypatch):
     """That look did not find nobody: what it started can be there."""
     looks = []
     monkeypatch.setattr(
-        processes, "_table", lambda dead: looks.append(1) or {5: (1, 5)}
+        processes, "_table", lambda dead: looks.append(1) or ({5: (1, 5)}, True)
     )
     monkeypatch.setattr(processes, "signal_one", lambda *_: False)
     assert processes.end_those(lambda pid: len(looks) == 3, 20.0) == (0, True)
@@ -343,7 +402,7 @@ def test_one_that_starts_another_and_ends_is_found(monkeypatch):
     tables = iter([{}, {}, {5: (1, 5)}])
     signals = []
     audits(monkeypatch, {5: AUDIT})
-    monkeypatch.setattr(processes, "_table", lambda dead: next(tables, {}))
+    monkeypatch.setattr(processes, "_table", lambda dead: (next(tables, {}), True))
     monkeypatch.setattr(processes, "signal_one", lambda *a: not signals.append(a))
     assert processes.end_audit_session(AUDIT, 20.0) == (1, True) and signals
 

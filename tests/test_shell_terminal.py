@@ -295,6 +295,14 @@ def test_one_that_ended_before_is_not_noted(fake, as_we_are, monkeypatch):
     assert noted == []
 
 
+def test_a_new_process_that_says_nothing(fake, as_we_are, monkeypatch):
+    monkeypatch.setattr(terminal, "WORD_LIMIT", 0.05)
+    monkeypatch.setattr(terminal, "_run_shell", lambda *_: time.sleep(1) or os._exit(0))
+    with pytest.raises(TimeoutError):
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, print)
+    os.wait()
+
+
 def test_the_word_that_comes_or_never_does():
     ours, gate = socket.socketpair()
     ours.send(b"1")
@@ -393,9 +401,9 @@ def test_a_group_is_signalled_when_all_of_it_is_ours(monkeypatch):
         80: (me, -1),  # about to be nothing
         81: (me, 0),
     }
-    monkeypatch.setattr(processes, "_table", lambda: table)
-    below, groups = processes._below({60})
-    assert below == {51, 52, 53, 70, 80, 81} and groups == {52}
+    monkeypatch.setattr(processes, "_table", lambda: (table, True))
+    below, groups, whole = processes._below({60})
+    assert below == {51, 52, 53, 70, 80, 81} and groups == {52} and whole
 
 
 def test_a_program_that_starts_others_without_end(monkeypatch):
@@ -404,7 +412,7 @@ def test_a_program_that_starts_others_without_end(monkeypatch):
 
     def below(spare):
         looks.append(100 + len(looks))
-        return set(looks), {looks[0]}
+        return set(looks), {looks[0]}, True
 
     monkeypatch.setattr(processes, "_below", below)
     monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
@@ -485,7 +493,25 @@ def test_a_process_that_ends_while_we_look(monkeypatch):
     processes._signal(2**22 + 1, signal.SIGKILL)  # no such number
     real = os.listdir
     monkeypatch.setattr(os, "listdir", lambda path: [*real(path), "4194305"])
-    assert 4194305 not in processes._table()
+    table, whole = processes._table()
+    assert 4194305 not in table and whole
+
+
+def test_a_process_that_cannot_be_read_is_not_nobody(monkeypatch):
+    """Whether it is ours is not known: `end_all` is called again."""
+    real = processes._fields
+
+    def fails(pid):
+        if pid == "1":
+            raise OSError(24, "Too many open files")
+        return real(pid)
+
+    spare = processes.children()
+    assert processes.end_all(spare) == 0
+    monkeypatch.setattr(processes, "_fields", fails)
+    assert processes.end_all(spare) == 1 and processes.children() == spare
+    monkeypatch.setattr(os, "listdir", lambda path: fails("1"))
+    assert processes._table() == ({}, False)
 
 
 # --- the way back -------------------------------------------------------------------------

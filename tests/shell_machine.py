@@ -26,7 +26,8 @@ daemon = 0
 if os.path.exists(sys.argv[1] + ".daemon"):
     daemon = int(os.popen("setsid sleep 60 > /dev/null 2>&1 & echo $!").read())
 print(f"pid={os.getpid()}=", flush=True)
-while not os.path.exists(sys.argv[1] + ".go"):
+until = time.monotonic() + 60  # a test that failed never says it
+while not os.path.exists(sys.argv[1] + ".go") and time.monotonic() < until:
     time.sleep(0.01)
 while os.path.exists(sys.argv[1] + ".after"):
     held.close()  # and it works on, without the lock

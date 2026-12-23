@@ -39,6 +39,7 @@ FINISH_LIMIT = 600.0  # for a package manager at work when the session ends
 # dnf lets go of the lock before it writes what it did. One that had it less than this
 # ago is still at work; later, it can be a shell of root that took it once.
 AFTER_LOCK = 60.0
+UNSURE_LIMIT = 10.0  # when it cannot be known whether there is one
 
 Holder = tuple[int, str, int | None]  # its number, the lock, and when it began
 
@@ -93,6 +94,8 @@ class Running:
         self._holds: Holder | None = None  # who is waited for
         self._last: Holder | None = None  # who was seen with the lock, and until
         self._last_until = NEVER  # when it counts without it
+        self._unsure = False  # the last look for it failed
+        self._unsure_until = NEVER
         self._finish_until = NEVER
         self._finished = False  # nobody is waited for any more
 
@@ -300,11 +303,14 @@ class Running:
             if last and last[2] is not None and started_at(last[0]) == last[2]:
                 return last
             found = holder(self._machine, sure)
-            return (*found, started_at(found[0])) if found else None
+            held = (*found, started_at(found[0])) if found else None
         except OSError as error:
-            if not self._holds:
+            if not self._holds and not self._unsure:
                 self._say(f"the package manager's lock cannot be read: {error}")
+            self._unsure = True
             return self._holds
+        self._unsure = False
+        return held
 
     def _lets_finish(self, now: float) -> bool:
         """Whether a package manager is still at work, and may be. Until it is done
@@ -312,18 +318,23 @@ class Running:
         ends: dnf lets go of the lock first, and then writes what it did."""
         if self._finished:
             return False
-        if self._holds and now < self._clean_at and not self._relayed.all_at_once:
+        waits = self._holds or self._unsure_until != NEVER
+        if waits and now < self._clean_at and not self._relayed.all_at_once:
             return True  # its output woke us, and it was looked at just now
         self._clean_at = now + FINISH_EVERY
         held = None
         if now < self._finish_until and not self._relayed.all_at_once:
             held = self._holder(now, sure=True)
+            if self._unsure and not held:
+                self._unsure_until = min(self._unsure_until, now + UNSURE_LIMIT)
+                if now < self._unsure_until:
+                    return True
         if held and not self._holds:
             self._say(f"process {held[0]} holds {held[1]}: it may finish")
         elif self._holds and not held:
             self._say(f"process {self._holds[0]} is waited for no more")
         self._holds = self._last = held
-        self._last_until = NEVER
+        self._last_until = self._unsure_until = NEVER
         self._finished = held is None
         return not self._finished
 

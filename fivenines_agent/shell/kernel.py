@@ -1,6 +1,7 @@
 """Calls of the kernel that our Python 3.11 does not give."""
 
 import ctypes
+import errno
 import os
 from collections.abc import Callable
 
@@ -43,8 +44,13 @@ def enter_network(network: int) -> None:
 def signal_one(pid: int, number: int, is_one: Callable[[int], bool]) -> bool:
     """Whether it was the one that is meant, and got the signal. The number of a
     process that ended is given to another; one that is held keeps it. A kernel
-    before 5.3 holds none: it is asked right before the signal then."""
+    before 5.3 holds none: it is asked right before the signal then. One that holds
+    them, and not this time, has it asked again later: nobody gets a signal."""
     held = _libc.syscall(PIDFD_OPEN, pid, 0)
+    if held < 0 and (failed := ctypes.get_errno()) != errno.ENOSYS:
+        if failed == errno.ESRCH:
+            return False
+        raise OSError(failed, f"pidfd_open: {os.strerror(failed)}")
     try:
         if not is_one(pid):
             return False

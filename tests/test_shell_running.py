@@ -816,7 +816,30 @@ def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch
     nothing_is_left(fake)
 
 
-def test_a_table_that_cannot_be_read(fake, agent, lock):
+def test_a_table_that_cannot_be_read_when_the_end_comes(fake, agent, lock, monkeypatch):
+    """Whether somebody is at work is not known, so nothing is ended yet."""
+    pid = works(agent, lock)
+    real, fails = running.holder, [1, 1]
+
+    def holder(machine, sure):
+        if sure and fails and fails.pop():
+            raise OSError(24, "Too many open files")
+        return real(machine, sure)
+
+    monkeypatch.setattr(running, "holder", holder)
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    assert is_alive(pid) and not fails
+    open(lock + ".go", "w").close()
+    agent.end()
+    assert sum("lock cannot be read" in line for line in agent.lines) == 1
+    assert os.path.exists(lock + ".done")
+    nothing_is_left(fake)
+
+
+def test_a_table_that_cannot_be_read(fake, agent, lock, monkeypatch):
+    assert running.UNSURE_LIMIT == 10.0
+    monkeypatch.setattr(running, "UNSURE_LIMIT", 0.7)
     object.__setattr__(fake.machine, "locks", fake.path("etc/absent"))
     pids = started(agent.open())
     agent.type("close")

@@ -41,30 +41,37 @@ def started_at(pid: int) -> int | None:
     return None if _is_dead(fields) else int(fields[19])
 
 
-def _table(dead: bool = True) -> dict[int, tuple[int, int]]:
-    """Each process: its parent, and its group."""
-    table = {}
-    for name in os.listdir("/proc"):
+def _table(dead: bool = True) -> tuple[dict[int, tuple[int, int]], bool]:
+    """Each process: its parent, and its group. And whether all could be read."""
+    table, whole = {}, True
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return {}, False
+    for name in names:
         if not name.isdigit():
             continue
         try:
             fields = _fields(name)
         except GONE:
             continue  # it ended meanwhile
+        except OSError:
+            whole = False
+            continue
         if dead or not _is_dead(fields):
             table[int(name)] = int(fields[1]), int(fields[2])
-    return table
+    return table, whole
 
 
 def children() -> set[int]:
     me = os.getpid()
-    return {pid for pid, (parent, _) in _table().items() if parent == me}
+    return {pid for pid, (parent, _) in _table()[0].items() if parent == me}
 
 
-def _below(spare: Collection[int]) -> tuple[set[int], set[int]]:
-    """The processes under this one, dead ones too, and the groups that have no
-    other member. `spare` and what is under them are left out."""
-    table = _table()
+def _below(spare: Collection[int]) -> tuple[set[int], set[int], bool]:
+    """The processes under this one, dead ones too, the groups that have no other
+    member, and whether that is all. `spare` and what is under them are left out."""
+    table, whole = _table()
     under: dict[int, list[int]] = {}
     for pid, (parent, _) in table.items():
         under.setdefault(parent, []).append(pid)
@@ -77,12 +84,13 @@ def _below(spare: Collection[int]) -> tuple[set[int], set[int]]:
     groups = {group for pid, (_, group) in table.items() if pid in below}
     groups -= {group for pid, (_, group) in table.items() if pid not in below}
     # The kernel says 0 or -1 for one that is about to be nothing.
-    return below, {group for group in groups if group > 1}
+    return below, {group for group in groups if group > 1}, whole
 
 
-def below() -> set[int]:
-    """Every process of this session, but this one."""
-    return _below(())[0]
+def below() -> tuple[set[int], bool]:
+    """Every process of this session but this one, and whether that is all."""
+    below, _, whole = _below(())
+    return below, whole
 
 
 def _signal(pid: int, number: int) -> None:
@@ -184,29 +192,30 @@ def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
     """Those that are not below us: how many were found, and whether none is left.
 
     One look that finds nobody proves nothing, since one that starts another and
-    ends can have been between the two. A program that does only that could stay
-    unseen; to leave our unit takes root, who could change the audit's number as
-    well. Nor does a look that fails. A dead one is not left: only its parent, who may
-    be anybody, can take it away."""
+    ends can have been between the two, nor does a look that fails. A program that does
+    only that, and left our unit, could stay unseen: a limit, and no more than what an
+    account can leave behind with cron. A dead one is not left: only its parent, who
+    may be anybody, can take it away."""
     seen: set[int] = set()
     quiet, until = 0, time.monotonic() + limit
     while quiet < QUIET_LOOKS and time.monotonic() < until:
-        quiet += 1
-        try:
-            for pid in _table(dead=False):
+        table, whole = _table(dead=False)
+        quiet = quiet + 1 if whole else 0
+        for pid in table:
+            try:
                 if pid == os.getpid() or not is_one(pid):
                     continue
                 quiet = 0  # even when it ends by itself before the signal
                 if signal_one(pid, signal.SIGKILL, is_one):
                     seen.add(pid)
-        except OSError:
-            quiet = 0
+            except OSError:
+                quiet = 0  # the others are looked at all the same
         time.sleep(0.01)
     return len(seen), quiet == QUIET_LOOKS
 
 
 def end_all(spare: Collection[int]) -> int:
-    """One round: how many there were, dead ones too. 0: nothing is left.
+    """One round: how many there were, dead ones too. 0: nothing is left, for sure.
 
     Each one is stopped first, until a look finds no new one: a program that
     starts others faster than they are killed cannot win. With each its group,
@@ -227,7 +236,7 @@ def end_all(spare: Collection[int]) -> int:
         # Never one of the last look: until it is taken away, nobody else gets the
         # number of a dead one.
         _take_away(below)
-        below, groups = _below(spare)
+        below, groups, whole = _below(spare)
         first = first or len(below)
         found = below | {-group for group in groups}
         if found <= seen:
@@ -238,4 +247,4 @@ def end_all(spare: Collection[int]) -> int:
     for pid in found:
         _signal(pid, signal.SIGKILL)
     _take_away(below)
-    return first
+    return first or (0 if whole else 1)
