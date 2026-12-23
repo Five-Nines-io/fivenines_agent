@@ -81,6 +81,39 @@ def test_the_last_healthy_pods_go_first(reading):
     assert found["deployments"]["status"] == "ok"
 
 
+def test_a_row_is_not_cut_for_bytes_that_went_already(reading):
+    """Each row that goes frees what it weighed, no less and no more."""
+    pods = [{"name": f"bad-{n}", "problem": {"code": "oom"}} for n in range(9)]
+    reading = {"nodes": section([]), "pods": section(pods, problems_complete=True)}
+    for name in fit._CUT_ORDER[1:]:
+        reading[name] = section([])
+    for left in range(9):
+        found = copy.deepcopy(reading)
+        found["pods"].update(
+            status="truncated", problems_complete=False, items=pods[:left]
+        )
+        weight = len(json.dumps(found))
+        again = copy.deepcopy(reading)
+        fit.fit(again, weight)
+        assert again == found
+
+
+def test_the_only_row_of_a_section_frees_no_comma():
+    reading = {
+        name: {"status": "truncated", "items": []}
+        for name in ("nodes", *fit._CUT_ORDER)
+    }
+    row = {"problem": {"code": "oom"}, "state": "failed"}
+    both = sorted(("jobs", "pods"), key=fit._CUT_ORDER.index)
+    for name in both:
+        reading[name]["items"] = [row]
+    one = copy.deepcopy(reading)
+    one[both[0]]["items"] = []
+    limit = len(json.dumps(one)) - 1
+    fit.fit(reading, limit)
+    assert len(json.dumps(reading)) <= limit
+
+
 def test_every_healthy_row_goes_before_one_with_a_problem(reading):
     healthy = {"ok-0", "ok-1", "ok-2", "ran", "never", "bound", "fine"}
     weight = sum(

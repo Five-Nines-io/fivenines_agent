@@ -195,7 +195,7 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
   wrong counts as absent.
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
   holds them to null. The agent removes user names, passwords and queries from their URLs, what follows `password=` or the
-  like, and long tokens, before it cuts them.
+  like, long tokens, and the parts of such a user name or password that the text repeats elsewhere, before it cuts them.
 - `images` are cleaned the same way: a workload can be created with a URL as its image, password included. A commit's id
   (40 or 64 hexadecimal digits) in a tag stays, though it looks like a long token: it says which version runs.
 
@@ -241,6 +241,8 @@ all that section 6 lists, and read or change the Secret that keeps the cluster's
 
 - A StatefulSet is `complete` as soon as Kubernetes has no other version on its way (`currentRevision` is `updateRevision`): also
   when a copy sits on a dead node, and when it is new or being scaled and its copies are not all there. The counters say that.
+  With another version on its way, it is `complete` once every copy runs that version and is ready.
+- A DaemonSet is `complete` once every copy runs the last version, ready or not: the counters and the pods' problems say the rest.
 - With the update strategy `OnDelete`, a copy changes when a person deletes it: `rollout` is null until all are updated.
 
 ### 4.3 `cronjobs` and `jobs`
@@ -326,6 +328,8 @@ One row per PersistentVolumeClaim.
 | `usage` | `{used_bytes, capacity_bytes, space}`, or null |
 | `usage_missing` | null when `usage` is there; else `not_mounted`, `kubelet_unread` (its node's kubelet was not read) or `not_reported` (it was, and says nothing of this volume) |
 
+A pod that still waits for its volume does not mount it: `node` is null and `usage_missing` is `not_mounted`.
+
 `usage.space` says whose space the figures are, the first that applies: `node_disk` when the capacity is the size of one of that
 node's own filesystems (k3s' `local-path`: the claim's size limits nothing); `own` when it is at most 1.2 times the claim; else
 `shared`. Null when it cannot be told.
@@ -337,7 +341,8 @@ and the newest gives the rest.
 
 The text of a failed mount quotes the command and its arguments, where `mountOptions` can hold a password (`mount failed: ...
 Mounting command: ... Mounting arguments: ... Output: ...`). The agent takes out all that stands from `Mounting command:` or
-`Unmounting arguments:` to `Output:`, before anything else is cut. The schema refuses a text that still has them.
+`Unmounting arguments:` to `Output:`, before anything else is cut. The schema refuses a text that still has them. The text of a
+disk that could not be formatted quotes the same options (`options:(...)`): the agent takes them out too.
 
 | Field | Rule |
 |---|---|

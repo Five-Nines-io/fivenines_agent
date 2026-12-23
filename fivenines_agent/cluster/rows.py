@@ -273,6 +273,16 @@ def statefulset(item):
         # No version is on its way: a copy lost since, on a dead node for one,
         # leaves the count above short.
         rollout = "complete"
+    elif (
+        rollout == "complete"
+        and revision
+        and status.get("currentRevision")
+        and partition == 0
+        and strategy.get("type") != "OnDelete"
+        and (ready or 0) < desired
+    ):
+        # One is, until its copies are ready; the count takes them as they are.
+        rollout = "progressing"
     return _workload(item, desired, ready, available, updated, False, rollout)
 
 
@@ -330,7 +340,7 @@ def last_run(row):
 
 
 def cronjob(item, runs):
-    """`runs`: {uid of a CronJob: its last_run}."""
+    """`runs`: {(namespace, uid) of a CronJob: its last_run}."""
     spec, status = obj(item.get("spec")), obj(item.get("status"))
     keys = identity(item)
     return {
@@ -344,7 +354,7 @@ def cronjob(item, runs):
         "last_schedule_at": values.time(status.get("lastScheduleTime")),
         "last_success_at": values.time(status.get("lastSuccessfulTime")),
         "active": len(objects(status.get("active"))),
-        "last_run": runs.get(keys["uid"]),
+        "last_run": runs.get((keys["namespace"], keys["uid"])),
     }
 
 

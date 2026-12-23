@@ -12,25 +12,35 @@ from fivenines_agent.logs import redact
 
 MESSAGE_MAX = 300
 
-# What is read of a text before any pattern runs on it.
+# What is read of a text before any pattern runs on it. An image has no other
+# limit than its object's own.
 _READ_MAX = 2000
 
 _REDACTED = "[REDACTED]"
-# A failed mount quotes its command, whose mountOptions can hold a password:
+# What quotes a volume's mountOptions, which can hold a password:
 # "Mounting command:", "Mounting arguments:" and "Unmounting arguments:", up to
-# the last "Output:", since the arguments could hold one.
+# the last "Output:", since the arguments could hold one; and "options:(...)" of
+# a disk that could not be formatted.
 _MOUNT_RE = re.compile(r"(?:Unm|[Mm])ounting\s+(?:command|arguments):")
 _OUTPUT = "Output:"
+_OPTIONS_RE = re.compile(r"\boptions:\(.*?(?:(?=\serrcode:\()|\Z)", re.DOTALL)
+# What repeats a part of an address once more, without the rest of it.
+_REPEATED_RE = re.compile(
+    r"(?:(repository name \().*(\) must be )"
+    r"|(invalid (?:port|URL escape|character) \\*\").*?(\\*\"))",
+    re.DOTALL,
+)
 _ASSIGNED_RE = re.compile(
     r"(?:pass|pwd|secret|token|credential|api[_-]?key)\w*\s*=\s*", re.IGNORECASE
 )
-_OPENING_RE = re.compile(r"""\\*["']""")
+# Not an apostrophe.
+_OPENING_RE = re.compile(r"""\\*"|(?<!\w)\\*'""")
 # Go's %q, or what is left of one in a text cut short.
 _QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
-# An address that goes on, before any blank, with a query or a fragment.
-_WITH_QUERY_RE = re.compile(r"([^\s?#]*/[^\s?#]*)[?#]")
 _WORD_RE = re.compile(r"[^\s\"]+")
-_AUTHORITY_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]*)?[:,;.)'`>]*")
+_SCHEME_RE = re.compile(r"[^\w:]*[\w+.-]*")
+_AUTHORITY_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]*)?")
+_CLOSING = ":,;.)'`>"
 # Not the "@" of an image named by its digest.
 _USER_AT = re.compile(r"@(?!sha(?:256|512):[0-9a-f]{64,128}(?![0-9A-Za-z]))")
 
@@ -81,8 +91,7 @@ def _unnamed(text):
         # A query with an "@", or a password with a "?".
         return _REDACTED
     left = f"{_REDACTED}@{text[end:]}" if end else text
-    query = _WITH_QUERY_RE.match(left)
-    return query[1] if query else left
+    return re.split(r"[?#]", left, maxsplit=1)[0]
 
 
 def _bare(address):
@@ -91,11 +100,15 @@ def _bare(address):
     scheme, separator, rest = address.partition("://")
     if not separator or re.search(r"[?#]", scheme):
         return _unnamed(address)
+    if _user_end(address) and not _SCHEME_RE.fullmatch(scheme):
+        # "://" can stand in a password.
+        return _REDACTED
     authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
     tail = rest.removeprefix(authority)
     authority = authority.rpartition("@")[2]
-    if _user_end(scheme + tail) or not _AUTHORITY_RE.fullmatch(authority):
-        return f"{scheme.rpartition('@')[2]}://{_REDACTED}"
+    known = _AUTHORITY_RE.fullmatch(authority.rstrip(_CLOSING))
+    if _user_end(tail) or not known:
+        return f"{scheme}://{_REDACTED}"
     return f"{scheme}://{authority}{re.split(r'[?#]', tail, maxsplit=1)[0]}"
 
 
@@ -106,6 +119,25 @@ def _quoted(match):
     return f'"{_unnamed(match[1]) if split else match[1]}{match[2]}'
 
 
+def _open_quote(text, end):
+    """The match of the quote that is open at `end`, its backslashes included;
+    None when none is."""
+    opened = None
+    for quote in re.finditer(r"""\\*["']""", text[:end]):
+        if opened is None:
+            opened = _OPENING_RE.match(text, quote.start())
+        elif quote[0] == opened[0]:
+            opened = None
+    return opened
+
+
+def _closing(quote, text, start):
+    """Where the next `quote` stands and where it ends, or the end of `text`.
+    Behind one more backslash it is another one, inside the value."""
+    found = re.compile(rf"(?<!\\){re.escape(quote)}").search(text, start)
+    return found.span() if found else (len(text), len(text))
+
+
 def _without_assigned(text):
     """`text` without what follows "password=" or the like, "," included: it
     can be part of it. A quoted one goes whole, and one inside a longer quoted
@@ -114,31 +146,52 @@ def _without_assigned(text):
     while label := _ASSIGNED_RE.search(text, at):
         start = label.end()
         kept += [text[at:start], _REDACTED]
-        opening = _OPENING_RE.match(text, start)
-        if opening:
-            # Not a quote behind one more backslash: that one is in the value.
-            closing = re.compile(rf"(?<!\\){re.escape(opening[0])}")
-            end = closing.search(text, opening.end())
-            at = end.end() if end else len(text)
-        elif text.count('"', 0, start) % 2:
-            end = text.find('"', start)
-            at = end if end >= 0 else len(text)
+        around, own = _open_quote(text, start), _OPENING_RE.match(text, start)
+        if own and (around is None or around[0] == own[0]):
+            at = _closing(own[0], text, own.end())[1]
+        elif around:
+            at = _closing(around[0], text, start)[0]
         else:
             at = start + len(re.match(r"\S*", text[start:])[0])
     return "".join(kept) + text[at:]
+
+
+def _names(text):
+    """A pattern for each part of a user name or a password in `text`: an
+    error can repeat one elsewhere, as the port or the host it took it for."""
+    found = set()
+    for address in [q[1] for q in _QUOTED_RE.finditer(text)] + _WORD_RE.findall(text):
+        end = _user_end(address)
+        named = address[: max(end - 1, 0)]
+        found.update(re.split(r"[^\w.%+~-]+", named.partition("://")[2] or named))
+    found.discard("REDACTED")
+    parts = "|".join(re.escape(part) for part in found if len(part) > 2)
+    return re.compile(rf"(?<!\w)(?:{parts})(?!\w)") if parts else None
 
 
 def message(value):
     """`value` ready to leave, or None."""
     if not isinstance(value, str):
         return None
-    value = _without_mount(value)
+    value = _OPTIONS_RE.sub(f"options:({_REDACTED})", _without_mount(value))
     if len(value) > _READ_MAX:
-        # Without its last word: half a token no longer looks like one.
+        # Without its last word, nor what a quote opens before the cut: half a
+        # token no longer looks like one.
         value = re.sub(r"\S+\Z", "", value[:_READ_MAX])
-    value = _QUOTED_RE.sub(_quoted, _without_assigned(value))
+        opened = _open_quote(value, len(value))
+        value = value[: opened.start()] if opened else value
+    value = _without_assigned(_REPEATED_RE.sub(_without_repeated, value))
+    names = _names(value)
+    value = _QUOTED_RE.sub(_quoted, value)
     value = _WORD_RE.sub(lambda word: _bare(word[0]), value)
+    if names:
+        value = names.sub(_REDACTED, value)
     return clean(redact(value), MESSAGE_MAX)
+
+
+def _without_repeated(match):
+    before, after = match[1] or match[3], match[2] or match[4]
+    return f"{before}{_REDACTED}{after}"
 
 
 def _without_mount(value):
@@ -163,9 +216,13 @@ def config_message(value):
 def image_name(value):
     if not isinstance(value, str):
         return None
+    if len(value) > _READ_MAX:
+        return _REDACTED
     if len(value) <= STRING_MAX and _IMAGE_RE.fullmatch(value):
         # Piece by piece: a long path is no token.
-        pieces = _COMMIT_RE.sub("", value.partition("@")[0]).replace("/", " ")
+        *path, last = value.partition("@")[0].split("/")
+        name, colon, tag = last.partition(":")
+        pieces = " ".join([*path, name + colon + _COMMIT_RE.sub("", tag)])
         if redact(pieces) == pieces:
             return value
     # One address, whatever it holds.

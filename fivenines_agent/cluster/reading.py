@@ -195,12 +195,13 @@ class _Pass:
         # {(namespace, claim): {node: True}}; None while the pods are not read.
         self._mounts = None
         # The ReplicaSets and Jobs that own a listed pod, and what owns them:
-        # {uid: a pod's owner}
+        # {(namespace, uid): a pod's owner}. An owner is in its own namespace:
+        # a uid from another one is a mistake, or a lie.
         self._wanted = set()
         self._owners = {"ReplicaSet": {}, "Job": {}}
         # {uid of a pod: since when it loops}, of those between two crashes.
         self._between = {}
-        # {uid of a CronJob: its last_run}
+        # {(namespace, uid) of a CronJob: its last_run}
         self._runs = {}
 
     def run(self):
@@ -245,7 +246,7 @@ class _Pass:
         pods_read = self._read("pods", self._pods)
         for row in self._sections["pods"]["items"] or ():
             if isinstance(row["owner"], pods.Via):
-                self._wanted.add(row["owner"].uid)
+                self._wanted.add((row["namespace"], row["owner"].uid))
         owners_read = pods_read and self._read("replicasets", self._replicasets)
         jobs_read = self._read("jobs", self._jobs)
         if pods_read and not (owners_read and jobs_read):
@@ -350,6 +351,7 @@ class _Pass:
     def _pods(self, items, kept):
         now = _now()
         mounts = {}
+        self._between.clear()
         for item in items:
             if pods.is_listed(item, now):
                 row = pods.pod(item, now, self._reader.loops)
@@ -369,7 +371,8 @@ class _Pass:
             owner = row["owner"]
             if isinstance(owner, pods.Via):
                 gone = {"kind": owner.kind, "name": None, "uid": owner.uid}
-                row["owner"] = self._owners[owner.kind].get(owner.uid, gone)
+                key = (row["namespace"], owner.uid)
+                row["owner"] = self._owners[owner.kind].get(key, gone)
             if row["problem"] and row["problem"]["code"] == "crash_loop":
                 loops[row["uid"]] = row["problem"]["since"]
         self._reader.loops = loops
@@ -381,11 +384,12 @@ class _Pass:
 
     def _note_owner(self, kind, item, keys):
         """Whose pods `item`'s are: its own controller's, or its own."""
-        if keys["uid"] in self._wanted:
+        key = (keys["namespace"], keys["uid"])
+        if key in self._wanted:
             own = {"kind": kind, "name": keys["name"], "uid": keys["uid"]}
             above = rows.controller(item)
             owner = own if above is None else rows.owner(above)
-            self._owners[kind][keys["uid"]] = owner
+            self._owners[kind][key] = owner
 
     def _jobs(self, items, kept):
         self._runs.clear()
@@ -398,7 +402,7 @@ class _Pass:
             if above is not None and rows.is_kind(above, "batch", "CronJob"):
                 cronjob = values.uuid(above.get("uid"))
             if cronjob:
-                self._note_run(cronjob, row)
+                self._note_run((row["namespace"], cronjob), row)
             else:
                 at = values.seconds(row["finished_at"] or row["started_at"])
                 done = row["state"] == "complete"

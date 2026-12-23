@@ -195,6 +195,29 @@ def test_the_claims_a_pod_mounts():
     assert pods.claims(over) == []
 
 
+@pytest.mark.parametrize(
+    "state, mounted",
+    [
+        ({"waiting": {}}, False),
+        (waiting("ContainerCreating"), False),
+        (waiting("PodInitializing"), False),
+        # Its volumes come before its image, and before its first container.
+        (waiting("ErrImagePull"), True),
+        ({"running": {"startedAt": ago(1)}}, True),
+        (ended(ago(1)), True),
+    ],
+)
+def test_a_pending_pod_may_still_wait_for_its_volume(state, mounted):
+    volumes = [{"name": "data", "persistentVolumeClaim": {"claimName": "data"}}]
+    containers = [status_of(ready=False, state=state)]
+    item = k.pod(
+        spec={"volumes": volumes},
+        status={"phase": "Pending", "initContainerStatuses": containers},
+    )
+    item["status"]["containerStatuses"] = None
+    assert pods.claims(item) == ([("data", "shop-1")] if mounted else [])
+
+
 # What is wrong with it
 
 

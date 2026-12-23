@@ -56,13 +56,15 @@ def fit(reading, limit=BODY_MAX):
         for name in _CUT_ORDER:
             section = reading[name]
             kept = []
+            left = len(section["items"] or ())
             for row in reversed(section["items"] or ()):
                 if excess > 0 and _is_healthy(name, row) is healthy:
-                    excess -= _weight(row) + len(", ")
+                    left -= 1
+                    excess -= _weight(row) + (len(", ") if left else 0)
                     if section["status"] == "ok":
                         section["status"] = "truncated"
                         excess += len("truncated") - len("ok")
-                    if "problems_complete" in section and not healthy:
+                    if section.get("problems_complete") and not healthy:
                         section["problems_complete"] = False
                         excess += len("false") - len("true")
                 else:
