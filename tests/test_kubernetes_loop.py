@@ -33,8 +33,12 @@ import pytest
 from fivenines_agent import shutdown
 from fivenines_agent.bounded import WorkerTimeout
 from fivenines_agent.cluster import __main__ as entry
-from fivenines_agent.cluster import door, loop, settings, vault
+from fivenines_agent.cluster import door, loop, reading, settings, vault
+from fivenines_agent.cluster.api import ApiServer
+from tests import kubernetes_api
+from tests import kubernetes_objects as k
 from tests.kubernetes_stub import KubernetesStub, load
+from tests.test_cluster_reading import one_of_each
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "example-key-planted"
@@ -1680,6 +1684,60 @@ def test_a_pod_without_a_service_account(environ, tmp_path):
         settings.from_env()
 
 
+# With the reading
+
+
+@pytest.fixture
+def cluster(world, tmp_path):
+    """The API server of a small cluster, and the kubelet of its one node."""
+    directory = tmp_path / "cluster"
+    directory.mkdir()
+    kubernetes_api.certificates(directory)
+    (directory / "namespace").write_text("fivenines")
+    world.credentials.add(kubernetes_api.TOKEN)
+    with kubernetes_api.KubernetesApi(directory) as running:
+        one_of_each(running)
+        running.lists["nodes"] = [k.node(**running.kubelet)]
+        running.summary = k.summary()
+        yield running
+
+
+def _is_the_cluster(body):
+    assert body["cluster"]["uid"] == kubernetes_api.uid("cluster")
+    assert [node["name"] for node in body["nodes"]["items"]] == ["shop-1"]
+    assert body["nodes"]["items"][0]["usage"]["cpu_millis"] == 412
+    assert {body[name]["status"] for name in loop.SECTIONS} == {"ok"}
+    assert k.PLANTED not in json.dumps(body)
+
+
+def test_what_is_read_enrolls_and_is_pushed(world, cluster):
+    """The stub holds each body to its schema, and refuses the others."""
+    reader = reading.Reader(cluster.server, "shop-1")
+    # The loop's clock is false, and the reading's is not.
+    world.loop = loop.Loop(
+        world.settings,
+        lambda _deadline: reader.read(time.monotonic() + 30),
+        clock=world.clock,
+    )
+    assert world.run(61) == [(0, "enroll"), (0, "collect"), (60, "collect")]
+    enrolled = world.last_body("enroll")
+    assert enrolled["cluster"]["name"] == "shop-1"
+    assert (enrolled["nodes_total"], len(enrolled["nodes"])) == (1, 1)
+    _is_the_cluster(world.last_body())
+
+
+@pytest.mark.parametrize("host", ["192.0.2.1", "2001:db8::1", "example.test"])
+@pytest.mark.parametrize("port", [None, "6443"])
+def test_both_halves_find_the_same_api_server(environ, host, port):
+    environ["KUBERNETES_SERVICE_HOST"] = host
+    environ.pop("KUBERNETES_SERVICE_PORT", None)
+    if port:
+        environ["KUBERNETES_SERVICE_PORT"] = port
+    ours, server = settings.from_env(), ApiServer.in_cluster(environ)
+    assert server.url == ours.kubernetes_url
+    assert server.token_file == f"{ours.service_account}/token"
+
+
 # The entry point
 
 
@@ -1796,18 +1854,26 @@ def test_sigterm_in_the_middle_of_a_push(world, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM on Windows")
-def test_the_program_itself_starts_turns_and_stops(world, tmp_path):
-    """`read` is not written yet: nothing may be sent meanwhile."""
-    how = ("-m", "fivenines_agent.cluster")
-    agent = _agent(world, tmp_path, world.stub.url, how)
+def test_the_program_itself_reads_pushes_and_stops(world, cluster, tmp_path):
+    agent = _agent(
+        world,
+        tmp_path,
+        world.stub.url,
+        ("-m", "fivenines_agent.cluster"),
+        SERVICE_ACCOUNT_DIR=str(cluster.directory),
+        KUBERNETES_SERVICE_PORT=str(cluster.port),
+    )
     assert "Reporting to http://127.0.0.1" in agent.stdout.readline()
     assert "Kubernetes agent" in agent.stdout.readline()
-    while "NotImplementedError" not in (line := agent.stdout.readline()):
+    while "The server stores what the agent reads" not in (
+        line := agent.stdout.readline()
+    ):
         assert line
     assert world.alive.exists()
     code, seconds, out = _stopped(agent)
-    assert code == 0 and seconds < 3
-    assert world.stub.requests == [] and world.api.requests == []
+    assert code == 0 and seconds < 3 and "Traceback" not in out
+    assert [request["call"] for request in world.stub.requests] == ["collect"]
+    _is_the_cluster(world.last_body())
 
 
 def test_the_program_itself_says_why_it_cannot_start():
@@ -1831,8 +1897,7 @@ def test_what_python_m_runs(process, monkeypatch):
     monkeypatch.delitem(sys.modules, entry.__name__)
     with pytest.raises(SystemExit, match="1"):
         runpy.run_module("fivenines_agent.cluster", run_name="__main__")
-    with pytest.raises(NotImplementedError):
-        entry.read(0)
+    assert entry.read is reading.read
 
 
 # The host agent

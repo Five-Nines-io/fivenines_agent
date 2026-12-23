@@ -6,15 +6,10 @@ import sys
 
 from fivenines_agent.cli import VERSION
 from fivenines_agent.cluster.loop import Loop, failure
+from fivenines_agent.cluster.reading import read
 from fivenines_agent.cluster.settings import from_env
 from fivenines_agent.debug import log
 from fivenines_agent.shutdown import exit_now
-
-
-def read(_deadline):
-    """Stands where the reading of the cluster goes. It raises, so the loop
-    turns and nothing is ever sent of a cluster that nobody read."""
-    raise NotImplementedError
 
 
 def _stop(_signum, _frame):

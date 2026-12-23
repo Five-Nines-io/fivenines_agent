@@ -425,9 +425,11 @@ def test_the_server_of_the_cluster_this_pod_runs_in():
     server = ApiServer.in_cluster(
         {
             "KUBERNETES_SERVICE_HOST": "192.0.2.1",
-            "KUBERNETES_SERVICE_PORT_HTTPS": "6443",
-        },
-        "/example",
+            "KUBERNETES_SERVICE_PORT": "6443",
+            # Not this one, which stays when somebody changes the two above.
+            "KUBERNETES_SERVICE_PORT_HTTPS": "443",
+            "SERVICE_ACCOUNT_DIR": "/example",
+        }
     )
     assert (server.url, server.token_file, server.ca_file) == (
         "https://192.0.2.1:6443",

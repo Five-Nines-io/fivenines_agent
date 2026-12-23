@@ -108,12 +108,14 @@ class ApiServer:
         self.ca_file = ca_file
 
     @classmethod
-    def in_cluster(cls, environ=os.environ, directory=SERVICE_ACCOUNT):
-        """The API server of the cluster this pod runs in; None elsewhere."""
+    def in_cluster(cls, environ=os.environ):
+        """The API server of the cluster this pod runs in, None elsewhere: the
+        one of settings.py, from the same variables."""
         host = environ.get("KUBERNETES_SERVICE_HOST")
         if not host:
             return None
-        port = environ.get("KUBERNETES_SERVICE_PORT_HTTPS") or "443"
+        port = environ.get("KUBERNETES_SERVICE_PORT") or "443"
+        directory = environ.get("SERVICE_ACCOUNT_DIR") or SERVICE_ACCOUNT
         try:
             if ipaddress.ip_address(host).version == 6:
                 host = f"[{host}]"
