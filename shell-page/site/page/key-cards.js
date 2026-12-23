@@ -7,7 +7,7 @@ import { showCommand } from './command-card.js'
 
 const LABEL_MOST = 24
 const DEVICE_MOST = 60 // the app's
-const LEAVE_WITHIN = 5_000 // milliseconds
+const LEAVE_WITHIN = 10_000 // milliseconds
 
 const card = (t, { title, lead }, rest) => showCard(t, { eyebrow: t.key.eyebrow, title, lead, ...rest })
 const end = (t, words, label, href) => card(t, words, { body: [linkButton(label, href, { primary: true })] })

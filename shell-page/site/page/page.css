@@ -132,7 +132,8 @@ code { font: 400 12.5px/20px "JetBrains Mono", ui-monospace, Menlo, Consolas, mo
 
 /* A contrast theme drops backgrounds and shadows, which draw every edge above. */
 @media (forced-colors: active) {
-  .button, .field input, .command, .command button, .warning { border: 1px solid; }
+  .button, .button.primary, .field input, .command, .command button, .warning { border: 1px solid; }
+  .tabs [aria-selected=false] { border-bottom-color: Canvas; }
   .field input:focus { outline: 2px solid Highlight; }
   .switch input { appearance: auto; }
   .switch input::before { display: none; }

@@ -13,13 +13,15 @@ const unbroken = (command) => command.split(/(--[a-z-]+)/).map((part) => part.st
 const copyButton = (t, text) => {
   const say = (name, word) => [icon(name, 13), h('span', {}, word)]
   const button = h('button', { type: 'button', 'aria-live': 'polite' }, say('copy', t.copy))
-  const again = () => button.replaceChildren(...say('copy', t.copy))
+  let timer
+  const again = () => { clearTimeout(timer); button.replaceChildren(...say('copy', t.copy)) }
   button.addEventListener('click', async () => {
     const copied = text()
     try { await navigator.clipboard.writeText(copied) } catch { return } // the command can still be selected
     if (copied !== text()) return
     button.replaceChildren(...say('check', t.copied))
-    setTimeout(again, COPIED_FOR)
+    clearTimeout(timer)
+    timer = setTimeout(again, COPIED_FOR)
   })
   return { button, again }
 }

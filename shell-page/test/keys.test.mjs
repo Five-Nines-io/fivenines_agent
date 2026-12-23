@@ -75,6 +75,21 @@ for (const engine of ENGINES) {
     })
 
     if (engine === 'chromium') {
+      test('in a contrast theme, every control keeps its edge', async () => {
+        const page = await browser.newPage({ forcedColors: 'active' })
+        const edges = (selector, side) => page.$$eval(selector, (all, side) => all.map((one) => [getComputedStyle(one)[`border${side}Width`], getComputedStyle(one)[`border${side}Color`]].join(' ')), side)
+        await page.goto(link('new', NEW))
+        await page.waitForSelector('h1')
+        for (const edge of [...await edges('.button', 'Top'), ...await edges('input', 'Top')]) assert.ok(!edge.startsWith('0px'), edge)
+        await page.evaluate((key) => localStorage.setItem('key:AAAA', JSON.stringify({ key, label: 'marc' })), STRANGER)
+        await page.goto(link('saved', { credential: 'AAAA' }))
+        await page.waitForSelector('[role=tab]')
+        const [open, closed] = await edges('[role=tab]', 'Bottom')
+        assert.notEqual(open, closed)
+        assert.equal(await page.$eval('#sudo', (one) => getComputedStyle(one).appearance), 'auto')
+        await page.context().close()
+      })
+
       test("the same, then the command shown again, with the browser's own passkeys", async () => {
         const page = await open('saved', {}, { soft: false })
         const devtools = await page.context().newCDPSession(page)
