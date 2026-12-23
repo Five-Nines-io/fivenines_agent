@@ -280,16 +280,53 @@ function Get-WmiStorageAces {
 
 try {
     Log "stage2: waiting for Active Directory"
-    $deadline = (Get-Date).AddMinutes(25)
+    # At this first boot DFS Replication starts before the directory answers,
+    # and tries again only 5 minutes later. Until it does, SYSVOL is not
+    # shared, Netlogon does not advertise the controller and Get-ADDomain,
+    # which locates one, fails. Once the directory answers by name, restarting
+    # DFSR makes it try at once: at most three stops and three starts, of a
+    # service this loop stopped itself. What is waited for is unchanged: a
+    # located controller, or a failure after 25 minutes.
+    $began = Get-Date
+    $deadline = $began.AddMinutes(25)
+    $restarted = $false
+    $stops = 0
+    $starts = 0
     while ($true) {
         try {
             Get-ADDomain | Out-Null
             break
         } catch {
             if ((Get-Date) -gt $deadline) { throw "Active Directory did not come up: $_" }
-            Start-Sleep -Seconds 15
+            if (-not $restarted) {
+                try {
+                    # Nothing here waits for the service: a stop that takes its
+                    # time is seen at a later pass, and the start then follows.
+                    $dfsr = Get-Service DFSR
+                    $state = [string]$dfsr.Status
+                    $after = "{0:n0} s" -f ((Get-Date) - $began).TotalSeconds
+                    if ($state -eq "Running" -and $starts -gt 0) {
+                        $restarted = $true
+                        Log "DFSR runs again after ${after}: start $starts answered"
+                    } elseif ($state -eq "Running" -and $stops -lt 3) {
+                        Get-ADDomain -Server localhost | Out-Null
+                        $stops++
+                        Log "the directory answers after ${after}: stopping DFSR, try $stops of 3"
+                        $dfsr.Stop()
+                    } elseif ($state -eq "Stopped" -and $stops -gt 0 -and $starts -lt 3) {
+                        $starts++
+                        Log "DFSR stopped after ${after}: starting it, try $starts of 3"
+                        $dfsr.Start()
+                    }
+                } catch {
+                    if ($stops -gt 0) { Log "restarting DFSR failed, stop $stops, start ${starts}: $_" }
+                }
+            }
+            Start-Sleep -Seconds $(if ($stops -gt 0 -and -not $restarted) { 1 } else { 5 })
         }
     }
+    Log ("a domain controller is located after {0:n0} s" -f ((Get-Date) - $began).TotalSeconds)
+    Check ([bool](Get-SmbShare -Name "SYSVOL" -ErrorAction SilentlyContinue)) "the domain controller shares SYSVOL"
     $role = (Get-CimInstance Win32_ComputerSystem).DomainRole
     Check ($role -eq 5) "the VM is the primary domain controller (DomainRole $role)"
 

@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       domain_controller:
-        description: "Also run the MSI E2E on real domain controllers (Server 2019 VMs, English and German, ~1h)"
+        description: "Also run the MSI E2E on real domain controllers (Server 2019 VMs, English and German, about 25 minutes)"
         type: boolean
         default: false
 
@@ -3752,7 +3752,7 @@ jobs:
   # QEMU/KVM on a Linux runner, installed in English and in German, promoted
   # to the first DC of a new forest. It first reproduces the failure a trial
   # reported with v1.22.0, then plays every account scenario a DC meets
-  # (ci/windows-dc/stage2.ps1). About an hour, so it runs only on a push that
+  # (ci/windows-dc/stage2.ps1). About 25 minutes, so it runs only on a push that
   # changed the installer (installer-changed above), or on request:
   #   gh workflow run windows.yml --ref <branch> -f domain_controller=true
   # A release never waits for it: it downloads Microsoft's evaluation ISOs,
@@ -3803,12 +3803,16 @@ jobs:
       - name: Install QEMU and image tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage wimtools socat ntfs-3g
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage wimtools socat ntfs-3g python3-pytest
 
       - name: Enable KVM access
         run: |
           ls -la /dev/kvm
           sudo chmod 666 /dev/kvm
+
+      # The Windows test job skips them: the script needs bash and GNU tools.
+      - name: Test the ISO download script (against a local server)
+        run: python3 -m pytest --noconftest -p no:cacheprovider -v tests/test_windows_dc_download.py
 
       - name: Download the evaluation ISO and v1.22.0's MSI (checksums verified)
         env:
@@ -3819,9 +3823,9 @@ jobs:
         run: |
           sudo mkdir -p /mnt/fn
           sudo chown "$(id -u):$(id -g)" /mnt/fn
-          curl -fsSL --retry 3 -o /mnt/fn/server.iso \
-            "https://go.microsoft.com/fwlink/p/?LinkID=2195167&clcid=${CLCID}&culture=${CULTURE}&country=${COUNTRY}"
-          echo "${ISO_SHA256}  /mnt/fn/server.iso" | sha256sum -c -
+          ci/windows-dc/download-iso.sh \
+            "https://go.microsoft.com/fwlink/p/?LinkID=2195167&clcid=${CLCID}&culture=${CULTURE}&country=${COUNTRY}" \
+            "$ISO_SHA256" /mnt/fn/server.iso
           curl -fsSL --retry 3 -o /mnt/fn/old.msi "$OLD_MSI_URL"
           echo "${OLD_MSI_SHA256}  /mnt/fn/old.msi" | sha256sum -c -
 

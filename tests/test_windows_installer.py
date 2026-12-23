@@ -222,6 +222,28 @@ def test_dc_harness_fills_every_template_field_and_ships_its_scripts():
         assert any(c.is_file() for c in candidates), name
 
 
+def test_dc_stage2_waits_for_a_located_controller_not_for_its_own_restart():
+    """Restarting DFSR saves its 5-minute retry. It must not stand in for the
+    wait: only Get-ADDomain without -Server, which needs SYSVOL shared and
+    Netlogon advertising, ends the loop, and the deadline still fails."""
+    stage2 = _read("ci/windows-dc/stage2.ps1")
+    wait = stage2.split("stage2: waiting for Active Directory")[1]
+    wait = wait.split("(Get-CimInstance Win32_ComputerSystem).DomainRole")[0]
+    assert re.findall(r"\n\s*(\S[^\n]*)\n\s*break\n", wait) == [
+        "Get-ADDomain | Out-Null"
+    ]
+    assert wait.count("$dfsr.Start()") == 1
+    # Three stops and three starts at most, never of a DFSR that stopped by
+    # itself, and no wait without a limit inside the loop.
+    assert '"Running" -and $stops -lt 3' in wait
+    assert '"Stopped" -and $stops -gt 0 -and $starts -lt 3' in wait
+    assert "Restart-Service" not in wait and "WaitForStatus" not in wait
+    deadline = 'throw "Active Directory did not come up: $_"'
+    assert wait.index(deadline) < wait.index("$dfsr.Start()")
+    assert "$began.AddMinutes(25)" in wait
+    assert 'Check ([bool](Get-SmbShare -Name "SYSVOL"' in wait
+
+
 # Value: protects=what the DC job downloads, and when its hour runs; fails_when=an evaluation ISO or the v1.22.0 MSI loses its pinned SHA-256, the job runs on a push that changed no installer file or on a tag (where a release would then depend on Microsoft's ISOs), or it stops running on a push that changed one; why_new=nothing else reads these pins or the trigger; seam=none; no_claim=that Microsoft still serves the same ISO, or that the path list names every file the DC scenarios exercise
 def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     workflow = _read(WINDOWS_WORKFLOW)
@@ -235,6 +257,13 @@ def test_dc_job_pins_its_downloads_and_runs_when_the_installer_changes():
     assert len(re.findall(r"iso_sha256: [0-9a-f]{64}\n", job)) == 2
     assert re.search(r"OLD_MSI_SHA256: [0-9a-f]{64}\n", job)
     assert "sha256sum -c -" in job
+    # The script's own tests run here only: the Windows test job skips them.
+    assert "-v tests/test_windows_dc_download.py\n" in job
+    # The ISO's digest is the last word of the script that downloads it.
+    assert '"$ISO_SHA256" /mnt/fn/server.iso' in job
+    download = _read("ci/windows-dc/download-iso.sh")
+    assert download.rstrip().endswith('echo "$sha256  $out" | sha256sum -c -')
+    assert "\nset -euo pipefail\n" in download
 
     gate_start = workflow.index("  installer-changed:")
     gate = workflow[gate_start:start]
