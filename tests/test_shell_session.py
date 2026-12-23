@@ -532,6 +532,31 @@ def test_a_recording_that_is_full_while_the_warning_waits(monkeypatch):
     assert warned_at(monkeypatch, [b"caf\xf0", b"\x9f\x98\x80"]) == "caf\ufffd"
 
 
+def test_the_warning_is_recorded_at_the_size_that_it_is_shown_at(monkeypatch):
+    """The size changes, and comes back, while too much waits to be stored."""
+    both = Both().start()
+    session, page = both.session, both.page
+    while not session._store_is_full:
+        session.output(1.0, b"x" * 32_768)
+        session.page_message(
+            1.0, struct.pack(">BQ", reference.ACK, session._transport._left)
+        )
+    session.page_message(2.0, page.make("resize", struct.pack(">HH", 40, 20)))
+    monkeypatch.setattr(module, "FILE_WARN", session._storage.sealed)
+    session.tick(3.0)
+    session.page_message(4.0, page.make("resize", struct.pack(">HH", 80, 24)))
+    session.end(5.0, 7)
+    both.carry(5.0)
+    _, text, _ = both.store.verdict()
+    events = [reference.event(line) for line in text.splitlines()[-5:-1]]
+    assert events == [
+        ("r", "40x20"),
+        ("m", "near_limit"),
+        ("o", WARNING),
+        ("r", "80x24"),
+    ]
+
+
 def test_the_sealed_file_has_a_limit_of_its_own(monkeypatch):
     monkeypatch.setattr(module, "FILE_WARN", 150_000)
     monkeypatch.setattr(module, "FILE_MAX", 300_000)

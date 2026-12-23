@@ -154,8 +154,8 @@ class Session:
 
     @property
     def recording_whole(self) -> bool:
-        """The server said that it has every byte, once the end had left for it.
-        It then closes with 1000: only that says that it read the end too. The
+        """The server said that it has every byte, and the end is in `to_store`, or
+        left. It then closes with 1000: only that says that it read the end too. The
         program hangs up then, or at `store_until`, and not before."""
         return self._storage.whole
 
@@ -222,6 +222,7 @@ class Session:
                 self._warning_is_due = True
                 return
             self._warned, self._warning_is_due = True, False
+            self._say_size(now)  # the one that it is shown at
             self._text.mark(now, "near_limit")
             self._show(now, NEAR_LIMIT)
 
