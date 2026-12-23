@@ -279,7 +279,8 @@ def nested(levels):
     [
         head(9) + nested(100) + b"\r\n" + (b"\r" * 60_000 + b"\r\n") * 50 + b"\r\n",
         head(len(WHOLE)) + b"X-B: " + b"b" * 17_000 + b"\r\n\r\n" + WHOLE,
-        b"HTTP/1.1 100 Continue\r\n\r\n" * 100_000,
+        # Long ones: a recent Python stops by itself at the hundredth.
+        b"HTTP/1.1 100 Continue\r\nX-A: %s\r\n\r\n" % (b"a" * 1000) * 3000,
         CHUNKED + b"-5\r\n{}\r\n",
     ],
     ids=["parts", "long", "continue", "chunk"],
