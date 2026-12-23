@@ -134,6 +134,16 @@ def test_no_key_is_no_settings():
         "wss://-relay.fivenines.io",
         "wss://relay..fivenines.io",
         "wss://fivenines.io",
+        "wss://x.fivenines.io",
+        "wss://a.relay.fivenines.io",
+        "wss://relay.a.fivenines.io",
+        "wss://relayed.fivenines.io",
+        "wss://relay-.fivenines.io",
+        "wss://relay-a-.fivenines.io",
+        "wss://relay-" + "a" * 58 + ".fivenines.io",
+        "wss://relay_1.fivenines.io",
+        "wss://relay-1.fivenines.io:8443",
+        "wss://relayxfivenines.io",
         "wss://relay.example.com",
         "wss://fivenines.io.example.com",
         "wss://relay.notfivenines.io",
@@ -154,10 +164,25 @@ def test_a_relay_that_is_not_ours_is_refused(relay):
 
 
 @pytest.mark.parametrize(
+    "name", ["relay", "relay-2", "relay-eu", "relay-eu-west-1", "relay-" + "a" * 57]
+)
+def test_the_relays_own_names(name):
+    host = f"{name}.fivenines.io"
+    assert read_relay(f"wss://{host}", "fivenines.io") == (host, 443)
+
+
+def test_settings_never_show_the_token():
+    settings = Settings("relay.fivenines.io", 443, "s3cret")
+    for said in (repr(settings), str(settings), f"{settings}", f"{[settings]}"):
+        assert "s3cret" not in said and "relay.fivenines.io:443" in said
+
+
+@pytest.mark.parametrize(
     "relay, domain, expected",
     [
         ("wss://relay.example.test", "example.test", ("relay.example.test", 443)),
         ("wss://relay.example.test:8443", "example.test", ("relay.example.test", 8443)),
+        ("wss://example.test", "example.test", ("example.test", 443)),
         ("wss://localhost:9000", "localhost", ("localhost", 9000)),
     ],
 )
@@ -239,7 +264,8 @@ def test_an_answer_that_is_not_ready_is_a_state_and_a_reason(state):
         b"\xff",
         b"[]",
         b"null",
-        b"[" * 60000,
+        # Named: pytest puts the id in the environment, which Windows bounds.
+        pytest.param(b"[" * 60000, id="deep"),
     ],
 )
 def test_an_answer_that_is_not_an_object_is_refused(content):
@@ -286,7 +312,7 @@ PLANTED = "Planted Value 7"
         lambda: read_relay([PLANTED], "fivenines.io"),
         lambda: read_relay(PLANTED, "fivenines.io"),
         lambda: read_relay("wss://planted.example.com", "fivenines.io"),
-        lambda: read_relay("wss://planted.fivenines.io:7", "fivenines.io"),
+        lambda: read_relay("wss://relay-planted.fivenines.io:7", "fivenines.io"),
         lambda: read_settings(
             {"relay": "wss://relay.fivenines.io", "token": PLANTED}, "fivenines.io"
         ),
@@ -419,6 +445,13 @@ def test_the_answer_when_nothing_listens(machine):
     assert remote_shell.answer_alone() == {"state": "off", "reason": "turned_off"}
 
 
+def test_the_keys_file_is_read_up_to_its_limit(machine):
+    machine.shell_set_up(keys=" " * (remote_shell.KEYS_MAX_BYTES - 1) + "k")
+    assert remote_shell.answer_alone()["reason"] == "not_listening"
+    Path(remote_shell.KEYS_PATH).write_text(" " * remote_shell.KEYS_MAX_BYTES + "k")
+    assert remote_shell.answer_alone()["reason"] == "no_key"
+
+
 def test_keys_that_cannot_be_read_are_not_no_key(machine):
     os.makedirs(remote_shell.KEYS_PATH)  # open() fails, whoever runs the test
     with pytest.raises(OSError):
@@ -471,7 +504,7 @@ def test_a_refused_configuration_is_said_once_and_never_quoted(
         said.append(shell.configure(hostile))
         assert shell.settings is None
     assert said == [
-        "Remote shell: configuration refused: relay is outside the domain this machine allows",
+        "Remote shell: configuration refused: relay is not a name this machine allows",
         None,
         None,
     ]

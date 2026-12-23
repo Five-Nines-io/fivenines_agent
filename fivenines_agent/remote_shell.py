@@ -69,6 +69,8 @@ _KEY_HASH = re.compile(r"[A-Za-z0-9_-]{43}")
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 DEFAULT_DOMAIN = "fivenines.io"
+# The relay's name there, and room for another one beside it.
+_OUR_RELAY = re.compile(r"relay(?:-[a-z0-9-]{0,56}[a-z0-9])?\.fivenines\.io")
 
 
 class Settings(NamedTuple):
@@ -78,19 +80,27 @@ class Settings(NamedTuple):
     port: int
     token: str
 
+    def __repr__(self):
+        return f"Settings({self.host}:{self.port})"  # never the token
+
 
 class Refused(ValueError):
     """A value that is not what the contract says. Its message never quotes it."""
 
 
 def read_relay(value, domain):
-    """(host, port) of a relay's address: `wss://` and a DNS name under
-    *domain*, nothing else.
+    """(host, port) of a relay's address: `wss://` and one of the relay's names
+    under *domain*, nothing else.
 
-    The name must be ours so that the server cannot send the agent to a name of
-    its choice inside the customer's network, and learn from the errors what is
-    there. The machine itself can name another domain (REMOTE_SHELL_DOMAIN):
-    the relay may then be that very name, and have a port.
+    On our domain that is relay.fivenines.io or relay-<something>, not any name:
+    a forgotten one, with a certificate that is valid, must not be enough to
+    receive a token. So the server cannot name a host of its choice either. What
+    a name answers is up to whoever holds it in DNS: a private address gets a
+    TLS hello from here, and never the token, which waits for the certificate.
+
+    REMOTE_SHELL_DOMAIN names another domain instead: the relay may then be any
+    name under it, or that very name, and have a port. It is a setting, not a
+    barrier: the agent's own account can write it (.env).
     """
     if not isinstance(value, str):
         raise Refused("relay is not a string")
@@ -99,8 +109,12 @@ def read_relay(value, domain):
         raise Refused("relay is not wss:// and a DNS name")
     host, port = match[1], int(match[2] or 443)
     own = domain != DEFAULT_DOMAIN
-    if not (host.endswith("." + domain) or (own and host == domain)):
-        raise Refused("relay is outside the domain this machine allows")
+    if own:
+        allowed = host == domain or host.endswith("." + domain)
+    else:
+        allowed = _OUR_RELAY.fullmatch(host) is not None
+    if not allowed:
+        raise Refused("relay is not a name this machine allows")
     if port > 65535 or (match[2] and not own):
         raise Refused("relay names a port")
     return host, port

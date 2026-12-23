@@ -26,7 +26,8 @@ def api_url():
 
 def remote_shell_domain():
   """The domain a remote shell relay must be under (remote_shell.py). Read from
-  the machine's own environment, never from the server."""
+  the agent's environment (its .env too, which its account can write), never
+  from the server."""
   return os.environ.get('REMOTE_SHELL_DOMAIN', 'fivenines.io')
 
 def config_dir():

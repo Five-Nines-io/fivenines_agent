@@ -8,8 +8,8 @@ or two instead of at the next /collect. It is held while the server's
 configuration has `remote_shell`, the root side answers `ready` and there is a
 token. The agent sends nothing on it but pings.
 
-Every wait here has an end, and what the relay can make the agent hold or read
-is bounded (Link): the relay is not trusted with the monitoring either.
+Every wait here has an end, and what the relay can make the agent read (Socket)
+or hold (Link) is bounded: the relay is not trusted with the monitoring either.
 """
 
 import asyncio
@@ -67,9 +67,11 @@ LAST_RETURN = 60
 STEADY = 60  # a line that lasted this long starts the pace over
 REPLACED_WAIT = 300
 LONGEST_WAIT = 600  # whatever a `bye` or a Retry-After says
-# All that a relay may send on one line: a few bytes for each session, a pong
-# every 30 seconds. Past it the line is dropped, and comes back at its pace.
-LINE_MAX_BYTES = 1 << 20
+# All that a relay may send on one line, counted on the socket: the handshakes, a
+# few bytes for each session, a pong every 30 seconds (about 28 bytes with what
+# TLS adds: weeks of them). Past it the line is dropped, and comes back at its
+# pace.
+LINE_MAX_BYTES = 1 << 22
 # What may wait to be written to a relay that stopped reading.
 UNSENT_MAX_BYTES = 1 << 20
 
@@ -111,31 +113,50 @@ class DialFailed(Exception):
         self.retry_after = retry_after
 
 
-class Link(ClientConnection):
-    """One WebSocket to the relay, bounded in what it reads and holds."""
+class Socket(socket.socket):
+    """A socket that stops reading once its budget is spent. Counted here and not
+    on what TLS hands over: TLS has messages of its own, which it never shows."""
 
-    def __init__(self, protocol, budget=None):
+    budget = None  # in bytes; None: not counted
+
+    # asyncio reads with one or the other, by the version of Python.
+
+    def recv(self, *args):
+        data = super().recv(*args)
+        self._spend(len(data))
+        return data
+
+    def recv_into(self, *args):
+        size = super().recv_into(*args)
+        self._spend(size)
+        return size
+
+    def _spend(self, size):
+        if self.budget is not None:
+            self.budget -= size
+            if self.budget < 0:
+                raise ConnectionAbortedError("more than this connection may read")
+
+
+class Link(ClientConnection):
+    """One WebSocket to the relay, bounded in what it holds."""
+
+    def __init__(self, protocol):
         super().__init__(
             protocol,
             ping_interval=None,  # keep_alive() knows what the relay does
             close_timeout=CLOSE_TIMEOUT,
             max_queue=4,
         )
-        self.budget = budget
         self.heard = self.loop.time()
         self._ending = False
 
     def data_received(self, data):
         self.heard = self.loop.time()
         super().data_received(data)
-        if self.budget is not None:
-            self.budget -= len(data)
-        if (self.budget is not None and self.budget < 0) or (
-            # The library answers each ping: a relay that sends them and reads
-            # nothing would fill this buffer.
-            self.transport.get_write_buffer_size()
-            > UNSENT_MAX_BYTES
-        ):
+        # The library answers each ping: a relay that sends them and reads
+        # nothing would fill this buffer.
+        if self.transport.get_write_buffer_size() > UNSENT_MAX_BYTES:
             self.transport.abort()
         elif self.protocol.close_expected() and not self._ending:
             # recv() returns only once the TCP connection is gone, which is the
@@ -184,9 +205,9 @@ async def dial(settings, path, budget=None):
 
 def _get_ssl_context():
     """Who may vouch for the relay: the public authorities the agent bundles,
-    and nobody else. An authority the machine's owner added for their own
-    Fivenines server (API_URL, API_CA_FILE) counts only when they also named
-    another domain for the relay (REMOTE_SHELL_DOMAIN)."""
+    and nobody else. An authority added on this machine for a customer's own
+    Fivenines server (API_URL, API_CA_FILE) counts only when another domain
+    is named for the relay too (REMOTE_SHELL_DOMAIN)."""
     if remote_shell_domain() == remote_shell.DEFAULT_DOMAIN:
         return ip._get_ssl_context()
     return synchronizer._get_ssl_context()
@@ -202,10 +223,11 @@ async def _connect(settings, path, family, address, budget):
         logger=_silent,
     )
     try:
-        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock = Socket(family, socket.SOCK_STREAM)
     except OSError:  # a kernel without IPv6, or no descriptor left
         raise DialFailed("tcp") from None
     try:
+        sock.budget = budget
         sock.setblocking(False)
         try:
             async with asyncio.timeout(CONNECT_TIMEOUT):
@@ -217,7 +239,7 @@ async def _connect(settings, path, family, address, budget):
         try:
             async with asyncio.timeout(TLS_TIMEOUT):
                 _transport, link = await loop.create_connection(
-                    lambda: Link(protocol, budget),
+                    lambda: Link(protocol),
                     sock=sock,
                     ssl=_get_ssl_context(),
                     server_hostname=settings.host,

@@ -4,6 +4,7 @@ are shortened."""
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import socket
@@ -745,6 +746,76 @@ def test_a_relay_that_floods_the_line_is_dropped(
     with_relay(certificate, scenario)
 
 
+@pytest.mark.parametrize("read", ["recv", "recv_into"])
+def test_a_socket_counts_what_it_reads(read):
+    """Both ways of reading: asyncio uses one or the other."""
+    ours, theirs = socket.socketpair()
+    with theirs, relay_module.Socket(fileno=ours.detach()) as counted:
+
+        def take():
+            if read == "recv":
+                return len(counted.recv(100))
+            return counted.recv_into(bytearray(100))
+
+        theirs.sendall(bytes(300))
+        assert take() == 100 and counted.budget is None  # not asked to count
+        counted.budget = 100
+        assert take() == 100 and counted.budget == 0
+        with pytest.raises(ConnectionAbortedError):
+            take()
+
+
+def test_the_line_is_read_through_a_socket_that_counts(certificate, trusted, dice):
+    async def scenario(relay):
+        links = []
+        real = relay_module.Link.connection_made
+
+        def made(link, transport):
+            links.append(link)
+            real(link, transport)
+
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(relay_module.Link, "connection_made", made)
+            async with Line(relay) as line:
+                await eventually(lambda: line.shell.line.state == "up")
+                transport = links[0].transport.get_extra_info("socket")
+                assert transport._sock.budget < relay_module.LINE_MAX_BYTES
+
+    with_relay(certificate, scenario)
+
+
+@pytest.mark.parametrize("tickets, comes_up", [(2, True), (2000, False)])
+def test_what_tls_sends_of_its_own_is_counted(
+    certificate, trusted, monkeypatch, tickets, comes_up
+):
+    """Session tickets: some hundred bytes each, and nothing the agent's side of
+    TLS ever hands over."""
+
+    async def scenario(relay):
+        relay.context.num_tickets = tickets
+        settings = Settings("localhost", relay.port, TOKEN)
+        try:
+            link = await relay_module.dial(settings, "/line", 50_000)
+        except DialFailed:
+            assert not comes_up
+        else:
+            await link.close()
+            assert comes_up
+
+    with_relay(certificate, scenario)
+
+
+def test_the_limits():
+    """As they ship: the tests above shorten them."""
+    assert relay_module.LINE_MAX_BYTES == 4 * 1024 * 1024
+    assert relay_module.UNSENT_MAX_BYTES == 1024 * 1024
+    assert relay_module.CONNECT_TIMEOUT == 5
+    assert relay_module.TLS_TIMEOUT == 10
+    assert relay_module.UPGRADE_TIMEOUT == 10
+    assert relay_module.ASK_TIMEOUT == 20
+    assert remote_shell.KEYS_MAX_BYTES == 65536
+
+
 def test_a_relay_that_pings_and_reads_nothing_is_dropped(
     certificate, trusted, dice, monkeypatch
 ):
@@ -876,7 +947,7 @@ def test_a_kernel_without_ipv6_keeps_the_first_error(trusted, monkeypatch):
     # Something listens and never speaks TLS: the first address is a timeout.
     monkeypatch.setattr(relay_module, "TLS_TIMEOUT", 0.2)
     silent = socket.create_server(("127.0.0.1", 0))
-    port, made, real = silent.getsockname()[1], [], socket.socket
+    port, made, real = silent.getsockname()[1], [], relay_module.Socket
 
     def without_ipv6(family, kind):
         made.append(family)
@@ -884,23 +955,19 @@ def test_a_kernel_without_ipv6_keeps_the_first_error(trusted, monkeypatch):
             raise OSError(97, "Address family not supported by protocol")
         return real(family, kind)
 
-    monkeypatch.setattr(
-        relay_module,
-        "socket",
-        SimpleNamespace(
-            socket=without_ipv6,
-            AF_INET=socket.AF_INET,
-            AF_INET6=socket.AF_INET6,
-            SOCK_STREAM=socket.SOCK_STREAM,
-        ),
-    )
+    monkeypatch.setattr(relay_module, "Socket", without_ipv6)
     with silent:
         assert dial(Settings("relay.fivenines.io", port, TOKEN)) == "timeout"
     assert made == [socket.AF_INET, socket.AF_INET6]
 
 
-def test_the_certificate_is_checked(certificate, lines):
-    """With the agent's own settings: our authority is not certifi's."""
+@pytest.mark.parametrize("domain", [None, "localhost"])
+def test_the_certificate_is_checked(certificate, monkeypatch, domain):
+    """With the agent's own settings: our authority is not certifi's. Nor does a
+    domain of the machine's own make it one."""
+    monkeypatch.delenv("REMOTE_SHELL_DOMAIN", raising=False)
+    if domain is not None:
+        monkeypatch.setenv("REMOTE_SHELL_DOMAIN", domain)
 
     async def scenario(relay):
         with pytest.raises(DialFailed) as failure:
@@ -934,6 +1001,24 @@ def test_whose_authorities_the_relay_may_have(certificate, monkeypatch, domain):
             assert len(relay.requests) == 1
 
     with_relay(certificate, scenario)
+
+
+def test_the_token_is_never_in_a_log(certificate, trusted, caplog):
+    """Whatever the level: the library would show the request it sends."""
+
+    async def scenario(relay):
+        settings = Settings("localhost", relay.port, TOKEN)
+        link = await relay_module.dial(settings, "/line")
+        await link.close()
+        [request] = relay.requests
+        assert TOKEN in request.headers["Authorization"]
+
+    with caplog.at_level(logging.DEBUG):
+        logging.getLogger("elsewhere").debug("seen")
+        # Our own relay logs what it receives: it is not the agent.
+        with caplog.filtering(lambda r: not r.name.startswith("websockets.server")):
+            with_relay(certificate, scenario)
+    assert "seen" in caplog.text and TOKEN not in caplog.text
 
 
 def test_the_certificate_must_name_the_relay(certificate, trusted, monkeypatch):
