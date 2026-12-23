@@ -379,3 +379,15 @@ def test_config_refresh_tells_the_probe_what_is_enabled_before_probing():
     agent._apply_config_driven_refresh({"fail2ban": True, "wireguard": True})
     assert [step[0] for step in order] == ["enabled", "refresh"]
     assert set(order[0][1]) == {"fail2ban", "wireguard"}
+
+
+def test_config_refresh_tells_the_probe_when_the_windows_update_reader_is_on():
+    """N4: the windows_update probe makes its COM read only while the
+    top-level key (not a COLLECTORS entry) turns the reader on."""
+    agent = _agent()
+    agent._apply_config_driven_refresh({"cpu": True, "windows_update": True})
+    keys = agent.permissions.set_enabled_capabilities.call_args.args[0]
+    assert "windows_update" in keys and "cpu" in keys
+    agent._apply_config_driven_refresh({"cpu": True})
+    keys = agent.permissions.set_enabled_capabilities.call_args.args[0]
+    assert "windows_update" not in keys

@@ -192,12 +192,12 @@ def test_messages_are_what_the_worker_posts(monkeypatch):
     assert worker.message(config, False) == messages["unavailable"]["example"]
     monkeypatch.setattr(wu, "available", lambda: True)
     stored = SCENARIOS["server2022_baseline"]["payload"]
-    monkeypatch.setattr(wu, "read", lambda: dict(stored))
+    monkeypatch.setattr(wu, "read", lambda pending=False: dict(stored))
     unchanged = worker.message({**config, "apt_state_hash": stored["hash"]}, False)
     assert unchanged == {**messages["unchanged"]["example"], "hash": stored["hash"]}
     assert worker.message(config, False) == stored
     error = messages["error"]["example"]
-    monkeypatch.setattr(wu, "read", lambda: dict(error))
+    monkeypatch.setattr(wu, "read", lambda pending=False: dict(error))
     assert worker.message(config, False) == error
     # read() answers it when the pass outlives its bound.
     with patch.object(wu, "call_bounded", side_effect=wu.WorkerTimeout(None, 60)):

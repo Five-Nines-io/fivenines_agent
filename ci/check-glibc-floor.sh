@@ -7,7 +7,7 @@
 #
 # py2exe.sh runs it on the PyInstaller tree of every manylinux build (amd64,
 # arm64 and both Synology variants) before the tree becomes an artifact: the
-# test-distro matrix runs the binary on centos:7, but a library that needs a
+# test-distro jobs run the binary on centos:7, but a library that needs a
 # newer glibc fails there only once it is loaded, and the Synology builds never
 # reach the matrix. A file is an ELF file by its first four bytes, never by
 # whether readelf reads it: readelf crashes on some of the tree's data files.

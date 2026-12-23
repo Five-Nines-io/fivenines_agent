@@ -8,6 +8,7 @@ reader's logic replays on Linux exactly as it ran on the runner.
 """
 
 import copy
+import json
 import time
 
 
@@ -75,3 +76,17 @@ class ReplayBackend:
 
     def qfe(self):
         return self._get("qfe")
+
+    def snapshot(self):
+        """The helper's snapshot as WindowsBackend.snapshot() answers it:
+        the inputs' `snapshot` [kind, value] (a "data" value recorded as
+        text, served as its ASCII bytes, or as an object, served as its
+        JSON; bytes are served as they are); absent when the inputs hold none (WIN.1's scenarios).
+        """
+        self.calls.append("snapshot")
+        kind, value = self.inputs.get("snapshot", ["absent", None])
+        if kind == "data" and isinstance(value, (dict, list)):
+            value = json.dumps(value)
+        if kind == "data" and isinstance(value, str):
+            value = value.encode("ascii")
+        return kind, value

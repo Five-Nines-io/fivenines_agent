@@ -11,12 +11,15 @@ Each request is appended to STATE_DIR/requests.jsonl as one JSON object:
 path, the bearer token, whether it is a config fetch, its top-level keys
 (each with whether its value is non-null), its capabilities, the agent's
 version, its agent_update block and, for /apt_state, its status and
-manager. Nothing else of the payload is kept.
+manager, and the status of its `helper` section and whether it carries a
+`pending` section (WIN.3). Nothing else of the payload is kept.
 
 STATE_DIR/control.json, when present, is read at each request (the
 updater E2E writes it): {"agent_update": {...}} is added to the config, and
 a metrics payload of the agent version "refuse_version" names is answered
-HTTP 500 (an answer failure, which the updater holds against a release).
+HTTP 500 (an answer failure, which the updater holds against a release),
+and the keys of {"config": {...}} are added to the config (the helper E2E's
+windows_update_pending).
 
 Usage: windows_mock_api.py PORT STATE_DIR SWAPPED_VALUE
 """
@@ -85,6 +88,11 @@ class Handler(BaseHTTPRequestHandler):
                     record["status"] = parsed.get("status")
                     record["manager"] = parsed.get("manager")
                     record["unchanged"] = parsed.get("unchanged")
+                    helper = parsed.get("helper")
+                    if isinstance(helper, dict):
+                        record["helper_status"] = helper.get("status")
+                        record["helper_reason"] = helper.get("reason")
+                    record["pending"] = isinstance(parsed.get("pending"), dict)
         except (ValueError, OSError) as e:
             record["error"] = str(e)
         with LOCK:
@@ -94,6 +102,8 @@ class Handler(BaseHTTPRequestHandler):
         config = dict(CONFIG)
         if isinstance(control.get("agent_update"), dict):
             config["agent_update"] = control["agent_update"]
+        if isinstance(control.get("config"), dict):
+            config.update(control["config"])
         refused = (
             self.path == "/collect"
             and not record.get("get_config")

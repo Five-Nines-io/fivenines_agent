@@ -170,6 +170,14 @@
          again; not given, the setting is left as it is. -->
     <Property Id="AUTOUPDATE" Secure="yes" />
 
+    <!-- UPDATEHELPER=1 installs the Windows Update helper (WIN.3, opt-in,
+         founder decision F1): a SYSTEM scheduled task that lists the
+         pending updates hourly in %ProgramData%\fivenines_update_helper
+         for the agent to read (UpdateHelper.ps1). 0 removes it; not given,
+         the choice recorded under HKLM\SOFTWARE\Five-Nines.io\fivenines-agent
+         (UpdateHelper) is kept, so an upgrade keeps it. -->
+    <Property Id="UPDATEHELPER" Secure="yes" />
+
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <!-- Enrollment token: Hidden="yes" keeps it out of installer logs;
@@ -342,6 +350,16 @@
         <File Id="UpdaterPs1"
               Source="$(var.UpdaterSource)"
               Name="fivenines_updater.ps1"
+              KeyPath="yes" />
+      </Component>
+
+      <!-- The Windows Update helper's installer (UpdateHelper.ps1): the
+           task, its directory and its event source, run by
+           InstallUpdateHelper/KeepUpdateHelper and RemoveUpdateHelper. -->
+      <Component Id="UpdateHelperScript">
+        <File Id="UpdateHelperPs1"
+              Source="UpdateHelper.ps1"
+              Name="UpdateHelper.ps1"
               KeyPath="yes" />
       </Component>
 
@@ -524,7 +542,12 @@
          Stopped is not enough: the SCM reads it as soon as WinSW reports it,
          while WinSW and the agent it killed may still be exiting, so the
          command then waits for every fivenines-agent-service and
-         fivenines-agent-windows-amd64 process to end. Immediate, because
+         fivenines-agent-windows-amd64 process to end. First it stops the
+         Windows Update helper's run in progress (its task runs the same
+         executable, an online search for up to ten minutes): Stop-ScheduledTask
+         ends it, and the wait then covers it too (nothing when there is no
+         such task). A run its hourly trigger starts after that, during the
+         install, is a known limit. Immediate, because
          RemoveExistingProducts runs before the deferred script, so it runs as
          the installing user: PSModulePath is reset to PowerShell's own
          modules before the first cmdlet loads, so no module that user's
@@ -541,7 +564,7 @@
          the two in step). The command carries no square bracket and no
          brace, which MSI's formatting would read. -->
     <SetProperty Id="WixQuietExecCmdLine"
-                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; $s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop; &amp; sc.exe stop 'fivenines-agent' | Out-Null; $s.WaitForStatus('Stopped', '00:01:00'); $names = 'fivenines-agent-service', 'fivenines-agent-windows-amd64'; Get-Process -Name $names -ErrorAction SilentlyContinue | Wait-Process -Timeout 60; 'fivenines-agent: ' + $s.Status + ', processes left: ' + @(Get-Process -Name $names -ErrorAction SilentlyContinue).Count&quot;"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$env:PSModulePath = $PSHOME + '\Modules'; Stop-ScheduledTask -TaskPath '\Fivenines\' -TaskName 'fivenines-agent-update-helper' -ErrorAction SilentlyContinue; $s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop; &amp; sc.exe stop 'fivenines-agent' | Out-Null; $s.WaitForStatus('Stopped', '00:01:00'); $names = 'fivenines-agent-service', 'fivenines-agent-windows-amd64'; Get-Process -Name $names -ErrorAction SilentlyContinue | Wait-Process -Timeout 60; 'fivenines-agent: ' + $s.Status + ', processes left: ' + @(Get-Process -Name $names -ErrorAction SilentlyContinue).Count&quot;"
                  Before="StopAgentServiceForUpgrade"
                  Sequence="execute"
                  Condition="WIX_UPGRADE_DETECTED" />
@@ -582,6 +605,65 @@
                   Return="ignore"
                   BinaryRef="Wix4UtilCA_X64" />
 
+    <!-- The Windows Update helper (UpdateHelper.ps1). Three actions over one
+         command line: with UPDATEHELPER=1 on a first install the operator
+         asked for it, so a refusal (a directory another account created
+         first, an install folder others can change) fails the install
+         (Return="check", the reason in the MSI log). On an upgrade the same
+         refusal is only logged (InstallUpdateHelperOnUpgrade,
+         Return="ignore"): RemoveExistingProducts has already removed the
+         earlier release, outside this install's rollback, so a failed
+         install would leave the host without its agent; the choice is then
+         not recorded on, and the bootstraps, which read it back, report the
+         refusal. Otherwise (0 removes it, absent keeps the recorded choice)
+         an agent without its helper still runs (Return="ignore"). After the
+         account step: the directory grants the service's account read. -->
+    <SetProperty Id="InstallUpdateHelper"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdateHelperPs1]&quot; -Install -UpdateHelper &quot;[UPDATEHELPER]&quot;"
+                 Before="InstallUpdateHelper"
+                 Sequence="execute" />
+    <CustomAction Id="InstallUpdateHelper"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"
+                  BinaryRef="Wix4UtilCA_X64" />
+    <SetProperty Id="InstallUpdateHelperOnUpgrade"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdateHelperPs1]&quot; -Install -UpdateHelper &quot;[UPDATEHELPER]&quot;"
+                 Before="InstallUpdateHelperOnUpgrade"
+                 Sequence="execute" />
+    <CustomAction Id="InstallUpdateHelperOnUpgrade"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  BinaryRef="Wix4UtilCA_X64" />
+    <SetProperty Id="KeepUpdateHelper"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdateHelperPs1]&quot; -Install -UpdateHelper &quot;[UPDATEHELPER]&quot;"
+                 Before="KeepUpdateHelper"
+                 Sequence="execute" />
+    <CustomAction Id="KeepUpdateHelper"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  BinaryRef="Wix4UtilCA_X64" />
+
+    <!-- A full uninstall removes the helper's task, its directory, its
+         event source and the recorded choice, before the script itself is
+         removed; a removal by a later release (UPGRADINGPRODUCTCODE) leaves
+         them to that release. -->
+    <SetProperty Id="RemoveUpdateHelper"
+                 Value="&quot;powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#UpdateHelperPs1]&quot; -Uninstall"
+                 Before="RemoveUpdateHelper"
+                 Sequence="execute" />
+    <CustomAction Id="RemoveUpdateHelper"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  BinaryRef="Wix4UtilCA_X64" />
+
     <InstallExecuteSequence>
       <Custom Action="StopAgentServiceForUpgrade" Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
       <!-- Sequence the post-install CAs:
@@ -604,15 +686,23 @@
                 Start-Service afterwards for idempotency, once they read
                 that the service runs as its own account (a run over this
                 very version never reaches these actions); otherwise they
-                make it demand-start and start nothing. -->
+                make it demand-start and start nothing.
+             6. InstallUpdateHelper, InstallUpdateHelperOnUpgrade,
+                KeepUpdateHelper: at most one of them runs (see above).
+             7. RegisterUpdaterTask, last: InstallUpdateHelper can fail the
+                install, and a rollback does not remove a scheduled task. -->
       <Custom Action="CreateServiceAccount" After="InstallServices" Condition="NOT Installed" />
       <Custom Action="ConfigureServicePrivileges" After="CreateServiceAccount" Condition="NOT Installed" />
       <Custom Action="DelegateWmi" After="ConfigureServicePrivileges" Condition="NOT Installed" />
       <Custom Action="ConfigureServiceStart" After="DelegateWmi" Condition="NOT Installed" />
       <Custom Action="ConfigureServiceRecovery" After="ConfigureServiceStart" Condition="NOT Installed" />
       <Custom Action="StartAgentService" After="ConfigureServiceRecovery" Condition="NOT Installed" />
-      <Custom Action="RegisterUpdaterTask" After="StartAgentService" Condition="NOT Installed" />
+      <Custom Action="InstallUpdateHelper" After="StartAgentService" Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot; AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="InstallUpdateHelperOnUpgrade" After="InstallUpdateHelper" Condition="NOT Installed AND UPDATEHELPER = &quot;1&quot; AND WIX_UPGRADE_DETECTED" />
+      <Custom Action="KeepUpdateHelper" After="InstallUpdateHelperOnUpgrade" Condition="NOT Installed AND NOT UPDATEHELPER = &quot;1&quot;" />
+      <Custom Action="RegisterUpdaterTask" After="KeepUpdateHelper" Condition="NOT Installed" />
       <Custom Action="UnregisterUpdaterTask" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveUpdateHelper" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <Feature Id="MainFeature" Title="Fivenines Agent" Level="1">

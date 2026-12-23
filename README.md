@@ -317,6 +317,7 @@ msiexec /i fivenines-agent-windows-amd64.msi TOKEN=xxxxx /qn /norestart
 |---|---|
 | `TOKEN` | Enrollment token (required on a first install; an upgrade over an installed agent keeps its token when none is given). |
 | `AUTOUPDATE` | `0` installs with automatic updates off, `1` turns them back on; absent leaves the setting as it is (see [Automatic updates (Windows)](#automatic-updates-windows)). |
+| `UPDATEHELPER` | `1` installs the optional [Windows Update helper](#windows-update-helper-optional) (a refusal fails a first install), `0` removes it; absent keeps the choice an earlier install recorded, so an upgrade keeps it. Off unless asked. |
 | `SERVICEACCOUNT` | Use an existing **local** account instead of the MSI-managed one. Domain accounts must be pre-staged by the deployer. |
 | `SERVICEACCOUNTPASSWORD` | Required when `SERVICEACCOUNT` names an account the MSI did not create, so operator-managed credentials are never silently rotated, and on a domain controller whose account the MSI may not rotate (see [Domain controllers](#domain-controllers)). For an existing account it is checked first: a password that does not log the account on is refused. It cannot contain `"`, end with `\` or start with `-`. |
 
@@ -514,8 +515,10 @@ things differ:
   last successful searches and the search failures with their error codes,
   the restart signals (Windows Update's, the servicing stack's, pending file
   renames as a count, a pending computer rename) and the installed KBs. It is
-  read hourly on a thread of its own, as the service account: what Windows
-  Update would offer needs an administrator and is not read.
+  read hourly on a thread of its own, as the service account. The list of
+  updates Windows Update would offer needs an administrator: it is read only
+  on a host where you turned on the
+  [Windows Update helper](#windows-update-helper-optional).
 - **No load average**, and **handle count instead of file handles**. Windows has
   no load-average equivalent and psutil's emulation reads zero on an idle system,
   so the metric is omitted rather than faked. Likewise there is no
@@ -529,6 +532,77 @@ from the Windows capability set entirely -- the agent sends a Windows-shaped
 payload rather than Linux keys marked unavailable. OpenVPN is Linux-only
 because this collector reads the management **unix socket**, and OpenVPN on
 Windows exposes TCP management only.
+
+#### Windows Update helper (optional)
+
+The service account cannot list the updates a host is missing: Windows
+answers that search to an administrator only. The helper is a scheduled task
+that does it as `SYSTEM`, **only on a host where you turn it on**:
+
+```powershell
+# At install time
+.\setup.ps1 -Token TOKEN -UpdateHelper
+msiexec /i fivenines-agent-windows-amd64.msi TOKEN=xxxxx UPDATEHELPER=1 /qn /norestart
+
+# On an installed agent (elevated; Windows PowerShell 5.1, also from PowerShell 7)
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Enable
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Disable
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\fivenines-agent\UpdateHelper.ps1" -Status
+```
+
+`UpdateHelper.ps1` runs under Windows PowerShell 5.1 only, as the MSI runs
+it: started from PowerShell 7, it refuses and prints the command above.
+
+`setup.ps1` recommends it when it is off; `-NoUpdateHelper` (or
+`UPDATEHELPER=0`) removes it. The choice is kept as `UpdateHelper` under
+`HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`, so an upgrade keeps it.
+
+What it does:
+
+- The task `\Fivenines\fivenines-agent-update-helper` runs
+  `fivenines-agent-windows-amd64.exe --windows-update-snapshot` as `SYSTEM`
+  once an hour (at a minute drawn when it is registered), one run at a time,
+  for 30 minutes at most, in the install folder.
+- It searches Windows Update's local data for the updates pending and the
+  ones hidden on the host, and once a day asks the update service the host
+  already uses (Microsoft's, or its WSUS) for a fresh list. It installs,
+  downloads and hides nothing, and changes no Windows Update setting.
+- It writes `%ProgramData%\fivenines_update_helper\snapshot.json`, which the
+  agent reads as its own account. The directory sits beside the agent's
+  config directory, never inside it: it is owned by Administrators, with
+  inheritance broken, full control for `SYSTEM` and Administrators and read
+  for the service account only. A directory at that path that another
+  account created first is refused, never taken over, and so is anything
+  but a plain directory; the agent checks the directory and the file the
+  same way before it reads them.
+- It reads nothing of the agent: not its config directory, `.env`, `TOKEN`
+  or logs. It loads only the standard library, its own two modules and
+  pywin32's `pythoncom`, `pywintypes` and `win32evtlog`, and never imports
+  `win32com`. It restricts
+  DLL loading to the system directories and its own, never `PATH`, and as a
+  PyInstaller build it ignores the `PYTHON*` environment variables. It logs
+  to the Application event log, source `fivenines-agent-update-helper`.
+- The task is registered only when the install folder and everything in it
+  (the executable and the runtime it loads from `_internal`) are owned by
+  `SYSTEM`, Administrators or TrustedInstaller, hold no junction or symbolic
+  link and are writable by them alone, and the folders above it can be
+  changed by them alone (the default `%ProgramFiles%` passes). On a first
+  install with `UPDATEHELPER=1` a refusal fails the install; on an upgrade
+  it is only logged, the agent stays installed and the helper stays off
+  (`setup.ps1 -UpdateHelper` then reports it).
+
+Uninstalling the agent removes the task, the directory, the event source and
+the recorded choice; so does `fivenines_uninstall.ps1`. Only the helper's
+own files are removed from the directory: one holding anything else is left
+with it, and so is a directory or a file at that path that another account
+owns. Known limits: `msiexec` succeeds even when `UPDATEHELPER=0` could not
+remove the helper, and only the MSI log says so (`UpdateHelper.ps1 -Disable`
+reports it and exits 1). A downgrade to a release older than the helper
+leaves its task in place, and that release's agent refuses
+`--windows-update-snapshot` (the task then fails hourly until you run
+`fivenines_uninstall.ps1` or reinstall a newer release). After a reinstall
+under another service account, the agent cannot read the last snapshot until
+the helper's next run rewrites it (within the hour).
 
 #### Service management and logs
 

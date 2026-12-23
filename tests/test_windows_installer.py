@@ -1560,18 +1560,23 @@ def test_upgrade_stops_the_old_agent_before_removing_its_release():
     assert command.startswith('"powershell.exe" -NoProfile -NonInteractive ')
     script = command.split(" -Command ", 1)[1].strip('"')
     steps = [step.strip() for step in script.split(";")]
-    assert steps[:4] == [
+    assert steps[:5] == [
         "$env:PSModulePath = $PSHOME + '\\Modules'",
+        # The Windows Update helper's run uses the same executable: stopped
+        # first, before Get-Service (which ends the command on a host
+        # without the service), the wait below then covering it.
+        "Stop-ScheduledTask -TaskPath '\\Fivenines\\'"
+        " -TaskName 'fivenines-agent-update-helper' -ErrorAction SilentlyContinue",
         "$s = Get-Service -Name 'fivenines-agent' -ErrorAction Stop",
         "& sc.exe stop 'fivenines-agent' | Out-Null",
         "$s.WaitForStatus('Stopped', '00:01:00')",
     ], steps
     # Stopped is reported before WinSW and the agent it killed have exited.
     assert (
-        steps[4]
+        steps[5]
         == "$names = 'fivenines-agent-service', 'fivenines-agent-windows-amd64'"
     )
-    assert steps[5] == (
+    assert steps[6] == (
         "Get-Process -Name $names -ErrorAction SilentlyContinue"
         " | Wait-Process -Timeout 60"
     )
@@ -1923,11 +1928,11 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
         "if (@(Get-Products).Count -gt 0) "
         '{ Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }'
     ]
-    assert checked == 7
+    assert checked == 10
 
 
 def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
-    """The E2E's three jobs share no machine: each renames the built-in groups
+    """The E2E's four jobs share no machine: each renames the built-in groups
     before its first install, or its installs would find them by their English
     names, and none waits for another."""
     workflow = _read(WINDOWS_WORKFLOW)
@@ -1935,6 +1940,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "smoke-msi": "- name: Install MSI silently",
         "smoke-msi-upgrade": "- name: Upgrade from v1.22.1",
         "smoke-msi-updater": "- name: The updater installs, switches back",
+        "smoke-msi-helper": "- name: An install without UPDATEHELPER installs",
     }
     for name, step in first_install.items():
         job = _job(workflow, name)
@@ -1944,7 +1950,12 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         assert workflow.count(step) == 1, step
     # Uploading two artifacts of one name in a run fails.
     names = re.findall(r"(?m)^          name: (msi-logs\S*)$", workflow)
-    assert sorted(names) == ["msi-logs", "msi-logs-updater", "msi-logs-upgrade"]
+    assert sorted(names) == [
+        "msi-logs",
+        "msi-logs-helper",
+        "msi-logs-updater",
+        "msi-logs-upgrade",
+    ]
 
 
 def test_the_uninstall_step_fails_on_a_surviving_install_directory():

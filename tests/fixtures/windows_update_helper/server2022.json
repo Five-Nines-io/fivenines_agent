@@ -1,0 +1,724 @@
+{
+  "_source": "Recorded as SYSTEM (a scheduled task) on GitHub's windows-2022 runner, WIN.3 search probe, run 51112613262, 2026-12-22, through the helper's late-bound pythoncom calls; trimmed to the searches (installed: the first 8 updates).",
+  "cold_pending": {
+    "criteria": "IsInstalled=0 and IsHidden=0",
+    "online": false,
+    "duration_s": 1.469,
+    "com_error": {
+      "hresult": -2147352567,
+      "excepinfo_scode": -2145091564
+    }
+  },
+  "cold_hidden": {
+    "criteria": "IsInstalled=0 and IsHidden=1",
+    "online": false,
+    "duration_s": 0.016,
+    "com_error": {
+      "hresult": -2147352567,
+      "excepinfo_scode": -2145091564
+    }
+  },
+  "online": {
+    "criteria": "IsInstalled=0 and IsHidden=0",
+    "online": true,
+    "duration_s": 21.438,
+    "count": 0,
+    "updates": [],
+    "searcher_after": {
+      "ServerSelection": {
+        "value": 0
+      },
+      "ServiceID": {
+        "value": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  },
+  "after_online_pending": {
+    "criteria": "IsInstalled=0 and IsHidden=0",
+    "online": false,
+    "duration_s": 0.578,
+    "count": 0,
+    "updates": [],
+    "searcher_after": {
+      "ServerSelection": {
+        "value": 0
+      },
+      "ServiceID": {
+        "value": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  },
+  "after_online_hidden": {
+    "criteria": "IsInstalled=0 and IsHidden=1",
+    "online": false,
+    "duration_s": 0.484,
+    "count": 0,
+    "updates": [],
+    "searcher_after": {
+      "ServerSelection": {
+        "value": 0
+      },
+      "ServiceID": {
+        "value": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  },
+  "after_hide_pending": {
+    "criteria": "IsInstalled=0 and IsHidden=0",
+    "online": false,
+    "duration_s": 0.563,
+    "count": 0,
+    "updates": [],
+    "searcher_after": {
+      "ServerSelection": {
+        "value": 0
+      },
+      "ServiceID": {
+        "value": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  },
+  "after_hide_hidden": {
+    "criteria": "IsInstalled=0 and IsHidden=1",
+    "online": false,
+    "duration_s": 0.484,
+    "count": 0,
+    "updates": [],
+    "searcher_after": {
+      "ServerSelection": {
+        "value": 0
+      },
+      "ServiceID": {
+        "value": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  },
+  "online_dead_wsus": {
+    "criteria": "IsInstalled=0 and IsHidden=0",
+    "online": true,
+    "duration_s": 10.422,
+    "com_error": {
+      "hresult": -2147352567,
+      "excepinfo_scode": -2145123272
+    }
+  },
+  "cached_dead_wsus_pending": {
+    "criteria": "IsInstalled=0 and IsHidden=0",
+    "online": false,
+    "duration_s": 0.188,
+    "count": 0,
+    "updates": [],
+    "searcher_after": {
+      "ServerSelection": {
+        "value": 0
+      },
+      "ServiceID": {
+        "value": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  },
+  "installed": {
+    "criteria": "IsInstalled=1",
+    "online": false,
+    "duration_s": 0.703,
+    "count": 6,
+    "updates": [
+      {
+        "Title": {
+          "value": "Update for Windows Defender Antivirus antimalware platform - KB4052623 (Version 4.18.2001.10)"
+        },
+        "MsrcSeverity": {
+          "value": ""
+        },
+        "Type": {
+          "value": 1
+        },
+        "IsDownloaded": {
+          "value": true
+        },
+        "IsMandatory": {
+          "value": false
+        },
+        "BrowseOnly": {
+          "value": false
+        },
+        "AutoSelectOnWebSites": {
+          "value": true
+        },
+        "Deadline": {
+          "value": null
+        },
+        "MaxDownloadSize": {
+          "value": {
+            "repr": "Decimal('5124128')",
+            "type": "Decimal"
+          }
+        },
+        "MinDownloadSize": {
+          "value": {
+            "repr": "Decimal('0')",
+            "type": "Decimal"
+          }
+        },
+        "IsHidden": {
+          "value": false
+        },
+        "IsInstalled": {
+          "value": true
+        },
+        "LastDeploymentChangeTime": {
+          "value": {
+            "date": "2020-05-01T00:00:00+00:00",
+            "type": "datetime"
+          }
+        },
+        "DeploymentAction": {
+          "value": 1
+        },
+        "RebootRequired": {
+          "value": false
+        },
+        "IsBeta": {
+          "value": false
+        },
+        "IsUninstallable": {
+          "value": false
+        },
+        "CanRequireSource": {
+          "value": false
+        },
+        "Identity.UpdateID": {
+          "value": "c01629fc-64ea-45f3-b7cb-cabc7d566933"
+        },
+        "Identity.RevisionNumber": {
+          "value": 200
+        },
+        "KBArticleIDs": {
+          "value": {
+            "repr": "['4052623']",
+            "type": "list"
+          }
+        },
+        "CveIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "SecurityBulletinIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "InstallationBehavior.RebootBehavior": {
+          "value": 2
+        },
+        "Categories": {
+          "value": {
+            "repr": "[{'Name': 'Microsoft Defender Antivirus', 'Type': 'Product', 'CategoryID': '8c3fcc84-7410-4a95-8b89-a166a0190486'}, {'Name': 'Updates', 'Type': 'UpdateClassification', 'CategoryID': 'cd5ffd1e-e932-4e3a-bf74-18bf0b1bbd83'}]",
+            "type": "list"
+          }
+        }
+      },
+      {
+        "Title": {
+          "value": "Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)"
+        },
+        "MsrcSeverity": {
+          "value": ""
+        },
+        "Type": {
+          "value": 1
+        },
+        "IsDownloaded": {
+          "value": true
+        },
+        "IsMandatory": {
+          "value": false
+        },
+        "BrowseOnly": {
+          "value": false
+        },
+        "AutoSelectOnWebSites": {
+          "value": true
+        },
+        "Deadline": {
+          "value": null
+        },
+        "MaxDownloadSize": {
+          "value": {
+            "repr": "Decimal('90431000')",
+            "type": "Decimal"
+          }
+        },
+        "MinDownloadSize": {
+          "value": {
+            "repr": "Decimal('0')",
+            "type": "Decimal"
+          }
+        },
+        "IsHidden": {
+          "value": false
+        },
+        "IsInstalled": {
+          "value": true
+        },
+        "LastDeploymentChangeTime": {
+          "value": {
+            "date": "2026-12-08T00:00:00+00:00",
+            "type": "datetime"
+          }
+        },
+        "DeploymentAction": {
+          "value": 1
+        },
+        "RebootRequired": {
+          "value": false
+        },
+        "IsBeta": {
+          "value": false
+        },
+        "IsUninstallable": {
+          "value": false
+        },
+        "CanRequireSource": {
+          "value": false
+        },
+        "Identity.UpdateID": {
+          "value": "55a39e14-fef1-4c60-83b3-b717938b74f0"
+        },
+        "Identity.RevisionNumber": {
+          "value": 200
+        },
+        "KBArticleIDs": {
+          "value": {
+            "repr": "['890830']",
+            "type": "list"
+          }
+        },
+        "CveIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "SecurityBulletinIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "InstallationBehavior.RebootBehavior": {
+          "value": 2
+        },
+        "Categories": {
+          "value": {
+            "repr": "[{'Name': 'EU Browser Choice Update-For Europe Only', 'Type': 'Product', 'CategoryID': '4ea8aeaf-1d28-463e-8179-af9829f81212'}, {'Name': 'Update Rollups', 'Type': 'UpdateClassification', 'CategoryID': '28bc880e-0592-4cbf-8f95-c79b17911d5f'}, {'Name': 'Windows Server 2019', 'Type': 'Product', 'CategoryID': 'f702a48c-919b-45d6-9aef-ca4248d50397'}, {'Name': 'Windows Server, version 1903 and later', 'Type': 'Product', 'CategoryID': '21210d67-50bc-4254-a695-281765e10665'}]",
+            "type": "list"
+          }
+        }
+      },
+      {
+        "Title": {
+          "value": "2026-12 Cumulative Update for .NET Framework 3.5, 4.8 and 4.8.1 for Microsoft server operating system version 21H2 for x64 (KB5139776)"
+        },
+        "MsrcSeverity": {
+          "value": "Important"
+        },
+        "Type": {
+          "value": 1
+        },
+        "IsDownloaded": {
+          "value": true
+        },
+        "IsMandatory": {
+          "value": false
+        },
+        "BrowseOnly": {
+          "value": false
+        },
+        "AutoSelectOnWebSites": {
+          "value": true
+        },
+        "Deadline": {
+          "value": null
+        },
+        "MaxDownloadSize": {
+          "value": {
+            "repr": "Decimal('96745259')",
+            "type": "Decimal"
+          }
+        },
+        "MinDownloadSize": {
+          "value": {
+            "repr": "Decimal('0')",
+            "type": "Decimal"
+          }
+        },
+        "IsHidden": {
+          "value": false
+        },
+        "IsInstalled": {
+          "value": true
+        },
+        "LastDeploymentChangeTime": {
+          "value": {
+            "date": "2026-12-08T00:00:00+00:00",
+            "type": "datetime"
+          }
+        },
+        "DeploymentAction": {
+          "value": 1
+        },
+        "RebootRequired": {
+          "value": false
+        },
+        "IsBeta": {
+          "value": false
+        },
+        "IsUninstallable": {
+          "value": true
+        },
+        "CanRequireSource": {
+          "value": false
+        },
+        "Identity.UpdateID": {
+          "value": "518e8c19-88b2-4f35-b0b0-84fe4cb0cd16"
+        },
+        "Identity.RevisionNumber": {
+          "value": 200
+        },
+        "KBArticleIDs": {
+          "value": {
+            "repr": "['5139776']",
+            "type": "list"
+          }
+        },
+        "CveIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "SecurityBulletinIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "InstallationBehavior.RebootBehavior": {
+          "value": 2
+        },
+        "Categories": {
+          "value": {
+            "repr": "[{'Name': 'Microsoft Server operating system-21H2', 'Type': 'Product', 'CategoryID': '71718f13-7324-4b0f-8f9e-2ca9dc978e53'}, {'Name': 'Security Updates', 'Type': 'UpdateClassification', 'CategoryID': '0fa1201d-4330-4fa8-8ae9-b877473b6441'}]",
+            "type": "list"
+          }
+        }
+      },
+      {
+        "Title": {
+          "value": "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)"
+        },
+        "MsrcSeverity": {
+          "value": ""
+        },
+        "Type": {
+          "value": 1
+        },
+        "IsDownloaded": {
+          "value": true
+        },
+        "IsMandatory": {
+          "value": false
+        },
+        "BrowseOnly": {
+          "value": false
+        },
+        "AutoSelectOnWebSites": {
+          "value": true
+        },
+        "Deadline": {
+          "value": null
+        },
+        "MaxDownloadSize": {
+          "value": {
+            "repr": "Decimal('32236168')",
+            "type": "Decimal"
+          }
+        },
+        "MinDownloadSize": {
+          "value": {
+            "repr": "Decimal('0')",
+            "type": "Decimal"
+          }
+        },
+        "IsHidden": {
+          "value": false
+        },
+        "IsInstalled": {
+          "value": true
+        },
+        "LastDeploymentChangeTime": {
+          "value": {
+            "date": "2026-12-14T00:00:00+00:00",
+            "type": "datetime"
+          }
+        },
+        "DeploymentAction": {
+          "value": 1
+        },
+        "RebootRequired": {
+          "value": false
+        },
+        "IsBeta": {
+          "value": false
+        },
+        "IsUninstallable": {
+          "value": false
+        },
+        "CanRequireSource": {
+          "value": false
+        },
+        "Identity.UpdateID": {
+          "value": "e4f5eb5c-650d-416a-ba4b-dcb9d640bcf7"
+        },
+        "Identity.RevisionNumber": {
+          "value": 200
+        },
+        "KBArticleIDs": {
+          "value": {
+            "repr": "['4052623']",
+            "type": "list"
+          }
+        },
+        "CveIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "SecurityBulletinIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "InstallationBehavior.RebootBehavior": {
+          "value": 0
+        },
+        "Categories": {
+          "value": {
+            "repr": "[{'Name': 'Definition Updates', 'Type': 'UpdateClassification', 'CategoryID': 'e0789628-ce08-4437-be74-2495b842f43b'}, {'Name': 'Microsoft Defender Antivirus', 'Type': 'Product', 'CategoryID': '8c3fcc84-7410-4a95-8b89-a166a0190486'}]",
+            "type": "list"
+          }
+        }
+      },
+      {
+        "Title": {
+          "value": "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.467.123.0) - Current Channel (Broad)"
+        },
+        "MsrcSeverity": {
+          "value": ""
+        },
+        "Type": {
+          "value": 1
+        },
+        "IsDownloaded": {
+          "value": true
+        },
+        "IsMandatory": {
+          "value": false
+        },
+        "BrowseOnly": {
+          "value": false
+        },
+        "AutoSelectOnWebSites": {
+          "value": true
+        },
+        "Deadline": {
+          "value": null
+        },
+        "MaxDownloadSize": {
+          "value": {
+            "repr": "Decimal('1608632368')",
+            "type": "Decimal"
+          }
+        },
+        "MinDownloadSize": {
+          "value": {
+            "repr": "Decimal('0')",
+            "type": "Decimal"
+          }
+        },
+        "IsHidden": {
+          "value": false
+        },
+        "IsInstalled": {
+          "value": true
+        },
+        "LastDeploymentChangeTime": {
+          "value": {
+            "date": "2026-12-22T00:00:00+00:00",
+            "type": "datetime"
+          }
+        },
+        "DeploymentAction": {
+          "value": 1
+        },
+        "RebootRequired": {
+          "value": false
+        },
+        "IsBeta": {
+          "value": false
+        },
+        "IsUninstallable": {
+          "value": false
+        },
+        "CanRequireSource": {
+          "value": false
+        },
+        "Identity.UpdateID": {
+          "value": "c36b78a4-c2de-4c99-a95c-6d798afb1968"
+        },
+        "Identity.RevisionNumber": {
+          "value": 200
+        },
+        "KBArticleIDs": {
+          "value": {
+            "repr": "['2267602']",
+            "type": "list"
+          }
+        },
+        "CveIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "SecurityBulletinIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "InstallationBehavior.RebootBehavior": {
+          "value": 0
+        },
+        "Categories": {
+          "value": {
+            "repr": "[{'Name': 'Definition Updates', 'Type': 'UpdateClassification', 'CategoryID': 'e0789628-ce08-4437-be74-2495b842f43b'}, {'Name': 'Microsoft Defender Antivirus', 'Type': 'Product', 'CategoryID': '8c3fcc84-7410-4a95-8b89-a166a0190486'}]",
+            "type": "list"
+          }
+        }
+      },
+      {
+        "Title": {
+          "value": "2026-12 Cumulative Update for Microsoft server operating system version 21H2 for x64-based Systems (KB5143584)"
+        },
+        "MsrcSeverity": {
+          "value": ""
+        },
+        "Type": {
+          "value": 1
+        },
+        "IsDownloaded": {
+          "value": false
+        },
+        "IsMandatory": {
+          "value": false
+        },
+        "BrowseOnly": {
+          "value": false
+        },
+        "AutoSelectOnWebSites": {
+          "value": true
+        },
+        "Deadline": {
+          "value": null
+        },
+        "MaxDownloadSize": {
+          "value": {
+            "repr": "Decimal('27889772479')",
+            "type": "Decimal"
+          }
+        },
+        "MinDownloadSize": {
+          "value": {
+            "repr": "Decimal('0')",
+            "type": "Decimal"
+          }
+        },
+        "IsHidden": {
+          "value": false
+        },
+        "IsInstalled": {
+          "value": true
+        },
+        "LastDeploymentChangeTime": {
+          "value": {
+            "date": "2026-12-10T00:00:00+00:00",
+            "type": "datetime"
+          }
+        },
+        "DeploymentAction": {
+          "value": 1
+        },
+        "RebootRequired": {
+          "value": false
+        },
+        "IsBeta": {
+          "value": false
+        },
+        "IsUninstallable": {
+          "value": false
+        },
+        "CanRequireSource": {
+          "value": false
+        },
+        "Identity.UpdateID": {
+          "value": "f3c00851-2501-4b53-be97-280aa5398632"
+        },
+        "Identity.RevisionNumber": {
+          "value": 1
+        },
+        "KBArticleIDs": {
+          "value": {
+            "repr": "['5143584']",
+            "type": "list"
+          }
+        },
+        "CveIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "SecurityBulletinIDs": {
+          "value": {
+            "repr": "[]",
+            "type": "list"
+          }
+        },
+        "InstallationBehavior.RebootBehavior": {
+          "value": 2
+        },
+        "Categories": {
+          "value": {
+            "repr": "[{'Name': 'Security Updates', 'Type': 'UpdateClassification', 'CategoryID': '0fa1201d-4330-4fa8-8ae9-b877473b6441'}]",
+            "type": "list"
+          }
+        }
+      }
+    ],
+    "searcher_after": {
+      "ServerSelection": {
+        "value": 0
+      },
+      "ServiceID": {
+        "value": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  }
+}

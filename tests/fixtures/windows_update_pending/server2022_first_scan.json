@@ -1,0 +1,53 @@
+{
+  "about": "A fresh Server 2022: its cached search fails 0x80248014 until a first online scan, so the first run (600 s before the read) checks online at once (nothing found) and reads its cached search again after it: nothing pending.",
+  "base": "tests/fixtures/windows_update/server2022_baseline.json",
+  "runs": [
+    {
+      "recording": "server2022",
+      "pending": [
+        "cold_pending",
+        "after_online_pending"
+      ],
+      "hidden": "after_online_hidden",
+      "online": "online",
+      "at_s": -600
+    }
+  ],
+  "run_ids": [
+    "00000000000000000000000000003001",
+    "00000000000000000000000000003002",
+    "00000000000000000000000000003004",
+    "00000000000000000000000000003005",
+    "00000000000000000000000000003006"
+  ],
+  "snapshot": [
+    "data",
+    {
+      "format": 1,
+      "run_id": "00000000000000000000000000003004",
+      "written_at": 1797619001.4676368,
+      "source_key": "microsoft",
+      "search": {
+        "outcome": "ok",
+        "duration_s": 0.25,
+        "updates": [],
+        "hidden": [],
+        "truncated": {
+          "updates": false,
+          "hidden": false
+        }
+      },
+      "check": {
+        "run_id": "00000000000000000000000000003002",
+        "checked_at": 1797619001.4676368,
+        "outcome": "ok",
+        "hresult": null,
+        "found": 0,
+        "duration_s": 0.25,
+        "service_id": null,
+        "server_selection": 0,
+        "source_key": "microsoft"
+      }
+    }
+  ]
+}

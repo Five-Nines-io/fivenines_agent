@@ -53,10 +53,23 @@ param(
     # under HKLM\SOFTWARE\Five-Nines.io\fivenines-agent, which the MSI's
     # AUTOUPDATE=0 writes too); fivenines_updater.ps1 -Enable turns it on
     # again.
-    [switch]$NoAutoUpdate
+    [switch]$NoAutoUpdate,
+
+    # Installs the Windows Update helper (UPDATEHELPER=1): a scheduled task
+    # that runs as SYSTEM hourly and lists the updates pending on this host
+    # for the agent, which cannot search Windows Update itself. Off unless
+    # asked; -NoUpdateHelper removes it (UPDATEHELPER=0). Neither keeps the
+    # choice an earlier install recorded.
+    [switch]$UpdateHelper,
+    [switch]$NoUpdateHelper
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($UpdateHelper -and $NoUpdateHelper) {
+    Write-Error "-UpdateHelper and -NoUpdateHelper cannot be given together." -ErrorAction Continue
+    exit 1
+}
 
 # A new directory for the downloaded MSI, its extracted copy and the install
 # log, always under %SystemRoot%\Temp, whatever the session. No user may
@@ -1049,6 +1062,8 @@ if (-not $applied) {
     if ($passwordArgument) {
         $msiArgs += $passwordArgument
     }
+    if ($UpdateHelper) { $msiArgs += "UPDATEHELPER=1" }
+    if ($NoUpdateHelper) { $msiArgs += "UPDATEHELPER=0" }
     # The MSI replaces a newer release only when asked (Product.wxs); the
     # script has already decided, in Confirm-ReleaseMsi, that it may.
     if ($env:FIVENINES_ALLOW_DOWNGRADE -eq "1") {
@@ -1098,6 +1113,72 @@ Write-Host ("Service status: {0}" -f $svc.Status)
 if ($svc.Status -ne "Running") {
     Write-Warning "Service did not reach Running state. Check the WinSW log at C:\ProgramData\fivenines_agent\logs\."
     exit 1
+}
+
+# The Windows Update helper. A run over the version already installed (or
+# the in-place account step) never runs the MSI's helper actions: the
+# installed UpdateHelper.ps1 applies the choice then, as it would.
+$helperScript = $null
+$helperPath = "UpdateHelper.ps1"
+try {
+    $image = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ImagePath -ErrorAction Stop).ImagePath
+    # The service's executable (WinSW), quoted or not: the install folder.
+    $match = [regex]::Match($image, '^\s*(?:"([^"]+)"|(\S+))')
+    $exe = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
+    $helperPath = Join-Path ([System.IO.Path]::GetDirectoryName([Environment]::ExpandEnvironmentVariables($exe))) "UpdateHelper.ps1"
+    if (Test-Path -LiteralPath $helperPath -PathType Leaf) { $helperScript = $helperPath }
+} catch {
+    $helperScript = $null
+}
+# No script to apply the choice (a release before the helper, or an install
+# folder that cannot be read): never dropped without a word. The agent runs
+# either way.
+if ($UpdateHelper -and -not $helperScript) {
+    Write-Error ("The Windows Update helper was not installed: {0} was not found. The agent is installed and running; a release that has the helper installs that script." -f $helperPath) -ErrorAction Continue
+    exit 1
+}
+if ($NoUpdateHelper -and -not $helperScript) {
+    $helperTask = "\Fivenines\fivenines-agent-update-helper"
+    $left = $null
+    try {
+        if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction Stop) {
+            $left = "its scheduled task {0} is still registered" -f $helperTask
+        }
+    } catch {
+        # Only "not found" is no task: a Task Scheduler that cannot answer is not.
+        if ($_.CategoryInfo.Category -ne [System.Management.Automation.ErrorCategory]::ObjectNotFound) {
+            $left = "its scheduled task {0} could not be looked up ({1})" -f $helperTask, $_.Exception.Message
+        }
+    }
+    if ($left) {
+        Write-Error ("The Windows Update helper was not removed: {0} was not found, and {1}. The agent is installed and running." -f $helperPath, $left) -ErrorAction Continue
+        exit 1
+    }
+    Write-Host "The Windows Update helper is not installed: nothing to turn off."
+}
+if (($UpdateHelper -or $NoUpdateHelper) -and $helperScript) {
+    $mode = if ($UpdateHelper) { "-Enable" } else { "-Disable" }
+    $powershell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
+    & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $helperScript $mode
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "The Windows Update helper was not installed (see above)." -ErrorAction Continue
+        exit 1
+    }
+}
+$helperOn = "$((Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent" -Name UpdateHelper -ErrorAction SilentlyContinue).UpdateHelper)" -eq "1"
+if (-not $helperOn -and $helperScript) {
+    Write-Host ""
+    Write-Host "Recommended: the Windows Update helper."
+    Write-Host "  The agent's account can read when Windows last searched for updates and"
+    Write-Host "  whether a restart is pending, but not the list of pending updates: Windows"
+    Write-Host "  shows it only to an administrator. The helper is a scheduled task that runs"
+    Write-Host "  as SYSTEM once an hour, searches Windows Update's local list (and once a day"
+    Write-Host "  the update service the host already uses), and writes what it finds to"
+    Write-Host "  $env:ProgramData\fivenines_update_helper, which the agent reads."
+    Write-Host "  It is not installed. To install it:"
+    Write-Host ("    & '{0}' -NoProfile -ExecutionPolicy Bypass -File '{1}' -Enable" -f (Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"), $helperScript)
+    Write-Host "  (or run this script again with -UpdateHelper). -Disable, or -NoUpdateHelper"
+    Write-Host "  here, removes it."
 }
 
 # The run succeeded: the work directories earlier runs left go again, the
