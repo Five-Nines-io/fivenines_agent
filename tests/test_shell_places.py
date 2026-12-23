@@ -132,7 +132,7 @@ def test_one_that_cannot_be_ended_costs_the_others_nothing(run, monkeypatch):
     def ends(audit, limit):
         asked.append(audit)
         if audit != good:
-            time.sleep(limit)
+            time.sleep(max(limit, 0))  # none is left on a slow machine
         return audit == good
 
     every = Places(run, run, os.getuid(), ends)
