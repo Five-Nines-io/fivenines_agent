@@ -922,6 +922,53 @@ def _tarball_lines():
     ]
 
 
+# Every image each binary is tested in. A new one goes in a group of the
+# workflow and here.
+_DISTRO_IMAGES = {
+    "linux-amd64": """centos:7 debian:11 debian:12 debian:13 fedora:latest
+        rockylinux:10 rockylinux:8 rockylinux:9 ubuntu:20.04 ubuntu:22.04
+        ubuntu:24.04 ubuntu:26.04""",
+    "linux-arm64": """centos:7 debian:12 debian:13 rockylinux:9 ubuntu:22.04
+        ubuntu:24.04 ubuntu:26.04""",
+    "alpine-amd64": "alpine:3.21",
+    "alpine-arm64": "alpine:3.21",
+}
+
+
+def _needs(job):
+    return re.search(r"(?m)^    needs: \[(.*)\]$", job).group(1).split(", ")
+
+
+@pytest.mark.parametrize("binary", sorted(_DISTRO_IMAGES))
+def test_the_distro_jobs_hold_every_image(binary):
+    # Groups are written by hand: an image dropped from one would leave
+    # without a red job, and so would a job no release waits for.
+    name = "test-distro-" + binary
+    job = _code(_job(name))
+    groups = re.findall(r"(?m)^ +images: ([^$\n]+)$", job)
+    images = sorted(" ".join(groups).split())
+    assert images == sorted(_DISTRO_IMAGES[binary].split())
+    assert "      binary: %s\n" % binary in job
+    arm = "arm64" in binary
+    assert (
+        "      runner: %s\n" % ("ubuntu-24.04-arm" if arm else "ubuntu-latest") in job
+    )
+    assert _needs(job) == ["build-" + binary.replace("linux-", "")]
+    for publisher in ("release", "pre-release"):
+        assert name in _needs(_job(publisher))
+
+
+def test_the_sudo_mail_parts_hold_every_image():
+    # ci/test-sudo-mail.sh deals its images out to M parts: all M must run.
+    job = _job("test-sudo-mail")
+    parts = re.search(r"(?m)^        part: \[(.*)\]$", job).group(1).split(", ")
+    assert parts == ['"%d/%d"' % (n + 1, len(parts)) for n in range(len(parts))]
+    assert (
+        'PART: ${{ matrix.part }}\n        run: sh ci/test-sudo-mail.sh "$PART"' in job
+    )
+    assert "test-sudo-mail" in _needs(_job("release"))
+
+
 # Value: protects=the published agent tarballs own their files as root, whatever account built them; fails_when=a tarball is created without --owner=0 --group=0 --numeric-owner (it stores the runner's uid 1001, which a root tar -x restores); why_new=the published tarballs stored runner:runner; seam=GNU tar on the test host; no_claim=how the installers extract them
 def test_agent_tarballs_store_root_ownership(tmp_path):
     lines = _tarball_lines()

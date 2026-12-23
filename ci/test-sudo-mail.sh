@@ -31,9 +31,17 @@
 #     nothing on sudo >= 1.9.16p1 and sudo-rs, at most once on an older sudo
 #     (its refused `sudo -n -l` mails, and nothing else asks).
 #
-# Needs docker. Usage: sh ci/test-sudo-mail.sh
+# Needs docker. Usage: sh ci/test-sudo-mail.sh [N/M]
+# N/M runs the Nth of M parts of the images below, dealt one after the other,
+# so that the M parts together always run them all.
 
 set -u
+
+PART="${1:-1/1}"
+if ! printf '%s\n' "$PART" | grep -Eq '^[1-9]/[1-9]$' || [ "${PART%/*}" -gt "${PART#*/}" ]; then
+  echo "usage: $0 [N/M]" >&2
+  exit 2
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
@@ -75,11 +83,11 @@ flavor=$1
 fail=0
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
-# under 50 kB/s for 10 seconds, it goes to the next one. Should that leave no
+# under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
 # mirror, the second call takes whatever there is, at dnf's own pace: the
 # limit may only save time, never cost a package.
 dnf_install() {
-  dnf --setopt=timeout=10 --setopt=minrate=50k install -y -q "$@" || dnf install -y -q "$@"
+  dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
 }
 
 . /etc/os-release
@@ -531,6 +539,8 @@ rockylinux:9 sudo
 rockylinux:10 sudo
 fedora:latest sudo
 ubuntu:26.04 sudo-rs"
+ALL=$(printf '%s\n' "$CASES" | grep -c .)
+CASES=$(printf '%s\n' "$CASES" | awk -v n="${PART%/*}" -v m="${PART#*/}" 'NR % m == n % m')
 # What each one's sudo was when last run, for the reader (Rocky and Fedora set
 # no mail_badpass): ubuntu:20.04 1.8.31, 22.04 1.9.9 (-n tried PAM
 # authentication), 24.04 1.9.15p5, bookworm 1.9.13p3, trixie 1.9.16p2 (a bare
@@ -554,6 +564,8 @@ run_case() {
 
 FAIL=0
 total=$(printf '%s\n' "$CASES" | grep -c .)
+echo "Part $PART: $total of $ALL images: $(printf '%s\n' "$CASES" | cut -d' ' -f1 | tr '\n' ' ')"
+[ "$total" -gt 0 ] || { echo "no image to run"; exit 1; }
 first=1
 while [ "$first" -le "$total" ]; do
   last=$((first + PARALLEL - 1))

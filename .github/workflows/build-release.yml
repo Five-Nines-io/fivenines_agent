@@ -680,6 +680,7 @@ jobs:
             fivenines_uninstall_user.sh \
             fivenines_common.sh \
             ci/test-distro.sh \
+            ci/test-distro-images.sh \
             ci/test-selinux-vm.sh \
             ci/test-signing.sh \
             ci/test-32bit-userland.sh \
@@ -744,22 +745,12 @@ jobs:
       # refusal (#170) rests on the real one printing 32 under a 64-bit kernel.
       # i386 images run natively on this x86_64 runner, so this checks the
       # premise itself, on glibc and on musl, with amd64 controls. Last in the
-      # job with the sudo check below, and time-boxed: they are the only steps
+      # job with the Ceph check below, and time-boxed: they are the only steps
       # that pull from Docker Hub, and a failed or hung pull must not skip the
       # checks above.
       - name: Verify the 32-bit userland refusal on real userlands
         timeout-minutes: 10
         run: sh ci/test-32bit-userland.sh
-
-      # The capability probes' sudo calls against the real sudo of each
-      # distribution, with a sendmail stub: on Debian/Ubuntu (stock
-      # mail_badpass) every refused sudo mails root, and the probes repeated
-      # them every few minutes. Runs even when the step above failed: a Docker
-      # Hub hiccup there must not hide this one.
-      - name: Verify the sudo probes do not mail root
-        if: ${{ !cancelled() }}
-        timeout-minutes: 15
-        run: sh ci/test-sudo-mail.sh
 
       # The same copies read by the real ceph-conf and ceph CLI (Debian 12's
       # ceph-common, in a container): they parse, name the monitors, send the
@@ -769,6 +760,28 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: sh ci/test-pve-ceph-conf.sh --ceph-conf
+
+  # The capability probes' sudo calls against the real sudo of each
+  # distribution, with a sendmail stub: on Debian/Ubuntu (stock mail_badpass)
+  # every refused sudo mails root, and the probes repeated them every few
+  # minutes. The script splits its own list of images between the two jobs.
+  test-sudo-mail:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/2", "2/2"]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the sudo probes do not mail root
+        timeout-minutes: 15
+        env:
+          PART: ${{ matrix.part }}
+        run: sh ci/test-sudo-mail.sh "$PART"
 
   # The updater against a fake mirror, a fake agent and a stub systemctl,
   # as root in a throwaway container per userland (GNU, BusyBox, RHEL):
@@ -825,166 +838,67 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
             "$IMAGE" sh /src/ci/test-updater-user.sh /fake-agent
 
-  # Distro regression testing
-  test-distro-matrix:
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64]
+  # Distro regression testing: each binary in every image it supports, several
+  # images side by side on a runner. A job per binary, so that none waits for a
+  # build it does not test. tests/test_release_workflow.py holds the full list
+  # of images: a group that loses one fails there.
+  test-distro-linux-amd64:
+    needs: [build-amd64]
     strategy:
       fail-fast: false
       matrix:
         include:
-          # linux-amd64 (glibc) distros
-          - distro: centos:7
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: rockylinux:8
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: ubuntu:20.04
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: ubuntu:22.04
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: ubuntu:24.04
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
+          # centos:7 (glibc 2.17) is the floor every Linux binary keeps, on
+          # arm64 as on amd64.
+          - group: "1"
+            images: centos:7 rockylinux:8 ubuntu:24.04 debian:11
           # Ubuntu's default sudo is sudo-rs since 25.10 (a customer runs 26.04).
-          - distro: ubuntu:26.04
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: debian:11
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: debian:12
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: debian:13
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: rockylinux:9
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: rockylinux:10
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          - distro: fedora:latest
-            binary: linux-amd64
-            runner: ubuntu-latest
-            skip_ldd: "0"
-          # linux-arm64 (glibc) distros. centos:7 (glibc 2.17) is the floor
-          # every Linux binary keeps, on arm64 as on amd64.
-          - distro: centos:7
-            binary: linux-arm64
-            runner: ubuntu-24.04-arm
-            skip_ldd: "0"
-          - distro: ubuntu:22.04
-            binary: linux-arm64
-            runner: ubuntu-24.04-arm
-            skip_ldd: "0"
-          - distro: ubuntu:24.04
-            binary: linux-arm64
-            runner: ubuntu-24.04-arm
-            skip_ldd: "0"
-          - distro: ubuntu:26.04
-            binary: linux-arm64
-            runner: ubuntu-24.04-arm
-            skip_ldd: "0"
-          - distro: debian:12
-            binary: linux-arm64
-            runner: ubuntu-24.04-arm
-            skip_ldd: "0"
-          - distro: debian:13
-            binary: linux-arm64
-            runner: ubuntu-24.04-arm
-            skip_ldd: "0"
-          - distro: rockylinux:9
-            binary: linux-arm64
-            runner: ubuntu-24.04-arm
-            skip_ldd: "0"
-          # alpine-amd64 (musl) distros
-          # Note: Alpine 3.18 removed - binary requires musl pwritev2 (Alpine 3.19+)
-          - distro: alpine:3.21
-            binary: alpine-amd64
-            runner: ubuntu-latest
-            skip_ldd: "1"
-          # alpine-arm64 (musl) distros
-          - distro: alpine:3.21
-            binary: alpine-arm64
-            runner: ubuntu-24.04-arm
-            skip_ldd: "1"
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          - group: "2"
+            images: rockylinux:9 ubuntu:20.04 ubuntu:26.04 debian:12
+          - group: "3"
+            images: rockylinux:10 fedora:latest ubuntu:22.04 debian:13
+    uses: ./.github/workflows/distro-tests.yml
+    with:
+      binary: linux-amd64
+      runner: ubuntu-latest
+      group: ${{ matrix.group }}
+      images: ${{ matrix.images }}
 
-      - name: Download artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: fivenines-agent-${{ matrix.binary }}
-          path: artifacts
+  test-distro-linux-arm64:
+    needs: [build-arm64]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: "1"
+            images: centos:7 ubuntu:22.04 ubuntu:26.04 debian:12
+          - group: "2"
+            images: rockylinux:9 ubuntu:24.04 debian:13
+    uses: ./.github/workflows/distro-tests.yml
+    with:
+      binary: linux-arm64
+      runner: ubuntu-24.04-arm
+      group: ${{ matrix.group }}
+      images: ${{ matrix.images }}
 
-      - name: Extract artifact
-        run: |
-          mkdir -p agent
-          tar -xzf artifacts/fivenines-agent-${{ matrix.binary }}.tar.gz -C agent/
+  # Alpine 3.18 removed - binary requires musl pwritev2 (Alpine 3.19+)
+  test-distro-alpine-amd64:
+    needs: [build-alpine-amd64]
+    uses: ./.github/workflows/distro-tests.yml
+    with:
+      binary: alpine-amd64
+      runner: ubuntu-latest
+      group: "1"
+      images: alpine:3.21
 
-      - name: Report binary size
-        run: |
-          BINARY_PATH="agent/fivenines-agent-${{ matrix.binary }}/fivenines-agent-${{ matrix.binary }}"
-          SIZE_BYTES=$(stat -c '%s' "$BINARY_PATH" 2>/dev/null || stat -f '%z' "$BINARY_PATH")
-          SIZE_MB=$(echo "scale=2; $SIZE_BYTES / 1048576" | bc)
-          echo "### Binary Size: fivenines-agent-${{ matrix.binary }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Variant | Size |" >> $GITHUB_STEP_SUMMARY
-          echo "|---------|------|" >> $GITHUB_STEP_SUMMARY
-          echo "| fivenines-agent-${{ matrix.binary }} | ${SIZE_MB} MB (${SIZE_BYTES} bytes) |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-      - name: Run distro tests
-        id: distro-test
-        continue-on-error: ${{ matrix.allow_failure == '1' }}
-        run: |
-          mkdir -p ${{ github.workspace }}/test-output
-          docker run --rm \
-            -v ${{ github.workspace }}/agent:/agent:ro \
-            -v ${{ github.workspace }}:/scripts:ro \
-            -v ${{ github.workspace }}/test-output:/test-output \
-            -e BINARY_VARIANT="${{ matrix.binary }}" \
-            -e AGENT_DIR="/agent" \
-            -e SCRIPTS_DIR="/scripts" \
-            -e SKIP_LDD="${{ matrix.skip_ldd }}" \
-            -e FIVENINES_TEST_MODE=1 \
-            -e TEST_OUTPUT_DIR="/test-output" \
-            ${{ matrix.distro }} \
-            sh /scripts/ci/test-distro.sh
-
-      - name: Append test results to step summary
-        if: always()
-        run: |
-          if [ -f ${{ github.workspace }}/test-output/test-results.md ]; then
-            cat ${{ github.workspace }}/test-output/test-results.md >> $GITHUB_STEP_SUMMARY
-          fi
-
-      - name: Upload test logs on failure
-        if: steps.distro-test.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-logs-${{ matrix.binary }}-${{ strategy.job-index }}
-          path: ${{ github.workspace }}/test-output/
-          retention-days: 7
+  test-distro-alpine-arm64:
+    needs: [build-alpine-arm64]
+    uses: ./.github/workflows/distro-tests.yml
+    with:
+      binary: alpine-arm64
+      runner: ubuntu-24.04-arm
+      group: "1"
+      images: alpine:3.21
 
   # SELinux integration test (RockyLinux 9 VM with SELinux Enforcing), its
   # three parts side by side, each in a VM of its own: in one VM it was the
@@ -1126,7 +1040,7 @@ jobs:
 
   # Pre-release for feature and release branches
   pre-release:
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: |
       github.event_name == 'push' &&
@@ -1367,7 +1281,7 @@ jobs:
     # every installer): a release must not publish scripts that failed them.
     # windows-e2e is the MSI's end-to-end test (above). The updater's own
     # tests too: every tarball carries the root updater the hosts install.
-    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-matrix, test-selinux-vm, shellcheck-scripts, windows-e2e, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
+    needs: [build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-synology-amd64, build-synology-arm64, build-windows-amd64, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, shellcheck-scripts, test-sudo-mail, windows-e2e, test-updater, test-updater-user, test-updater-real-systemd, test-updater-real-openrc]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # RELEASE_SIGNING_KEY and the R2 credentials are secrets of this GitHub
