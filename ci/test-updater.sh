@@ -51,7 +51,7 @@ if [ "$FAKE_BIN" = titles ]; then
     exit
 fi
 
-SRC=${SRC:-$(cd "$(dirname "$0")/.." && pwd)}
+SRC=${UPDATER_TEST_SRC:-$(cd "$(dirname "$0")/.." && pwd)}
 SBX=/sbx
 PASS=0
 FAIL=0
@@ -80,7 +80,7 @@ fi
 
 if [ "$HALF" != all ]; then
     half_file=$(mktemp) && half_script > "$half_file" || exit 1
-    export SRC
+    export UPDATER_TEST_SRC="$SRC"
     exec sh "$half_file" "$FAKE_BIN"
 fi
 
@@ -446,9 +446,12 @@ half() {
     LEFT_OUT=0
     case "${2:-}" in
         "") return 0 ;;
-        any) [ -z "$(live_version)" ] || return 0 ;;
-        *) ! live_is "$2" || return 0 ;;
+        any) half_live=$(live_version) ;;
+        *) half_live=$2 ;;
     esac
+    if [ -n "$half_live" ] && live_is "$half_live"; then
+        return 0
+    fi
     half_title=$(titles_of "$HALVES" | head -n 1)
     if [ "$half_left_out" = 0 ]; then
         fail "'$(titles_of "$((HALVES - 1))" | tail -n 1)' left $(live_version) installed and $(running_version) running, '$half_title' needs $2: stopping here"
@@ -459,8 +462,7 @@ half() {
     reset_sandbox
     [ -f "$MIRROR/r2/v$2/$BIN.tar.gz" ] || make_release "$2" healthy
     cp "$MIRROR/r2/v$2/$BIN.tar.gz" "$SBX/a.tar.gz"
-    run_updater --install-tarball "$SBX/a.tar.gz" --version "$2"
-    if ! live_is "$2"; then
+    if ! run_updater --install-tarball "$SBX/a.tar.gz" --version "$2" || ! live_is "$2"; then
         fail "$2 could not be installed for '$half_title': stopping here"
         exit 1
     fi

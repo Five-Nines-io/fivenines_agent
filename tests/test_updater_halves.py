@@ -99,9 +99,13 @@ id() { echo 0; }
 SBX=$SANDBOX MIRROR=$SANDBOX/mirror BIN=agent
 reset_sandbox() { rm -f "$SBX/live"; echo "new sandbox"; }
 make_release() { echo "made $1"; mkdir -p "$MIRROR/r2/v$1"; : > "$MIRROR/r2/v$1/$BIN.tar.gz"; }
-run_updater() { [ "$4" = "${BROKEN:-}" ] || echo "$4" > "$SBX/live"; }
+run_updater() {
+    [ "$4" != "${BROKEN:-}" ] || return "${BROKEN_EXIT:-1}"
+    echo "$4" > "$SBX/live"
+    return "${EXIT:-0}"
+}
 live_version() { cat "$SBX/live" 2> /dev/null; }
-running_version() { live_version; }
+running_version() { if [ -e "$SBX/stopped" ]; then echo none; else live_version; fi; }
 %s
 half 1
 echo "=== one ==="
@@ -131,7 +135,8 @@ pass "four on $(live_version)"
 @pytest.fixture
 def play(tmp_path):
     def run(*half, text=PLAY, **values):
-        script = tmp_path / "play.sh"
+        script = tmp_path / "ci/play.sh"
+        script.parent.mkdir()
         script.write_text(text, encoding="utf-8")
         sandbox = tmp_path / "sbx"
         sandbox.mkdir()
@@ -150,6 +155,7 @@ def play(tmp_path):
         assert done.stderr == ""
         return done.returncode, done.stdout.splitlines()
 
+    run.tree = tmp_path
     return run
 
 
@@ -234,7 +240,33 @@ def test_no_release_at_all_under_any_stops_the_script(play):
     assert not [line for line in lines if "four on" in line or "PASS=" in line]
 
 
-def test_an_install_that_fails_stops_the_half(play):
-    code, lines = play("2", BROKEN="1.0.0")
+def test_any_release_is_one_whose_agent_runs(play):
+    text = PLAY.replace("half 1 any", ': > "$SBX/stopped"\nhalf 1 any')
+    code, lines = play(text=text)
+    assert code == 1
+    assert lines[-1] == (
+        "FAIL: 'three' left 2.0.0 installed and none running, "
+        "'four' needs any: stopping here"
+    )
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"BROKEN": "1.0.0"},
+        # It says it installed the release, which is not there.
+        {"BROKEN": "1.0.0", "BROKEN_EXIT": "0"},
+        # The release is there, and the updater says it failed.
+        {"EXIT": "1"},
+    ],
+)
+def test_an_install_that_fails_stops_the_half(play, broken):
+    code, lines = play("2", **broken)
     assert code == 1
     assert lines[-1] == "FAIL: 1.0.0 could not be installed for 'two': stopping here"
+
+
+@pytest.mark.parametrize("half", [[], ["1"]])
+def test_a_variable_named_src_does_not_change_what_is_tested(play, half):
+    text = PLAY.replace('echo "=== one ==="\n', 'echo "=== one ==="\necho "$SRC"\n')
+    assert play(*half, text=text, SRC="/elsewhere")[1][1] == str(play.tree)
