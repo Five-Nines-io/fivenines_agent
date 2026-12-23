@@ -351,6 +351,8 @@ def test_check_imports_in_a_fresh_interpreter_leaves_no_package_module_out():
         "start()\n"
         "import fivenines_agent\n"
         "names = ['fivenines_agent.' + m.name for m in pkgutil.iter_modules(fivenines_agent.__path__)]\n"
+        # Windows has no remote shell, nor the library it needs.
+        "names = [n for n in names if sys.platform != 'win32' or n != 'fivenines_agent.remote_shell_relay']\n"
         "print(sorted(n for n in names if n not in sys.modules))\n"
     )
     result = subprocess.run(

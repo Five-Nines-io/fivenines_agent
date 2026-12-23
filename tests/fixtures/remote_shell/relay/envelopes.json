@@ -1,0 +1,346 @@
+{
+  "about": "docs/designs/remote-shell-relay.md, section 3. `accepted`: bytes both ways between the wire and the fields. `refused`: what the relay answers when `hex` arrives after the messages named in `after`; `pairing` says which ticket the page came with. The request's ticket is the \"open ticket\" of tickets.json.",
+  "accepted": [
+    {
+      "name": "hello",
+      "route": "session",
+      "from": "machine",
+      "hex": "016f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "fields": {
+        "type": 1,
+        "payload": "6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79"
+      }
+    },
+    {
+      "name": "request",
+      "route": "session",
+      "from": "page",
+      "hex": "02049fa158d05deb933dd9e2b3201bedf4c1df7820c5f73c1cfc7c090375810bdd809023abbb7fae7d84caa9d171635e93daf415cd0ab9665713fd34bad621b83a0a6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "fields": {
+        "type": 2,
+        "key": "049fa158d05deb933dd9e2b3201bedf4c1df7820c5f73c1cfc7c090375810bdd809023abbb7fae7d84caa9d171635e93daf415cd0ab9665713fd34bad621b83a0a",
+        "key_hash": "VMc19i59fXfRollgL0v6OzSEUIGLecox1_oOU3P-8us",
+        "payload": "6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79"
+      }
+    },
+    {
+      "name": "refusal",
+      "route": "session",
+      "from": "machine",
+      "hex": "036f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "fields": {
+        "type": 3,
+        "payload": "6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79"
+      }
+    },
+    {
+      "name": "first frame of the page",
+      "route": "session",
+      "from": "page",
+      "hex": "100000000000000001a895a5dda6c7b6141dd908c976503d26ba3e6ad2300bcba6b5370edea2b03c77",
+      "fields": {
+        "type": 16,
+        "n": 1,
+        "payload": "a895a5dda6c7b6141dd908c976503d26ba3e6ad2300bcba6b5370edea2b03c77"
+      }
+    },
+    {
+      "name": "frame above 32 bits",
+      "route": "session",
+      "from": "machine",
+      "hex": "100000000100000002a895a5dda6c7b6141dd908c976503d26ba3e6ad2300bcba6b5370edea2b03c77",
+      "fields": {
+        "type": 16,
+        "n": 4294967298,
+        "payload": "a895a5dda6c7b6141dd908c976503d26ba3e6ad2300bcba6b5370edea2b03c77"
+      }
+    },
+    {
+      "name": "ack of nothing, the first message of a resume",
+      "route": "session",
+      "from": "page",
+      "hex": "110000000000000000",
+      "fields": {
+        "type": 17,
+        "n": 0
+      }
+    },
+    {
+      "name": "ack",
+      "route": "session",
+      "from": "machine",
+      "hex": "110000000000000003",
+      "fields": {
+        "type": 17,
+        "n": 3
+      }
+    },
+    {
+      "name": "recording data",
+      "route": "recording",
+      "from": "machine",
+      "hex": "2000000000000000305b302e322c226f222c222420225d0a",
+      "fields": {
+        "type": 32,
+        "offset": 48,
+        "payload": "5b302e322c226f222c222420225d0a"
+      }
+    },
+    {
+      "name": "recording end, the program exited",
+      "route": "recording",
+      "from": "machine",
+      "hex": "21000000000000003f01",
+      "fields": {
+        "type": 33,
+        "total": 63,
+        "reason": 1
+      }
+    },
+    {
+      "name": "stored nothing yet",
+      "route": "recording",
+      "from": "relay",
+      "hex": "220000000000000000",
+      "fields": {
+        "type": 34,
+        "stored": 0
+      }
+    },
+    {
+      "name": "stored",
+      "route": "recording",
+      "from": "relay",
+      "hex": "22000000000000003f",
+      "fields": {
+        "type": 34,
+        "stored": 63
+      }
+    },
+    {
+      "name": "open",
+      "route": "line",
+      "from": "relay",
+      "hex": "300b8f3a526c1d4e7a9f205d3c8e1a7b64",
+      "fields": {
+        "type": 48,
+        "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64"
+      }
+    },
+    {
+      "name": "bye, come back within 30 s",
+      "route": "line",
+      "from": "relay",
+      "hex": "31001e",
+      "fields": {
+        "type": 49,
+        "spread_s": 30
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "a key that is not one of the ticket's",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [
+        "hello"
+      ],
+      "hex": "0204f238d2ac14abaad03e929667d8a6464f73f2bdfd60468fd3ad978db76cd27eaf397e61d23cb43a54eafe17fe8ad289be106edad9dde6a02a823420e89e42a9166f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "close": 4007
+    },
+    {
+      "name": "a request before the hello",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [],
+      "hex": "02049fa158d05deb933dd9e2b3201bedf4c1df7820c5f73c1cfc7c090375810bdd809023abbb7fae7d84caa9d171635e93daf415cd0ab9665713fd34bad621b83a0a6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "close": 1008
+    },
+    {
+      "name": "a second request",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [
+        "hello",
+        "request"
+      ],
+      "hex": "02049fa158d05deb933dd9e2b3201bedf4c1df7820c5f73c1cfc7c090375810bdd809023abbb7fae7d84caa9d171635e93daf415cd0ab9665713fd34bad621b83a0a6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "close": 1008
+    },
+    {
+      "name": "a request too short for its key",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [
+        "hello"
+      ],
+      "hex": "02049fa158d05deb933dd9e2b3201bedf4c1df7820c5f73c1cfc7c090375810bdd809023abbb7fae7d84caa9d171635e93daf415cd0ab9665713fd34bad621b83a",
+      "close": 1008
+    },
+    {
+      "name": "a request with a compressed key",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [
+        "hello"
+      ],
+      "hex": "02029fa158d05deb933dd9e2b3201bedf4c1df7820c5f73c1cfc7c090375810bdd809023abbb7fae7d84caa9d171635e93daf415cd0ab9665713fd34bad621b83a0a6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "close": 1008
+    },
+    {
+      "name": "a request of the page's on a resume",
+      "route": "session",
+      "from": "page",
+      "pairing": "resume",
+      "after": [
+        "ack of nothing, the first message of a resume"
+      ],
+      "hex": "02049fa158d05deb933dd9e2b3201bedf4c1df7820c5f73c1cfc7c090375810bdd809023abbb7fae7d84caa9d171635e93daf415cd0ab9665713fd34bad621b83a0a6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "close": 1008
+    },
+    {
+      "name": "a hello from the page",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [],
+      "hex": "016f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "close": 1008
+    },
+    {
+      "name": "a hello on a resume",
+      "route": "session",
+      "from": "machine",
+      "pairing": "resume",
+      "after": [],
+      "hex": "016f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "close": 4010
+    },
+    {
+      "name": "a frame before the request",
+      "route": "session",
+      "from": "machine",
+      "pairing": "open",
+      "after": [
+        "hello"
+      ],
+      "hex": "100000000000000001a895a5dda6c7b6141dd908c976503d26ba3e6ad2300bcba6b5370edea2b03c77",
+      "close": 1008
+    },
+    {
+      "name": "a frame as the first message of a resume",
+      "route": "session",
+      "from": "page",
+      "pairing": "resume",
+      "after": [],
+      "hex": "100000000000000001a895a5dda6c7b6141dd908c976503d26ba3e6ad2300bcba6b5370edea2b03c77",
+      "close": 1008
+    },
+    {
+      "name": "a frame without a payload",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [
+        "hello",
+        "request"
+      ],
+      "hex": "100000000000000001",
+      "close": 1008
+    },
+    {
+      "name": "an ack one byte long",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [
+        "hello",
+        "request"
+      ],
+      "hex": "1101",
+      "close": 1008
+    },
+    {
+      "name": "an ack one byte too long",
+      "route": "session",
+      "from": "page",
+      "pairing": "open",
+      "after": [
+        "hello",
+        "request"
+      ],
+      "hex": "11000000000000000300",
+      "close": 1008
+    },
+    {
+      "name": "a type nobody defined",
+      "route": "session",
+      "from": "machine",
+      "pairing": "open",
+      "after": [
+        "hello",
+        "request"
+      ],
+      "hex": "7f6f70617175652062797465732c2072656164206279207468652074776f20656e6473206f6e6c79",
+      "close": 1008
+    },
+    {
+      "name": "an empty message",
+      "route": "session",
+      "from": "machine",
+      "pairing": "open",
+      "after": [],
+      "hex": "",
+      "close": 1008
+    },
+    {
+      "name": "a recording message on a session",
+      "route": "session",
+      "from": "machine",
+      "pairing": "open",
+      "after": [
+        "hello",
+        "request"
+      ],
+      "hex": "2000000000000000005b302e322c226f222c222420225d0a",
+      "close": 1008
+    },
+    {
+      "name": "recording data that skips bytes",
+      "route": "recording",
+      "from": "machine",
+      "pairing": null,
+      "after": [
+        "stored nothing yet"
+      ],
+      "hex": "2000000000000000055b302e322c226f222c222420225d0a",
+      "close": 1008
+    },
+    {
+      "name": "a recording end that is not at the end",
+      "route": "recording",
+      "from": "machine",
+      "pairing": null,
+      "after": [
+        "stored nothing yet"
+      ],
+      "hex": "21000000000000000501",
+      "close": 1008
+    },
+    {
+      "name": "anything from the machine on the line",
+      "route": "line",
+      "from": "machine",
+      "pairing": null,
+      "after": [],
+      "hex": "300b8f3a526c1d4e7a9f205d3c8e1a7b64",
+      "close": 1008
+    }
+  ]
+}

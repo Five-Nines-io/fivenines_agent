@@ -1,0 +1,247 @@
+{
+  "about": "docs/designs/remote-shell-relay.md, sections 4 and 5. Bodies as JSON; the ids are those of tickets.json.",
+  "events": [
+    {
+      "request": {
+        "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+        "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
+        "at": 1798000000000,
+        "event": "page_arrived",
+        "line": "rung"
+      },
+      "status": 200,
+      "response": {}
+    },
+    {
+      "request": {
+        "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+        "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
+        "at": 1798000000700,
+        "event": "machine_arrived"
+      },
+      "status": 200,
+      "response": {}
+    },
+    {
+      "request": {
+        "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+        "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
+        "at": 1798000001400,
+        "event": "opened",
+        "key": "VMc19i59fXfRollgL0v6OzSEUIGLecox1_oOU3P-8us"
+      },
+      "status": 200,
+      "response": {}
+    },
+    {
+      "request": {
+        "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+        "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
+        "at": 1798000001400,
+        "event": "opened",
+        "key": null
+      },
+      "status": 200,
+      "response": {}
+    },
+    {
+      "request": {
+        "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+        "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
+        "at": 1798000002100,
+        "event": "ended",
+        "by": "machine",
+        "reason": "closed"
+      },
+      "status": 200,
+      "response": {}
+    },
+    {
+      "request": {
+        "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+        "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
+        "at": 1798000009000,
+        "event": "recording",
+        "state": "complete",
+        "bytes": 103,
+        "reason": "exit",
+        "files": [
+          {
+            "name": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64.c47d9e10-2f3b-4a68-8d15-7e90b2c4f631.0000000000000000.fnrec",
+            "size": 593
+          },
+          {
+            "name": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64.c47d9e10-2f3b-4a68-8d15-7e90b2c4f631.0000000000000058.fnrec",
+            "size": 531
+          }
+        ]
+      },
+      "status": 200,
+      "response": {}
+    },
+    {
+      "request": {
+        "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+        "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
+        "at": 1798000000000,
+        "event": "dancing"
+      },
+      "status": 422,
+      "response": {
+        "error": "unknown event"
+      }
+    },
+    {
+      "request": {
+        "session": "11111111-2222-4333-8444-555555555555",
+        "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631",
+        "at": 1798000000000,
+        "event": "opened"
+      },
+      "status": 404,
+      "response": {
+        "error": "unknown session"
+      }
+    }
+  ],
+  "leases": [
+    {
+      "request": {
+        "sessions": [
+          {
+            "id": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+            "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631"
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "allowed": [
+          "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64"
+        ],
+        "refused": {}
+      }
+    },
+    {
+      "request": {
+        "sessions": [
+          {
+            "id": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+            "host": "c47d9e10-2f3b-4a68-8d15-7e90b2c4f631"
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "allowed": [],
+        "refused": {
+          "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64": "ended_by_admin"
+        }
+      }
+    },
+    {
+      "request": {
+        "sessions": [
+          {
+            "id": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+            "host": "99999999-2222-4333-8444-555555555555"
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "allowed": [],
+        "refused": {
+          "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64": "unknown"
+        }
+      }
+    }
+  ],
+  "collect": {
+    "config_idle": {
+      "remote_shell": {
+        "relay": "wss://relay.fivenines.io",
+        "token": "9c4dff08.eyJrIjoibGluZSIsImgiOiJjNDdkOWUxMC0yZjNiLTRhNjgtOGQxNS03ZTkwYjJjNGY2MzEiLCJnIjoiNDE4MiIsImlhdCI6MTc5Nzk5OTk0MCwiZXhwIjoxNzk4MDE0MzQwfQ.uJcLjPrD0p7tdaVsipu9sZvr1r62Z9dvD1Pb6rs6DW3WmuIjP4gNiTNkRNBFR2nNDHk6rjM7fy3XCyfD6u7WCQ",
+        "open": []
+      }
+    },
+    "config_ringing": {
+      "remote_shell": {
+        "relay": "wss://relay.fivenines.io",
+        "token": "9c4dff08.eyJrIjoibGluZSIsImgiOiJjNDdkOWUxMC0yZjNiLTRhNjgtOGQxNS03ZTkwYjJjNGY2MzEiLCJnIjoiNDE4MiIsImlhdCI6MTc5Nzk5OTk0MCwiZXhwIjoxNzk4MDE0MzQwfQ.uJcLjPrD0p7tdaVsipu9sZvr1r62Z9dvD1Pb6rs6DW3WmuIjP4gNiTNkRNBFR2nNDHk6rjM7fy3XCyfD6u7WCQ",
+        "open": [
+          "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64"
+        ]
+      }
+    },
+    "report_ready": {
+      "remote_shell": {
+        "state": "ready",
+        "reason": null,
+        "protocol": 1,
+        "name": "web-1",
+        "keys": [
+          {
+            "hash": "VMc19i59fXfRollgL0v6OzSEUIGLecox1_oOU3P-8us",
+            "label": "seb",
+            "sudo": false
+          }
+        ],
+        "limits": {
+          "max_minutes": 60,
+          "idle_minutes": 15,
+          "max_sessions": 3
+        },
+        "agent_is_root": false,
+        "sessions": 0,
+        "line": {
+          "state": "up",
+          "for_s": 3541,
+          "error": null
+        }
+      }
+    },
+    "report_line_down": {
+      "remote_shell": {
+        "state": "ready",
+        "reason": null,
+        "protocol": 1,
+        "name": "web-1",
+        "keys": [
+          {
+            "hash": "VMc19i59fXfRollgL0v6OzSEUIGLecox1_oOU3P-8us",
+            "label": "seb",
+            "sudo": false
+          }
+        ],
+        "limits": {
+          "max_minutes": 60,
+          "idle_minutes": 15,
+          "max_sessions": 3
+        },
+        "agent_is_root": false,
+        "sessions": 0,
+        "line": {
+          "state": "down",
+          "for_s": 120,
+          "error": "tls"
+        }
+      }
+    },
+    "report_off": {
+      "remote_shell": {
+        "state": "off",
+        "reason": null
+      }
+    },
+    "report_not_supported": {
+      "remote_shell": {
+        "state": "unsupported",
+        "reason": "user_install"
+      }
+    },
+    "report_unread": {
+      "remote_shell": null
+    }
+  }
+}
