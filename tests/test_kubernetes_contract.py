@@ -858,8 +858,11 @@ def test_a_stub_that_ended_no_longer_changes(sent, monkeypatch):
             kept.sendall(HEAD + length + data)
             assert kept.recv(65536).startswith(b"HTTP/1.1 200 ")
             halfway.sendall(sent)
-            while len(stub._server._open) < 2:
-                time.sleep(0.01)  # Else it may end without having seen this one.
+            # Else it may end without having taken this one.
+            limit = time.monotonic() + 10
+            while len(stub._server._open) < 2 and time.monotonic() < limit:
+                time.sleep(0.01)
+            assert len(stub._server._open) == 2
             stub.__exit__()
             assert set(threading.enumerate()) <= before
     assert [request["answer"] for request in stub.requests] == ["enroll_200_enrolled"]

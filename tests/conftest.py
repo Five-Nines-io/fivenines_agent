@@ -20,7 +20,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import fivenines_agent.agent as agent_module
 import fivenines_agent.apt_state as apt_state_module
 import fivenines_agent.dnf_state as dnf_state_module
 import fivenines_agent.dns_resolver as dns_resolver_module
@@ -43,9 +42,6 @@ from fivenines_agent.cache import TTLCache
 
 @pytest.fixture(autouse=True)
 def _reset_process_caches():
-    # Left set by a test, they end the collection loop or the wait of the next.
-    agent_module.exit_event.clear()
-    agent_module.refresh_permissions_event.clear()
     packages_module._packages_cache = TTLCache()
     packages_module._refresh.update(completed=None, read_for=None)
     mysql_module._rejected_statements = (None, 0.0, frozenset())
@@ -122,6 +118,17 @@ def _no_host_journal_policy(_config_dirs, monkeypatch):
     journal_policy.reset_cache()
     yield
     journal_policy.reset_cache()
+
+
+@pytest.fixture(autouse=True)
+def _no_event_left_set(_no_host_journal_policy):
+    """Left set by a test, they end the collection loop or the wait of the
+    next. Imported here: the module reads CONFIG_DIR/.env when it loads, and
+    the fixture asked for above takes CONFIG_DIR off the host's."""
+    from fivenines_agent import agent
+
+    agent.exit_event.clear()
+    agent.refresh_permissions_event.clear()
 
 
 @pytest.fixture(autouse=True)
