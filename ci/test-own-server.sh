@@ -20,7 +20,10 @@
 # The scripts under test are copies whose release key is a throwaway one, and
 # whose updater has shorter health timings. Everything else is the real
 # thing: the real names (in /etc/hosts), port 443, the system's certificate
-# list and root's own paths. LAB_SANDBOX=DIR runs it as any user, outside a
+# list and root's own paths. The service manager is Alpine's own OpenRC
+# there, and a stand-in for systemd, which no container runs, elsewhere.
+# The updater's own service or units are not started: each step runs the
+# updater itself (ci/test-updater-real.sh runs them). LAB_SANDBOX=DIR runs it as any user, outside a
 # container, with those paths moved under DIR and root's tools stubbed: for
 # working on it, not a proof. LAB_NO_WGET=1 there: downloads go through curl.
 # LAB_TREE=DIR: server, with the scripts of another checkout, to see a check
@@ -38,7 +41,12 @@ if [ "$MODE" = "tools" ]; then
     # wget on Debian and Ubuntu, curl alone on Rocky, curl beside Wget2 (its
     # wget) on Fedora.
     if command -v apk > /dev/null 2>&1; then
-        apk add --no-cache openssl python3 sudo > /dev/null
+        apk add --no-cache openrc openssl python3 sudo > /dev/null
+        # A container has no network service: the runlevel gets a "net".
+        sed -i 's/^#\?rc_sys=.*/rc_sys="docker"/' /etc/rc.conf
+        printf '#!/sbin/openrc-run\ndepend() {\n    provide net\n}\nstart() {\n    return 0\n}\n' > /etc/init.d/fakenet
+        chmod 755 /etc/init.d/fakenet
+        rc-update add fakenet default > /dev/null
     elif command -v apt-get > /dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq > /dev/null \
@@ -52,14 +60,43 @@ fi
 
 # Times, PIDs, temporary names and digests differ from one run to the next.
 same_words() {
-    sed -E -e 's/20[0-9-]{8}[T ][0-9:]{8}(Z|)/TIME/g' -e 's/PID:? [0-9]+/PID N/g' \
+    # And the digest of its own boot script: what that holds is compared below.
+    sw_script=$(sha256sum < "$(dirname "$1")/fivenines_script.sh" | cut -d' ' -f1)
+    sed -E -e "s/fivenines_script\.sh \(sha256 $sw_script\)/fivenines_script.sh (THE RELEASE'S)/" -e 's/20[0-9-]{8}[T ][0-9:]{8}(Z|)/TIME/g' -e 's/PID:? [0-9]+/PID N/g' \
         -e 's/tmp\.[A-Za-z0-9]+/tmp.X/g' -e 's/-[0-9a-f]{12}(\/|$)/-SHA\1/g' \
         -e 's/(gz|uninstall\.sh) \(sha256 [0-9a-f]{64}/\1 (sha256 DIGEST/' \
         -e 's/fivenines-state\.[A-Za-z0-9]+/fivenines-state.X/g' "$1" 2> /dev/null \
         | case "$1" in *.out) sed -E 's/^[0-9]+(\)|)$/N\1/' ;; *) cat ;; esac
 }
 
+# UNRAID's boot script $1, less the one block for a server of your own: its
+# comment, then an if on the recorded server= with nothing beside it.
+without_server_block() {
+    awk '
+        /^# A server of your own \(fivenines_setup\.sh --server\)/ { block = 1 }
+        block == 1 && !/^#/ {
+            if ($0 != "if grep -q \047^server=\047 \"$FLASH_DIR/updater.conf\" 2> /dev/null; then") { print "NOT THE EXPECTED BLOCK"; block = 0 }
+            else block = 2
+        }
+        !block { print }
+        block == 2 && ($0 == "fi" || /^(else|elif)/) { if ($0 != "fi") print "NOT THE EXPECTED BLOCK"; block = 0 }' "$1"
+}
+
 if [ "$MODE" = "same" ]; then
+    # What a host without --server has of another release: UNRAID keeps the
+    # boot script itself on its flash drive. Its one difference may be lines
+    # that only run where an install recorded a server.
+    less="${TMPDIR:-/tmp}/own-server-script.$$"
+    if [ -s "$2/fivenines_script.sh" ] && without_server_block "$3/fivenines_script.sh" > "$less" \
+        && { cmp -s "$2/fivenines_script.sh" "$less" || cmp -s "$2/fivenines_script.sh" "$3/fivenines_script.sh"; }; then
+        PASS=$((PASS + 1))
+        echo "PASS: UNRAID's boot script: the same, but for what only a recorded server runs"
+    else
+        FAIL=$((FAIL + 1))
+        echo "FAIL: UNRAID's boot script differs elsewhere"
+        diff "$2/fivenines_script.sh" "$less" | head -n 40 | sed 's/^/    /'
+    fi
+    rm -f "$less"
     for rc in "${2:?}"/*.rc; do
         name=$(basename "$rc" .rc)
         for what in rc req out files starts; do
@@ -68,7 +105,10 @@ if [ "$MODE" = "same" ]; then
             case "$name.$what" in
                 setup-no-token.out | setup-user-no-token.out)
                     # The usage names the new options, in a line of their own.
-                    two=$(printf '%s\n' "$two" | grep -v -e '--server HOST')
+                    case "$one" in
+                        *"--server HOST"*) ;;
+                        *) two=$(printf '%s\n' "$two" | grep -v -e '--server HOST') ;;
+                    esac
                     ;;
             esac
             if [ -f "$3/$name.$what" ] && [ "$one" = "$two" ]; then
@@ -84,7 +124,7 @@ if [ "$MODE" = "same" ]; then
     done
     rm -f "${TMPDIR:-/tmp}/own-server.$$"
     echo "passed: $PASS, failed: $FAIL"
-    [ "$FAIL" -eq 0 ] && [ "$PASS" -ge "${4:-120}" ]
+    [ "$FAIL" -eq 0 ] && [ "$PASS" -ge "${4:-121}" ]
     exit
 fi
 
@@ -159,8 +199,16 @@ exit 0
 STUB
 
 stop_all() {
-    "$LAB/bin/systemctl" stop fivenines-agent.service
+    if [ "$INIT" = openrc ]; then
+        "$LAB/bin/rc-service" fivenines-agent stop > /dev/null 2>&1
+    else
+        "$LAB/bin/systemctl" stop fivenines-agent.service
+    fi
     "$LAB/bin/lab-stop" "$USER_HOME/.local/fivenines"
+}
+# The agent's service runs.
+service_runs() {
+    if [ "$INIT" = openrc ]; then rc-service fivenines-agent status > /dev/null 2>&1; else systemctl is-active fivenines-agent; fi
 }
 cleanup() {
     stop_all
@@ -281,11 +329,44 @@ START
     chmod -R a+rX "$LAB/releases"
 }
 
-# Root's tools. The service manager runs the agent as its account and starts
-# it again when it exits, as the unit's Restart=always.
-cat > "$LAB/bin/systemctl" << STUB
+# The service manager. Alpine's is its own, OpenRC, asked through this: it
+# says when a start is over, and refuses a stop when the lab wants it to.
+if [ -z "$R" ] && command -v apk > /dev/null 2>&1; then
+    INIT=openrc
+    RC_SERVICE=$(command -v rc-service) || { echo "no OpenRC here: run tools first"; exit 2; }
+    cat > "$LAB/bin/rc-service" << STUB
 #!/bin/sh
-echo "systemctl \$*" >> "$LAB/systemctl.log"
+echo "rc-service \$*" >> "$LAB/services.log"
+case "\$*" in
+    "fivenines-agent-updater "*) exit 0 ;;
+    "fivenines-agent stop" | "fivenines-agent restart") [ ! -f "$LAB/no-stop" ] || exit 1 ;;
+esac
+starts=\$(cat "$LAB/starts/log" 2> /dev/null | wc -l)
+"$RC_SERVICE" "\$@"
+rc=\$?
+case "\$rc \$*" in
+    "0 fivenines-agent start" | "0 fivenines-agent restart") "$LAB/bin/lab-started" "\$starts" ;;
+esac
+exit "\$rc"
+STUB
+else
+    INIT=systemd
+fi
+# Waits until the agent has said what it started with (the log held $1 lines
+# before), two seconds at most: a later step never reads this start.
+cat > "$LAB/bin/lab-started" << STUB
+#!/bin/sh
+n=0
+while [ "\$n" -lt 20 ] && [ "\$(cat "$LAB/starts/log" 2> /dev/null | wc -l)" -le "\$1" ]; do
+    sleep 0.1
+    n=\$((n + 1))
+done
+STUB
+# Elsewhere a stand-in runs the agent as its account and starts it again when
+# it exits, as the unit's Restart=always.
+[ "$INIT" != systemd ] || cat > "$LAB/bin/systemctl" << STUB
+#!/bin/sh
+echo "systemctl \$*" >> "$LAB/services.log"
 stop() {
     [ ! -f "$LAB/no-stop" ] || exit 1
     if [ -f "$LAB/supervisor" ]; then
@@ -316,13 +397,7 @@ case "\$*" in
             done
         ) < /dev/null > /dev/null 2>&1 &
         echo "\$!" > "$LAB/supervisor"
-        # It returns once the agent has said what it started with, or did
-        # not in two seconds: a later step never reads this start.
-        n=0
-        while [ "\$n" -lt 20 ] && [ "\$(cat "$LAB/starts/log" 2> /dev/null | wc -l)" -le "\$starts" ]; do
-            sleep 0.1
-            n=\$((n + 1))
-        done
+        "$LAB/bin/lab-started" "\$starts"
         ;;
     "is-active"*) [ -f "$LAB/supervisor" ] ;;
     "show -p ActiveState"*) if [ -f "$LAB/supervisor" ]; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
@@ -440,7 +515,13 @@ export PATH
 trap cleanup EXIT
 
 if [ -z "$R" ]; then
-    mkdir -p /run/systemd/system /etc/systemd/system
+    if [ "$INIT" = openrc ]; then
+        # As the machine's start does.
+        for level in sysinit boot default; do openrc "$level" > /dev/null 2>&1; done
+        if [ "$(cat /run/openrc/softlevel)" != default ]; then echo "OpenRC did not start"; exit 2; fi
+    else
+        mkdir -p /run/systemd/system /etc/systemd/system
+    fi
     if ! id alice > /dev/null 2>&1; then
         if command -v useradd > /dev/null 2>&1; then
             useradd --create-home --shell /bin/sh alice
@@ -494,7 +575,7 @@ clean_host() {
         "${R}/opt/fivenines" "${R}/usr/local/libexec/fivenines" "${R}/var/lib/fivenines-updater"
     rm -rf "${USER_HOME:?}/.local" "${USER_HOME:?}/.config"
     rm -f "$LAB/starts/log" "$LAB/starts/crontab" "$LAB/down" "$LAB/moved" "$LAB/no-stop" "$R/etc/sudoers.d/fivenines"
-    rm -f "$R/etc/systemd/system/fivenines-agent"*
+    rm -f "$R/etc/systemd/system/fivenines-agent"* "$R/etc/init.d/fivenines-agent"* "$R/etc/runlevels/default/fivenines-agent"*
     if [ -n "$R" ]; then
         rm -f "$LAB/account"
         rmdir "$R/usr/local/libexec" 2> /dev/null
@@ -601,7 +682,7 @@ no_unraid() {
 # the tarballs holding them) is named instead.
 snapshot() {
     find "$R/etc/fivenines_agent" "$R/etc/fivenines_updater.conf" "$R/etc/fivenines_server_ca.crt" \
-        "$R/etc/systemd/system" "$R/etc/sudoers.d" "$R/opt/fivenines" "$R/usr/local/libexec" \
+        "$R/etc/systemd/system" "$R/etc/init.d/fivenines"* "$R/etc/runlevels/default" "$R/etc/sudoers.d" "$R/opt/fivenines" "$R/usr/local/libexec" \
         "$R/var/lib/fivenines-updater" "$USER_HOME" "$LAB/starts/crontab" "$R/boot/config" 2> /dev/null | LC_ALL=C sort \
         | while IFS= read -r sn_f; do
             case "$sn_f" in */progress* | */acked* | */agent.pid | */agent.log | */updater/lock) continue ;; esac
@@ -617,6 +698,10 @@ snapshot() {
                             -e 's/^deadline_uptime=[0-9]+/deadline_uptime=N/' "$sn_f"
                         ;;
                     */fivenines_updater.sh) sn_what="$sn_what (the updater)" ;;
+                    */fivenines_boot)
+                        cmp -s "$sn_f" "$TREE/fivenines_script.sh" && sn_what="$sn_what (the release's fivenines_script.sh)" \
+                            || sn_what="$sn_what (not the release's fivenines_script.sh)"
+                        ;;
                     *) sn_what="$sn_what $(sed -E -e "s|$R/|/|g" -e 's/-[0-9a-f]{12}(\/|$)/-SHA\1/g' \
                         -e 's/[0-9a-f]{64}/DIGEST/g' -e 's/\b1[0-9]{9}\b/TIME/g' \
                         -e 's/pid=[0-9]+/pid=N/' -e 's/20[0-9-]{8}T[0-9:]{8}Z/TIME/g' "$sn_f" | cksum)" ;;
@@ -715,7 +800,7 @@ if [ "$MODE" = "hosted" ]; then
     prepare_tree "${3:?the checkout}" "$TREE"
     play_hosted
     mkdir -p "${4:?where to keep what they did}"
-    cp "$LAB/out/"* "$4/"
+    cp "$LAB/out/"* "$3/fivenines_script.sh" "$4/"
     exit 0
 fi
 
@@ -767,7 +852,8 @@ no_start() {
 }
 nothing_there() {
     [ ! -e "$ETC" ] && [ ! -e "$R/opt/fivenines" ] && [ ! -e "$RECORD" ] && [ ! -e "$R/etc/fivenines_server_ca.crt" ] \
-        && [ ! -e "$R/var/lib/fivenines-updater" ] && [ ! -e "$UPDATER" ] && ! ls "$R/etc/systemd/system/fivenines"* > /dev/null 2>&1
+        && [ ! -e "$R/var/lib/fivenines-updater" ] && [ ! -e "$UPDATER" ] \
+        && [ -z "$(find "$R/etc/systemd/system" "$R/etc/init.d" "$R/etc/runlevels" -name 'fivenines*' 2> /dev/null)" ]
 }
 live_is() {
     readlink "$1" | grep -q "/releases/$2-"
@@ -838,7 +924,7 @@ check "installing again with it" "[ $RC -eq 0 ] && only_own 6 && starts_right la
 echo 1.30.0 > "$LAB/latest"
 echo "$OWN_NAME" > "$LAB/down"
 step update-down sh "$(script fivenines_update.sh)"
-check "an update your server does not serve: no other is tried, the agent runs on" "[ $RC -ne 0 ] && only_own 1 && live_is '$SYS' 1.29.0 && systemctl is-active fivenines-agent"
+check "an update your server does not serve: no other is tried, the agent runs on" "[ $RC -ne 0 ] && only_own 1 && live_is '$SYS' 1.29.0 && service_runs"
 rm -f "$LAB/down"
 step update sh "$(script fivenines_update.sh)"
 check "updated by hand, nothing typed" "[ $RC -eq 0 ] && only_own 5 && live_is '$SYS' 1.30.0 && starts_right lab-token-0002"
@@ -941,7 +1027,7 @@ rm -f "$R/var/lib/fivenines-updater/server_bundle.crt"
 mkdir "$R/var/lib/fivenines-updater/server_bundle.crt"
 rm -f "$ETC/update_request"
 step cut-next sh "$UPDATER" --once
-check "the next run closes it, whatever it cannot write" "grep -Eq '^phase=(committed|rolled_back)' '$R/var/lib/fivenines-updater/journal' && systemctl is-active fivenines-agent"
+check "the next run closes it, whatever it cannot write" "grep -Eq '^phase=(committed|rolled_back)' '$R/var/lib/fivenines-updater/journal' && service_runs"
 
 fi
 
@@ -985,14 +1071,14 @@ user_as_was() {
 : > "$LAB/no-stop"
 user_step no-stop "$(script fivenines_setup_user.sh)" --from-system
 rm -f "$LAB/no-stop"
-check "a system agent that does not stop: nothing moved, nothing left" "[ $RC -ne 0 ] && said 'nothing was moved' && user_as_was && systemctl is-active fivenines-agent"
+check "a system agent that does not stop: nothing moved, nothing left" "[ $RC -ne 0 ] && said 'nothing was moved' && user_as_was && service_runs"
 # An uninstaller that dies halfway.
 cp -R "$TREE" "$LAB/scripts-cut"
 awk '/^# Service management \(skip in test mode\)/ { print "exit 1" } { print }' "$TREE/fivenines_uninstall.sh" > "$LAB/scripts-cut/fivenines_uninstall.sh"
 make_release 1.32.1 "$LAB/scripts-cut"
 echo 1.32.1 > "$LAB/latest"
 user_step uninstall-cut "$(script fivenines_setup_user.sh)" --from-system
-check "an uninstaller that dies halfway: the system agent starts again with its server" "[ $RC -ne 0 ] && starts_right $TOKEN1 && grep -qx 'server=$OWN_URL' '$RECORD' && [ -f '$R/etc/fivenines_server_ca.crt' ] && systemctl is-active fivenines-agent"
+check "an uninstaller that dies halfway: the system agent starts again with its server" "[ $RC -ne 0 ] && starts_right $TOKEN1 && grep -qx 'server=$OWN_URL' '$RECORD' && [ -f '$R/etc/fivenines_server_ca.crt' ] && service_runs"
 check "and the user is left as they were" user_as_was
 echo 1.32.0 > "$LAB/latest"
 # A system .env that tells nothing, with no record either.

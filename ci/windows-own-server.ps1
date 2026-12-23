@@ -305,12 +305,17 @@ using System.Text;
     public static class TrustQuestion {
         delegate bool Visit(IntPtr window, IntPtr context);
         [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr context);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
         [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
         [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
-        public static int AnswerYes() {
+        // Only the question of that process: no other program's is answered.
+        public static int AnswerYes(int asker) {
             int answered = 0;
             EnumWindows(delegate(IntPtr window, IntPtr context) {
+                uint process;
+                GetWindowThreadProcessId(window, out process);
+                if (process != (uint)asker) { return true; }
                 StringBuilder name = new StringBuilder(64);
                 GetClassName(window, name, name.Capacity);
                 IntPtr yes = GetDlgItem(window, 6);
@@ -332,7 +337,7 @@ function Add-UserRoot([string]$file) {
     $answered = 0
     for ($i = 0; $i -lt 60 -and -not $adding.HasExited; $i++) {
         Start-Sleep -Milliseconds 500
-        $answered += [TrustQuestion]::AnswerYes()
+        $answered += [TrustQuestion]::AnswerYes($adding.Id)
     }
     if (-not $adding.HasExited) { Stop-Process -Id $adding.Id -Force }
     Write-Host "  the question was answered $answered time(s)"
