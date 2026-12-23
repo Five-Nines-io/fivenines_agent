@@ -13,6 +13,7 @@ import os
 import socket
 import ssl
 import threading
+from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -699,3 +700,15 @@ def test_a_byte_order_mark_does_not_hide_the_address(tmp_path):
         timeout=60,
     )
     assert result.stdout.strip() == "mon.corp", result.stderr
+
+
+@pytest.mark.parametrize(
+    "caller", ["ci/test-distro.sh", ".github/workflows/windows.yml"]
+)
+def test_the_built_binary_is_tested_against_a_customer_s_server(caller):
+    """These tests run the source: only ci/test-server-address.py shows the
+    frozen binary reading a system's hosts file and certificate list."""
+    root = Path(__file__).resolve().parent.parent
+    lines = (root / caller).read_text(encoding="utf-8").splitlines()
+    commands = [line for line in lines if not line.lstrip().startswith("#")]
+    assert any("ci/test-server-address.py" in line for line in commands)

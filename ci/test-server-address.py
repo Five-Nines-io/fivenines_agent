@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
 NAME = "fivenines-ci.internal"
-TOKEN = "ci-server-address-dummy-token"
+TOKEN = os.urandom(16).hex()
 WINDOWS = os.name == "nt"
 # How long an agent has to send its first request or say why it cannot.
 WAIT = 60

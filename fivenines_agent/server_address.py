@@ -240,6 +240,7 @@ def _add_windows_stores(context):
     load_default_certs() loads each store whole, where one bad entry costs
     all of them."""
     for store in WINDOWS_STORES:
+        # diff-guard-ok: typeshed declares enum_certificates for Windows alone
         entries = ssl.enum_certificates(store)  # type: ignore[attr-defined]
         for certificate, encoding, trust in entries:
             if encoding != "x509_asn":
