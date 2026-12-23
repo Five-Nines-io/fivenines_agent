@@ -28,6 +28,7 @@ import time
 import tomllib
 from pathlib import Path, PurePosixPath
 
+
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = "https://github.com/Five-Nines-io/fivenines_agent"
 ARCHITECTURES = ("amd64", "arm64")
@@ -263,10 +264,12 @@ class Refused(Exception):
     """Nothing was published. The text says why."""
 
 
-# What a registry answers for a version, or a name, it does not have. GHCR
-# denies the name of a package nobody made yet; were it another account's, the
-# push would be denied too.
-_ABSENT = re.compile(r"manifest unknown|name unknown|not found|denied", re.I)
+# What a registry answers for a version, or a name, it does not have.
+_ABSENT = re.compile(r"manifest unknown|name unknown", re.I)
+# GHCR denies the name of a package nobody made yet (were it another account's,
+# the push would be denied too). It may also deny one read of a version that is
+# there, so this counts when it is the answer each time.
+_MAYBE_ABSENT = re.compile(r"not found|denied", re.I)
 TRIES, PAUSE = 4, 15
 
 
@@ -280,14 +283,18 @@ def _skopeo(*args):
 
 def published(reference, *options):
     """The digest behind `reference`, None when the registry has none."""
+    maybe = 0
     for left in reversed(range(TRIES)):
         status, raw, said = _skopeo("inspect", "--raw", *options, reference)
         if status == 0:
             return "sha256:" + hashlib.sha256(raw).hexdigest()
         if _ABSENT.search(said):
             return None
+        maybe += bool(_MAYBE_ABSENT.search(said))
         if left:
             time.sleep(PAUSE)
+    if maybe == TRIES:
+        return None
     raise Refused(f"cannot tell whether {reference} exists: {said.strip()}")
 
 
