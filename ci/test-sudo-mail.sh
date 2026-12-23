@@ -636,10 +636,8 @@ run_case() {
     timeout -s KILL 30 docker kill "sudo-mail-$$-$1" > /dev/null 2>&1 \
       && echo "  Stopped after ${CASE_TIMEOUT}s" >> "$WORK/log.$1"
   fi
-  seconds=$(($(date +%s) - start))
-  echo "$seconds" > "$WORK/seconds.$1"
   echo "$rc" > "$WORK/rc.$1"
-  echo "$2: done in ${seconds}s"
+  echo "$2: done in $(($(date +%s) - start))s"
 }
 
 FAIL=0
@@ -667,9 +665,9 @@ while [ "$first" -le "$total" ]; do
     echo "== $1 ($2)"
     cat "$WORK/log.$i"
     if [ "$(cat "$WORK/rc.$i" 2>/dev/null)" = 0 ]; then
-      echo "  ok   $1 ($(cat "$WORK/seconds.$i")s)"
+      echo "  ok   $1"
     else
-      echo "  FAIL $1 (exit $(cat "$WORK/rc.$i" 2>/dev/null), $(cat "$WORK/seconds.$i" 2>/dev/null)s)"
+      echo "  FAIL $1 (exit $(cat "$WORK/rc.$i" 2>/dev/null))"
       FAIL=$((FAIL + 1))
     fi
     echo ""
