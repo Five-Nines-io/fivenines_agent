@@ -763,6 +763,7 @@ jobs:
             ci/test-pve-ceph-conf.sh \
             ci/check-nosec.sh \
             ci/check-glibc-floor.sh \
+            ci/check-min-version.sh \
             ci/requirements/compile.sh \
             fivenines_updater.sh \
             fivenines-agent-updater.openrc \
@@ -780,6 +781,28 @@ jobs:
       # drifted copy of those in one installer is a security regression.
       - name: Verify shared functions are in sync
         run: sh ci/build-scripts.sh --check
+
+      # Other programs tell an updater that keeps an oldest accepted version
+      # (#497) from an earlier one by --features: v1.24.12's, the last release
+      # without it, must answer with an error, and this one with its line.
+      # Copies in directories of their own, no start.sh beside them (a system
+      # installation's), run as root as the installed one is.
+      - name: Verify what the updaters answer to --features
+        run: |
+          git fetch --no-tags --depth 1 origin tag v1.24.12
+          old="$(mktemp -d)"; new="$(mktemp -d)"
+          git show v1.24.12:fivenines_updater.sh > "$old/fivenines_updater.sh"
+          cp fivenines_updater.sh "$new/"
+          status=0; said="$(sudo sh "$old/fivenines_updater.sh" --features 2>&1)" || status=$?
+          echo "v1.24.12: exit $status: $said"
+          case "$status $said" in
+            *min_version*) echo "v1.24.12 names min_version"; exit 1 ;;
+            "1 "*"Unknown option."*) ;;
+            *) echo "expected exit 1 and 'Unknown option.'"; exit 1 ;;
+          esac
+          status=0; said="$(sudo sh "$new/fivenines_updater.sh" --features 2>&1)" || status=$?
+          echo "this one: exit $status: $said"
+          [ "$status $said" = "0 min_version=1" ] || exit 1
 
       # The copy of a Proxmox VE node's Ceph client settings the system
       # installers write for the agent (fivenines_server#3011): the real
@@ -1461,6 +1484,12 @@ jobs:
             exit 1
           fi
 
+      # MIN_VERSION, the oldest version the updaters still accept: one
+      # version, not above this release's, not below what an earlier release
+      # stated (the script reads every earlier tag, hence fetch-depth: 0).
+      - name: Refuse a MIN_VERSION that does not hold
+        run: sh ci/check-min-version.sh "${GITHUB_REF#refs/tags/v}"
+
       # A published version is never rewritten: a re-run of this tag, or a
       # workflow_dispatch on it, stops here rather than replacing assets
       # hosts may already have checked. A DRAFT is not published: the
@@ -1527,6 +1556,9 @@ jobs:
           # refuse a manifest without it, and a release older than the one
           # installed (an older release's manifest is genuinely signed too).
           printf '%s\n' "${GITHUB_REF#refs/tags/v}" > release/VERSION
+          # The oldest version the updaters still accept, checked above. The
+          # same file is in every tarball's updater/ and in the MSI.
+          cp MIN_VERSION release/
           ls -la release/
 
       - name: Extract version from tag

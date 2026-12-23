@@ -322,6 +322,7 @@ def test_status_and_outcomes_are_what_the_agent_reads():
         "enabled",
         "last_run",
         "high_water",
+        "min_version",
         "on_disk",
         "last_version",
         "last_from",

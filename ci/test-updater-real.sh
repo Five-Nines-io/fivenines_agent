@@ -21,9 +21,12 @@
 #      updater rolls back to 9.0.1; then for 9.0.4, whose service definition
 #      names a config directory that does not exist, so its agent ends before
 #      its first tick: rolled back after a few restarts, not at the end of
-#      the health window (#499);
+#      the health window (#499). 9.0.4 also states 9.0.2 as the oldest
+#      version the updaters accept (MIN_VERSION, #497): the rollback goes
+#      below it all the same, and 9.0.1 keeps running and reporting;
 #   4. fivenines_update.sh, given 9.0.3 as the latest release, installs it
-#      through the updater;
+#      through the updater; 9.0.3 states itself as the oldest version, and
+#      the mock API then asks for 9.0.1, committed here before: refused;
 #   5. fivenines_uninstall.sh removes everything, updater included;
 #   6. a user installation, as an account made here: fivenines_setup_user.sh
 #      installs 9.1.0 with its updater, the mock API asks for 9.1.1, the
@@ -215,10 +218,12 @@ if [ "$loop_lines" != "LOOP_SLEEP=60 > LOOP_SLEEP=5 " ]; then
 fi
 check "the scripts embed the test key" "grep -q \"\$(sed -n 2p '$T/test.pub')\" '$T/scripts/fivenines_updater.sh' && ! grep -q 'releases.fivenines.io' '$T/scripts/fivenines_updater.sh'"
 
-# make_release VERSION DIR [baddir]: the CI tarball with its version and its
-# updater replaced, signed, under the mirror's DIR (v<VERSION>, or latest).
-# With baddir, its service definitions name a config directory that does not
-# exist: the agent finds no TOKEN there and ends before its first tick.
+# make_release VERSION DIR [baddir|good] [MIN]: the CI tarball with its
+# version and its updater replaced, signed, under the mirror's DIR
+# (v<VERSION>, or latest). With baddir, its service definitions name a config
+# directory that does not exist: the agent finds no TOKEN there and ends
+# before its first tick. MIN is its MIN_VERSION (default 0.0.0), an asset
+# under the manifest and a file beside its updater, as a release has it.
 make_release() {
     mr_tree="$T/tree-$1"
     rm -rf "$mr_tree"
@@ -228,6 +233,7 @@ make_release() {
         sed -i "s/^Version: .*/Version: $1/" "$mr_meta"
     done
     cp "$T/scripts/fivenines_updater.sh" "$mr_tree/$BIN/updater/fivenines_updater.sh"
+    printf '%s\n' "${4:-0.0.0}" > "$mr_tree/$BIN/updater/MIN_VERSION"
     if [ "${3:-}" = "baddir" ]; then
         sed -i 's|^Environment=PYTHONUNBUFFERED=1$|&\nEnvironment=CONFIG_DIR=/nonexistent/fivenines|' \
             "$mr_tree/$BIN/updater/fivenines-agent.service"
@@ -250,11 +256,12 @@ make_release() {
     fi
     rm -rf "$mr_tree"
     printf '%s\n' "$1" > "$mr_dir/VERSION"
+    printf '%s\n' "${4:-0.0.0}" > "$mr_dir/MIN_VERSION"
     for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines_script.sh; do
         cp "$SRC/$mr_f" "$mr_dir/$mr_f"
     done
     cp "$T/scripts/fivenines_uninstall.sh" "$mr_dir/fivenines_uninstall.sh"
-    (cd "$mr_dir" && sha256sum "$BIN.tar.gz" VERSION fivenines-agent.service fivenines-agent.openrc \
+    (cd "$mr_dir" && sha256sum "$BIN.tar.gz" VERSION MIN_VERSION fivenines-agent.service fivenines-agent.openrc \
         fivenines_script.sh fivenines_uninstall.sh > SHA256SUMS)
     openssl dgst -sha256 -sign "$T/test.key" -out "$mr_dir/SHA256SUMS.sig" "$mr_dir/SHA256SUMS"
     mkdir -p "$MIRROR/gh"
@@ -268,7 +275,7 @@ case "$STEPS_EXPECTED" in
         for v in 9.0.0 9.0.1 9.0.2; do
             make_release "$v" "v$v"
         done
-        make_release 9.0.4 v9.0.4 baddir
+        make_release 9.0.4 v9.0.4 baddir 9.0.2
         make_release 9.0.0 latest
         ;;
 esac
@@ -290,6 +297,15 @@ chmod 755 "$T/bin/ping"
 
 status_of() {
     sed -n "s/^${1}=//p" /var/lib/fivenines-updater/status 2> /dev/null | head -n 1
+}
+
+# The oldest version the updaters accept, as the updater recorded it: what
+# other programs read (tests/fixtures/min_version_contract.json).
+min_version_is() {
+    [ "$(cat /var/lib/fivenines-updater/min_version 2> /dev/null)" = "version=$1" ] \
+        && [ "$(wc -l < /var/lib/fivenines-updater/min_version)" -eq 1 ] \
+        && [ "$(stat -c '%U:%G %a' /var/lib/fivenines-updater/min_version)" = 'root:root 600' ] \
+        && [ "$(stat -c '%U:%G %a' /var/lib/fivenines-updater)" = 'root:fivenines 750' ]
 }
 
 live_version() {
@@ -352,6 +368,10 @@ if [ "$(getenforce 2> /dev/null)" = Enforcing ]; then
 fi
 check "the agent reports 9.0.0" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.0 ]'"
 check "the updater writes its status" "wait_for 60 '[ -n \"\$(status_of last_run)\" ]'"
+check "MIN_VERSION stands beside the updater, and its value is recorded" \
+    "[ \"\$(cat /usr/local/libexec/fivenines/MIN_VERSION)\" = 0.0.0 ] && min_version_is 0.0.0"
+check "the installed updater names what it keeps" \
+    "[ \"\$(sh /usr/local/libexec/fivenines/fivenines_updater.sh --features)\" = min_version=1 ]"
 check "the agent reports the updater's status to the API" "wait_for 90 'grep -q \"\\\"updater\\\": \\\"$INIT\\\"\" \"$API/agent_update\"'"
 
 # The agent's copy of the Proxmox VE Ceph configuration: its monitors.
@@ -416,11 +436,15 @@ check "the reason is the crash loop, found within 90 seconds" "grep -qx 'reason=
 check "the updater's log names the processes that ended" "early_ends_logged"
 check "the launcher points at 9.0.1 again after 9.0.4" "[ \"\$(live_version)\" = 9.0.1 ] && ! grep -rq 'CONFIG_DIR=/nonexistent' /etc/systemd/system/fivenines-agent.service /etc/init.d/fivenines-agent 2> /dev/null"
 check "9.0.1 runs and reports again after 9.0.4" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
+check "9.0.4's oldest accepted version stays recorded, 9.0.1 now below it" "min_version_is 9.0.2"
+check "the status names it, and lists no release below it" \
+    "wait_for 60 '[ \"\$(status_of min_version)\" = 9.0.2 ]' && ! status_of on_disk | grep -q '9\.0\.[01]'"
+check "the agent reports it to the API" "wait_for 90 'grep -q \"\\\"min_version\\\": \\\"9.0.2\\\"\" \"$API/agent_update\"'"
 : > "$API/target"
 
 step 4 "a manual update to 9.0.3, through the updater"
 sed -i 's/mon_host = .*/mon_host = 10.10.10.21 10.10.10.22/' /etc/pve/ceph.conf
-make_release 9.0.3 latest
+make_release 9.0.3 latest good 9.0.3
 cp "$T/scripts/fivenines_update.sh" "$T/run-update.sh"
 (cd "$T" && sh ./run-update.sh > "$T/update.log" 2>&1)
 rc=$?
@@ -428,6 +452,15 @@ check "fivenines_update.sh succeeds" "[ $rc -eq 0 ]"
 [ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/update.log"
 check "9.0.3 is live and committed" "[ \"\$(live_version)\" = 9.0.3 ] && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 9.0.3 ]"
 check "the agent reports 9.0.3" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.3 ]'"
+check "the update recorded 9.0.3 as the oldest accepted version" "min_version_is 9.0.3"
+printf '9.0.1\n' > "$API/target"
+check "9.0.1, committed here before, is refused below it" \
+    "wait_for 180 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = below_min_version ]'"
+check "9.0.3 still runs, 9.0.1 not in the failed set" "[ \"\$(live_version)\" = 9.0.3 ] && ! grep -q '^9.0.1 ' /var/lib/fivenines-updater/failed"
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --update-now 9.0.1 > "$T/update-now.log" 2>&1
+check "root's --update-now 9.0.1 is refused too" "grep -q 'refusing 9.0.1: below_min_version' '$T/update-now.log' && [ \"\$(live_version)\" = 9.0.3 ]"
+check "the agent reports the refusal to the API" "wait_for 90 'grep -q \"below_min_version\" \"$API/agent_update\"'"
+: > "$API/target"
 check "at most three releases are kept" "[ \"\$(ls /opt/fivenines/releases | wc -l)\" -le 3 ]"
 check "the release tree is root's alone" "[ -z \"\$(find /opt/fivenines/releases ! -user 0 -print | head -n 1)\" ]"
 check "the update's switch rewrote the copy with the new monitors" \

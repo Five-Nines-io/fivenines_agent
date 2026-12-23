@@ -895,6 +895,29 @@ function Confirm-ReleaseMsi {
     return $version
 }
 
+# An MSI older than the oldest version automatic updates accept on this host
+# (min_version, which the updater records): said, never refused. The install
+# is the administrator's choice, and that limit stays.
+function Write-MinVersionWarning {
+    param([string]$MsiVersion)
+
+    $path = Join-Path $env:ProgramData "fivenines_updater\min_version"
+    $floor = $null
+    try {
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $match = [regex]::Match([System.IO.File]::ReadAllText($path), '^version=([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})\r?\n\z')
+            if ($match.Success) { $floor = [version]$match.Groups[1].Value }
+        }
+    } catch {
+        $floor = $null
+    }
+    $version = $null
+    if (-not $floor -or -not [version]::TryParse($MsiVersion, [ref]$version)) { return }
+    if ((New-Object System.Version -ArgumentList @($version.Major, $version.Minor, [Math]::Max($version.Build, 0))) -lt $floor) {
+        Write-Warning ("Release {0} is older than {1}, the oldest version automatic updates accept on this host: installed as asked, and that limit stays." -f $MsiVersion, $floor)
+    }
+}
+
 # Resolve an account name, as the installed service's StartName spells it, to
 # its SID. A "." or <ComputerName> prefix is dropped and the bare name looked
 # up instead: on a domain controller the account the MSI created is a DOMAIN
@@ -1176,6 +1199,7 @@ try {
     exit 1
 }
 Write-Host ("MSI version: {0}" -f $msiVersion)
+Write-MinVersionWarning -MsiVersion ([string]$msiVersion)
 Unblock-File -Path $MsiPath
 
 $applied = $false
