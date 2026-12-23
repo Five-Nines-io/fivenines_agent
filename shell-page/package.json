@@ -1,0 +1,15 @@
+{
+  "name": "fivenines-shell-page",
+  "private": true,
+  "description": "The page of shell.fivenines.io: plain files, no bundler",
+  "license": "WTFPL",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node build.mjs",
+    "browsers": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.browsers playwright-core install --only-shell",
+    "test": "node build.mjs && PLAYWRIGHT_BROWSERS_PATH=$PWD/.browsers node --test --test-concurrency=2 \"test/*.test.mjs\""
+  },
+  "dependencies": { "@xterm/xterm": "6.0.0" },
+  "devDependencies": { "playwright-core": "1.66.1" }
+}
