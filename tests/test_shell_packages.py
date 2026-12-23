@@ -118,17 +118,37 @@ def test_only_root_s_processes_are_looked_at(fake, lock, monkeypatch):
         open(lock + ".go", "w").close()
 
 
+def test_a_file_with_another_name_is_not_looked_at(fake, lock, tmp_path, monkeypatch):
+    """It can be on a disk that does not answer, and a look at it never comes back."""
+    looked, real = [], os.stat
+
+    def stat(path, *arguments):
+        looked.append(os.path.basename(os.readlink(path)) if "/fd/" in path else "")
+        return real(path, *arguments)
+
+    with open(tmp_path / "far away", "w") as far, worker(lock) as child:
+        with subprocess.Popen(["sleep", "60"], stdout=far) as other:
+            monkeypatch.setattr(packages.os, "stat", stat)
+            assert packages.holder(fake.machine, sure=True) == (child.pid, lock)
+            other.kill()
+        assert set(looked) == {"", os.path.basename(lock)}
+        monkeypatch.undo()
+        open(lock + ".go", "w").close()
+
+
 def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
     """On two disks: each is looked at, whichever comes last."""
     one = os.stat(lock)
     other = os.stat_result((*one[:2], one.st_dev + 1, *one[3:]))
 
+    away = "elsewhere/" + os.path.basename(lock)
+
     def two(path, *arguments, real=os.stat):
-        return other if path == "other" else real(path, *arguments)
+        return other if path == away else real(path, *arguments)
 
     with worker(lock) as child:
         monkeypatch.setattr(packages.os, "stat", two)
-        for paths in ((lock, "other"), ("other", lock)):
+        for paths in ((lock, away), (away, lock)):
             object.__setattr__(fake.machine, "package_locks", paths)
             assert packages.holder(fake.machine) == (child.pid, lock)
         monkeypatch.undo()
@@ -272,6 +292,23 @@ def test_one_that_the_kernel_holds_does_not_stop_us(monkeypatch):
     assert processes.end_audit_session(AUDIT, 20.0) == (1, True)
 
 
+def test_a_look_that_fails_does_not_find_nobody(monkeypatch):
+    """Of the list, or of one process: what is not known is not said to have ended."""
+
+    def full(*_, **__):
+        raise OSError(24, "Too many open files")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(processes, "open", full, raising=False)
+        assert processes.end_audit_session(AUDIT, 0.05) == (0, False)
+    monkeypatch.setattr(processes, "_table", lambda dead: {5: (1, 5)})
+    monkeypatch.setattr(processes, "open", full, raising=False)
+    assert processes.end_audit_session(AUDIT, 0.05) == (0, False)
+    for look in (processes.started_at, processes.accounts_of, processes.audit_session):
+        with pytest.raises(OSError):
+            look(5)
+
+
 @pytest.mark.parametrize("held", [True, False], ids=["held", "an old kernel"])
 def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch, held):
     """The one that had it ends after the look, and a stranger gets it."""
@@ -344,6 +381,11 @@ def test_the_dead_when_there_is_no_child(monkeypatch):
 
     monkeypatch.setattr(os, "waitid", none)
     assert processes.take_away_others(()) is False
+
+
+def test_whose_process_it_is():
+    assert processes.accounts_of(os.getpid())[:3] == list(os.getresuid())
+    assert processes.accounts_of(2**22 + 1) == []  # it ended meanwhile
 
 
 def test_reap_only_as_root_and_with_its_directory(fake):

@@ -16,6 +16,8 @@ CATCH_ROUNDS = 200
 QUIET_LOOKS = 3
 TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
+# What /proc says of one that ended. Any other error says nothing of it.
+GONE = (FileNotFoundError, ProcessLookupError)
 
 
 def _fields(pid: int | str) -> list[bytes]:
@@ -34,7 +36,7 @@ def started_at(pid: int) -> int | None:
     """In ticks since the boot: with it, a number names one process. None: it ended."""
     try:
         fields = _fields(pid)
-    except OSError:
+    except GONE:
         return None
     return None if _is_dead(fields) else int(fields[19])
 
@@ -47,7 +49,7 @@ def _table(dead: bool = True) -> dict[int, tuple[int, int]]:
             continue
         try:
             fields = _fields(name)
-        except OSError:
+        except GONE:
             continue  # it ended meanwhile
         if dead or not _is_dead(fields):
             table[int(name)] = int(fields[1]), int(fields[2])
@@ -157,7 +159,7 @@ def audit_session(pid: int | str) -> int | None:
     try:
         with open(f"/proc/{pid}/sessionid") as f:
             number = int(f.read())
-    except (OSError, ValueError):
+    except GONE:
         return None
     return None if number == NO_AUDIT else number
 
@@ -168,7 +170,7 @@ def accounts_of(pid: int) -> list[int]:
     try:
         with open(f"/proc/{pid}/status", "rb") as f:
             rows = [line.split() for line in f if line.startswith(b"Uid:")]
-    except OSError:
+    except GONE:
         return []
     return [int(number) for row in rows for number in row[1:]]
 
@@ -184,18 +186,21 @@ def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
     One look that finds nobody proves nothing, since one that starts another and
     ends can have been between the two. A program that does only that could stay
     unseen; to leave our unit takes root, who could change the audit's number as
-    well. A dead one is not left: only its parent, who may be anybody, can take it
-    away."""
+    well. Nor does a look that fails. A dead one is not left: only its parent, who may
+    be anybody, can take it away."""
     seen: set[int] = set()
     quiet, until = 0, time.monotonic() + limit
     while quiet < QUIET_LOOKS and time.monotonic() < until:
         quiet += 1
-        for pid in _table(dead=False):
-            if pid == os.getpid() or not is_one(pid):
-                continue
-            quiet = 0  # even when it ends by itself before the signal
-            if signal_one(pid, signal.SIGKILL, is_one):
-                seen.add(pid)
+        try:
+            for pid in _table(dead=False):
+                if pid == os.getpid() or not is_one(pid):
+                    continue
+                quiet = 0  # even when it ends by itself before the signal
+                if signal_one(pid, signal.SIGKILL, is_one):
+                    seen.add(pid)
+        except OSError:
+            quiet = 0
         time.sleep(0.01)
     return len(seen), quiet == QUIET_LOOKS
 

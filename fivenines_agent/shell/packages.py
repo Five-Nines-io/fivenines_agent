@@ -28,15 +28,17 @@ def _writes_to(pid: int, files: Files, root: int, locked: bool = False) -> str |
     """Which of these very files it has open for writing, and `locked`. The table
     gives a number that a file of another disk can have too, and a lock of rpm is open
     to all who can read it. Of root's processes alone: the others can have any number
-    of files, and be long to look at."""
+    of files, and be long to look at. And of files with that name alone: a look at one
+    of a disk that does not answer would never come back."""
     if accounts_of(pid)[1:2] != [root]:  # the one it acts as
         return None
     for fd in os.listdir(f"/proc/{pid}/fd"):
         there = f"/proc/{pid}/fd/{fd}"
         try:
-            found = os.stat(there)
-            for path, wanted in files:
-                if os.path.samestat(found, wanted):
+            name = os.path.basename(os.readlink(there))
+            named = [one for one in files if os.path.basename(one[0]) == name]
+            for path, wanted in named:
+                if os.path.samestat(os.stat(there), wanted):
                     break
             else:
                 continue

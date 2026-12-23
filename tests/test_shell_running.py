@@ -740,6 +740,44 @@ def test_it_has_work_to_do_after_the_lock(fake, agent, lock, monkeypatch):
     nothing_is_left(fake)
 
 
+@pytest.mark.parametrize("ago", [60.0, 0.0], ids=["just now", "long ago"])
+def test_it_let_go_of_the_lock_before_the_end(fake, agent, lock, monkeypatch, ago):
+    """Then its work may not be done. Long after, it is only one that once had it."""
+    assert running.AFTER_LOCK == 60.0
+    monkeypatch.setattr(running, "AFTER_LOCK", ago)
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    held, holds = [], Session.hold_idle
+
+    def hold(self, now, is_held):
+        held.append(is_held)
+        holds(self, now, is_held)
+
+    monkeypatch.setattr(Session, "hold_idle", hold)
+    open(lock + ".after", "w").close()
+    pid = works(agent, lock)
+    wait_for(lambda: held[-1:] == [True])
+    open(lock + ".go", "w").close()
+    wait_for(lambda: held[-1:] == [False])
+    agent.type("close")
+    if ago:
+        wait_for(lambda: any("may finish" in line for line in agent.lines))
+        assert is_alive(pid) and not has_room(fake)
+        os.unlink(lock + ".after")
+    agent.end()
+    assert os.path.exists(lock + ".done") is bool(ago) and not is_alive(pid)
+    nothing_is_left(fake)
+
+
+def test_the_lock_is_looked_at_when_nothing_happens(agent, monkeypatch):
+    """Or a quiet installation is found only when the idle limit has come."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.05)
+    agent.open()
+    looks = []
+    monkeypatch.setattr(running.Running, "_holder", lambda *_: looks.append(1))
+    monkeypatch.setattr(relayed.Relayed, "next_time", lambda self: running.NEVER)
+    wait_for(lambda: len(looks) > 5)
+
+
 def test_the_idle_clock_stands_still_meanwhile(agent, lock, monkeypatch):
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
     held, holds = [], Session.hold_idle
@@ -811,7 +849,7 @@ def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
     agent.open()
 
-    def slow(self, sure=False):
+    def slow(self, now, sure=False):
         if self._session.to_terminal:
             self._clock = lambda: program.now() + 200.0
 

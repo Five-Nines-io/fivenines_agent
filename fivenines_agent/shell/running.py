@@ -36,6 +36,11 @@ SEAL_LIMIT = 2.0  # for the recording, which does not wait for that one
 LOCKS_EVERY = 2.0
 FINISH_EVERY = 0.5
 FINISH_LIMIT = 600.0  # for a package manager at work when the session ends
+# dnf lets go of the lock before it writes what it did. One that had it less than this
+# ago is still at work; later, it can be a shell of root that took it once.
+AFTER_LOCK = 60.0
+
+Holder = tuple[int, str, int | None]  # its number, the lock, and when it began
 
 WORDS = {
     1: "exit",
@@ -85,8 +90,9 @@ class Running:
         self._clean_until = self._seal_until = NEVER
         self._more_dead = False
         self._locks_at = now
-        self._holds: tuple[int, str] | None = None
-        self._holder_began: int | None = None
+        self._holds: Holder | None = None  # who is waited for
+        self._last: Holder | None = None  # who was seen with the lock, and until
+        self._last_until = NEVER  # when it counts without it
         self._finish_until = NEVER
         self._finished = False  # nobody is waited for any more
 
@@ -124,7 +130,9 @@ class Running:
         now = self._clock()
         if self._terminal and self._session.reason is None and now >= self._locks_at:
             self._locks_at = now + LOCKS_EVERY
-            self._session.hold_idle(now, self._holder() is not None)
+            if held := self._holder(now):
+                self._last, self._last_until = held, now + AFTER_LOCK
+            self._session.hold_idle(now, held is not None)
         # Read here, after all that can take time: what was typed too long ago
         # never reaches the terminal.
         now = self._clock()
@@ -148,6 +156,8 @@ class Running:
             if events:  # without it the kernel would still say that it is over
                 wants[self._terminal.fileno()] = events
         until = min(self._relayed.next_time(), self._clean_at)
+        if self._terminal and self._session.reason is None:
+            until = min(until, self._locks_at)  # before the idle limit comes
         wait(0 if self._more_dead else until - self._clock(), wants)
 
     # --- the agent ------------------------------------------------------------------
@@ -281,20 +291,20 @@ class Running:
             self._terminal.close()
             self._terminal = None
 
-    def _holder(self, sure: bool = False) -> tuple[int, str] | None:
-        """Who of the session holds the package manager's lock. One that is known
-        still does when it cannot be read."""
+    def _holder(self, now: float, sure: bool = False) -> Holder | None:
+        """Who of the session holds the package manager's lock, or had it and still
+        runs when the session is over. One that is waited for still is when it cannot
+        be read."""
+        last = self._last if sure and now < self._last_until else None
         try:
-            return holder(self._machine, sure)
+            if last and last[2] is not None and started_at(last[0]) == last[2]:
+                return last
+            found = holder(self._machine, sure)
+            return (*found, started_at(found[0])) if found else None
         except OSError as error:
             if not self._holds:
                 self._say(f"the package manager's lock cannot be read: {error}")
             return self._holds
-
-    def _holder_runs(self) -> bool:
-        if not self._holds or self._holder_began is None:
-            return False
-        return started_at(self._holds[0]) == self._holder_began
 
     def _lets_finish(self, now: float) -> bool:
         """Whether a package manager is still at work, and may be. Until it is done
@@ -307,14 +317,13 @@ class Running:
         self._clean_at = now + FINISH_EVERY
         held = None
         if now < self._finish_until and not self._relayed.all_at_once:
-            held = self._holds if self._holder_runs() else self._holder(sure=True)
+            held = self._holder(now, sure=True)
         if held and not self._holds:
             self._say(f"process {held[0]} holds {held[1]}: it may finish")
         elif self._holds and not held:
             self._say(f"process {self._holds[0]} is waited for no more")
-        if held and held != self._holds:
-            self._holder_began = started_at(held[0])
-        self._holds = held
+        self._holds = self._last = held
+        self._last_until = NEVER
         self._finished = held is None
         return not self._finished
 
