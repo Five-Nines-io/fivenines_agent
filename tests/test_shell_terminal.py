@@ -429,7 +429,8 @@ def test_the_way_back(fake):
     assert back.accept() is None
     name = f"run/sessions/{SESSION}.sock"
     assert os.stat(fake.path("run/sessions")).st_mode & 0o7777 == 0o750
-    assert os.stat(fake.path(name)).st_mode & 0o7777 == 0o660
+    found = os.stat(fake.path(name))
+    assert (found.st_uid, found.st_mode & 0o7777) == (os.getuid(), 0o600)
     assert wayback.is_open(fake.machine, SESSION)
     assert not wayback.is_open(fake.machine, SESSION[:-1] + "0")
     assert back.accept() is None  # who asks is not taken for the agent

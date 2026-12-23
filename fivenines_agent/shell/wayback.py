@@ -89,11 +89,10 @@ class WayBack:
         except FileNotFoundError:
             pass
         self._listener.bind(_address(directory, self._name))
-        # Nobody can connect before it listens.
-        group = self._machine.user(self._machine.agent).pw_gid
-        os.chown(self._name, -1, group, dir_fd=directory, follow_symlinks=False)
-        mode = 0o660  # the agent's account connects to it
-        os.chmod(self._name, mode, dir_fd=directory)
+        # Nobody can connect before it listens, and then the agent's account alone.
+        agent = self._machine.user(self._machine.agent).pw_uid
+        os.chown(self._name, agent, -1, dir_fd=directory, follow_symlinks=False)
+        os.chmod(self._name, 0o600, dir_fd=directory)
         self._listener.listen(4)
         self._listener.setblocking(False)
 
