@@ -2863,7 +2863,8 @@ To refuse all of this on a machine, whatever the dashboard says, add
 `NODE_EXPORTER_TARGETS=off` to the agent's `.env` (`/etc/fivenines_agent/.env`,
 `~/.config/fivenines_agent/.env` for a user-level installation,
 `%ProgramData%\fivenines_agent\.env` on Windows) and restart it. No request leaves
-then, and the dashboard is told that this agent refuses.
+then, and the dashboard is told that this agent refuses. Any word there but `on`,
+`yes`, `true` or `1` refuses as well.
 
 ## SNMP Network Device Monitoring
 

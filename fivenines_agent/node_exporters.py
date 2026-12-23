@@ -88,7 +88,9 @@ SILENT_AFTER = 2
 # The server says that a machine is down at the 4th failed read: until then a
 # silent target is read as often as a live one.
 PROMPT_FAILURES = 4
-# Nobody waits longer than this between two reads, whatever else waits.
+# Nobody is put off for longer than this between two turns, whatever else waits.
+# A turn can still wait for a thread: 15 of them read 300 targets of 10 seconds
+# in that time, not 300 of 30.
 MAX_WAIT = 300
 # What a name that does not resolve holds its thread for: the system's own
 # patience, not check_scheduler's.
@@ -158,8 +160,15 @@ def _without_values(method):
 
 
 def allowed():
-    value = os.environ.get(SWITCH_ENV, "")
-    return value.strip().lower() not in ("0", "false", "off", "no")
+    """The local switch. Only an empty value or a plain yes leaves the reads
+    on: somebody who wrote another word there wanted them off. In a .env that
+    starts with the byte order mark Windows PowerShell 5.1 writes, the first
+    name carries that mark (server_address.load_env_file)."""
+    value = os.environ.get(SWITCH_ENV)
+    if value is None:
+        marked = "\ufeff" + SWITCH_ENV
+        value = next((v for name, v in os.environ.items() if name == marked), "")
+    return value.strip().lower() in ("", "1", "true", "on", "yes")
 
 
 class NodeExporters:
@@ -334,20 +343,23 @@ class NodeExporters:
         """The ids of the targets that get a turn now, their lane settled."""
         turns = set()
         silent = []
-        # Those that join the silent lane now: it reads them at once.
+        # Those that join the silent lane now: a scheduler reads at once a check
+        # it did not hold, so that turn is theirs whatever the room.
         moved = set()
         for check in targets:
             state = self._states[check.id]
+            if check.refused is not None:
+                # The scheduler drops its read, which will never be counted as
+                # ended: not even when it is allowed again within its interval.
+                state.under_way = 0
             if check.refused is not None and state.silent:
-                # Its read is dropped, and the live lane answers.
+                # The live lane answers.
                 state.silent = False
                 state.last_turn = None
             elif state.last_turn is not None:
                 if now - state.last_turn < check.interval:
                     continue
-            if check.refused is not None:
-                state.under_way = 0
-            elif not state.under_way:
+            if check.refused is None and not state.under_way:
                 silent_before = state.silent
                 state.silent = state.held >= SILENT_AFTER
                 if state.silent and not silent_before:
@@ -437,7 +449,9 @@ class NodeExporters:
         same = [one for one in self._waiting if one.finished.check.id == check.id]
         if len(same) >= MAX_WAITING:
             self._waiting.remove(min(same, key=lambda one: one.finished.ended))
-        self._waiting.append(_Read(finished, entry, weight))
+        # Without its answer, or the samples stay in memory beside _packed's.
+        kept = finished._replace(result=None)
+        self._waiting.append(_Read(kept, entry, weight))
 
 
 def _note(state, finished, answer):

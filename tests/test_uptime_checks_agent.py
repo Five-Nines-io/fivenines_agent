@@ -25,6 +25,7 @@ from fivenines_agent import synchronizer as synchronizer_module
 from fivenines_agent import uptime_checks
 from fivenines_agent.agent import Agent
 from fivenines_agent.icmp_result import PingResult
+from fivenines_agent.node_exporters import NodeExporters
 from fivenines_agent.synchronization_queue import SynchronizationQueue
 from fivenines_agent.synchronizer import QueuedPayload, Synchronizer
 from fivenines_agent.uptime_checks import Link, UptimeChecks
@@ -207,6 +208,8 @@ def play(monkeypatch, tmp_path):
         monkeypatch.setattr(agent_module.shutdown, "exit_now", lambda _c: None)
         agent_module.exit_event.clear()
         agent = Agent()
+        # The one place a whole agent is made: it reads its neighbours too.
+        assert isinstance(agent.node_exporters, NodeExporters)
 
         def loop():
             with pytest.raises(SystemExit):

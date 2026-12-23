@@ -183,6 +183,24 @@ def test_a_page_in_chunks_and_one_that_ends_with_the_connection():
     assert read_from(old + PAGE[:-1]) == failed("http_error")
 
 
+@pytest.mark.parametrize("size, error", [(b"-1", "too_large"), (b"-2", "http_error")])
+def test_a_chunk_of_a_negative_size(monkeypatch, size, error):
+    """http.client reads the first up to the end of the connection, whatever
+    comes, before the page's own limit sees one byte of it."""
+    monkeypatch.setattr(reading, "MAX_ANSWER_BYTES", 1024 * 1024)
+    sent = []
+
+    def endless(connection):
+        connection.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        connection.sendall(size + b"\r\n")
+        while len(sent) < 1000:
+            connection.sendall(b"node_load1 1\n" * 5000)
+            sent.append(65_000)
+
+    assert read_from(endless) == failed(error)
+    assert sum(sent) < 20_000_000
+
+
 def test_a_page_shorter_than_it_said_is_cut():
     # Between two lines: the length alone tells.
     first_line = PAGE.split(b"\n")[0] + b"\n"
@@ -284,6 +302,30 @@ def test_what_connecting_says(monkeypatch, address, raised, error):
 
     monkeypatch.setattr(reading._Socket, "connect", connect, raising=False)
     assert read(9100, address) == failed(error)
+
+
+@pytest.mark.parametrize(
+    "address, windows", [("10.0.0.1", False), ("10.0.0.1", True), ("fd00::1", True)]
+)
+def test_the_firewall_of_this_machine_is_not_the_targets(monkeypatch, address, windows):
+    monkeypatch.setattr(reading, "is_windows", lambda: windows)
+
+    def connect(_self, _address):
+        raise PermissionError(errno.EACCES, "denied")
+
+    monkeypatch.setattr(reading._Socket, "connect", connect, raising=False)
+    with pytest.raises(PermissionError):
+        read(9100, address)
+
+
+def test_a_read_over_ipv6():
+    try:
+        server = ExporterServer(ok(PAGE), address="::1")
+    except OSError:
+        pytest.skip("no IPv6 on this machine")
+    with server:
+        assert read(server.port, "::1", host="::1").outcome == "scraped"
+    assert f"Host: [::1]:{server.port}\r\n" in server.requests[0]
 
 
 def test_a_route_lost_while_reading(monkeypatch):
@@ -447,7 +489,12 @@ def test_authorities_that_cannot_be_loaded_are_our_trouble(monkeypatch):
         "::ffff:169.254.169.254",
         "::ffff:100.100.100.200",
         "100.100.100.200",
+        "168.63.129.16",
         "fd00:ec2::254",
+        "fd20:ce::254",
+        "64:ff9b::169.254.169.254",
+        "64:ff9b::e000:1",
+        "2002:a9fe:a9fe::1",
         "fe80::1",
         "224.0.0.1",
         "240.0.0.1",
@@ -465,7 +512,17 @@ def test_addresses_that_are_refused(address):
 
 
 @pytest.mark.parametrize(
-    "host", ["127.0.0.1", "::1", "10.0.0.12", "fd00::1", "100.100.100.201", "db-3.lan"]
+    "host",
+    [
+        "127.0.0.1",
+        "::1",
+        "10.0.0.12",
+        "fd00::1",
+        "100.100.100.201",
+        "64:ff9b::10.0.0.12",
+        "2002:a00:c::1",
+        "db-3.lan",
+    ],
 )
 def test_addresses_that_are_not(host):
     assert reading.refusal(host) is None
@@ -512,6 +569,13 @@ LOGIN = {"username": "a", "password": "b"}
         {"header": {"name": "X-A", "value": "b\r\nc: d"}},
         {"header": {"name": "X A", "value": "b"}},
         {"header": {"name": "Host", "value": "b"}},
+        {"header": {"name": "Connection", "value": "b"}},
+        {"header": {"name": "Content-Length", "value": "5"}},
+        {"header": {"name": "transfer-encoding", "value": "chunked"}},
+        {"header": {"name": "Upgrade", "value": "h2c"}},
+        {"header": {"name": "TE", "value": "trailers"}},
+        {"header": {"name": "Trailer", "value": "X-A"}},
+        {"header": {"name": "Accept-Encoding", "value": "gzip"}},
         {"header": {"name": "X-A"}},
         {"header": {"name": "Authorization", "value": "b"}, "basic_auth": LOGIN},
         # A credential where anybody could read it, or anybody could answer.

@@ -62,6 +62,9 @@ TOO_LARGE = "too_large"
 INVALID_TARGET = "invalid_target"
 
 MAX_PAGE_BYTES = 8 * 1024 * 1024
+# What one answer may bring in all, its headers and what frames its chunks
+# included: http.client reads a chunk of size -1 up to the connection's end.
+MAX_ANSWER_BYTES = MAX_PAGE_BYTES + 1024 * 1024
 MAX_FAMILIES = 100
 MAX_SAMPLES = 10_000
 # What the names and labels of one read may weigh in JSON. With the numbers,
@@ -73,7 +76,8 @@ MAX_TIMEOUT = 30
 # check_address refuses what is not one machine. A GET that can carry a header
 # is also what a cloud's metadata service answers to, so for this kind the
 # link-local range is refused, with the metadata addresses outside it (Alibaba
-# Cloud, AWS over IPv6), and the two ranges that are nobody's.
+# Cloud, Azure, AWS and Google Cloud over IPv6), and the two ranges that are
+# nobody's.
 _REFUSED = [
     ipaddress.ip_network(network)
     for network in (
@@ -81,10 +85,18 @@ _REFUSED = [
         "169.254.0.0/16",
         "240.0.0.0/4",
         "100.100.100.200/32",
+        "168.63.129.16/32",
         "fe80::/10",
         "fd00:ec2::254/128",
+        "fd20:ce::254/128",
     )
 ]
+# IPv6 addresses that lead to the IPv4 address they hold, and the bits after it:
+# NAT64 and 6to4.
+_EMBEDDED = (
+    (ipaddress.ip_network("64:ff9b::/96"), 0),
+    (ipaddress.ip_network("2002::/16"), 80),
+)
 
 _FAMILY = re.compile(r"node_[a-zA-Z0-9_:]{1,200}")
 _PATH = re.compile(r"/[!-~]{0,1023}")
@@ -140,6 +152,10 @@ def refusal(value):
     if refused is None and address is not None:
         if any(address in network for network in _REFUSED):
             return "a link-local, metadata or reserved address"
+        for network, after in _EMBEDDED:
+            if address in network:
+                inside = int(address) >> after & 0xFFFFFFFF
+                return refusal(str(ipaddress.IPv4Address(inside)))
     return refused
 
 
@@ -249,9 +265,11 @@ class _Failed(Exception):
 
 
 class _Timed:
-    """A socket whose waits all end at `deadline` (time.monotonic())."""
+    """A socket whose waits all end at `deadline` (time.monotonic()), and that
+    brings MAX_ANSWER_BYTES at most."""
 
     deadline = math.inf
+    brought = 0
     settimeout: Any
 
     def hurry(self):
@@ -263,7 +281,11 @@ class _Timed:
     def recv_into(self, *args):
         # What http.client reads through, whatever it reads.
         self.hurry()
-        return super().recv_into(*args)  # type: ignore[misc]  # diff-guard-ok: a mixin, always before a socket class, which has recv_into
+        if self.brought > MAX_ANSWER_BYTES:
+            raise _Failed(TOO_LARGE)
+        count = super().recv_into(*args)  # type: ignore[misc]  # diff-guard-ok: a mixin, always before a socket class, which has recv_into
+        self.brought += count
+        return count
 
 
 class _Socket(_Timed, socket.socket):
@@ -468,9 +490,16 @@ class _Page:
         self._last = b"\n"
 
     def iter_content(self, chunk_size):
-        while chunk := self._response.read(chunk_size):
+        while chunk := self._read(chunk_size):
             self._last = chunk[-1:]
             yield chunk
+
+    def _read(self, chunk_size):
+        try:
+            return self._response.read(chunk_size)
+        except ValueError:
+            # A chunk whose size is below -1: http.client asks for that many.
+            raise _Failed(HTTP_ERROR) from None
 
     @property
     def cut(self):

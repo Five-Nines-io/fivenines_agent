@@ -25,7 +25,7 @@ class ExporterServer:
     connection that sends them itself. `requests` holds what arrived, `names`
     the SNI names, `connections` how many came."""
 
-    def __init__(self, answer, certificate=None, client_ca=None):
+    def __init__(self, answer, certificate=None, client_ca=None, address="127.0.0.1"):
         self.answer = answer
         self.requests = []
         self.names = []
@@ -39,7 +39,9 @@ class ExporterServer:
             if client_ca is not None:
                 self.context.verify_mode = ssl.CERT_REQUIRED
                 self.context.load_verify_locations(client_ca)
-        self.socket = socket.create_server(("127.0.0.1", 0), backlog=500)
+        self.address = address
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        self.socket = socket.create_server((address, 0), family=family, backlog=500)
         self.port = self.socket.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -50,12 +52,16 @@ class ExporterServer:
         self.stopping.set()
         # close() alone does not wake the accept() of another thread.
         with suppress(OSError):
-            socket.create_connection(("127.0.0.1", self.port), 1).close()
+            socket.create_connection((self.address, self.port), 1).close()
         self.socket.close()
 
     def _accept(self):
         while True:
-            connection, _address = self.socket.accept()
+            try:
+                connection, _address = self.socket.accept()
+            except OSError:
+                # Closed before the last connection was taken.
+                return
             if self.stopping.is_set():
                 connection.close()
                 return

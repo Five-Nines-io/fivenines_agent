@@ -6,10 +6,12 @@ spec/fixtures/node_exporter_contract_payload.json, byte for byte, from
 fivenines_server 46c30ed524: a change goes there first, then is copied here."""
 
 import copy
+import gzip
 import heapq
 import itertools
 import json
 import math
+import os
 import threading
 import time
 import uuid
@@ -24,9 +26,11 @@ from fivenines_agent.agent import Agent
 from fivenines_agent.check_scheduler import CheckScheduler, Finished
 from fivenines_agent.node_exporter_read import Answer
 from fivenines_agent.node_exporters import NodeExporters
+from fivenines_agent.server_address import load_env_file
 from fivenines_agent.synchronization_queue import SynchronizationQueue
 from fivenines_agent.synchronizer import QueuedPayload
 from tests.exporter_server import ExporterServer, certificate, ok
+from tests.test_agent_update_wiring import make_agent, run_one_tick
 from tests.test_check_scheduler import idle
 
 CONTRACT = json.loads(
@@ -309,6 +313,29 @@ def test_the_local_switch(exporters, answers, monkeypatch, capsys, value):
     assert len(answers["read"]) == 2
 
 
+@pytest.mark.parametrize(
+    "line, on",
+    [
+        (b"NODE_EXPORTER_TARGETS=off", False),
+        # As Windows PowerShell 5.1 writes the file.
+        (b"\xef\xbb\xbfNODE_EXPORTER_TARGETS=off", False),
+        (b"\xef\xbb\xbfNODE_EXPORTER_TARGETS=on", True),
+        (b"NODE_EXPORTER_TARGETS=disabled", False),
+        (b"NODE_EXPORTER_TARGETS=ofF # not here", False),
+        (b"NODE_EXPORTER_TARGETS=", True),
+        (b"NODE_EXPORTER_TARGETS", True),
+        (b"NODE_EXPORTER_TARGETS=True", True),
+        (b"OTHER=off", True),
+    ],
+)
+def test_the_local_switch_as_the_env_file_gives_it(monkeypatch, tmp_path, line, on):
+    environment = {}
+    monkeypatch.setattr(os, "environ", environment)
+    (tmp_path / ".env").write_bytes(line + b"\n")
+    load_env_file(str(tmp_path / ".env"))
+    assert node_exporters.allowed() is on
+
+
 def test_forgotten_targets_leave_nothing(exporters, answers):
     exporters.begin([entry("a"), entry("b", host="10.0.0.2")], ["node_load1"], 0.0, 60)
     idle(exporters._live)
@@ -317,9 +344,21 @@ def test_forgotten_targets_leave_nothing(exporters, answers):
     assert [one["id"] for one in results(exporters)] == ["b"]
     exporters.begin([entry("b", version="2")], ["node_load1"], 2.0, 60)
     idle(exporters._live)
+    test = entry("t", once=True)
+    exporters.begin([entry("b", version="2"), test], ["node_load1"], 3.0, 60)
     exporters.forget()
     assert results(exporters) == []
     assert (exporters._states, exporters._held, exporters._waiting) == ({}, {}, [])
+    # Nor the lanes, which hold the credentials.
+    assert not exporters._live._slots and not exporters._silent._slots
+    assert not exporters._test._slots
+
+
+def test_a_read_of_the_settings_before_never_leaves(exporters, answers):
+    exporters.begin([entry()], ["node_load1"], 0.0, 60)
+    idle(exporters._live)
+    sent = turn(exporters, [entry(version="2")], 1.0)
+    assert [one["version"] for one in sent] == ["2"]
 
 
 # --- `before` ----------------------------------------------------------------
@@ -379,6 +418,23 @@ def test_a_failure_keeps_it_and_a_new_version_drops_it(exporters, answers):
     assert cpu(one_turn(240.0, sample(4), version="2")) == 3
 
 
+def test_the_boot_time_may_move_a_little(exporters, answers):
+    """The clock was set, or the machine started again."""
+    found = []
+    for at, boot in enumerate((100, 110, 121, 90)):
+        answers["10.0.0.1"] = sample(at, boot)
+        found.append(cpu(turn(exporters, [entry()], 60.0 * at)[0]))
+    assert found == [None, 0, None, None]
+
+
+def test_the_age_of_the_read_before(exporters, answers):
+    answers["10.0.0.1"] = sample(1)
+    turn(exporters, [entry()], 0.0)
+    time.sleep(0.2)
+    (one,) = turn(exporters, [entry()], 60.0)
+    assert 200 <= one["before_age_ms"] < 5000
+
+
 def test_only_families_this_read_has(exporters, answers):
     guest = {"node_cpu_guest_seconds_total": {"labels": [], "rows": [(5,)]}}
     answers["10.0.0.1"] = sample(1, **guest)
@@ -432,6 +488,20 @@ def test_the_tick_waits_for_the_live_lane_alone(exporters, answers, monkeypatch)
     assert exporters.results(time.monotonic(), 60, lambda: True) == []
     held.set()
     assert [one["id"] for one in results(exporters)] == ["s"]
+
+
+def test_the_wait_is_ten_seconds_at_most_whatever_the_interval(exporters):
+    """Beyond, the tick would run into the systemd watchdog."""
+    lanes = MagicMock()
+    lanes.live.finished.return_value = []
+    lanes.silent.finished.return_value = []
+    lanes.test.finished.return_value = []
+    exporters._live, exporters._silent = lanes.live, lanes.silent
+    exporters._test = lanes.test
+    exporters.results(100.0, 3600, lambda: False)
+    assert lanes.live.finished.call_args.args[0] == 110.0
+    lanes.silent.finished.assert_called_once_with(0)
+    lanes.test.finished.assert_called_once_with(0)
 
 
 class World:
@@ -546,6 +616,19 @@ def test_the_fourth_failure_comes_no_later(exporters, count, lasts):
         assert fourth < 240
 
 
+def test_a_target_that_falls_again_is_read_at_each_interval(exporters):
+    """In a lane that has no room: its good reads have it start again from
+    the first failure, and the server pages at the fourth."""
+
+    def lasts(name, now):
+        return 0.05 if name == "t0" and 1800 <= now < 3000 else -10
+
+    world = World(exporters, lasts)
+    world.run(many(300), 3400)
+    ticks = [tick for tick, name in world.turns if name == "t0" and tick >= 3000]
+    assert ticks[:4] == [3000, 3060, 3120, 3180]
+
+
 @pytest.mark.parametrize("count, lasts, since", [(300, -10, 0), (300, "name", 900)])
 def test_three_hundred_silent_targets_are_all_read_in_time(
     exporters, count, lasts, since
@@ -590,18 +673,17 @@ def test_a_quick_failure_stays_with_the_live_ones(exporters):
 
 def test_quick_failures_before_the_silence_do_not_cost_a_turn(exporters):
     """Known for down already when it falls silent, in a lane with no room
-    left: it is still read as it joins."""
+    left: the lane reads it as it joins, and that turn is counted."""
 
     def lasts(name, now):
         return -0.01 if name == "t0" and now < 1200 else -30
 
     world = World(exporters, lasts)
-    world.run(many(200), 1500)
+    world.run(many(200), 1321)
     ticks = [tick for tick, name in world.turns if name == "t0"]
-    assert ticks[:22] == [60.0 * n for n in range(22)]
-    counted = [one for _ended, one in world.ended if one["id"] == "t0"]
-    assert exporters._states["t0"].under_way <= 1
-    assert len(counted) <= len(ticks)
+    assert ticks == [60.0 * n for n in range(23)]
+    state = exporters._states["t0"]
+    assert state.silent and state.last_turn == 1320
 
 
 def test_a_read_that_outlives_its_interval(exporters):
@@ -624,6 +706,19 @@ def test_a_silent_target_that_is_refused(exporters, monkeypatch):
         ("t0", "not_scraped", "switched_off")
     ]
     assert exporters._states["t0"].silent is False
+
+
+def test_a_refusal_within_the_interval_forgets_the_read_under_way(
+    exporters, monkeypatch
+):
+    """Its read is dropped and never counted: one more turn on its account
+    would keep a target from the silent lane for good."""
+    world = World(exporters, lambda _name, _now: -90)
+    world.run(many(1), 1)
+    assert exporters._states["t0"].under_way == 1
+    monkeypatch.setenv("NODE_EXPORTER_TARGETS", "off")
+    exporters.begin(many(1), ["node_load1"], 30.0, 60)
+    assert exporters._states["t0"].under_way == 0
 
 
 # --- What leaves -------------------------------------------------------------
@@ -681,6 +776,8 @@ def test_an_outage_of_two_hours(exporters, capsys):
     world.run([*many(20), test], 7800, queued=node_exporters.QUEUE_RESUME + 1)
     assert len(world.ended) == before
     assert all(isinstance(one.entry, bytes) for one in exporters._waiting)
+    # Nothing else holds the samples, or compressing them would free nothing.
+    assert all(one.finished.result is None for one in exporters._waiting)
     # Back, in one tick.
     world.run([*many(20), test], 7860, queued=node_exporters.QUEUE_RESUME)
     back = world.ended[before:]
@@ -804,6 +901,45 @@ def test_nothing_of_a_target_is_logged_or_sent_in_telemetry(agent, monkeypatch, 
     everything = capsys.readouterr().out + json.dumps([data, agent._telemetry])
     assert "node_exporters" in everything
     assert not [word for word in SECRETS if word in everything]
+
+
+def test_the_reads_frame_the_tick():
+    """Begun before the collectors, taken after the last synchronous POST, and
+    in the payload that is queued."""
+    agent = make_agent({"enabled": True, "interval": 90})
+    agent.config["node_exporter_targets"] = [entry()]
+    agent.config["node_exporter_families"] = ["node_load1"]
+    agent.queue.weight.return_value = 7
+    steps = MagicMock()
+    steps.exporters.begin.return_value = None
+    steps.exporters.results.return_value = [{"id": "a"}]
+    agent.node_exporters = steps.exporters
+    with patch.multiple(
+        agent,
+        _collect_metrics=steps.collect,
+        _packages_sync_with_telemetry=steps.packages,
+        _systemd_inventory_sync_with_telemetry=steps.inventory,
+    ), patch.object(agent_module, "dry_run", return_value=False), patch.object(
+        agent_module, "updater_status", return_value=None
+    ):
+        run_one_tick(agent)
+    assert [name for name, _args, _kwargs in steps.mock_calls] == [
+        "exporters.begin",
+        "collect",
+        "packages",
+        "inventory",
+        "exporters.results",
+    ]
+    started = steps.collect.call_args.args[1]
+    steps.exporters.begin.assert_called_once_with(
+        [entry()], ["node_load1"], started, 90
+    )
+    steps.exporters.results.assert_called_once_with(
+        started, 90, agent_module.exit_event.is_set, 7
+    )
+    queued = json.loads(gzip.decompress(agent.queue.put.call_args_list[0].args[0].body))
+    assert queued["node_exporters"] == [{"id": "a"}]
+    assert "node_exporters_begin" in queued["_telemetry"]
 
 
 def test_a_host_switched_off_forgets_its_targets():
