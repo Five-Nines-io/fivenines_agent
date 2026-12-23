@@ -190,7 +190,9 @@ def test_each_failure_of_the_contract(name, exporters, cert, monkeypatch):
         changes["host"] = "nobody.invalid"
 
         def unknown(_name):
-            raise check_scheduler.socket.gaierror(-2, "unknown")
+            # Its number is not the same on every system.
+            number = check_scheduler.socket.EAI_NONAME
+            raise check_scheduler.socket.gaierror(number, "unknown")
 
         monkeypatch.setattr(check_scheduler, "resolve", unknown)
     server = ExporterServer(answer, certificate_file)
