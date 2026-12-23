@@ -292,33 +292,56 @@ def test_prometheus_no_build_info_yields_null_version():
     assert out["version"] is None
 
 
-# --- exposition parser units -----------------------------------------------
+# --- reading the exposition ------------------------------------------------
 
 
-def test_parse_metric_line_variants():
-    # comment, blank, lone token, unclosed brace -> all None
-    assert tsdb._parse_metric_line("# HELP foo bar") is None
-    assert tsdb._parse_metric_line("   ") is None
-    assert tsdb._parse_metric_line("loneword") is None
-    assert tsdb._parse_metric_line("weird{unclosed 5") is None
-    # value-less metric (empty rest after labels) -> value None
-    name, labels, value = tsdb._parse_metric_line('foo{a="b"}')
-    assert (name, labels, value) == ("foo", {"a": "b"}, None)
+def _collect(body):
+    with _patch_get({"/metrics": _resp(200, body), "/api/v1/targets": _resp(500)}):
+        return tsdb_metrics(url="http://x")
 
 
-def test_parse_value_edges():
-    # trailing timestamp is ignored; scientific notation parses; NaN/Inf -> None
-    assert tsdb._parse_value("42 1620000000000") == 42.0
-    assert tsdb._parse_value("5.3687e+09") == 5.3687e09
-    assert tsdb._parse_value("notanumber") is None
-    assert tsdb._parse_value("NaN") is None
-    assert tsdb._parse_value("+Inf") is None
-    assert tsdb._parse_value("") is None
+def test_non_finite_series_count_for_nothing_in_a_sum():
+    name = "prometheus_tsdb_head_series"
+    assert _collect(f"{name} NaN\n{name} 3\n{name} +Inf\n")["head_series"] == 3
+    assert _collect(f"{name} NaN\n")["head_series"] == 0
+
+
+@pytest.mark.parametrize(
+    "line", ["vm_free_disk_space_bytes", 'vm_free_disk_space_bytes{path="/data"}']
+)
+def test_page_cut_before_a_value_omits_the_key(line):
+    # It read as a present 0: a disk with no space left.
+    out = _collect('vm_app_version{short_version="v1.0.0"} 1\n' + line)
+    assert out == {"reachable": True, "flavor": "victoriametrics", "version": "1.0.0"}
+
+
+def test_unreadable_lines_tell_no_flavor():
+    assert _collect("vm_stat\nprometheus_x{a=b} 1\n")["flavor"] is None
+
+
+def test_flavor_is_told_by_any_name_of_its_namespace():
+    assert _collect("go_x 1\nprometheus_other 1\n")["flavor"] == "prometheus"
+    # One vm_ name is enough, wherever it stands.
+    page = "prometheus_tsdb_head_series 1\nvm_other 1\nvm_free_disk_space_bytes 7\n"
+    assert _collect(page) == {
+        "reachable": True,
+        "flavor": "victoriametrics",
+        "version": None,
+        "free_disk_space_bytes": 7,
+    }
+
+
+def test_brace_in_a_label_does_not_end_the_labels():
+    page = (
+        'vm_free_disk_space_bytes{path="/mnt/} 7 x"} 5000\n'
+        'vm_cache_entries{name="a}b",type="storage/hour_metric_ids"} 12\n'
+    )
+    out = _collect(page)
+    assert (out["free_disk_space_bytes"], out["active_series"]) == (5000, 12)
 
 
 def test_sum_skips_none_and_absent_is_none():
-    # A value-less metric line parses to None; _sum skips it (NaN/Inf are
-    # already normalized to None by _parse_value before reaching here).
+    # A NaN or infinite value is None in the samples; _sum skips it.
     samples = {
         "m": [({}, 1.0), ({}, None), ({}, 2.0)],
     }
@@ -484,4 +507,13 @@ def test_non_2xx_streamed_response_is_closed():
     with patch("fivenines_agent.tsdb.requests.get", return_value=resp):
         out = tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
     assert out["error_type"] == "auth_failed"
+    resp.close.assert_called_once()
+
+
+def test_metrics_response_is_closed_when_parsing_fails():
+    """The page is parsed as it is read, so the connection may still be open."""
+    resp = _resp(200, text="vm_x 1\n")
+    with patch("fivenines_agent.tsdb.requests.get", return_value=resp):
+        with patch("fivenines_agent.tsdb._parse_exposition", side_effect=ValueError):
+            tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
     resp.close.assert_called_once()
