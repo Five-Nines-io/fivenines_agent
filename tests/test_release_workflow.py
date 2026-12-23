@@ -1047,13 +1047,58 @@ def test_every_job_that_waits_for_none_says_when_it_runs():
 def test_the_last_check_waits_for_every_job_and_names_the_run():
     job = _code(_job("linux-checks"))
     assert set(_needs(job)) == set(_jobs()) - _PUBLISHING - {"linux-checks"}
-    assert "\n    if: always()\n" in job and "\n    permissions: {}\n" in job
+    assert "\n    permissions: {}\n" in job
     assert "          WHOLE: *whole\n" in job
     # The same rule chooses the name: a draft's must not be the whole run's.
     name = re.search(r"(?m)^    name: >-\n((?: {6}.*\n)+)", job).group(1)
     assert " ".join(name.split()) == (
         "${{ ( %s ) && 'Linux checks' || 'Linux checks (tests only)' }}" % _whole()
     )
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.parametrize(
+    "event, whole",
+    [
+        ({"event_name": "push"}, True),
+        ({"event_name": "schedule"}, True),
+        ({"event_name": "workflow_dispatch"}, True),
+        ({}, True),
+        ({"draft": True}, False),
+        ({"draft": True, "login": "dependabot[bot]"}, False),
+        ({"head": "someone/fork"}, False),
+        ({"login": "dependabot[bot]"}, False),
+        ({"login": "dependabot[bot]", "action": "ready_for_review"}, True),
+    ],
+)
+def test_the_last_check_is_never_skipped_on_a_whole_run(event, whole, cancelled):
+    # GitHub counts a skipped required check as passed. `if` reads no job's
+    # result, and a status function keeps GitHub from adding success() to it:
+    # whatever the jobs did, a whole run's check starts.
+    text = re.findall(r"(?m)^    if: >-\n((?: {6}.*\n)+)", _code(_job("linux-checks")))
+    assert len(text) == 1
+    rule = " ".join(text[0].split())
+    assert rule == "${{ !cancelled() || %s }}" % _whole()
+
+    said = {
+        "github.event_name": event.get("event_name", "pull_request"),
+        "github.event.action": event.get("action", "synchronize"),
+        "github.event.pull_request.draft": event.get("draft", False),
+        "github.event.pull_request.head.repo.full_name": event.get("head", "us/agent"),
+        "github.event.pull_request.user.login": event.get("login", "someone"),
+        "github.repository": "us/agent",
+        "cancelled()": cancelled,
+    }
+
+    def starts(text):
+        text = re.sub(
+            r"github[\w.]+|cancelled\(\)", lambda name: repr(said[name[0]]), text
+        )
+        text = re.sub(r"!(?!=)", " not ", text)
+        return eval(text.replace("&&", "and").replace("||", "or"))
+
+    assert starts(_whole()) is whole
+    assert starts(rule.strip("${} ")) is (whole or not cancelled)
 
 
 @pytest.mark.parametrize(

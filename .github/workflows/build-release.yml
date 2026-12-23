@@ -522,8 +522,8 @@ jobs:
 
   # Windows AMD64 - PyInstaller frozen binary + WiX MSI installer.
   # The Windows smoke test (E2E install -> service -> uninstall) lives in
-  # .github/workflows/windows.yml and runs on the same branches as this
-  # workflow, and on a v* tag through windows-e2e below. This job is the
+  # .github/workflows/windows.yml, which runs on main, release/** and pull
+  # requests, and on a v* tag through windows-e2e below. This job is the
   # release-asset producer - same recipe, same pins, same sources.
   build-windows-amd64:
     if: *whole
@@ -1131,8 +1131,17 @@ jobs:
       }}
     needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc]
     # Also when a job failed or the run was cancelled: a skipped check counts
-    # as passed.
-    if: always()
+    # as passed. All but a draft's cancelled run: the pull request made ready
+    # before its tests ended would keep that red beside the whole run's check.
+    if: >-
+      ${{
+      !cancelled() ||
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.user.login != 'dependabot[bot]' ||
+      github.event.action == 'ready_for_review'))
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
