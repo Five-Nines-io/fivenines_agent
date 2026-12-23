@@ -62,6 +62,7 @@ from fivenines_agent.packages import packages_sync
 from fivenines_agent.pbs import reset_timeout_holds as reset_pbs_timeout_holds
 from fivenines_agent.permissions import get_permissions, print_capabilities_banner
 from fivenines_agent.ping import tcp_ping
+from fivenines_agent.remote_shell import make_remote_shell
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.synchronization_queue import SynchronizationQueue
 from fivenines_agent.synchronizer import QueuedPayload, Synchronizer, serialize_payload
@@ -276,6 +277,9 @@ class Agent:
     # under systemd). Class default for partially-constructed instances.
     _watchdog = None
     health_records = None
+    # The remote shell (remote_shell.RemoteShell), None off Linux and under
+    # --dry-run.
+    remote_shell = None
 
     def __init__(self):
         setup_signals()
@@ -330,6 +334,12 @@ class Agent:
             self.synchronizer = Synchronizer(
                 self.token, self.queue, self.static_data, health=self.health_records
             )
+            # Told of each config as its answer is read, not at the next tick:
+            # somebody may be waiting for a shell. Not among the workers
+            # _cleanup stops: its one thread is a daemon that writes no file.
+            self.remote_shell = make_remote_shell(self.static_data["user_context"])
+            if self.remote_shell is not None:
+                self.synchronizer.on_config = self.remote_shell.configure
             self.synchronizer.start()
 
         # Dedicated channel for incident log-capture bundles (Brique A), kept off
@@ -598,6 +608,10 @@ class Agent:
             directory=CONFIG_DIR,
             install=self.user_install,
         )
+        if self.remote_shell is not None:
+            data["remote_shell"] = self._collect(
+                "remote_shell", self.remote_shell.report
+            )
 
         # Conditional metrics via registry, gated by capability where available
         collect_metrics(self.config, data, self._telemetry, self.permissions.get_all())

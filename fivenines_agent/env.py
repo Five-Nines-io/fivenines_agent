@@ -24,6 +24,11 @@ def is_windows():
 def api_url():
   return os.environ.get('API_URL', 'api.fivenines.io')
 
+def remote_shell_domain():
+  """The domain a remote shell relay must be under (remote_shell.py). Read from
+  the machine's own environment, never from the server."""
+  return os.environ.get('REMOTE_SHELL_DOMAIN', 'fivenines.io')
+
 def config_dir():
   env_dir = os.environ.get('CONFIG_DIR')
   if env_dir:

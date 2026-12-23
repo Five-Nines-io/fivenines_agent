@@ -10,11 +10,13 @@ The next two keep the suite off host state it would otherwise read: the
 operator's journal allowlist under CONFIG_DIR, and the host's own IPv6
 configuration (get_ip(ipv6=True) short-circuits when there is no routable
 IPv6 address, which is most CI runners). The next starts every test in the
-default run mode, whatever the shell running pytest exported, and the last
-keeps dry-run ticks off the host's apt and the network.
+default run mode, whatever the shell running pytest exported, and the last two
+keep dry-run ticks off the host's apt and the network, and every test off the
+host's remote shell.
 """
 
 import os
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,8 +36,11 @@ import fivenines_agent.raid_storage as raid_module
 import fivenines_agent.shutdown as shutdown_module
 import fivenines_agent.sudo_refusals as sudo_refusals
 import fivenines_agent.synchronizer as synchronizer_module
-from fivenines_agent import cli
+from fivenines_agent import cli, remote_shell
 from fivenines_agent.cache import TTLCache
+
+# Windows has no remote shell, nor the library this file needs.
+collect_ignore = ["test_remote_shell_relay.py"] if sys.platform == "win32" else []
 
 
 @pytest.fixture(autouse=True)
@@ -146,6 +151,13 @@ def _no_host_apt_read(monkeypatch):
         "fivenines_agent.agent.dry_run_payload",
         lambda journal_readable, config=None: {"status": "unavailable"},
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_host_remote_shell(monkeypatch):
+    """A test that builds an Agent on a machine where root set the remote shell
+    up would start its thread, and ask the machine's own root side."""
+    monkeypatch.setattr(remote_shell, "CONFIG_PATH", "/nonexistent/fivenines_shell")
 
 
 @pytest.fixture

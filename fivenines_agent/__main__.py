@@ -35,6 +35,9 @@ def check_imports(optional):
     says it bundles. An ImportError propagates, so the frozen binary exits
     non-zero."""
     lazy = ("fivenines_agent.snmp", "fivenines_agent.windows_update_helper")
+    if sys.platform != "win32":
+        # The remote shell, with websockets, which no Windows build bundles.
+        lazy += ("fivenines_agent.remote_shell_relay",)
     for name in lazy + tuple(optional):
         importlib.import_module(name)
 
