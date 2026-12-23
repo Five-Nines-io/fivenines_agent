@@ -93,6 +93,7 @@ AT_ONCE = 0.1
 SHARE = 0.25
 SHARE_SAVED = 0.1
 LONGEST_SLEEP = 1
+READ_AT_ONCE = 16384  # bytes, in one read of a socket
 
 # The root side.
 ASK_EVERY = 300
@@ -173,15 +174,17 @@ class Socket(socket.socket):
         if self.back:
             self.budget = min(self._most, self.budget + size * self.back)
 
-    # asyncio reads with one or the other, by the version of Python.
+    # asyncio reads with one or the other, by the version of Python. A little at a
+    # time: Share is asked before what came is worked on, and one sleep must be
+    # able to pay for it, on a slow machine too.
 
-    def recv(self, *args):
-        data = super().recv(*args)
+    def recv(self, size):
+        data = super().recv(min(size, READ_AT_ONCE))
         self._spend(len(data))
         return data
 
-    def recv_into(self, *args):
-        size = super().recv_into(*args)
+    def recv_into(self, buffer):
+        size = super().recv_into(buffer, min(len(buffer), READ_AT_ONCE))
         self._spend(size)
         return size
 

@@ -783,6 +783,22 @@ def test_a_socket_counts_what_it_reads(read):
             take()
 
 
+@pytest.mark.parametrize("read", ["recv", "recv_into"])
+def test_one_read_brings_little(read):
+    """asyncio asks for 256 KB: the share is looked at more often than that."""
+    ours, theirs = socket.socketpair()
+    with theirs, relay_module.Socket(fileno=ours.detach()) as counted:
+        theirs.sendall(bytes(40_000))
+        theirs.shutdown(socket.SHUT_WR)
+        sizes = []
+        for _ in range(3):
+            if read == "recv":
+                sizes.append(len(counted.recv(256 * 1024)))
+            else:
+                sizes.append(counted.recv_into(bytearray(256 * 1024)))
+    assert sizes == [16_384, 16_384, 40_000 - 2 * 16_384]
+
+
 def test_what_is_handed_over_gives_back_and_never_more_than_the_budget():
     with relay_module.Socket() as counted:
         counted.count(1000, 4)
@@ -967,6 +983,7 @@ def test_the_limits():
     assert relay_module.UNITS_PER_SECOND == 2000
     assert (relay_module.UNIT, relay_module.AT_ONCE) == (2048, 0.1)
     assert (SHARE, relay_module.SHARE_SAVED) == (0.25, 0.1)
+    assert relay_module.READ_AT_ONCE == 16384
     assert relay_module.CONNECT_TIMEOUT == 5
     assert relay_module.TLS_TIMEOUT == 10
     assert relay_module.UPGRADE_TIMEOUT == 10

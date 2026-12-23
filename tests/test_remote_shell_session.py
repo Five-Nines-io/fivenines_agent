@@ -1019,7 +1019,8 @@ def test_a_root_side_that_reads_late_gets_everything(certificate, monkeypatch):
         await eventually(lambda: links[0].recv_messages.paused)
         await asyncio.sleep(0.3)
         waiting = len(links[0]._unread)
-        assert 0 < waiting <= 1 << 19
+        assert waiting <= 1 << 19
+        assert not links[0].transport.is_reading()
         await asyncio.sleep(0.2)
         assert len(links[0]._unread) == waiting
         root.reader._transport.resume_reading()
