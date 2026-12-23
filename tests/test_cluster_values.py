@@ -274,6 +274,7 @@ def test_a_token_that_says_what_it_is_goes(token):
         "reg.example/sk-learn-serving-with-a-long-name-here:1",
         "reg.example/ops/glagent-kubernetes-controller:1",
         "reg.example/shop/api:glagent-kubernetes-controller-RC1",
+        f"reg.example/shop/api:glagent-kubernetes-controller-RC1-{COMMIT}",
         f"reg.example/ops/glagent-kubernetes-controller:{COMMIT}",
         "reg.example/glance-api-ubuntu-jammy-with-a-long-tag:2026.1",
         "reg.example/hf_transformers_text_generation_inference:3",
@@ -423,6 +424,9 @@ def test_all_that_is_left_goes_when_nothing_tells_which_quote_opens(text):
     assert left.endswith("[REDACTED]")
 
 
+VALUES = "planted", "$planted", "Bearer planted"
+
+
 def test_two_secrets_side_by_side_go_however_they_are_written():
     labels = "password", "db-token", "--my-secret"
     quotes = '"', "'", '\\"', ""
@@ -432,7 +436,7 @@ def test_two_secrets_side_by_side_go_however_they_are_written():
     ]
     left = []
     for (first, end), (second, last) in product(assigned, repeat=2):
-        for value, between in product(("planted", "$planted"), (" ", ",", ";", ", ")):
+        for value, between in product(VALUES, (" ", ",", ";", ", ")):
             blank = " planted" if last else ""
             text = f"{first}{value}{end}{between}{second}{value}{blank}{last}"
             for said in (text, f"'{text}'", f'"{text}" x'):
@@ -581,6 +585,13 @@ def test_a_text_that_only_names_a_secret_stays_whole(text):
         ("pass=planted", "pass=[REDACTED]"),
         ("password2 = planted", "password2 = [REDACTED]"),
         ("passphrase=pl@nted/planted", "[REDACTED]=[REDACTED]"),
+        # What says how a credential is written is not the credential.
+        (
+            "invalid credentials: Bearer planted x",
+            "invalid credentials: Bearer [REDACTED] x",
+        ),
+        ("token=basic planted x", "token=[REDACTED] [REDACTED] x"),
+        ("a-token=/a,Authorization: NTLM planted x", "a-token=[REDACTED] x"),
         # Another label in the value of the first.
         ('token-file=/a,password="planted two" x', "token-file=[REDACTED] x"),
         ("--api-key-file=/a;--password planted x", "--api-key-file=[REDACTED] x"),

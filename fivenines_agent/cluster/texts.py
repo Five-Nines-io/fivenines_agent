@@ -39,8 +39,8 @@ _REPEATED_RE = re.compile(
 # A whole word that holds a label. Each word is looked at once, from its start:
 # from each label in it, a long one would cost the square of its length.
 _LABELLED = (
-    r"(?<![\w.-])(?=[\w.-]*?(?:pass|pwd|secret|token|credential|api[_-]?key))"
-    r"[\w.-]*+"
+    r"(?<![\w.-])(?=[\w.-]*?(?:pass|pwd|secret|token|credential|authorization"
+    r"|(?:api|access|private|client)[_.-]?key))[\w.-]*+"
 )
 # Between two words of a command, quoted or not.
 _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
@@ -49,11 +49,13 @@ _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
 # of a JSON text whose value is quoted too, those of a registry's credentials
 # included: 'secret "x-token": not found' names a secret and holds none.
 _ASSIGNED_RE = re.compile(
-    rf"{_LABELLED}\s*(?:=\s*|:\s+|:(?=\\*[\"']))"
+    rf"(?:{_LABELLED}\s*(?:=\s*|:\s+|:(?=\\*[\"']))"
     rf"|(?=-){_LABELLED}{_NEXT}"
     rf"""|{_LABELLED}{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
     rf"|(?:{_LABELLED}|\"(?:auth|identitytoken|registrytoken))"
-    r"\\*\"\s*:\s*(?=\\*\")",
+    r"\\*\"\s*:\s*(?=\\*\"))"
+    # What comes before a credential, and is none.
+    r"(?:(?:bearer|basic|digest|negotiate|ntlm)\s+)*",
     re.IGNORECASE,
 )
 # Not an apostrophe.
@@ -105,7 +107,7 @@ _TOKEN_RE = re.compile(
     r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
     # GitLab; "glagent-kubernetes-controller-RC1" names an image.
     r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|soat|ffct)-[\w.-]{20,}"
-    r"|glagent-(?=[\w-]*[A-Z])[\w-]{50,}"
+    r"|glagent-[\w-]{50}(?![\w-])"
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
     r"|xox[a-z]-(?=[0-9])(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}[\w.-]*"  # Slack
     # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
