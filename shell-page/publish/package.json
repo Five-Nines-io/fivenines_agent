@@ -1,0 +1,7 @@
+{
+  "name": "fivenines-shell-page-publish",
+  "description": "What sends the shell page to its host. Apart, so that nothing here can reach the page.",
+  "private": true,
+  "type": "module",
+  "dependencies": { "wrangler": "4.175.0" }
+}

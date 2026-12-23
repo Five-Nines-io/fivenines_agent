@@ -118,6 +118,30 @@ a rule that replaces a header first removes it.
 - An unknown address answers 404 with a page of its own: a host that answers "200" would
   also answer a browser asking which other sites may use the passkeys.
 
+## Publish it, and check what is served
+
+`shell-page-publish.yml` sends the page to its host. A person starts it by hand, from `main`,
+and names in full the commit they read. It runs every test, builds the page, prints the
+SHA-256 of each file and sends `dist/`. Then another machine builds the same commit and
+compares the site with it. To go back, revert on `main` and publish that.
+
+Anybody can make the same comparison, at any time, from the commit that is served:
+
+```bash
+npm ci --ignore-scripts --omit=dev
+npm run build
+npm run check                                 # https://shell.fivenines.io
+npm run check -- https://another.example
+```
+
+It asks for every file and compares it byte for byte, then for every address and compares
+all its headers. A header that this folder does not know is a fault, unless it is one of the
+host's own that changes nothing for the page (`publish/check.mjs` lists them). It also asks for
+an address with no page, and for the one where a browser asks which other sites may use
+the passkeys: both must answer 404.
+
+`publish/` has its own packages, so that nothing the publication needs can reach the page.
+
 ## Tests
 
 ```bash
@@ -126,19 +150,24 @@ npm test
 SHELL_PAGE_BROWSERS=chromium npm test         # one engine
 ```
 
-`test/host.mjs` answers as the host does, with these exact headers, for the name
-shell.fivenines.io: the browser reaches it through a proxy that refuses, and writes down,
+`test/host.mjs` answers as the host does (`test/answers.mjs`), with these exact headers, for
+the name shell.fivenines.io: the browser reaches it through a proxy that refuses, and writes down,
 every other name. `test/frame.test.mjs` is the proof of the frame: the terminal works and
 the policy refuses nothing, then a hostile stream, then hostile code inside the frame. Each
 way to the network is first seen to work from a page without a policy (WebRTC in Chromium
 alone: the other engines send nothing to a local address, even there).
+
+`sh publish/local.sh`, after `npm ci --ignore-scripts` in `publish/`, serves `dist/` with the
+host's own server on this machine and runs the check above on it. It is the proof that
+`test/answers.mjs` answers as the host does: two rules joined, and a real 404.
 
 `test/keys.test.mjs` makes keys with a passkey in software (`test/passkey.mjs`), and once
 with Chromium's own virtual authenticator. The app is a stand-in that answers as each test says.
 
 `test/machine.mjs` is a machine behind its relay, written from the protocol's document on
 Node's own cryptography: it shares no code with the page. `test/protocol.test.mjs` holds the
-page to the protocol's vectors, which the machine's side answers to as well;
+page to the protocol's vectors, in Node and in each browser; the machine's side answers to
+the same file;
 `test/open.test.mjs`, `test/shell.test.mjs` and `test/ends.test.mjs` are a shell in each engine.
 
 `test/hidden.test.mjs` starts Chromium by itself, because a browser driven by a test never
