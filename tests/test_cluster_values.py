@@ -194,6 +194,8 @@ def test_a_long_text_loses_the_word_it_was_cut_in():
         "couldn't find key URL in Secret shop/shop-settings",
         "couldn't find key URL in ConfigMap shop/shop-settings",
         "container has runAsNonRoot and image will run as root",
+        'secrets "shop-settings" not found',
+        'container\'s runAsUser breaks non-root policy (pod: "checkout-1")',
     ],
 )
 def test_a_config_text_that_names_an_object_leaves(text):
@@ -206,6 +208,8 @@ def test_a_config_text_that_names_an_object_leaves(text):
         "failed to prepare subPath for volumeMount /data/planted",
         'the secret "shop-settings" not found',
         "secret planted",
+        # No longer says "not found" once cut.
+        f'secret "{"a.b" * 120}" not found',
         None,
     ],
 )

@@ -84,7 +84,7 @@ def test_node():
         "capacity": {"cpu_millis": 4000, "memory_bytes": 8322527232, "pods": 110},
         "allocatable": {"cpu_millis": 3800, "memory_bytes": 8589934592, "pods": 110},
         "kubelet_cert_not_after": None,
-        "usage": dict.fromkeys(row["usage"]),
+        "usage": dict.fromkeys(row["usage"]) | {"error": "deadline"},
     }
 
 
@@ -185,6 +185,10 @@ def progressing(status="True", reason="ReplicaSetUpdated"):
         (progressing() | {"replicas": 3}, "progressing"),
         (progressing("False", "ProgressDeadlineExceeded"), "stuck"),
         ({"updatedReplicas": -1}, None),
+        # Rolled out, then scaled up or a copy lost.
+        ({"replicas": 1, "updatedReplicas": 1, "availableReplicas": 1}, "complete"),
+        # Rolled out, then changed.
+        ({"replicas": 2, "updatedReplicas": 1}, "progressing"),
     ],
 )
 def test_the_rollout_of_a_deployment(status, rollout):
@@ -234,6 +238,15 @@ def test_the_rollout_of_a_statefulset(spec, updated, rollout):
     item = k.statefulset(spec=spec, status={"updatedReplicas": updated})
     row = made("statefulset", item)
     assert (row["rollout"], row["updated"], row["paused"]) == (rollout, updated, False)
+
+
+def test_a_statefulset_without_a_version_on_its_way_is_rolled_out():
+    """A copy on a dead node is not counted as updated, for good."""
+    status = {"updatedReplicas": 2, "updateRevision": "a", "currentRevision": "a"}
+    assert made("statefulset", k.statefulset(status=status))["rollout"] == "complete"
+    status["updateRevision"] = "b"
+    row = made("statefulset", k.statefulset(status=status))
+    assert row["rollout"] == "progressing"
 
 
 @pytest.mark.parametrize(

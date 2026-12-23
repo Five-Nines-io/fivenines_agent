@@ -31,9 +31,10 @@ _IMAGE_RE = re.compile(
 # object and not what the container holds: another of its texts quotes the path
 # it made from an environment variable.
 _CONFIG_RE = re.compile(
-    r"(secret|configmap) \"[^\"]*\" not found"
-    r"|couldn't find key \S+ in (Secret|ConfigMap) "
+    r"(secret|configmap)s? \"[^\"]*\" not found"
+    r"|couldn't find key [^ ]+ in (Secret|ConfigMap) "
     r"|container has runAsNonRoot and "
+    r"|container's runAsUser breaks non-root policy "
 )
 
 PULL_FAILED = "Failed to pull image "
@@ -83,7 +84,9 @@ def config_message(value):
     """The text of a container that cannot be configured, when it starts in
     one of the known ways."""
     known = isinstance(value, str) and _CONFIG_RE.match(value)
-    return message(value) if known else None
+    text = message(value) if known else None
+    # Once cleaned, it must still start so.
+    return text if text and _CONFIG_RE.match(text) else None
 
 
 def image_name(value):

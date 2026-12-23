@@ -119,10 +119,10 @@ def node(item):
         "capacity": _node_resources(status.get("capacity")),
         "allocatable": _node_resources(status.get("allocatable")),
         "kubelet_cert_not_after": None,
-        # Nothing asks the kubelets yet.
+        # Nothing asks the kubelets yet: not started.
         "usage": {
             "source": None,
-            "error": None,
+            "error": "deadline",
             "cpu_millis": None,
             "memory_bytes": None,
             "disk_used_bytes": None,
@@ -206,11 +206,10 @@ def deployment(item):
         rollout = "stuck"
     elif None in (desired, available, updated, existing):
         rollout = None
-    elif (
-        updated >= desired
-        and existing <= updated
+    elif existing <= updated and (
+        min(updated, available) >= desired
         # Once rolled out it stays so: a copy lost later is no rollout.
-        and (available >= desired or progress.get("reason") == "NewReplicaSetAvailable")
+        or progress.get("reason") == "NewReplicaSetAvailable"
     ):
         rollout = "complete"
     else:
@@ -240,6 +239,12 @@ def statefulset(item):
     rollout = _rolled_out(
         updated, None if None in (desired, partition) else desired - partition, strategy
     )
+    status = obj(item.get("status"))
+    revision = status.get("updateRevision")
+    if revision and revision == status.get("currentRevision"):
+        # No version is on its way: a copy lost since, on a dead node for one,
+        # leaves the count above short.
+        rollout = "complete"
     return _workload(item, desired, ready, available, updated, False, rollout)
 
 

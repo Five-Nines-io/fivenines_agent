@@ -156,6 +156,8 @@ class KubernetesApi:
 
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Headers and body are two writes: 40 ms an answer otherwise.
+    disable_nagle_algorithm = True
 
     def do_GET(self):
         api = self.server.api
