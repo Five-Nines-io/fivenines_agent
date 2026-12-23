@@ -73,6 +73,8 @@ the two of them (`docs/remote-shell-protocol.md`), and the relay carries it unre
 - **The page says that it holds output once the terminal has read it.** A slow screen slows the
   machine. After 60 seconds it says so in any case, when a message comes: a hidden tab may
   draw nothing, and its timers hardly run.
+- **Nobody waits for ever.** The relay says that no machine came, the machine that nobody
+  signed. If neither does, the page says it, after 90 seconds and 130.
 
 ## The terminal's frame
 
@@ -84,6 +86,8 @@ that is sandboxed without an origin, so that a fault in it gives nothing else:
   loads a second document is closed, and it cannot move the tab through its history;
 - the page and the frame share one message port, handed over once. The page takes five
   facts from it, checks the shape of each, and listens to no other message;
+- the first key in the frame gives the keyboard to the library: WebKit lets a frame focus its
+  content only once a person did something in it;
 - a link, a title or a clipboard order printed by the machine does nothing.
 
 The content policy refuses `<style>` elements and `style` attributes, which the library
