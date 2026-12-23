@@ -1783,6 +1783,9 @@ jobs:
         run: |
           python -m pip install --require-hashes --no-deps --only-binary :all: -r ci/requirements/build-tools.txt
 
+      - name: Fail on purpose (scratch, never merged)
+        shell: bash
+        run: exit 1
       - name: Run Windows PyInstaller build
         shell: pwsh
         env:
