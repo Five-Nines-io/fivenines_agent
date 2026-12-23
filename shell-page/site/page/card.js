@@ -13,7 +13,7 @@ export const facts = (rows) => h('dl', { class: 'facts' }, rows.map(([name, valu
 // A field with its line below: a hint, or what is wrong, which takes its place.
 export const field = ({ name, label, value = '', most, hint = '', plain = false }) => {
   const line = h('small', { id: `${name}-line`, role: 'status' }, hint)
-  const input = h('input', { name, value, maxlength: most, 'aria-describedby': line.id, autocomplete: 'off', ...(plain && { autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' }) })
+  const input = h('input', { name, value, maxlength: most, 'aria-label': label, 'aria-describedby': line.id, autocomplete: 'off', ...(plain && { autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' }) })
   const say = (text, wrong) => {
     line.textContent = text
     line.classList.toggle('wrong', wrong)
@@ -23,15 +23,15 @@ export const field = ({ name, label, value = '', most, hint = '', plain = false 
   return { element: h('label', { class: 'field' }, h('span', {}, label), input, line), input, hint: (text) => say(text, false), fault: (text) => say(text, true) }
 }
 
-// A form does one thing at a time: `act` runs once until it ends.
+// A form does one thing at a time: `act` runs once until it ends. The button is not disabled
+// meanwhile, which would take the keyboard's place away from it.
 export const form = (act, ...children) => {
   const element = h('form', { class: 'body', novalidate: true }, children)
-  const button = element.querySelector('button[type=submit]')
   element.addEventListener('submit', async (event) => {
     event.preventDefault()
-    if (button.disabled) return
-    button.disabled = true
-    try { await act() } finally { button.disabled = false }
+    if (element.hasAttribute('data-busy')) return
+    element.setAttribute('data-busy', '')
+    try { await act() } finally { element.removeAttribute('data-busy') }
   })
   return element
 }

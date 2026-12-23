@@ -29,6 +29,6 @@ export const readLink = (hash) => {
   try {
     const carried = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fromBase64url(value)))
     const read = LINKS[kind](carried)
-    return read ? { kind, locale: carried.locale, ...read } : null
+    return read ? { kind, locale: typeof carried.locale === 'string' ? carried.locale : undefined, ...read } : null
   } catch { return null }
 }

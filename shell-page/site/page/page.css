@@ -54,7 +54,7 @@ h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.
   border: 1px solid var(--line-control); border-radius: 8px; background: var(--surface); color: var(--ink);
   font: inherit; font-weight: 500; letter-spacing: 0; white-space: nowrap; cursor: pointer;
 }
-.button:disabled { opacity: 0.4; pointer-events: none; }
+[data-busy] [type=submit] { opacity: 0.4; pointer-events: none; }
 .button:hover { background: var(--surface-hover); text-decoration: none; }
 .button.primary { gap: 7px; padding: 0 13px; border: 0; background: var(--accent); color: var(--on-accent); }
 .button.primary:hover { background: var(--accent-hover); }
@@ -129,3 +129,11 @@ code { font: 400 12.5px/20px "JetBrains Mono", ui-monospace, Menlo, Consolas, mo
 .answer div { display: flex; flex-direction: column; gap: 2px; }
 .answer div code { color: var(--ink); overflow-wrap: anywhere; }
 .answer span code { white-space: nowrap; }
+
+/* A contrast theme drops backgrounds and shadows, which draw every edge above. */
+@media (forced-colors: active) {
+  .button, .field input, .command, .command button, .warning { border: 1px solid; }
+  .field input:focus { outline: 2px solid Highlight; }
+  .switch input { appearance: auto; }
+  .switch input::before { display: none; }
+}

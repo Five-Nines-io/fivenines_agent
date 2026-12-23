@@ -5,13 +5,23 @@ export const softPasskey = () => {
   const url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
   const ES256 = { name: 'ECDSA', namedCurve: 'P-256' }
   const kept = JSON.parse(localStorage.getItem('test:passkeys') ?? '{}')
-  globalThis.passkeyAsked = []
+  Object.assign(globalThis, { passkeyAsked: [], passkeyClosed: 0 })
 
   const authenticatorData = async (rpId) => {
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId))
     return new Uint8Array([...new Uint8Array(hash), globalThis.passkeyFault === 'unverified' ? 1 : 5, 0, 0, 0, 0]).buffer
   }
-  const refuse = () => { if (globalThis.passkeyFault === 'closed') throw new DOMException('closed', 'NotAllowedError') }
+  // 'closed': the person closes the window. 'open': they leave it there, until `signal` closes
+  // it. 'late' and 'broken': it was done, or had failed, just before that.
+  const window = async (signal) => {
+    if (globalThis.passkeyFault === 'closed') throw new DOMException('closed', 'NotAllowedError')
+    if (!['open', 'late', 'broken'].includes(globalThis.passkeyFault)) return
+    await new Promise((done, close) => signal.addEventListener('abort', () => {
+      passkeyClosed++
+      if (globalThis.passkeyFault === 'late') done()
+      else close(globalThis.passkeyFault === 'broken' ? new Error('broken') : signal.reason)
+    }))
+  }
   const der = (raw) => {
     const number = (bytes) => {
       let digits = [...bytes]
@@ -24,9 +34,9 @@ export const softPasskey = () => {
   }
 
   const credentials = {
-    create: async ({ publicKey }) => {
+    create: async ({ publicKey, signal }) => {
       passkeyAsked.push(publicKey)
-      refuse()
+      await window(signal)
       const pair = await crypto.subtle.generateKey(ES256, true, ['sign', 'verify'])
       const rawId = crypto.getRandomValues(new Uint8Array(16)).buffer
       kept[url(rawId)] = await crypto.subtle.exportKey('jwk', pair.privateKey)
@@ -36,10 +46,10 @@ export const softPasskey = () => {
       const algorithm = globalThis.passkeyFault === 'algorithm' ? -257 : -7
       return { rawId, response: { getPublicKey: () => spki, getPublicKeyAlgorithm: () => algorithm, getAuthenticatorData: () => data } }
     },
-    get: async ({ publicKey }) => {
+    get: async ({ publicKey, signal }) => {
       passkeyAsked.push(publicKey)
-      refuse()
-      const jwk = kept[url(publicKey.allowCredentials[0].id)]
+      await window(signal)
+      const jwk = kept[url(publicKey.allowCredentials[0].id)] ?? (globalThis.passkeyFault === 'late' && Object.values(kept)[0])
       if (!jwk) throw new DOMException('not here', 'NotAllowedError')
       const key = await crypto.subtle.importKey('jwk', jwk, ES256, false, ['sign'])
       const authData = await authenticatorData(publicKey.rpId)

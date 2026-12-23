@@ -32,7 +32,10 @@ for (const engine of ENGINES) {
     const title = (page) => page.textContent('h1')
     const waitTitle = (page, text) => page.waitForFunction((text) => document.querySelector('h1')?.textContent === text, text)
     const asked = async (page, count = 1) => {
-      while (browser.host.app.asked.length < count) await page.waitForTimeout(20)
+      for (const from = Date.now(); browser.host.app.asked.length < count;) {
+        assert.ok(Date.now() - from < 15_000, `the app was asked ${browser.host.app.asked.length} times, not ${count}`)
+        await page.waitForTimeout(20)
+      }
       const { pathname, searchParams } = browser.host.app.asked[count - 1]
       return { path: pathname, ...Object.fromEntries(searchParams) }
     }
@@ -43,6 +46,7 @@ for (const engine of ENGINES) {
       await page.click('[type=submit]')
       return asked(page)
     }
+    const passkeys = (page) => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('test:passkeys'))).length)
     const command = (page) => page.textContent('.command code')
     // Chromium advises a second algorithm, RS256: a machine reads ES256 only.
     const ADVICE = /^publicKey\.pubKeyCredParams is missing at least one of the default algorithm identifiers/
@@ -93,16 +97,18 @@ for (const engine of ENGINES) {
       const page = await open('new', NEW, { fault: 'closed' })
       for (let time = 1; time <= 2; time++) {
         await page.click('[type=submit]')
-        await page.waitForFunction((time) => passkeyAsked.length === time && !document.querySelector('[type=submit]').disabled, time)
+        await page.waitForFunction((time) => passkeyAsked.length === time && !document.querySelector('[data-busy]'), time)
       }
       const [first, second] = await page.evaluate(() => passkeyAsked.map(({ rp, user, challenge, ...rest }) => ({ rp: rp.id, user: [...user.id], challenge: [...challenge], name: user.name, ...rest })))
-      assert.deepEqual([first.rp, first.name, first.pubKeyCredParams, first.authenticatorSelection.userVerification], ['shell.fivenines.io', 'marc@lark.example', [{ type: 'public-key', alg: -7 }], 'required'])
+      assert.deepEqual([first.rp, first.name, first.pubKeyCredParams, first.authenticatorSelection, first.attestation],
+        ['shell.fivenines.io', 'marc@lark.example', [{ type: 'public-key', alg: -7 }], { residentKey: 'preferred', userVerification: 'required' }, 'none'])
       assert.equal(first.user.length, 32)
       assert.notDeepEqual(first.user, second.user)
       assert.notDeepEqual(first.challenge, second.challenge)
       // The window closed: the same screen, and the button works again.
       assert.equal(await title(page), 'Create your key')
       assert.equal(browser.host.app.asked.length, 0)
+      assert.equal(await page.evaluate(() => document.activeElement.type), 'submit', 'the keyboard lost its place')
       await page.context().close()
     })
 
@@ -149,7 +155,62 @@ for (const engine of ENGINES) {
         })
         await waitTitle(page, 'Your key is ready')
       } finally { browser.host.app.wait = null }
-      assert.equal(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('test:passkeys'))).length), 1)
+      assert.deepEqual([await passkeys(page), browser.host.app.asked.length], [1, 1])
+      await page.context().close()
+    })
+
+    test('a person who stops the tab on its way tries again, with the same passkey', async () => {
+      const page = await open('new', NEW)
+      browser.host.app.wait = new Promise((resolve) => setTimeout(resolve, 3000))
+      await page.evaluate(() => { document.querySelector('form').requestSubmit(); setTimeout(() => window.stop(), 1000) })
+      const first = await asked(page)
+      await browser.host.app.wait
+      browser.host.app.wait = null
+      await page.waitForFunction(() => !document.querySelector('[data-busy]'))
+      assert.equal(await title(page), 'Create your key')
+      await page.click('[type=submit]')
+      assert.deepEqual(await asked(page, 2), first)
+      await page.waitForURL('https://app.fivenines.io/**')
+      await page.goto(SITE)
+      assert.equal(await passkeys(page), 1)
+      await page.context().close()
+    })
+
+    test('the passkey window of a link closes with its card, and says nothing over the next', async () => {
+      for (const fault of ['open', 'late', 'broken']) {
+        const page = await open('new', NEW, { fault })
+        const next = (kind, carried) => page.evaluate((hash) => { location.hash = hash }, link(kind, carried).split('#')[1])
+        const ask = async (time) => {
+          await page.click('[type=submit]')
+          await page.waitForFunction((time) => passkeyAsked.length === time, time)
+        }
+        await ask(1)
+        await next('show', { credential: 'AAAA', key: STRANGER, label: 'marc', locale: 'en' })
+        await waitTitle(page, 'Show your command')
+        await ask(2)
+        await next('new', { ...NEW, organization: 'Another' })
+        await waitTitle(page, 'Create your key')
+        await page.waitForTimeout(300)
+        assert.deepEqual([await title(page), await page.textContent('.facts > :last-child dd'), await page.evaluate(() => passkeyClosed), browser.host.app.asked.length], ['Create your key', 'Another', 2, 0], fault)
+        await page.context().close()
+      }
+    })
+
+    test('a browser that keeps nothing still makes a key', async () => {
+      const page = await browser.newPage()
+      await page.context().addInitScript(softPasskey)
+      await page.context().addInitScript(() => {
+        const set = Storage.prototype.setItem
+        Storage.prototype.setItem = function (name, value) {
+          if (name.startsWith('key:')) throw new DOMException('no room', 'QuotaExceededError')
+          set.call(this, name, value)
+        }
+      })
+      browser.host.app.asked.length = 0
+      await page.goto(link('new', NEW))
+      const sent = await makeKey(page, ({ credential }) => ['saved', { credential, locale: 'en' }])
+      assert.match(sent.key, /^B[A-Za-z0-9_-]{86}$/)
+      await waitTitle(page, 'Show your command')
       await page.context().close()
     })
 
@@ -162,6 +223,8 @@ for (const engine of ENGINES) {
       await page.goto(link('refused', { credential: first.credential, code: 'label_invalid', state: 'state-2', locale: 'en' }))
       await page.waitForFunction(() => document.querySelector('#label-line').textContent.startsWith('A small letter first'))
       browser.host.app.answer = ({ searchParams }) => link('saved', { credential: searchParams.get('credential') })
+      await page.fill('[name=label]', 'marc-e')
+      assert.deepEqual([await page.getAttribute('[name=label]', 'aria-invalid'), (await page.textContent('#label-line')).slice(0, 32)], [null, 'Your account there: shell-marc-e.'.slice(0, 32)])
       await page.fill('[name=label]', '9')
       await page.click('[type=submit]')
       assert.match(await page.textContent('#label-line'), /^A small letter first/)
@@ -171,6 +234,9 @@ for (const engine of ENGINES) {
       await waitTitle(page, 'Your key is ready')
       assert.ok((await command(page)).endsWith(` marc-d'`))
       await quiet(page)
+      // The same refusal without a state to answer with: there is nothing to correct.
+      await page.goto(link('refused', { credential: first.credential, code: 'label_taken', locale: 'en' }))
+      await waitTitle(page, 'The 10 minutes are over')
       await page.context().close()
     })
 
@@ -181,11 +247,11 @@ for (const engine of ENGINES) {
       const cards = {
         expired: ['The 10 minutes are over', HOME],
         key_invalid: ['This passkey cannot be used', KEYS],
+        constructor: ['The 10 minutes are over', HOME], // a name every object has
         key_taken: ['This passkey is already a key', HOME],
         too_many_keys: ['You already have 20 keys', KEYS],
         not_allowed: ['Your role does not open shells', HOME],
-        label_taken: ['The 10 minutes are over', HOME], // its passkey is not kept here
-        constructor: ['The 10 minutes are over', HOME]
+        label_taken: ['The 10 minutes are over', HOME] // its passkey is not kept here
       }
       for (const [code, [expected, address]] of Object.entries(cards)) {
         // A link opened over the page: nothing is loaded again.
@@ -218,9 +284,33 @@ for (const engine of ENGINES) {
       assert.equal(await page.getAttribute('.button', 'href'), 'https://app.fivenines.io/shell/keys')
       assert.ok(!(await page.textContent('body')).includes('p256:'))
 
+      assert.deepEqual(await page.evaluate(() => [passkeyAsked.at(-1).rpId, passkeyAsked.at(-1).userVerification]), ['shell.fivenines.io', 'required'])
+
       // Not on the curve: no key of anybody.
       await show({ key: Buffer.from([4, ...Array(64).fill(1)]).toString('base64url') })
       await waitTitle(page, 'This key is not yours')
+
+      // The window closed: the same card. A browser that cannot ask: it says so.
+      await show()
+      await waitTitle(page, 'Your key is ready')
+      await page.context().addInitScript(() => { globalThis.passkeyFault = 'closed' })
+      await page.context().addInitScript(softPasskey)
+      await show()
+      await page.waitForFunction(() => passkeyAsked.length === 1 && !document.querySelector('[data-busy]'))
+      assert.equal(await title(page), 'Show your command')
+      await page.evaluate(() => Object.defineProperty(navigator, 'credentials', { configurable: true, value: undefined }))
+      await page.click('[type=submit]')
+      await waitTitle(page, 'This passkey cannot be used')
+      assert.equal(await page.getAttribute('.button', 'href'), 'https://app.fivenines.io/shell/keys')
+      await page.context().close()
+    })
+
+    test('a hostile link never leaves an empty page, nor itself in the address bar', async () => {
+      const page = await open('saved', { credential: 'AAAA', locale: { toString: 1 } })
+      await page.goto('about:blank')
+      await page.goto(`${SITE}//x${link('saved', { credential: 'AAAA', locale: 'en' }).slice(SITE.length + 1)}`)
+      await waitTitle(page, 'Show your command')
+      assert.equal(page.url(), `${SITE}//x`)
       await page.context().close()
     })
 
@@ -267,7 +357,19 @@ for (const engine of ENGINES) {
       await page.click('.command button')
       await page.waitForFunction(() => document.querySelector('.command button').textContent === 'Copied')
       assert.deepEqual(await page.evaluate(() => copied), [install])
+      // "Copied" is said of the command on the screen, not of the one before.
+      await page.check('#sudo')
+      assert.equal(await page.textContent('.command button'), 'Copy')
+      await page.uncheck('#sudo')
+      await page.click('.command button')
+      await page.waitForFunction(() => document.querySelector('.command button').textContent === 'Copied')
       await page.waitForFunction(() => document.querySelector('.command button').textContent === 'Copy')
+      for (const [tab, start] of [['A machine already in Fivenines', 'sudo '], ['A new machine', '--shell-key '], ['A machine already in Fivenines', 'sudo ']]) {
+        await page.getByRole('tab', { name: tab }).click()
+        assert.ok((await command(page)).startsWith(start))
+        assert.equal(await page.getByRole('tabpanel', { name: tab }).count(), 1)
+      }
+      assert.equal(await page.getByRole('switch', { name: 'Give shell-marc sudo', exact: true }).count(), 1)
       assert.deepEqual(await page.$$eval('.foot', (all) => all.map((one) => one.textContent)), ['You can come back to this command from the app.', 'Keep another way into this machine, like SSH: a shell needs Fivenines.'])
       await page.context().close()
     })

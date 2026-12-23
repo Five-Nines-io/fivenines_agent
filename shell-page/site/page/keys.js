@@ -12,8 +12,9 @@ const random = () => crypto.getRandomValues(new Uint8Array(32))
 export const isClosed = (error) => error?.name === 'NotAllowedError' || error?.name === 'AbortError'
 
 // A new passkey: { credential, key }. Any error but the one above: it cannot serve here.
-export const createKey = async (email) => {
+export const createKey = async (email, signal) => {
   const { rawId, response } = await navigator.credentials.create({
+    signal,
     publicKey: {
       rp: { id: SITE, name: 'Fivenines Shell' },
       // Random each time: with an id used before, the browser replaces the key that had it.
@@ -44,8 +45,9 @@ export const rawSignature = (der) => {
 }
 
 // Does the person hold the passkey whose public key is `key`? Their browser signs for it.
-export const holdsKey = async ({ credential, key }) => {
+export const holdsKey = async ({ credential, key }, signal) => {
   const { response } = await navigator.credentials.get({
+    signal,
     publicKey: { rpId: SITE, challenge: random(), allowCredentials: [{ type: 'public-key', id: fromBase64url(credential) }], userVerification: 'required' }
   })
   try {

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto'
 import { readLink } from '../site/page/link.js'
 import { fingerprint, keyLine, rawSignature } from '../site/page/keys.js'
 
@@ -15,6 +15,10 @@ test('a link says what its shape allows, and nothing else', () => {
   assert.deepEqual(link('show', { credential, key, label: 'marc', device: 'x', email: 'x' }), { kind: 'show', locale: undefined, credential, key, label: 'marc' })
   assert.deepEqual(link('saved', { credential }), { kind: 'saved', locale: undefined, credential })
   assert.deepEqual(link('refused', { credential, code: 'label_taken', state: 'x' }), { kind: 'refused', locale: undefined, credential, code: 'label_taken', state: 'x' })
+})
+
+test('a language that is not a word is none', () => {
+  for (const locale of [{ toString: 1 }, ['fr'], 1, null]) assert.equal(link('saved', { credential, locale }).locale, undefined)
 })
 
 test('what only informs is cleaned and cut', () => {
@@ -46,14 +50,21 @@ test('the line root adds is built from a key and a name, or not at all', async (
 })
 
 test('a signature is read whatever the size of its two numbers', () => {
-  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-  const seen = new Set()
-  for (let at = 0; at < 1500; at++) {
-    const der = sign('sha256', Buffer.from(String(at)), privateKey)
-    seen.add(der[3])
-    const [r, s] = [der.subarray(4, 4 + der[3]), der.subarray(6 + der[3])]
-    const expected = [r, s].map((number) => number.toString('hex').replace(/^(00)+/, '').padStart(64, '0')).join('')
-    assert.equal(Buffer.from(rawSignature(new Uint8Array(der))).toString('hex'), expected)
+  // DER writes a number without its leading zeros, and with one when its first bit is set.
+  const numbers = { 33: 'ff'.repeat(32), 32: '7f'.repeat(32), 31: `00${'7f'.repeat(31)}`, 30: `0000${'11'.repeat(30)}`, 1: '01'.padStart(64, '0') }
+  const der = (hex) => {
+    const digits = hex.replace(/^(00)+/, '')
+    const bytes = Buffer.from(parseInt(digits.slice(0, 2), 16) > 127 ? `00${digits}` : digits, 'hex')
+    return [2, bytes.length, ...bytes]
   }
-  assert.ok(seen.has(33) && seen.has(32) && seen.has(31), `sizes seen: ${[...seen]}`)
+  for (const [size, r] of Object.entries(numbers)) {
+    assert.equal(der(r)[1], Number(size))
+    for (const s of Object.values(numbers)) {
+      const both = [...der(r), ...der(s)]
+      assert.equal(Buffer.from(rawSignature(new Uint8Array([0x30, both.length, ...both]))).toString('hex'), r + s)
+    }
+  }
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const raw = rawSignature(new Uint8Array(sign('sha256', Buffer.from('x'), privateKey)))
+  assert.ok(verify('sha256', Buffer.from('x'), { key: publicKey, dsaEncoding: 'ieee-p1363' }, raw))
 })
