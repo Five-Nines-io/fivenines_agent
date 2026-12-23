@@ -41,9 +41,9 @@ def test_the_fixtures_are_canonical_ascii_json():
         )
 
 
-def test_the_contract_is_unreleased():
-    assert CONTRACT["agent_min_version"] is None
-    assert "Unreleased" in CONTRACT["_agent_min_version_note"]
+def test_the_contract_names_its_first_release():
+    assert CONTRACT["agent_min_version"] == "1.24.12"
+    assert CONTRACT["_agent_min_version_note"].startswith("1.24.12 is the first")
 
 
 def test_every_inputs_file_is_a_scenario_and_the_brief_s_cases_are_there():
