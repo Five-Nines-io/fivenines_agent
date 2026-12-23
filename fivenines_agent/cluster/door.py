@@ -103,6 +103,9 @@ def send(
     try:
         with requests.Session() as session:
             session.trust_env = False
+            # requests reads a redirect's body whole to prepare the request it
+            # does not send, past both limits below: it is shown none.
+            session.get_redirect_target = lambda _response: None
             if tls is not None:
                 session.mount("https://", _Checked(tls))
             response = session.request(

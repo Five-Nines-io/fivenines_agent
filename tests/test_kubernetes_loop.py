@@ -768,15 +768,70 @@ def test_the_interval_of_the_server(world, config, wait):
 
 
 @pytest.mark.parametrize("http_status", [301, 302, 307, 308])
-def test_a_redirect_is_never_followed(world, http_status):
-    world.hold()
+@pytest.mark.parametrize("call", ["enroll", "collect"])
+def test_a_redirect_is_never_followed(world, http_status, call):
+    """Neither the key nor the secret goes where it points, and the address,
+    which can hold anything, is not in the log."""
+    if call == "collect":
+        world.hold()
     with KubernetesStub(key=KEY) as elsewhere:
-        to = f"{elsewhere.url}/kubernetes/v1/collect"
+        to = f"{elsewhere.url}/planted/{call}"
         given = {"http_status": http_status, "headers": {"Location": to}}
-        world.stub.answer("collect", given, times=1)
-        assert world.run(61) == [(0, "collect"), (60, "collect")]
+        world.stub.answer(call, given)
+        assert world.run(121) == [(0, call), (60, call), (120, call)]
         assert elsewhere.requests == []
-    assert f"HTTP {http_status}" in texts(world)[0]
+    said = [text for text in texts(world) if "HTTP" in text]
+    assert said == [f"The server answered HTTP {http_status} to {call}; trying again"]
+    assert "planted" not in "".join(texts(world))
+
+
+REDIRECT = b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: %d\r\n\r\n"
+
+
+def test_the_body_of_a_redirect_stops_at_the_cap():
+    """requests would read it whole, to prepare the request it does not send."""
+    chunk, sent = b"a" * 65536, []
+    size = 64 * 1024 * 1024
+
+    def body():
+        yield REDIRECT % size
+        for _ in range(size // len(chunk)):
+            yield chunk
+            sent.append(len(chunk))
+
+    with answering(body()) as (url, _got):
+        status, _headers, kept = door.send("POST", url, KEY, b"", {}, 20, 1000)
+    assert (status, kept) == (302, b"")
+    # What the sockets of both ends hold, far from the whole.
+    assert sum(sent) < size / 2
+
+
+def test_the_body_of_a_redirect_stops_at_the_deadline(monkeypatch):
+    """And its status is known before."""
+    monkeypatch.setattr(door, "CONNECT_TIMEOUT", 0.2)
+    known = []
+    begin = time.monotonic()
+    with answering([REDIRECT % 400] + [b"a"] * 400, pause=0.02) as (url, _got):
+        status, _headers, kept = door.send(
+            "POST",
+            url,
+            KEY,
+            b"",
+            {},
+            0.5,
+            1000,
+            arrived=lambda status, _headers: known.append(time.monotonic() - begin),
+        )
+        took = time.monotonic() - begin
+    assert (status, kept) == (302, b"")
+    assert known[0] < took < 4  # 8 seconds for the whole of it
+    assert known[0] < 0.5
+
+
+def test_a_redirect_to_nowhere_is_an_answer_too():
+    head = b"HTTP/1.1 302 Found\r\nLocation: http://[\r\nContent-Length: 0\r\n\r\n"
+    with answering([head]) as (url, _got):
+        assert door.send("POST", url, KEY, b"", {}, 10, 1000)[0] == 302
 
 
 def test_a_401_stops_the_pushes_for_good(world):
