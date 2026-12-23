@@ -121,6 +121,10 @@ $TickMargin = 120
 $HealthPoll = 5
 $AnswerFailuresMax = 3
 $CrashPidsMax = 3
+# Two ends of the service's process this close together (the SCM starts it
+# again after 10, 30, then 60 seconds) are a crash loop's; a process that
+# waits for agent.lock (120 seconds) before it ends is slow, no crash.
+$CrashGapMax = 120
 # A rollback waits this long for one tick of the version it restored.
 $RollbackWait = 300
 # The service must reach Running within this after msiexec.
@@ -1891,6 +1895,36 @@ function Get-RequiredTicks {
     return $RequiredTicks
 }
 
+# How many times the service's process ended by itself since $Since (epoch),
+# in a crash loop: the System log's 7031 and 7034 events, which the Service
+# Control Manager writes when a service ends without having been stopped (an
+# operator's stop or restart, and Windows Installer's, write neither). An end
+# more than $CrashGapMax after the one before it is not counted. 0 when the
+# log cannot be read: the health window then runs to its end.
+function Get-ServiceCrashCount {
+    param([long]$Since)
+
+    try {
+        $names = @($ServiceName, (Get-Service -Name $ServiceName -ErrorAction Stop).DisplayName)
+        $filter = @{
+            LogName = "System"; ProviderName = "Service Control Manager"; Id = @(7031, 7034)
+            StartTime = [DateTimeOffset]::FromUnixTimeSeconds($Since).LocalDateTime
+        }
+        $ends = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 64 -ErrorAction SilentlyContinue |
+            Where-Object { $_.Properties.Count -gt 0 -and [string]$_.Properties[0].Value -in $names } |
+            ForEach-Object { $_.TimeCreated } | Sort-Object)
+    } catch {
+        return 0
+    }
+    $count = 0
+    $previous = $null
+    foreach ($end in $ends) {
+        if ($null -eq $previous -or ($end - $previous).TotalSeconds -le $CrashGapMax) { $count++ }
+        $previous = $end
+    }
+    return $count
+}
+
 # Waits for version $Want to prove itself, from processes started at or
 # after $Since (epoch: the agent records carry no boot id on Windows, so a
 # process older than the install, or a record it left, never counts), until
@@ -1899,9 +1933,12 @@ function Get-RequiredTicks {
 # run resuming the transaction late judges what the agent wrote meanwhile.
 # Returns healthy, unconfirmed, answer, timeout or crash_loop. -Local: one
 # tick or idle pass of progress alone (a rollback's wait: an API outage never
-# stalls it).
+# stalls it). -CountCrashes, in the run that installed the release: its
+# processes that ended before they reported anything count too
+# (Get-ServiceCrashCount), since a release that dies before its first tick
+# leaves no record.
 function Wait-AgentHealth {
-    param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local)
+    param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local, [switch]$CountCrashes)
 
     $seen = @{}
     $last = $null
@@ -1929,6 +1966,13 @@ function Wait-AgentHealth {
                         if ($acked["answer"] -ge $AnswerFailuresMax) { return "answer" }
                     }
                 }
+            }
+        }
+        if ($CountCrashes) {
+            $crashes = Get-ServiceCrashCount $Since
+            if ($crashes -ge $CrashPidsMax) {
+                Write-UpdaterLog ("the service ended by itself {0} times" -f $crashes)
+                return "crash_loop"
             }
         }
         $deadline = (ConvertTo-Count $Journal["window_from"]) + (ConvertTo-Count $Journal["window"])
@@ -2158,8 +2202,9 @@ function Finish-Rollback {
 
 # The new release is installed: its service must run as its own account
 # (the same SID as before the install), then the release proves itself.
+# -Fresh: this run installed it (never one that resumes a transaction).
 function Confirm-InstalledRelease {
-    param([hashtable]$Journal)
+    param([hashtable]$Journal, [switch]$Fresh)
 
     $target = $Journal["target"]
     $installed = Get-InstalledAgent
@@ -2174,12 +2219,19 @@ function Confirm-InstalledRelease {
         Save-Journal $Journal
     }
     $sid = Get-AgentServiceSid
-    if (-not $sid -or $sid -ne $Journal["account"] -or -not (Wait-AgentService)) {
+    $started = ConvertTo-Count $Journal["started"]
+    if (-not $sid -or $sid -ne $Journal["account"]) {
         Invoke-Rollback $Journal "service_account"
         return
     }
+    if (-not (Wait-AgentService)) {
+        # Never seen running: a process that ends as soon as it starts.
+        $crashed = $Fresh -and (Get-ServiceCrashCount $started) -ge $CrashPidsMax
+        Invoke-Rollback $Journal $(if ($crashed) { "crash_loop" } else { "service_account" })
+        return
+    }
     # The new agent starts during msiexec (the MSI's StartAgentService).
-    $verdict = Wait-AgentHealth -Journal $Journal -Want $target -Since (ConvertTo-Count $Journal["started"])
+    $verdict = Wait-AgentHealth -Journal $Journal -Want $target -Since $started -CountCrashes:$Fresh
     Write-UpdaterLog ("health of {0}: {1}" -f $target, $verdict)
     switch ($verdict) {
         "healthy" { Complete-Transaction $Journal "installed" "" }
@@ -2259,7 +2311,7 @@ function Invoke-Transaction {
     Set-LastOutcome $Target $Installed.Version "in_progress" ""
     $code = Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $Target) -Version $Target -Account $account -Older ((Compare-ReleaseVersion $Target $Installed.Version) -lt 0)
     if ($code -eq 0) {
-        Confirm-InstalledRelease $journal
+        Confirm-InstalledRelease $journal -Fresh
         return
     }
     if ($code -eq 3010) {
