@@ -1,0 +1,7 @@
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; src: url("/fonts/JetBrainsMono-Regular.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 700; src: url("/fonts/JetBrainsMono-Bold.woff2") format("woff2"); }
+
+html, body { height: 100%; margin: 0; background: #121214; overflow: hidden; }
+#terminal { box-sizing: border-box; height: 100%; padding: 14px 16px; }
+/* "->" and "!=" stay two characters: what is read is what was printed. */
+.xterm { font-variant-ligatures: none; }

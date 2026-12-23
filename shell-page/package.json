@@ -1,0 +1,14 @@
+{
+  "name": "fivenines-shell-page",
+  "private": true,
+  "description": "The page of shell.fivenines.io: plain files, no bundler",
+  "license": "WTFPL",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs && node --test --test-concurrency=2 \"test/*.test.mjs\""
+  },
+  "dependencies": { "@xterm/xterm": "6.0.0" },
+  "devDependencies": { "playwright-core": "1.66.1" }
+}
