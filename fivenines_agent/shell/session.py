@@ -1,0 +1,397 @@
+"""A session, once its request is accepted: sections 7 to 10 of the protocol.
+
+It opens nothing and waits for nothing. The program around it brings what
+arrives, with the time of a clock that counts a suspended machine
+(CLOCK_BOOTTIME), calls `tick` at `next_time`, and carries away what is in
+`to_page`, `to_store` and `to_terminal`.
+"""
+
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from fivenines_agent.shell.clock import Clock
+from fivenines_agent.shell.forms import Fault, point_of
+from fivenines_agent.shell.frames import (
+    ALIVE,
+    ANSWER,
+    BODY_MAX,
+    PAGE_CLOSE,
+    RESIZE,
+    STAY,
+    TYPED,
+    MachineFrames,
+    PageFrames,
+    read_size,
+)
+from fivenines_agent.shell.handshake import Opened
+from fivenines_agent.shell.recording import SealedFile, Text
+from fivenines_agent.shell.sending import EXITED, Sending
+from fivenines_agent.shell.storage import Storage
+from fivenines_agent.shell.transport import Transport
+
+CLOSED_BY_PERSON, TIME_LIMIT, IDLE, SILENT_PAGE = 2, 3, 4, 5
+RECORDING_FULL, NOT_STORED, ERROR = 6, 9, 12
+
+NEVER = float("inf")
+KEEPALIVE_EVERY = 10.0
+START_LIMIT = 60.0
+ACK_AFTER = 0.05
+ACK_AT_ONCE = 32_768  # half of the page's window
+CHUNK_AFTER = 5.0
+SIGN_EVERY = 300.0
+CLOSE_LIMIT = 180.0
+STORE_AFTER_END = 600.0
+
+TYPING_WAITS = 1_048_576
+TYPING_MOST = TYPING_WAITS + 65_536
+
+# What was displayed, and the sealed file: the first of the two that is reached.
+SHOWN_WARN, SHOWN_MAX = 400_000_000, 500_000_000
+FILE_WARN, FILE_MAX = 1_500_000_000, 1_900_000_000
+NEAR_LIMIT = (
+    b"\r\n[fivenines] The recording of this session is almost full. "
+    b"The session ends when it is.\r\n"
+)
+
+
+class Session:
+    def __init__(
+        self,
+        opened: Opened,
+        identity: ec.EllipticCurvePrivateKey,
+        recipient: bytes,
+        now: float,
+    ) -> None:
+        self._opened = opened
+        self._identity = identity
+        self._transport = Transport()
+        self._page_frames = PageFrames(opened.key_from_page)
+        self._sending = Sending(MachineFrames(opened.key_to_page), self._transport)
+        self._clock = Clock()
+        self._storage = Storage()
+        self._sealed = SealedFile(
+            recipient, opened.session, point_of(identity.public_key())
+        )
+        self._text: Text | None = None
+        self._chunk = bytearray()
+        self._chunk_since = 0.0
+        self._sign_at = NEVER
+
+        self.to_page: list[bytes] = []
+        self.to_store: list[bytes] = []
+        self.to_terminal = bytearray()
+        self.size: tuple[int, int] = (80, 24)
+        self.reason: int | None = None  # why it ended: the terminal is closed then
+        self.recording_hash = ""
+        self.page_over = False  # nothing more to say to the page: hang up
+        self.store_over = False  # the server that stores broke the protocol
+
+        self._page_up = True
+        self._answered = False
+        self._start_limit = now + START_LIMIT
+        self._time_limit = now + 60 * opened.max_minutes
+        self._idle = 60.0 * opened.idle_minutes
+        self._idle_limit = now + self._idle
+        self._idle_held: float | None = None  # since when it stands still
+        self._shown = 0
+        self._warned = False
+        self._ack_at = NEVER
+        self._unacknowledged = 0
+        self._closed_at = NEVER
+        self._ended_at = NEVER
+        self._keepalive_at = now
+        self.tick(now)
+
+    # --- what the program around asks -----------------------------------------
+
+    @property
+    def wants_terminal(self) -> bool:
+        """The page has the keys and the recording has somewhere to go."""
+        return (
+            self._text is None
+            and self.reason is None
+            and self._answered
+            and self._storage.answered
+        )
+
+    @property
+    def reads_terminal(self) -> bool:
+        """Whether the terminal's output may be read now."""
+        return (
+            self._text is not None
+            and self.reason is None
+            and not self._sending.waits
+            and not self._storage.is_full
+        )
+
+    @property
+    def recording_whole(self) -> bool:
+        return self._storage.whole
+
+    @property
+    def store_until(self) -> float:
+        """When to stop trying to store what is left, once the session ended."""
+        return self._ended_at + STORE_AFTER_END
+
+    def next_time(self) -> float:
+        """When `tick` has something to do, if nothing arrives before."""
+        if self.page_over:
+            return NEVER
+        if self._sending.over:
+            return self._closed_at + CLOSE_LIMIT
+        times = [at for at, _ in self._limits()]
+        return min(
+            *times, self._keepalive_at, self._ack_at, self._sign_at, self._chunk_at
+        )
+
+    # --- the time ---------------------------------------------------------------
+
+    @property
+    def _chunk_at(self) -> float:
+        return self._chunk_since + CHUNK_AFTER if self._chunk else NEVER
+
+    def _limits(self) -> list[tuple[float, int]]:
+        limits = [
+            (self._clock.ends_at, SILENT_PAGE),
+            (self._transport.ends_at, SILENT_PAGE),
+            (self._time_limit, TIME_LIMIT),
+        ]
+        if self.reason is None:
+            limits.append((self._storage.ends_at, NOT_STORED))
+            if self._idle_held is None:
+                limits.append((self._idle_limit, IDLE))
+            if self._text is None and not self.wants_terminal:
+                why = SILENT_PAGE if self._storage.answered else NOT_STORED
+                limits.append((self._start_limit, why))
+        return limits
+
+    def _look(self, now: float) -> None:
+        """At the time, before anything that arrives is used."""
+        if self._sending.over:
+            if now >= self._closed_at + CLOSE_LIMIT:
+                self.page_over = True
+            return
+        at, why = min(self._limits())
+        if now >= at:
+            self._close(now, why)
+
+    def tick(self, now: float) -> None:
+        self._look(now)
+        if self._sending.over:
+            return
+        if now >= self._keepalive_at:
+            self._keepalive_at = now + KEEPALIVE_EVERY
+            left = int(self._time_limit - now)
+            idle_from = now if self._idle_held is None else self._idle_held
+            idle = max(0, int(self._idle_limit - idle_from))
+            self.to_page += self._sending.keepalive(now, idle, left)
+            self._clock.keepalive(now, left)
+        if self._text is not None and now >= self._sign_at:
+            self._sign_at = now + SIGN_EVERY
+            self._text.sign(now)
+        self._record(now)
+        self._acknowledge(now)
+
+    # --- the end ------------------------------------------------------------------
+
+    def _finish(self, now: float, reason: int) -> None:
+        """The terminal is over: the recording ends, and no typing is left."""
+        self.reason, self._ended_at = reason, now
+        self._sign_at = NEVER
+        self.to_terminal.clear()
+        if self._text is not None:
+            self.recording_hash = self._text.end(now)
+            self._record(now)
+        self.to_store += self._storage.finish(reason)
+
+    def _close(self, now: float, reason: int) -> None:
+        if self.reason is None:
+            self._finish(now, reason)
+        self._sent_close(now, self._sending.close(now, reason))
+
+    def _sent_close(self, now: float, messages: list[bytes]) -> None:
+        self.to_page += messages
+        if self._sending.over:
+            self._closed_at = now
+
+    def end(self, now: float, reason: int) -> None:
+        """For a reason that comes from outside."""
+        self._look(now)
+        if not self._sending.over:
+            self._close(now, reason)
+
+    def exited(self, now: float) -> None:
+        """The shell exited, and its output was read to the end."""
+        self._look(now)
+        if self.reason is None:
+            self._finish(now, EXITED)
+            self._sent_close(now, self._sending.exited(now))
+
+    # --- the terminal -------------------------------------------------------------
+
+    def terminal_started(self, now: float, timestamp: int) -> None:
+        """At `size`. `timestamp` is the time of day, in seconds."""
+        opened = self._opened
+        self._text = Text(
+            self._identity,
+            opened.session,
+            opened.name,
+            opened.account.user,
+            self.size,
+            now,
+            timestamp,
+        )
+        self._sign_at = now + SIGN_EVERY
+        self.to_store += self._storage.add(now, self._sealed.head)
+        if not self._page_up:
+            self._text.mark(now, "connection_lost")
+        self._record(now)
+
+    def output(self, now: float, data: bytes) -> None:
+        """What was read from the terminal: 1 to 32,768 bytes."""
+        self._look(now)
+        if self.reason is not None or self._text is None:
+            return
+        self._show(now, data)
+        size = self._storage.sealed + len(self._chunk)
+        if self._shown >= SHOWN_MAX or size >= FILE_MAX:
+            self._close(now, RECORDING_FULL)
+        elif not self._warned and (self._shown >= SHOWN_WARN or size >= FILE_WARN):
+            self._warned = True
+            self._text.mark(now, "near_limit")
+            self._show(now, NEAR_LIMIT)
+
+    def _show(self, now: float, data: bytes) -> None:
+        assert self._text is not None  # nosec B101  # for the type checker
+        self._shown += len(data)
+        self._text.output(now, data)
+        self._record(now)
+        self.to_page += self._sending.output(now, data)
+
+    def taken(self, now: float, size: int) -> None:
+        """The terminal took the first `size` bytes of `to_terminal`."""
+        del self.to_terminal[:size]
+        if not self._sending.over:
+            self._may_acknowledge(now)
+
+    def hold_idle(self, now: float, held: bool) -> None:
+        """The idle clock stands still while the package manager works."""
+        self._look(now)
+        if held and self._idle_held is None:
+            self._idle_held = now
+        elif not held and self._idle_held is not None:
+            self._idle_limit += now - self._idle_held
+            self._idle_held = None
+
+    # --- the recording --------------------------------------------------------------
+
+    def _record(self, now: float) -> None:
+        """Seals the text that waited 5 seconds, or that fills a chunk, or the last."""
+        if self._text is None:
+            return
+        text = self._text.take()
+        if text and not self._chunk:
+            self._chunk_since = now
+        self._chunk += text
+        over = self.reason is not None
+        while self._chunk and (
+            over or len(self._chunk) >= BODY_MAX or now >= self._chunk_at
+        ):
+            piece = bytes(self._chunk[:BODY_MAX])
+            del self._chunk[:BODY_MAX]
+            self._chunk_since = now
+            last = over and not self._chunk
+            self.to_store += self._storage.add(now, self._sealed.chunk(piece, last))
+
+    def store_message(self, now: float, message: bytes) -> None:
+        self._look(now)
+        try:
+            self.to_store += self._storage.read(message)
+        except Fault:
+            self.end(now, NOT_STORED)
+            self.store_over = True
+
+    def store_lost(self) -> None:
+        """The next connection starts with the server's `stored`."""
+        self.to_store.clear()
+        self._storage.lost()
+
+    # --- the page --------------------------------------------------------------------
+
+    def page_lost(self, now: float) -> None:
+        self._look(now)
+        self.to_page.clear()
+        self._transport.lost()
+        self._ack_at = NEVER
+        if self._page_up:
+            self._page_up = False
+            self._mark(now, "connection_lost")
+
+    def page_back(self, now: float) -> None:
+        self.page_lost(now)
+        self._page_up = True
+        self.to_page.append(self._transport.back())
+        self._unacknowledged = 0
+        self._mark(now, "connection_back")
+
+    def _mark(self, now: float, word: str) -> None:
+        if self._text is not None and self.reason is None:
+            self._text.mark(now, word)
+            self._record(now)
+
+    def page_message(self, now: float, message: bytes) -> None:
+        self._look(now)
+        if self.page_over:
+            return
+        try:
+            sealed, again = self._transport.read(message)
+            self.to_page += again
+            if self._sending.over:
+                # Only what it acknowledges still matters.
+                self.page_over = self._transport.all_held
+                return
+            if sealed is not None:
+                self._read(now, *self._page_frames.open(sealed))
+        except Fault:
+            self.page_over = self._sending.over
+            self.end(now, ERROR)
+            return
+        if self._sending.over:
+            return
+        self._sent_close(now, self._sending.go_on(now))
+        self._unacknowledged += len(message) if sealed is not None else 0
+        self._may_acknowledge(now)
+
+    def _read(self, now: float, kind: int, body: bytes) -> None:
+        if kind == PAGE_CLOSE:
+            self._close(now, CLOSED_BY_PERSON)
+        elif kind == ALIVE:
+            self._clock.alive(int.from_bytes(body, "big"))
+            self._answered = True
+        elif kind == RESIZE:
+            self.size = read_size(body)
+            if self._text is not None and self.reason is None:
+                self._text.resize(now, self.size)
+                self._record(now)
+        elif kind in (TYPED, STAY):
+            self._idle_limit = now + self._idle
+            self._idle_held = None if self._idle_held is None else now
+        if kind in (TYPED, ANSWER) and self.reason is None:
+            self.to_terminal += body
+            if len(self.to_terminal) > TYPING_MOST:
+                raise Fault("more typing than the page's window lets through")
+
+    # --- what the page is told of its own frames ---------------------------------------
+
+    def _may_acknowledge(self, now: float) -> None:
+        if len(self.to_terminal) <= TYPING_WAITS:
+            self._transport.release()
+        if self._transport.owes_ack and self._transport.ready:
+            at_once = self._unacknowledged >= ACK_AT_ONCE
+            self._ack_at = min(self._ack_at, now if at_once else now + ACK_AFTER)
+            self._acknowledge(now)
+
+    def _acknowledge(self, now: float) -> None:
+        if now >= self._ack_at:
+            self._ack_at = NEVER
+            self._unacknowledged = 0
+            self.to_page.append(self._transport.ack())
