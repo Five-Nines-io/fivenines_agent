@@ -82,12 +82,33 @@ set -u
 flavor=$1
 fail=0
 
+# Each step that downloads says its seconds, in the log whatever the caller
+# does with its output: a slow run then names its cause.
+exec 3>&1
+timed() {
+  label=$1
+  shift
+  began=$(date +%s)
+  "$@"
+  timed_rc=$?
+  echo "  $(($(date +%s) - began))s $label" >&3
+  return "$timed_rc"
+}
+
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
 # mirror, the second call takes whatever there is, at dnf's own pace: the
 # limit may only save time, never cost a package.
-dnf_install() {
-  dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
+patient_dnf() {
+  dnf --setopt=timeout=10 --setopt=minrate=1000k "$@" || dnf "$@"
+}
+
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace. For downloads alone: nothing a check decides on goes
+# through here.
+patient_apt() {
+  timeout -k 10 60 apt-get "$@" || apt-get "$@"
 }
 
 . /etc/os-release
@@ -100,10 +121,12 @@ if command -v apt-get >/dev/null 2>&1; then
     sed -i 's|deb.debian.org/debian-security|archive.debian.org/debian-security|' \
       /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null
   fi
-  apt-get update -qq >/dev/null
+  timed "apt-get update" patient_apt update -qq >/dev/null
   pkg=sudo
   [ "$flavor" = sudo-rs ] && pkg=sudo-rs
-  apt-get install -y -qq "$pkg" python3 >/dev/null || exit 2
+  timed "apt-get install, the download" \
+    patient_apt install -y -qq --download-only "$pkg" python3 >/dev/null || exit 2
+  timed "apt-get install" apt-get install -y -qq "$pkg" python3 >/dev/null || exit 2
 else
   # Rocky 8's python3 is 3.6, which the agent's modules do not run on;
   # python39 takes /usr/bin/python3. findutils (absent from rockylinux:8's
@@ -112,10 +135,11 @@ else
   # every image so far, named in case one drops them.
   python=python3
   [ "$ID:${VERSION_ID%%.*}" = rocky:8 ] && python=python39
-  dnf_install sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
+  timed "dnf install" \
+    patient_dnf install -y -q sudo "$python" findutils gawk shadow-utils util-linux >/dev/null || exit 2
   # fail2ban is in EPEL on Rocky: its repositories say where it installs.
   if [ "$ID" = rocky ]; then
-    dnf_install epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
+    timed "dnf install epel-release" patient_dnf install -y -q epel-release >/dev/null 2>&1 || echo "  info EPEL could not be enabled"
   fi
 fi
 python3 --version 2>&1 | sed 's/^/  /'
@@ -165,7 +189,7 @@ package_files() {
   if command -v apt-get >/dev/null 2>&1; then
     debs=$(mktemp -d)
     chmod 755 "$debs"
-    (cd "$debs" && apt-get download -qq "$1" >/dev/null 2>&1) || return 1
+    (cd "$debs" && patient_apt download -qq "$1" >/dev/null 2>&1) || return 1
     # Regular files only: field 6 of dpkg-deb -c is the path, as ./usr/...
     dpkg-deb -c "$debs"/*.deb | awk '/^-/ { sub(/^\./, "", $6); print $6 }'
     rm -rf "$debs"
@@ -188,11 +212,11 @@ tool_path() {
     printf '%s' "$fallback"
   fi
 }
-SMARTCTL=$(tool_path smartctl)
-NVME=$(tool_path nvme)
-MDADM=$(tool_path mdadm)
-F2B=$(tool_path fail2ban-client)
-WG=$(tool_path wg)
+SMARTCTL=$(timed "find smartctl" tool_path smartctl)
+NVME=$(timed "find nvme" tool_path nvme)
+MDADM=$(timed "find mdadm" tool_path mdadm)
+F2B=$(timed "find fail2ban-client" tool_path fail2ban-client)
+WG=$(timed "find wg" tool_path wg)
 if [ "$flavor" = sudo-rs ] && ! sudo --version 2>&1 | grep -qi 'sudo-rs'; then
   for candidate in /usr/bin/sudo-rs /usr/lib/cargo/bin/sudo; do
     if [ -x "$candidate" ]; then
@@ -594,9 +618,11 @@ CASE_TIMEOUT=600
 
 # $1 index, $2 image, $3 sudo flavor
 run_case() {
+  start=$(date +%s)
   # The newest build of the tag; `run` tries once more when there is none here.
   timeout -s KILL 120 docker pull -q "$2" > /dev/null 2>&1 \
     || echo "  (docker pull failed: this may be an older build of the image)" > "$WORK/log.$1"
+  echo "  $(($(date +%s) - start))s docker pull" >> "$WORK/log.$1"
   timeout -s KILL "$CASE_TIMEOUT" docker run --rm --name "sudo-mail-$$-$1" \
     -v "$ROOT:/src:ro" -v "$WORK:/work:ro" "$2" sh /work/case.sh "$3" \
     >> "$WORK/log.$1" 2>&1
@@ -606,7 +632,10 @@ run_case() {
     timeout -s KILL 30 docker kill "sudo-mail-$$-$1" > /dev/null 2>&1 \
       && echo "  Stopped after ${CASE_TIMEOUT}s" >> "$WORK/log.$1"
   fi
+  seconds=$(($(date +%s) - start))
+  echo "$seconds" > "$WORK/seconds.$1"
   echo "$rc" > "$WORK/rc.$1"
+  echo "$2: done in ${seconds}s"
 }
 
 FAIL=0
@@ -634,9 +663,9 @@ while [ "$first" -le "$total" ]; do
     echo "== $1 ($2)"
     cat "$WORK/log.$i"
     if [ "$(cat "$WORK/rc.$i" 2>/dev/null)" = 0 ]; then
-      echo "  ok   $1"
+      echo "  ok   $1 ($(cat "$WORK/seconds.$i")s)"
     else
-      echo "  FAIL $1 (exit $(cat "$WORK/rc.$i" 2>/dev/null))"
+      echo "  FAIL $1 (exit $(cat "$WORK/rc.$i" 2>/dev/null), $(cat "$WORK/seconds.$i" 2>/dev/null)s)"
       FAIL=$((FAIL + 1))
     fi
     echo ""
