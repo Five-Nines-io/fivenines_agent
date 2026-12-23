@@ -123,9 +123,13 @@ def test_another_file_with_the_same_name(fake, lock, tmp_path):
         open(other + ".go", "w").close()
 
 
-def test_the_table_is_read_again(fake, lock, monkeypatch):
-    """A kernel before 4.1 does not say it with the files of a process."""
-    tables = iter(["/dev/null", "/dev/null", "/proc/locks", "/dev/null"])
+@pytest.mark.parametrize("at", range(6))
+def test_the_table_is_read_again(fake, lock, monkeypatch, at):
+    """Three times in a row, before the look and after it. A kernel before 4.1 does
+    not say it with the files of a process."""
+    says = ["/dev/null"] * (6 if at < 3 else 9)
+    says[at] = "/proc/locks"
+    tables = iter(says)
     monkeypatch.setattr(packages, "LOCKED", re.compile("nothing"))
     real = open
     monkeypatch.setattr(

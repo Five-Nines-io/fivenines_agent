@@ -26,7 +26,7 @@ HELD = re.compile(
 )
 # What Linux 4.1 and later say of a file that a process has open.
 LOCKED = re.compile(r"^lock:\s*\d+: (?:POSIX|FLOCK) +\S+ +WRITE ", re.MULTILINE)
-SURE = 3
+SURE = 3  # readings of the table in a row, which count as one
 TABLES_MOST = 10
 TICKS = os.sysconf("SC_CLK_TCK")  # a second, where /proc says when one began
 
@@ -124,18 +124,20 @@ def holders(machine: Machine, sure: bool = False) -> Look:
     that was not looked at.
 
     The kernel gives its table a page at a time, and one that is held is missing from
-    it when another goes away at that moment. To be `sure`, it is read `SURE` times,
-    and the files of each process of root are looked at, which misses none."""
+    it when another goes away at that moment. To be `sure`, it is read `SURE` times in
+    a row, the first time too: one that lets go after that is known by it alone. And
+    the files of each process of root are looked at, which misses none."""
     failed: list[OSError] = []
     held: dict[Process, str] = {}
     rows: dict[tuple[int, int], float] = {}  # and the time before its last table
     known: dict[int, float] = {}  # who was looked at, and the same
-    for tables in range(1, TABLES_MOST + 1):
-        now = time.clock_gettime(time.CLOCK_BOOTTIME) * TICKS
-        try:
-            rows.update(dict.fromkeys(_in_table(machine), now))
-        except OSError as error:
-            failed.append(error)  # the files of each process can still tell
+    for tables in range(TABLES_MOST):
+        for _ in range(SURE if sure else 1):
+            now = time.clock_gettime(time.CLOCK_BOOTTIME) * TICKS
+            try:
+                rows.update(dict.fromkeys(_in_table(machine), now))
+            except OSError as error:
+                failed.append(error)  # the files of each process can still tell
         files = _files(machine, failed)
         paths = {found.st_ino: path for path, found in files}
         seen = {
@@ -144,11 +146,9 @@ def holders(machine: Machine, sure: bool = False) -> Look:
             if number in paths
             and (pid not in known or _began_after(pid, known[pid], failed))
         }
-        every = sure and tables == 1 and bool(files)
+        every = sure and not tables and bool(files)
         if not every and not seen:
-            if not sure or tables >= SURE:
-                break
-            continue
+            break
         ours, whole = below()
         if not whole:
             failed.append(OSError(errno.EIO, "not every process can be read"))

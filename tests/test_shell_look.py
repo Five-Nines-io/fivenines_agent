@@ -54,6 +54,8 @@ class World:
         self.events, self.reads = events, 0
         self.fails = Counter()  # what cannot be read, and how often still
         self.left_out = set()  # of the next table
+        self.hidden = set()  # from the reading of the table just now
+        self.named = set()  # by a table
         self.had = {one for one in self.all.values() if one.lock}
         self.took = set()  # and no table said it yet: nobody can know it
         self.ever = set(self.had)
@@ -62,7 +64,10 @@ class World:
 
     def let_go(self, pid):
         if pid in self.all:
-            self.all[pid].lock = None
+            one = self.all[pid]
+            one.lock = None
+            if one in self.hidden - self.named:  # between two readings in a row
+                self.had.discard(one)  # nobody can know it
 
     def take(self, pid):
         held = {one.lock for one in self.all.values()}
@@ -112,8 +117,10 @@ class World:
         for event, *arguments in self.events.get(self.reads, ()):
             getattr(self, event)(*arguments)
         self.reads += 1
+        self.hidden.clear()
         if self.fails[what] > 0:
             self.fails[what] -= 1
+            self.hidden = set(self.all.values()) if what == "the table" else set()
             raise OSError(5, "Input/output error")
 
     def _one(self, path):
@@ -138,6 +145,8 @@ class World:
             }
             self.had |= self.took & seen
             self.took -= seen
+            self.named |= seen
+            self.hidden = {self.all[pid] for pid in self.left_out if pid in self.all}
             self.left_out.clear()
             return io.StringIO("".join(rows))
         pid, one = self._one(path)
@@ -258,6 +267,11 @@ EVENTS = [
 ]
 
 
+# Before the first read it had no lock, or was not there. But the first table can
+# leave one out, or fail, as each other one.
+AT_FIRST = [event for event in EVENTS if event[0] in ("leave_out", "fail")]
+
+
 @pytest.fixture(autouse=True)
 def limit(monkeypatch):
     monkeypatch.setattr(running, "UNSURE_LIMIT", LIMIT)
@@ -282,8 +296,8 @@ def said(found):
 @pytest.mark.parametrize("held", HELD)
 def test_an_event_between_any_two_reads(monkeypatch, held):
     found = []
-    for at in range(1, places(monkeypatch, HELD[held]) + 1):
-        for event in EVENTS:
+    for at in range(places(monkeypatch, HELD[held]) + 1):
+        for event in EVENTS if at else AT_FIRST:
             what = wrong(monkeypatch, HELD[held], {at: [event]})
             if what:
                 found.append((held, (at, event), what))
@@ -293,6 +307,9 @@ def test_an_event_between_any_two_reads(monkeypatch, held):
 @pytest.mark.parametrize(
     "held, first, then",
     [
+        ("one", ("leave_out", APT), ("let_go", APT)),
+        ("the one below", ("leave_out", DPKG), ("let_go", DPKG)),
+        ("one", ("fail", "the table", ONCE), ("let_go", APT)),
         ("one", ("fail", "the list", ONCE), ("let_go", APT)),
         ("one", ("fail", "a lock's file", ONCE), ("let_go", APT)),
         ("one that is not ours", ("give", OTHER, ME), ("take", OTHER)),
@@ -302,7 +319,9 @@ def test_two_events_that_belong_together(monkeypatch, held, first, then):
     """At every two places. What the table said is kept until somebody can say who it
     is, and a number is another's from then on."""
     found, most = [], places(monkeypatch, HELD[held]) // 2
-    for one, two in itertools.combinations_with_replacement(range(1, most), 2):
+    for one, two in itertools.combinations_with_replacement(range(most), 2):
+        if not two:
+            continue
         events = {one: [first]}
         events.setdefault(two, []).append(then)
         broken = wrong(monkeypatch, HELD[held], events)
@@ -318,9 +337,9 @@ def test_two_events(monkeypatch):
     most = {name: places(monkeypatch, held) for name, held in HELD.items()}
     for _ in range(int(os.environ.get("LOOK_RUNS", "4000"))):
         name = draw.choice(list(HELD))
-        ats = sorted(draw.randint(1, most[name]) for _ in range(2))
         events = {}
-        for at, event in zip(ats, draw.choices(EVENTS, k=2)):
+        for at in sorted(draw.randint(0, most[name]) for _ in range(2)):
+            event = draw.choice(EVENTS if at else AT_FIRST)
             events.setdefault(at, []).append(event)
         what = wrong(monkeypatch, HELD[name], events)
         if what:
