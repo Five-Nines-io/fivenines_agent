@@ -1451,6 +1451,7 @@ jobs:
             @('Get-ManifestDigest', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Save-ReleaseFile', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Confirm-ReleaseMsi', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Write-MinVersionWarning', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-PreflightVerdict', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Invoke-AccountPreflight', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('New-PrivateWorkDirectory', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1820,6 +1821,27 @@ jobs:
           & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ci\test-windows-updater.ps1
           if ($LASTEXITCODE -ne 0) { throw "the updater tests failed (exit $LASTEXITCODE)" }
           if (-not (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP "updater-tests-done"))) { throw "the updater tests ended before their last check" }
+
+      # Other programs tell an updater that keeps an oldest accepted version
+      # (#497) from an earlier one by -Features (this one's answer is checked
+      # by the tests above): v1.24.12's, the last release without it, must
+      # answer with an error.
+      - name: v1.24.12's updater answers -Features with an error
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          git fetch --no-tags --depth 1 origin tag v1.24.12
+          if ($LASTEXITCODE -ne 0) { throw "fetching v1.24.12 failed" }
+          $dir = Join-Path $env:RUNNER_TEMP "updater-v1.24.12"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $old = Join-Path $dir "fivenines_updater.ps1"
+          cmd /c "git show v1.24.12:fivenines_updater.ps1 > `"$old`""
+          if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $old).Length -lt 10000) { throw "v1.24.12's updater was not read" }
+          $said = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $old -Features 2>&1 | Out-String)
+          $code = $LASTEXITCODE
+          Write-Host "exit ${code}: $said"
+          if ($code -eq 0 -or $said -match "min_version") { throw "v1.24.12's updater did not answer with an error" }
+          exit 0
 
       - name: Upload Windows coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -3693,8 +3715,12 @@ jobs:
       # server's request, back to A (a committed release's kept MSI), then
       # B again with the API refusing its sends (rolled back to A, then
       # held), then C, whose agent ends before its first tick (rolled back
-      # to A after three ends, not at the end of the window), served by a local HTTPS mirror signed with the throwaway key
-      # the test packages embed.
+      # to A after three ends, not at the end of the window), served by a
+      # local HTTPS mirror signed with the throwaway key the test packages
+      # embed. C states B as the oldest version the updaters accept
+      # (MIN_VERSION, #497): the rollback goes below it, A keeps running, and
+      # once B is installed again a request for A is refused. Under the veto,
+      # the daily read of the latest release's MIN_VERSION, turned on.
       - name: The updater installs, switches back and rolls back through its task
         shell: powershell
         timeout-minutes: 45
@@ -3731,15 +3757,23 @@ jobs:
 
           # The mirror: v<A>/, v<B>/ and v<C>/, each one signed manifest.
           $mirror = Join-Path $env:RUNNER_TEMP "updater-mirror"
-          foreach ($release in @(@($va, $msiA), @($vb, $msiB), @($vc, $msiC))) {
+          # A and C state a MIN_VERSION, B none (a release from before it).
+          foreach ($release in @(@($va, $msiA, "0.0.0"), @($vb, $msiB, ""), @($vc, $msiC, $vb))) {
             $dir = Join-Path $mirror ("releases\v{0}" -f $release[0])
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
             Copy-Item -LiteralPath $release[1] -Destination (Join-Path $dir "fivenines-agent-windows-amd64.msi")
             [System.IO.File]::WriteAllText((Join-Path $dir "VERSION"), "$($release[0])`n", [System.Text.Encoding]::ASCII)
             $sums = "{0}  fivenines-agent-windows-amd64.msi`n{1}  VERSION`n" -f (Get-Sha256 (Join-Path $dir "fivenines-agent-windows-amd64.msi")), (Get-Sha256 (Join-Path $dir "VERSION"))
+            if ($release[2]) {
+              [System.IO.File]::WriteAllText((Join-Path $dir "MIN_VERSION"), "$($release[2])`n", [System.Text.Encoding]::ASCII)
+              $sums += "{0}  MIN_VERSION`n" -f (Get-Sha256 (Join-Path $dir "MIN_VERSION"))
+            }
             [System.IO.File]::WriteAllText((Join-Path $dir "SHA256SUMS"), $sums, [System.Text.Encoding]::ASCII)
             Invoke-OpenSsl dgst -sha256 -sign "updater-e2e\release.key" -out (Join-Path $dir "SHA256SUMS.sig") (Join-Path $dir "SHA256SUMS")
           }
+          $latest = Join-Path $mirror "releases\latest"
+          New-Item -ItemType Directory -Path $latest -Force | Out-Null
+          [System.IO.File]::WriteAllText((Join-Path $latest "VERSION"), "$va`n", [System.Text.Encoding]::ASCII)
           $tlsKey = Join-Path $env:RUNNER_TEMP "mirror-tls.key"
           $tlsCrt = Join-Path $env:RUNNER_TEMP "mirror-tls.crt"
           Invoke-OpenSsl req -x509 -newkey rsa:2048 -nodes -keyout $tlsKey -out $tlsCrt -days 2 -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1"
@@ -3837,6 +3871,28 @@ jobs:
             $got = "{0} {1} {2}" -f (Get-StatusValue "last_version"), (Get-StatusValue "last_result"), (Get-StatusValue "last_reason")
             if ($got -ne "$Version $Result $Reason") { throw "status: $got, expected $Version $Result $Reason" }
           }
+          # The recorded oldest version, as other programs read it.
+          $contract = (Get-Content tests/fixtures/min_version_contract.json -Raw | ConvertFrom-Json)
+          function Assert-MinVersion($Version) {
+            $path = [Environment]::ExpandEnvironmentVariables($contract.windows.path)
+            $text = [System.IO.File]::ReadAllText($path)
+            if ($text -cne "version=$Version`n") { throw "min_version holds '$text', expected $Version" }
+            $sidType = [System.Security.Principal.SecurityIdentifier]
+            $acl = Get-Acl -LiteralPath $path
+            $granted = @($acl.GetAccessRules($true, $true, $sidType) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique) -join ","
+            Write-Host "min_version: $Version, owner $($acl.GetOwner($sidType).Value), open to $granted"
+            if ($acl.GetOwner($sidType).Value -notin $contract.windows.sids) { throw "min_version's owner is outside the contract" }
+            if ($granted -ne ((@($contract.windows.sids) | Sort-Object) -join ",")) { throw "min_version is open to $granted" }
+            if ((Get-StatusValue "min_version") -ne $Version) { throw "the status says min_version=$(Get-StatusValue 'min_version')" }
+          }
+          function Wait-ReportedMinVersion($Version) {
+            $deadline = (Get-Date).AddMinutes(4)
+            while ((Get-Date) -lt $deadline) {
+              if (@(Get-Requests | Where-Object { $_.agent_update -and $_.agent_update.min_version -eq $Version }).Count -gt 0) { return }
+              Start-Sleep -Seconds 3
+            }
+            throw "the agent did not report min_version $Version"
+          }
 
           try {
             # A, with AUTOUPDATE=0.
@@ -3852,6 +3908,13 @@ jobs:
             Restart-Service -Name $service
             Wait-Metrics $va $since
             $script:sid = Get-AccountSid
+            $minFile = Join-Path (Split-Path -Parent $installed) "MIN_VERSION"
+            $repoMin = [System.IO.File]::ReadAllText((Resolve-Path "MIN_VERSION").Path).Trim()
+            if ([System.IO.File]::ReadAllText($minFile).Trim() -ne $repoMin) { throw "the MSI's MIN_VERSION is not the repository's" }
+            $features = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -Features)
+            if ($LASTEXITCODE -ne 0 -or ($features -join "|") -cne $contract.feature_line) { throw "-Features: exit $LASTEXITCODE, $($features -join '|')" }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -MinVersionRefresh on
+            if ($LASTEXITCODE -ne 0) { throw "-MinVersionRefresh on failed" }
 
             # The veto: the request is left alone.
             Set-Control @{ agent_update = @{ version = $vb; retry = "e2e-1" } }
@@ -3859,6 +3922,10 @@ jobs:
             Invoke-UpdaterTask "vetoed"
             Assert-Installed $va
             if ((Get-StatusValue "enabled") -ne "0") { throw "the status does not say disabled" }
+            Assert-MinVersion $repoMin
+            if (-not (Test-Path -LiteralPath (Join-Path $stateDir "min_version_checked"))) { throw "the latest release's MIN_VERSION was not read under the veto" }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -MinVersionRefresh off
+            if ($LASTEXITCODE -ne 0) { throw "-MinVersionRefresh off failed" }
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -Enable
             if ($LASTEXITCODE -ne 0) { throw "-Enable failed" }
 
@@ -3913,11 +3980,39 @@ jobs:
             $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
             Wait-Metrics $va $since
 
+            # C's manifest stated B: recorded, A running below it.
+            Assert-MinVersion $vb
+            if ((Get-StatusValue "on_disk") -ne $vb) { throw "on_disk: $(Get-StatusValue 'on_disk'), expected $vb alone" }
+            Wait-ReportedMinVersion $vb
+
+            # B again, at that version, by an administrator (it was rolled
+            # back above: a request would wait for a new nonce's hour). One
+            # run at a time: the task's own may hold the lock.
+            Set-Control @{ agent_update = @{ version = $va; retry = "e2e-5" } }
+            for ($i = 0; $i -lt 5 -and @(Get-Products)[0].DisplayVersion -ne $vb; $i++) {
+              if ($i -gt 0) { Start-Sleep -Seconds 60 }
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -UpdateNow -Version $vb
+              if ($LASTEXITCODE -ne 0) { throw "-UpdateNow -Version $vb exited $LASTEXITCODE" }
+            }
+            Assert-Installed $vb
+
+            # Then A, committed here and its MSI kept: refused, by the
+            # server's request and by an administrator's.
+            Wait-Request $va
+            Invoke-UpdaterTask "B to A, older than the oldest accepted version"
+            Assert-Installed $vb
+            Assert-Last $va "refused" "below_min_version"
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -UpdateNow -Version $va
+            Assert-Installed $vb
+            Assert-Last $va "refused" "below_min_version"
+            Assert-MinVersion $vb
+
             # A full uninstall takes the task, the state and the veto.
-            $code = (Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn /l*v `"$logs\uninstall-a.log`"" -Wait -PassThru).ExitCode
+            $code = (Start-Process msiexec -ArgumentList "/x `"$msiB`" /qn /l*v `"$logs\uninstall-b.log`"" -Wait -PassThru).ExitCode
             if ($code -ne 0) { throw "uninstalling failed: $code" }
             if (Get-ScheduledTask -TaskPath $taskPath -TaskName $taskName -ErrorAction SilentlyContinue) { throw "the uninstall left the task" }
             if (Test-Path -LiteralPath $stateDir) { throw "the uninstall left $stateDir" }
+            if (Test-Path -LiteralPath $minFile) { throw "the uninstall left $minFile" }
             if ($null -ne (Get-ItemProperty "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent" -Name AutoUpdate -ErrorAction SilentlyContinue)) { throw "the uninstall left the AutoUpdate value" }
             Write-Host "The updater installed, switched back and rolled back through its task."
           } finally {
@@ -3925,7 +4020,9 @@ jobs:
             Copy-Item -LiteralPath (Join-Path $state "requests.jsonl") -Destination $logs -ErrorAction SilentlyContinue
             foreach ($p in @($mock, $mirrorProcess)) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
             Remove-Item -LiteralPath ("Cert:\LocalMachine\Root\" + $trusted.Thumbprint) -ErrorAction SilentlyContinue
-            if (@(Get-Products).Count -gt 0) { Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }
+            foreach ($msi in @($msiA, $msiB)) {
+              if (@(Get-Products).Count -gt 0) { Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait | Out-Null }
+            }
           }
 
       - name: Cleanup service account

@@ -94,6 +94,14 @@ def agent(network):
     one.uptime_checks.forget()
 
 
+def whole_seconds():
+    """time.monotonic() without its fraction. A minute added to it is then a
+    minute exactly: next to a power of two (512 s after the machine started,
+    1024 s...), `now + 60 - now` can read 59.99999999999994, and a check with
+    an interval of 60 is not due yet."""
+    return float(int(time.monotonic()))
+
+
 def tick(agent, config, started=None):
     """One tick of the collection loop, for its uptime checks alone."""
     started = time.monotonic() if started is None else started
@@ -505,7 +513,7 @@ def test_a_name_checked_at_the_address_it_resolves_to(agent, network, protocol):
     network.names["nas.lan"] = "10.1.2.3"
     network.pings["10.1.2.3"] = PingResult(3, [1.0, 2.0, 4.5], False)
     network.connects["10.1.2.3"] = ConnectResult(2.5)
-    now = time.monotonic()
+    now = whole_seconds()
     (result,) = tick(agent, {"uptime_checks": [entry]}, now)["uptime_checks"]
     assert (result["address"], result["rtt_ms"]) == ("10.1.2.3", 2.5)
     # Resolved again at each turn, and judged again.
@@ -536,7 +544,7 @@ def test_a_vote_is_kept_before_a_newer_not_checked(agent, network):
     next turn, which says less."""
     config = SCENARIOS["icmp_passed"]["config"]
     network.pings["172.16.10.40"] = PingResult(3, [], False)
-    now = time.monotonic()
+    now = whole_seconds()
     agent.config = config
     agent._begin_uptime_checks({}, now - 60)
     idle(agent)

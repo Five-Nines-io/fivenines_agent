@@ -4881,13 +4881,17 @@ for _f in fivenines_updater.sh fivenines-agent-updater.service fivenines-agent-u
   fivenines-agent-updater.timer fivenines-agent-updater.openrc; do
   printf 'new %s\n' "$_f" > "$UPD/src/fivenines-agent-linux-amd64/updater/$_f"
 done
+( cd "$UPD/src" && tar -czf "$UPD/agent-before-min.tar.gz" fivenines-agent-linux-amd64 )
+printf '1.20.0\n' > "$UPD/src/fivenines-agent-linux-amd64/updater/MIN_VERSION"
+printf 'echo "min_version=1"\n' >> "$UPD/src/fivenines-agent-linux-amd64/updater/fivenines_updater.sh"
 ( cd "$UPD/src" && tar -czf "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 )
-sed -n '/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p;/^active_updater_version()/,/^}/p;/^is_release_version()/,/^}/p;/^release_version_older()/,/^}/p' "$COMMON" \
+sed -n '/^warn_below_min_version()/,/^}/p;/^install_updater_files()/,/^}/p;/^restore_updater_files()/,/^}/p;/^restore_legacy_launcher()/,/^}/p;/^active_updater_version()/,/^}/p;/^is_release_version()/,/^}/p;/^release_version_older()/,/^}/p' "$COMMON" \
   | sed "s|/usr/local/libexec/fivenines|$UPD/libexec|g;s|/etc/fivenines_updater.conf|$UPD/conf|g
          s|/var/lib/fivenines-updater|$UPD/state|g
          s|/etc/systemd/system|$UPD/units|g;s|/run/systemd/system|$UPD/run-systemd|g" > "$UPD/fns.sh"
 # Runs it in a fresh scratch: $1 the setting (0, 1, keep), $2 what was there
-# (none, or old: an updater, a unit and enabled=1), $3 the launcher (link or
+# (none, or old: an updater, a unit and enabled=1; floor: the same, the
+# updater keeping an oldest accepted version, with its MIN_VERSION), $3 the launcher (link or
 # file, or dir); then $4 restore: the restore helpers run, as an installer
 # does when the updater installed nothing (rolledback: after the updater's
 # rollback left the launcher a link to the moved binary); $5 the active
@@ -4921,9 +4925,13 @@ upd_run() {
       mkdir -p "$UPD/libexec"
       ln -s /dev/null "$UPD/libexec/fivenines_updater.sh"
     fi
-    if [ "$2" = old ]; then
+    if [ "$2" = old ] || [ "$2" = floor ]; then
       mkdir -p "$UPD/libexec"
       printf 'old updater\n' > "$UPD/libexec/fivenines_updater.sh"
+      if [ "$2" = floor ]; then
+        printf 'echo "min_version=1"\n' >> "$UPD/libexec/fivenines_updater.sh"
+        printf '1.19.0\n' > "$UPD/libexec/MIN_VERSION"
+      fi
       printf 'old timer\n' > "$UPD/units/fivenines-agent-updater.timer"
       printf 'enabled=1\n' > "$UPD/conf"
     fi
@@ -4946,7 +4954,7 @@ upd_run() {
     # shellcheck source=/dev/null
     . "$UPD/fns.sh"
     rc=0
-    install_updater_files "$UPD/agent.tar.gz" fivenines-agent-linux-amd64 "$1" || rc=$?
+    install_updater_files "${UPD_TARBALL:-$UPD/agent.tar.gz}" fivenines-agent-linux-amd64 "$1" || rc=$?
     if [ "${4:-}" = rolledback ]; then
       ln -s "$UPD/opt/fivenines_agent.legacy" "$UPD/opt/fivenines_agent"
     fi
@@ -5001,6 +5009,70 @@ check "the release compared with the active updater is the tarball's, never a ma
   "$(RELEASE_VERSION=1.30.0 upd_run keep old link "" 1.31.0 "" | cut -d'|' -f3)" "new fivenines_updater.sh"
 check "a newer release replaces the active updater" \
   "$(upd_run keep old link "" 1.30.0 1.31.0 | cut -d'|' -f3)" "new fivenines_updater.sh"
+# The oldest version the updaters accept (#497), beside the updater script.
+upd_min() {
+  upd_run "$@" > /dev/null
+  cat "$UPD/libexec/MIN_VERSION" 2>/dev/null || echo none
+}
+check "the release's MIN_VERSION stands beside its updater" "$(upd_min keep none link)" "1.20.0"
+check "a release from before MIN_VERSION installs its updater without one" \
+  "$(UPD_TARBALL="$UPD/agent-before-min.tar.gz" upd_run keep none link | cut -d'|' -f1,3)|$(UPD_TARBALL="$UPD/agent-before-min.tar.gz" upd_min keep none link)" \
+  "0|new fivenines_updater.sh|none"
+check "a release the updater did not install takes its MIN_VERSION back" "$(upd_min keep old link restore)" "none"
+check "an older release than the active updater's leaves no MIN_VERSION of its own" \
+  "$(upd_min keep old link "" 1.31.0 1.30.0)" "none"
+# A pinned digest or a custom URL: the release's version is not known, and its
+# updater replaces the active one, unless it is from before MIN_VERSION and
+# the active one is not.
+check "a release of unknown version from before MIN_VERSION leaves the active updater that keeps one" \
+  "$(UPD_TARBALL="$UPD/agent-before-min.tar.gz" upd_run keep floor link "" 1.31.0 "")|$(cat "$UPD/libexec/MIN_VERSION")|$(head -n 1 "$UPD/units/fivenines-agent-updater.timer")" \
+  "0|enabled=1|old updater||link|1.19.0|old timer"
+check "... and one that keeps it too replaces it" \
+  "$(upd_run keep floor link "" 1.31.0 "" | cut -d'|' -f3)|$(cat "$UPD/libexec/MIN_VERSION")" "new fivenines_updater.sh|1.20.0"
+check "... as one from before it replaces an updater from before it" \
+  "$(UPD_TARBALL="$UPD/agent-before-min.tar.gz" upd_run keep old link "" 1.31.0 "" | cut -d'|' -f3)" "new fivenines_updater.sh"
+check "the installers know this repository's updater as one that keeps the oldest accepted version" \
+  "$(grep -cF 'min_version=1' "$ROOT/fivenines_updater.sh" | sed 's/^[1-9][0-9]*$/yes/')" "yes"
+# warn_below_min_version: $1 the recorded file's content (none: no file, link:
+# a link to one), $2 the release's version. Prints its status and what it said.
+wbm_run() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    print_warning() { echo "$1"; }
+    # shellcheck disable=SC2317,SC2329
+    stat() { echo "${WBM_OWNER:-0}"; }
+    rm -rf "${UPD:?}/state"
+    mkdir -p "$UPD/state"
+    case "$1" in
+      none) ;;
+      link)
+        printf 'version=1.30.0\n' > "$UPD/state/elsewhere"
+        ln -s "$UPD/state/elsewhere" "$UPD/state/min_version"
+        ;;
+      *) printf '%s\n' "$1" > "$UPD/state/min_version" ;;
+    esac
+    AGENT_RELEASE_VERSION="$2"
+    # shellcheck source=/dev/null
+    . "$UPD/fns.sh"
+    rc=0
+    said=$(warn_below_min_version) || rc=$?
+    case "$said" in
+      "") said=nothing ;;
+      *"version is not known. That limit stays.") said=unknown ;;
+      "Release $2 is older than 1.30.0, "*"that limit stays.") said=older ;;
+    esac
+    printf '%s|%s' "$rc" "$said"
+  )
+}
+check "a release below the recorded oldest version is said, and installed" "$(wbm_run version=1.30.0 1.29.9)" "0|older"
+check "the versions compare as numbers" "$(wbm_run version=1.30.0 1.4.0)" "0|older"
+check "one at it is not" "$(wbm_run version=1.30.0 1.30.0)" "0|nothing"
+check "a build whose version is not known is said as such" "$(wbm_run version=1.30.0 "")" "0|unknown"
+check "0.0.0 and no record say nothing" "$(wbm_run version=0.0.0 "")$(wbm_run none 1.0.0)$(wbm_run version=junk 1.0.0)" "0|nothing0|nothing0|nothing"
+check "a record that is a link, or not root's, is not read" "$(wbm_run link 1.0.0)$(WBM_OWNER=1000 wbm_run version=1.30.0 1.0.0)" "0|nothing0|nothing"
+check "each installer says it before it unpacks a release the updater does not install" \
+  "$(in_order "$ROOT/fivenines_setup.sh" '      warn_below_min_version' '      print_warning "Extracting agent')|$(in_order "$ROOT/fivenines_update.sh" 'exec sh /usr/local/libexec/fivenines/fivenines_updater.sh' 'warn_below_min_version' 'print_warning "Extracting agent')" \
+  "yes|yes"
 check "a directory at the launcher's name: installed without the updater, the directory left" \
   "$(upd_run keep none dir | cut -d'|' -f1,3,4,5)" "2|||dir"
 check "--no-auto-update still turns the installed updater off when the release installs without it" \

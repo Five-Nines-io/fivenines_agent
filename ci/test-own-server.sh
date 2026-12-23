@@ -302,7 +302,8 @@ prepare_tree() {
 
 # Release $1 of the tree $2, whose agent behaves as $3 (ci/fake_agent.sh),
 # signed by the key $4: the fake agent, which notes what its .env and TOKEN
-# are each time it starts.
+# are each time it starts. $5: the oldest version it states (MIN_VERSION, in
+# the release and in the tarball); without it, a release from before that file.
 make_release() {
     mr_dir="$LAB/releases/$1"
     rm -rf "${LAB:?}/releases/$1" "${LAB:?}/tree"
@@ -339,6 +340,10 @@ START
     for mr_f in fivenines_updater.sh $UNITS; do
         cp "$2/$mr_f" "$LAB/tree/$BIN/updater/$mr_f"
     done
+    if [ -n "${5:-}" ]; then
+        echo "$5" > "$LAB/tree/$BIN/updater/MIN_VERSION"
+        echo "$5" > "$mr_dir/MIN_VERSION"
+    fi
     (cd "$LAB/tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
     for mr_f in $SCRIPTS $UNITS; do
         cp "$2/$mr_f" "$mr_dir/$mr_f"
@@ -837,6 +842,8 @@ make_release 1.30.0 "$TREE"
 make_release 1.31.0 "$TREE"
 make_release 1.32.0 "$TREE"
 make_release 1.33.0 "$TREE" crash
+make_release 1.34.0 "$TREE" healthy release 1.29.0
+make_release 1.35.0 "$TREE" healthy release 1.29.1
 CA="$LAB/own-ca.crt"
 chmod 644 "$LAB"/*-ca.crt
 RECORD="$R/etc/fivenines_updater.conf"
@@ -883,7 +890,7 @@ live_is() {
 SYS="$R/opt/fivenines/fivenines_agent"
 
 TOKEN1=lab-token-0001
-PARTS="${3:-refused system records move undone user unraid trusted}"
+PARTS="${3:-refused system records daily move undone user unraid trusted}"
 wants() {
     case " $PARTS " in *" $1 "*) clean_host ;; *) return 1 ;; esac
 }
@@ -1050,6 +1057,90 @@ mkdir "$R/var/lib/fivenines-updater/server_bundle.crt"
 rm -f "$ETC/update_request"
 step cut-next sh "$UPDATER" --once
 check "the next run closes it, whatever it cannot write" "grep -Eq '^phase=(committed|rolled_back)' '$R/var/lib/fivenines-updater/journal' && service_runs"
+
+fi
+
+if wants daily; then
+echo "--- the daily read of the latest MIN_VERSION ---"
+STATE="$R/var/lib/fivenines-updater"
+# What the updater knows of its last read, a day ago; $1: the last release read.
+read_due() {
+    echo at=1000 > "$STATE/min_version_checked"
+    printf 'at=1000\nversion=%s\n' "$1" > "$STATE/min_version_tried"
+}
+floor_is() {
+    [ "$(cat "$STATE/min_version")" = "version=$1" ]
+}
+read_ok() {
+    [ "$(sed -n 's/^at=//p' "$STATE/min_version_checked")" -gt 1000 ]
+}
+# The files of a release the step asked your server for.
+release_files() {
+    asked | sed -n 's|^GET [^ ]* /agent/||p' | tr '\n' ' '
+}
+step setup sh "$(script fivenines_setup.sh)" "$TOKEN1" --server "$OWN" --ca-file "$CA"
+check "installed, no release having stated an oldest version" "[ $RC -eq 0 ] && live_is '$SYS' 1.29.0 && starts_right $TOKEN1"
+step daily-off sh "$UPDATER" --once
+check "off by default: nobody is asked" "[ $RC -eq 0 ] && [ -z \"\$(asked)\" ] && floor_is 0.0.0"
+step daily-on sh "$UPDATER" --min-version-refresh on
+echo 1.34.0 > "$LAB/latest"
+step daily sh "$UPDATER" --once
+check "your server alone is asked, for the latest version and that release's MIN_VERSION" \
+    "[ $RC -eq 0 ] && only_own 5 && [ \"\$(release_files)\" = 'latest/VERSION v1.34.0/SHA256SUMS v1.34.0/SHA256SUMS.sig v1.34.0/VERSION v1.34.0/MIN_VERSION ' ]"
+check "it is recorded, and nothing is installed" "floor_is 1.29.0 && read_ok && live_is '$SYS' 1.29.0"
+read_due 1.34.0
+step daily-next sh "$UPDATER" --once
+check "nothing new: one small request" "[ $RC -eq 0 ] && only_own 1 && [ \"\$(release_files)\" = 'latest/VERSION ' ] && read_ok"
+echo 1.35.0 > "$LAB/latest"
+echo "$OWN_NAME" > "$LAB/down"
+read_due 1.34.0
+step daily-down sh "$UPDATER" --once
+check "your server does not answer: no other is tried, and the read failed" "[ $RC -eq 0 ] && only_own 1 && said 'tried again later' && ! read_ok && floor_is 1.29.0"
+rm -f "$LAB/down"
+step daily-soon sh "$UPDATER" --once
+check "it is not tried again at once" "[ $RC -eq 0 ] && [ -z \"\$(asked)\" ]"
+
+# A record that cannot be used is no reason to ask anybody else.
+cp -p "$RECORD" "$LAB/record"
+for how in empty wrong dangling no-authority; do
+    rm -rf "$RECORD"
+    case "$how" in
+        empty) sed 's/^server=.*/server=/' "$LAB/record" > "$RECORD" ;;
+        wrong) sed 's/^server=.*/server=not an address/' "$LAB/record" > "$RECORD" ;;
+        dangling) ln -s "$LAB/nowhere" "$RECORD" ;;
+        no-authority) sed 's|^ca_file=.*|ca_file=/nowhere/ca.crt|' "$LAB/record" > "$RECORD" ;;
+    esac
+    read_due 1.34.0
+    step "daily-record-$how" sh "$UPDATER" --once
+    check "nobody is asked, the read failed and the run did not" "[ $RC -eq 0 ] && [ ! -s '$LAB/out/$STEP.req' ] && said 'tried again later' && ! read_ok && floor_is 1.29.0"
+done
+
+# An update that cannot be closed: the run stops before it reads the record.
+# Its commit cannot put the release's MIN_VERSION beside the updater: a
+# directory has the name it writes it under first.
+rm -rf "$RECORD"
+cp -p "$LAB/record" "$RECORD"
+BESIDE="$(dirname "$UPDATER")/MIN_VERSION"
+echo 0.0.0 > "$BESIDE"
+mkdir "$BESIDE.fivenines-new"
+step daily-off-again sh "$UPDATER" --min-version-refresh off
+ask_for 1.34.0 1
+step open sh "$UPDATER" --once
+check "an update stays open" "live_is '$SYS' 1.34.0 && grep -q '^phase=committed' '$STATE/journal' && ! grep -qx finished=1 '$STATE/journal'"
+step daily-on-again sh "$UPDATER" --min-version-refresh on
+sed 's/^server=.*/server=/' "$LAB/record" > "$RECORD"
+read_due 1.34.0
+step daily-open-record sh "$UPDATER" --once
+check "with a record that cannot be used, nobody is asked" "[ $RC -ne 0 ] && said 'is not closed yet' && [ ! -s '$LAB/out/$STEP.req' ] && said 'tried again later' && ! read_ok && floor_is 1.29.0"
+cp -p "$LAB/record" "$RECORD"
+read_due 1.34.0
+step daily-open sh "$UPDATER" --once
+check "with your server's, it alone is asked" "[ $RC -ne 0 ] && said 'is not closed yet' && only_own 5 && read_ok && floor_is 1.29.1 && live_is '$SYS' 1.34.0"
+chmod 700 "$BESIDE.fivenines-new"
+rm -rf "$BESIDE.fivenines-new"
+rm -f "$ETC/update_request"
+step daily-closed sh "$UPDATER" --once
+check "the update is closed once it can be" "[ $RC -eq 0 ] && grep -qx finished=1 '$STATE/journal' && [ -z \"\$(asked)\" ] && service_runs"
 
 fi
 

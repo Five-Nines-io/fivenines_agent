@@ -18,11 +18,41 @@
 # owner, bad grammar), the local veto, a crash at each journal phase, the
 # setup lock, a failed download and its backoff, the move from the layout
 # before the updater, and the copy of a Proxmox VE node's Ceph configuration
-# each switch and rollback rewrites with the agent stopped (#410).
+# each switch and rollback rewrites with the agent stopped (#410), and the
+# oldest accepted version, its daily read included (#497).
 set -u
 
-SRC=$(cd "$(dirname "$0")/.." && pwd)
-FAKE_BIN="${1:?usage: test-updater.sh FAKE_AGENT_BINARY}"
+# With 1 or 2 after the binary, that half of the sections alone: CI runs the
+# two side by side, each in a container of its own. A line above a title says
+# which half runs the section, and the release it finds running if it needs one:
+# `half 2 1.45.4`. To move the section, change its 1 or 2. A title without such a
+# line needs what the section above left, and is always in the same half as it.
+# `test-updater.sh titles [1|2]` prints the titles of a half, or all.
+FAKE_BIN="${1:?usage: test-updater.sh FAKE_AGENT_BINARY|titles [1|2]}"
+HALF="${2:-all}"
+case "$HALF" in
+    all | 1 | 2) ;;
+    *) echo "no such half: $HALF"; exit 2 ;;
+esac
+# This script without the other half's sections. LEFT_OUT tells the section
+# after one of those that nothing prepared the release it needs.
+LEFT_OUT=0
+half_script() {
+    awk -v half="$HALF" '
+        /^half / {
+            skip = half != "all" && $2 != half
+            if (skip) print "LEFT_OUT=1"
+        }
+        /^echo ""$/ { skip = 0 }
+        !skip
+    ' "$0"
+}
+if [ "$FAKE_BIN" = titles ]; then
+    half_script | sed -n 's/^echo "=== \(.*\) ==="$/\1/p'
+    exit
+fi
+
+SRC=${UPDATER_TEST_SRC:-$(cd "$(dirname "$0")/.." && pwd)}
 SBX=/sbx
 PASS=0
 FAIL=0
@@ -49,15 +79,35 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 2
 fi
 
+if [ "$HALF" != all ]; then
+    half_file=$(mktemp) && half_script > "$half_file" || exit 1
+    export UPDATER_TEST_SRC="$SRC"
+    exec sh "$half_file" "$FAKE_BIN"
+fi
+
 # ---------------------------------------------------------------------------
 # Tools.
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second call takes whatever there is, at dnf's own pace: the
-# limit may only save time, never cost a package.
+# mirror, the second try takes whatever there is. Each has a limit, and only
+# downloads (under 47 seconds as a rule): the install then takes what they left
+# on the disk, and is never cut in the middle.
 dnf_install() {
-    dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
+    timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
+        || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
+        || {
+            echo "dnf could not download the packages, in two tries of 70 and 190 seconds at most" >&2
+            return 1
+        }
+    dnf install -y -q "$@"
+}
+
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace.
+patient_apt() {
+    timeout -k 10 60 apt-get "$@" || apt-get "$@"
 }
 
 if command -v apk > /dev/null 2>&1; then
@@ -65,7 +115,9 @@ if command -v apk > /dev/null 2>&1; then
     LIBC=alpine
 elif command -v apt-get > /dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq > /dev/null && apt-get install -y -qq openssl python3 wget procps > /dev/null
+    patient_apt update -qq > /dev/null \
+        && patient_apt install -y -qq --download-only openssl python3 wget procps > /dev/null \
+        && apt-get install -y -qq openssl python3 wget procps > /dev/null
     LIBC=linux
 elif command -v dnf > /dev/null 2>&1; then
     dnf_install openssl python3 wget procps-ng findutils util-linux diffutils > /dev/null
@@ -101,7 +153,9 @@ MIRROR="$SBX-mirror"
 rm -rf "$MIRROR"
 mkdir -p "$MIRROR/r2" "$MIRROR/gh"
 PORT=18555
-(cd "$MIRROR" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 > /dev/null 2>&1) &
+# What the mirrors are asked (http.server logs each request).
+HTTP_LOG="$MIRROR.log"
+(cd "$MIRROR" && exec python3 -u -m http.server "$PORT" --bind 127.0.0.1 > /dev/null 2> "$HTTP_LOG") &
 HTTP_PID=$!
 # The stub service's supervisor (Restart=always), outside the sandbox.
 SUP=/tmp/fivenines-test-supervisor.pid
@@ -126,6 +180,9 @@ UPDATER="$SBX/updater.sh"
 # journal_save kills the run once the file crash_at_<phase> exists. With an
 # argument, the health window lasts that many seconds; with a second one, a
 # process that ends without a report is a crash under that many (default 4).
+# Two more hooks: a kill right after the manifest check
+# (crash_after_manifest), and a request the agent writes while the latest
+# version is read (request_during_read).
 make_updater() {
     awk -v pub="$KEYS/test.pub" '
         /^release_signing_pubkey\(\) \{/ {
@@ -156,6 +213,7 @@ make_updater() {
         -e "s|^OPENRC_VALUES=.*|OPENRC_VALUES=$SBX/run/openrc|" \
         -e "s|^R2_URL=.*|R2_URL=\"http://127.0.0.1:$PORT/r2\"|" \
         -e "s|^GITHUB_URL=.*|GITHUB_URL=\"http://127.0.0.1:$PORT/gh\"|" \
+        -e "s|https://github.com/Five-Nines-io/fivenines_agent/releases/latest/download|http://127.0.0.1:$PORT/gh/latest|" \
         -e "s|^SAFE_PATH=.*|SAFE_PATH=$SBX/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
         -e "s|^HEALTH_MIN=.*|HEALTH_MIN=${1:-8}|" \
         -e "s|^HEALTH_MAX=.*|HEALTH_MAX=${1:-20}|" \
@@ -165,6 +223,8 @@ make_updater() {
         -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
         -e "s|/run/systemd/system|$SBX/run/systemd/system|" \
         -e "s|^journal_save() {|journal_save_real() {|" \
+        -e "s|^load_manifest() {|load_manifest_real() {|" \
+        -e "s|^latest_version_hint() {|latest_version_hint_real() {|" \
         | sed '$d' > "$UPDATER"
     cat >> "$UPDATER" << EOF
 journal_save() {
@@ -173,6 +233,26 @@ journal_save() {
         rm -f "$SBX/crash_at_\${J_PHASE}"
         kill -9 \$\$
     fi
+}
+
+load_manifest() {
+    load_manifest_real || return 1
+    if [ -f "$SBX/crash_after_manifest" ]; then
+        rm -f "$SBX/crash_after_manifest"
+        kill -9 \$\$
+    fi
+}
+
+latest_version_hint() {
+    if [ -s "$SBX/request_during_read" ]; then
+        # Renamed into place, as the agent does: written over, it could keep
+        # its inode, size and second, and not read as a new one.
+        printf 'version=%s\n' "\$(cat "$SBX/request_during_read")" > "$CFG/update_request.tmp"
+        "$REAL_CHOWN" fivenines:fivenines "$CFG/update_request.tmp"
+        mv -f "$CFG/update_request.tmp" "$CFG/update_request"
+        rm -f "$SBX/request_during_read"
+    fi
+    latest_version_hint_real
 }
 
 updater_main "\$@"
@@ -281,7 +361,9 @@ sha() {
 }
 
 # make_release VERSION BEHAVIOR [checkfail] [printed-version]: a signed
-# release on both mirrors.
+# release on both mirrors, stating $STATED_MIN as its MIN_VERSION when that is
+# set.
+STATED_MIN=""
 make_release() {
     mr_dir="$MIRROR/r2/v$1"
     rm -rf "$mr_dir" "$MIRROR/gh/v$1"
@@ -308,6 +390,10 @@ make_release() {
         cp "$SRC/$mr_f" "$mr_tree/$BIN/updater/$mr_f"
     done
     printf '# release %s\n' "$1" >> "$mr_tree/$BIN/updater/fivenines-agent.service"
+    if [ -n "$STATED_MIN" ]; then
+        printf '%s\n' "$STATED_MIN" > "$mr_tree/$BIN/updater/MIN_VERSION"
+        cp "$mr_tree/$BIN/updater/MIN_VERSION" "$mr_dir/MIN_VERSION"
+    fi
     (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
     rm -rf "$mr_tree"
     printf '%s\n' "$1" > "$mr_dir/VERSION"
@@ -319,7 +405,7 @@ make_release() {
 sign_release() {
     sr_dir="$MIRROR/r2/v$1"
     : > "$sr_dir/SHA256SUMS"
-    for sr_f in "$BIN.tar.gz" VERSION; do
+    for sr_f in "$BIN.tar.gz" VERSION MIN_VERSION; do
         if [ -f "$sr_dir/$sr_f" ]; then
             printf '%s  %s\n' "$(sha "$sr_dir/$sr_f")" "$sr_f" >> "$sr_dir/SHA256SUMS"
         fi
@@ -379,6 +465,44 @@ live_is() {
     [ "$(live_version)" = "$1" ] && [ "$(running_version)" = "$1" ]
 }
 
+# The titles under the marker number $1.
+titles_of() {
+    awk -v n="$1" '/^half / { seen++ } seen == n' "$0" | sed -n 's/^echo "=== \(.*\) ==="$/\1/p'
+}
+
+# half N [RELEASE|any]: the section below is in half N, and needs RELEASE
+# running, or any release. The section above leaves it so. Only when that one is
+# in the other half is it installed here, in a new sandbox; otherwise a release
+# that is not there is a failure of the section above, and the script stops.
+HALVES=0
+half() {
+    HALVES=$((HALVES + 1))
+    half_left_out=$LEFT_OUT
+    LEFT_OUT=0
+    case "${2:-}" in
+        "") return 0 ;;
+        any) half_live=$(live_version) ;;
+        *) half_live=$2 ;;
+    esac
+    if [ -n "$half_live" ] && live_is "$half_live"; then
+        return 0
+    fi
+    half_title=$(titles_of "$HALVES" | head -n 1)
+    if [ "$half_left_out" = 0 ]; then
+        fail "'$(titles_of "$((HALVES - 1))" | tail -n 1)' left $(live_version) installed and $(running_version) running, '$half_title' needs $2: stopping here"
+        exit 1
+    fi
+    [ "$2" != any ] || set -- "$1" 1.30.0
+    echo "--- a new sandbox, with $2 running"
+    reset_sandbox
+    [ -f "$MIRROR/r2/v$2/$BIN.tar.gz" ] || make_release "$2" healthy
+    cp "$MIRROR/r2/v$2/$BIN.tar.gz" "$SBX/a.tar.gz"
+    if ! run_updater --install-tarball "$SBX/a.tar.gz" --version "$2" || ! live_is "$2"; then
+        fail "$2 could not be installed for '$half_title': stopping here"
+        exit 1
+    fi
+}
+
 # ---------------------------------------------------------------------------
 echo "=== releases ==="
 reset_sandbox
@@ -428,6 +552,7 @@ cp "$MIRROR/r2/v1.30.1/$BIN.tar.gz" "$MIRROR/r2/v1.31.1/$BIN.tar.gz"
 cp "$MIRROR/r2/v1.30.1/$BIN.tar.gz" "$MIRROR/gh/v1.31.1/$BIN.tar.gz"
 
 # ---------------------------------------------------------------------------
+half 1
 echo "=== first install ==="
 cp "$MIRROR/r2/v1.30.0/$BIN.tar.gz" "$SBX/a.tar.gz"
 run_updater --install-tarball "$SBX/a.tar.gz" --version 1.30.1
@@ -445,6 +570,7 @@ check "the release's unit was installed" "grep -q '# release 1.30.0' '$SBX/etc/s
 run_updater
 check "no request: a run changes nothing" "live_is 1.30.0"
 
+half 1 1.30.0
 echo "=== update A -> B ==="
 request 1.30.1
 run_updater
@@ -455,6 +581,7 @@ check "the release's updater units were installed" "[ -f '$SBX/etc/systemd/syste
 run_updater
 check "the same request again: nothing to do" "live_is 1.30.1 && ! grep -q 'refusing\|committed' '$SBX/last.log'"
 
+half 1 1.30.1
 echo "=== forced rollback: the API refuses every send ==="
 request 1.30.2
 run_updater
@@ -484,6 +611,7 @@ rm -f "$STATE/last"
 run_updater
 check "a failed version with no last record: failed_before is the record" "[ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.30.2 refused failed_before' ]"
 
+half 1 1.30.1
 echo "=== refusals ==="
 for case in "1.30.4 check_imports" "1.30.10 migration_hook" "1.30.5 signature" "1.30.6 hash" "1.30.7 version_mismatch" \
     "1.30.8 version_mismatch" "1.30.9 version_mismatch" "1.31.1 hash"; do
@@ -508,6 +636,7 @@ request 1.30.5
 run_updater
 check "a refusal is not retried within the hour" "! grep -q 'Release signature' '$SBX/last.log' && live_is 1.30.1"
 
+half 1 1.30.1
 echo "=== kept unconfirmed ==="
 request 1.31.2
 run_updater
@@ -525,6 +654,7 @@ check "back to 1.31.2, from disk" "live_is 1.31.2 && [ \"\$(status_of last_versi
 mv "$MIRROR/hidden-r2" "$MIRROR/r2/v1.31.2"
 mv "$MIRROR/hidden-gh" "$MIRROR/gh/v1.31.2"
 
+half 1 1.31.2
 echo "=== below the high-water mark ==="
 request 1.29.0
 run_updater
@@ -533,6 +663,7 @@ request 1.31.0
 run_updater
 check "1.31.0, above every version here but below the mark: refused" "live_is 1.31.2 && [ \"\$(status_of last_reason)\" = below_high_water ]"
 
+half 1 1.31.2
 echo "=== a failed download ==="
 request 1.40.0
 run_updater
@@ -546,6 +677,7 @@ run_updater
 check "past its backoff, from the second mirror" "live_is 1.40.0 && [ \"\$(status_of last_result)\" = installed ]"
 check "at most three releases are kept" "[ \"\$(ls '$INSTALL/releases' | wc -l)\" -le 3 ]"
 
+half 1 1.40.0
 echo "=== hostile requests ==="
 for kind in fifo symlink hardlink rootowned big grammar; do
     rm -f "$CFG/update_request"
@@ -566,6 +698,7 @@ for kind in fifo symlink hardlink rootowned big grammar; do
     rm -f "$CFG/update_request" "$CFG/req2" /root/req
 done
 
+half 1 1.40.0
 echo "=== the local veto ==="
 printf 'enabled=0\n' > "$SBX/etc/fivenines_updater.conf"
 request 1.42.0
@@ -583,6 +716,7 @@ check "--update-now X installs X, even with automatic updates off" "live_is 1.42
 sh "$UPDATER" --enable > /dev/null 2>&1
 check "--enable writes enabled=1" "grep -qx 'enabled=1' '$SBX/etc/fivenines_updater.conf'"
 
+half 1 1.42.0
 echo "=== the setup lock ==="
 sleep 600 &
 HOLDER=$!
@@ -598,6 +732,7 @@ rm -f /run/fivenines_setup.lock
 run_updater
 check "once the installer is gone, the request is acted on" "live_is 1.43.0"
 
+half 1 1.43.0
 echo "=== a crash at each journal phase ==="
 : > "$SBX/crash_at_staged"
 request 1.44.0
@@ -654,6 +789,7 @@ check "crash at committed: the run died there" "grep -q '^phase=committed' '$STA
 run_updater
 check "crash at committed: finished, high-water raised" "live_is 1.44.5 && [ \"\$(status_of high_water)\" = 1.44.5 ] && [ \"\$(status_of last_result)\" = installed ]"
 
+half 1 1.44.5
 echo "=== an installer over a switch never judged ==="
 : > "$SBX/crash_at_restarted"
 request 1.44.6
@@ -674,6 +810,7 @@ check "the run died at the installer's journal entry" "grep -q '^phase=staged' '
 run_updater
 check "the next run starts the agent the installer stopped" "live_is 1.44.6 && grep -q '^phase=closed' '$STATE/journal'"
 
+half 1 1.44.6
 echo "=== a release tree another account put there ==="
 # Releases before the updater gave /opt/fivenines to the agent account, which
 # could leave a tree at a release's future name.
@@ -687,6 +824,7 @@ request 1.45.0
 run_updater
 check "the tree is replaced by the one checked, never run" "live_is 1.45.0 && [ ! -e '$SBX/pwned' ] && [ -z \"\$(find '$pl' ! -user 0 -print | head -n 1)\" ]"
 
+half 1 1.45.0
 echo "=== a crash loop ==="
 # A wider window, and a service started again 1.5 s after it ended: a look
 # every second then meets each end.
@@ -700,6 +838,7 @@ make_updater
 rm -f "$SBX/restart_delay"
 check "a rolled-back release's tree is gone" "! ls '$INSTALL/releases' | grep -q '^1.45.1-'"
 
+half 1 1.45.0
 echo "=== a longer interval widens the window ==="
 # The window opens for the previous agent's interval (8 s here); the new one
 # reports a tick every 10 s, so its second tick comes only in the widened one.
@@ -707,11 +846,13 @@ request 1.45.2
 run_updater
 check "the window widens to the new interval: installed" "live_is 1.45.2 && [ \"\$(status_of last_result)\" = installed ]"
 
+half 1 1.45.2
 echo "=== a host collecting hourly ==="
 request 1.45.3
 run_updater
 check "one tick and its send judge a host whose window holds no second" "live_is 1.45.3 && [ \"\$(status_of last_result)\" = installed ]"
 
+half 1 1.45.3
 echo "=== a tarball an installer hands over without its version ==="
 # A pinned digest or a custom URL: the installer checked no manifest, so the
 # release record the installers compare is removed (#398's
@@ -738,6 +879,7 @@ run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
 check "a directory at the release record's name is left, nothing moved into it" "live_is 1.45.4 && [ -d '$INSTALL/release_version' ] && [ -z \"\$(ls -A '$INSTALL/release_version')\" ] && [ ! -e '$INSTALL/release_version.fivenines-new' ]"
 rmdir "$INSTALL/release_version"
 
+half 2 1.45.4
 echo "=== a release whose processes end before their first report (#499) ==="
 # A window of a minute, and a service started again 1.5 s after it ended: a
 # release that crashes at every start is rolled back within a few restarts,
@@ -858,6 +1000,7 @@ early_none=$(openrc_main)
 check "OpenRC: a live process, one that ended, a stopped service" \
     "[ '$early_live|$early_ended|$early_none' = 'pid 0|pid 1| 0' ]"
 
+half 1 any
 echo "=== Ceph on Proxmox VE: the copy each switch rewrites (#410) ==="
 # The node's configuration as pmxcfs serves it (.version beside it), read by
 # root only; the agent reads the copy the updater writes with the agent
@@ -926,6 +1069,7 @@ check "once given back, the next run closes it: failed (interrupted), 1.46.5 not
 rm -rf "$PVE"
 rm -f "$CFG/update_request"
 
+half 1
 echo "=== an install directory that is a link to another volume (#399) ==="
 # The kernel names the agent's binary by its resolved path, under the
 # volume, never under the link: the switch is judged all the same.
@@ -943,6 +1087,7 @@ check "linked install directory: 1.30.0 -> 1.30.1 installed" \
     "live_is 1.30.1 && [ \"\$(status_of last_result)\" = installed ] && [ -L '$INSTALL' ] && [ -d '$SBX/vol/fivenines/releases' ]"
 rm -f "$CFG/update_request"
 
+half 1
 echo "=== the layout before the updater ==="
 for owner in fivenines root; do
     reset_sandbox
@@ -962,6 +1107,7 @@ for owner in fivenines root; do
     check "the legacy tree ($owner's) is removed once committed" "[ ! -e '$INSTALL/$BIN' ]"
 done
 
+half 1
 echo "=== the single binary of the oldest releases ==="
 # The installer moved it aside (install_updater_files): no launcher, but
 # something to roll back to, so the switch is judged.
@@ -973,6 +1119,295 @@ printf 'healthy\n' > "$INSTALL/FAKE_BEHAVIOR"
 request 1.30.2
 run_updater
 check "a failing release rolls back to the moved single binary" "[ \"\$(readlink '$INSTALL/fivenines_agent')\" = '$INSTALL/fivenines_agent.legacy' ] && [ \"\$(running_version)\" = 1.29.8 ] && [ \"\$(status_of last_result)\" = rolled_back ]"
+
+half 2
+echo "=== the oldest accepted version (MIN_VERSION, #497) ==="
+FLOOR="$STATE/min_version"
+CONTRACT="$SRC/tests/fixtures/min_version_contract.json"
+contract() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["linux"][sys.argv[2]])' "$CONTRACT" "$1"; }
+# Is the recorded floor $1, as the contract writes it, byte for byte?
+floor_is() {
+    printf 'version=%s\n' "$1" | cmp -s - "$FLOOR"
+}
+last_is() {
+    [ "$(status_of last_version)" = "$1" ] && [ "$(status_of last_result)" = "$2" ] && [ "$(status_of last_reason)" = "${3:-}" ]
+}
+# What the mirrors were asked since the mark, without the queries' noise.
+mirror_mark() { MIRROR_MARK=$(wc -l < "$HTTP_LOG"); }
+asked() { tail -n "+$((MIRROR_MARK + 1))" "$HTTP_LOG" | sed -n 's/.*"GET \([^ ]*\) .*/\1/p' | tr '\n' ' '; }
+# floor_release VERSION BEHAVIOR MIN: a release that states MIN.
+floor_release() {
+    STATED_MIN="$3"
+    make_release "$1" "$2"
+    STATED_MIN=""
+}
+# The daily read's two times, put in the past.
+make_read_due() {
+    for mrd_f in min_version_checked min_version_tried; do
+        [ -f "$STATE/$mrd_f" ] && sed -i 's/^at=.*/at=1000/' "$STATE/$mrd_f"
+    done
+}
+
+make_release 1.50.0 healthy
+floor_release 1.51.0 healthy 1.50.0
+make_release 1.52.0 healthy
+floor_release 1.53.0 healthy 1.10.0
+floor_release 1.53.1 healthy 1.50
+floor_release 1.53.2 healthy 1.53.3
+floor_release 1.53.3 healthy 1.53.0
+rm -f "$MIRROR/r2/v1.53.3/MIN_VERSION" "$MIRROR/gh/v1.53.3/MIN_VERSION"
+floor_release 1.53.4 healthy 1.53.0
+printf '1.53.4\n' > "$MIRROR/r2/v1.53.4/MIN_VERSION"
+cp "$MIRROR/r2/v1.53.4/MIN_VERSION" "$MIRROR/gh/v1.53.4/MIN_VERSION"
+floor_release 1.54.0 healthy 1.53.0
+floor_release 1.55.0 answer 1.55.0
+floor_release 1.56.0 healthy 1.55.0
+floor_release 1.56.1 answer 1.56.1
+floor_release 1.57.0 healthy 1.55.0
+floor_release 1.58.0 healthy 1.57.0
+floor_release 1.59.0 healthy 1.58.0
+floor_release 1.60.0 healthy 1.58.0
+floor_release 1.61.0 healthy 1.58.0
+# 1.61.1's binary prints another version, 1.61.2 is signed with another key.
+make_release 1.61.1 healthy "" 1.30.1
+make_release 1.61.2 healthy
+sign_release 1.61.2 other
+cp "$MIRROR/r2/v1.61.2/SHA256SUMS.sig" "$MIRROR/gh/v1.61.2/SHA256SUMS.sig"
+
+reset_sandbox
+su -s /bin/sh -c "sh '$UPDATER' --features" fivenines > "$SBX/features" 2>&1
+rc=$?
+check "--features: one line, exit 0, no state, whoever asks" \
+    "[ $rc -eq 0 ] && [ \"\$(cat '$SBX/features')\" = \"\$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[\"feature_line\"])' '$CONTRACT')\" ] && [ ! -e '$STATE' ]"
+cp "$MIRROR/r2/v1.50.0/$BIN.tar.gz" "$SBX/a.tar.gz"
+run_updater --install-tarball "$SBX/a.tar.gz" --version 1.50.0
+check "the first run writes the floor, 0.0.0, with no release stating one" "live_is 1.50.0 && floor_is 0.0.0"
+check "the floor's path, owner and mode are the contract's" \
+    "[ \"\$(contract path)\" = \"\$(contract directory)/min_version\" ] && [ \"\$(contract directory)\" = \"\$(sed -n 's/^STATE_DIR=//p' '$SRC/fivenines_updater.sh' | tr -d '\"')\" ] && [ \"\$(stat -c '%U:%G %a' '$FLOOR')\" = \"\$(contract owner) \$(contract mode)\" ] && [ \"\$(stat -c '%U:%G %a' '$STATE')\" = \"\$(contract directory_owner) \$(contract directory_mode)\" ]"
+check "the status says it" "[ \"\$(status_of min_version)\" = 0.0.0 ]"
+sleep 600 &
+HOLDER=$!
+ln -s "$HOLDER" /run/fivenines_setup.lock
+before=$(ls -la --time-style=full-iso "$STATE" 2> /dev/null || ls -la "$STATE")
+features=$(sh "$UPDATER" --features 2> /dev/null)
+check "--features answers while another run holds the lock, and writes nothing" \
+    "[ '$features' = min_version=1 ] && [ \"\$(readlink /run/fivenines_setup.lock)\" = $HOLDER ] && [ \"\$(ls -la --time-style=full-iso '$STATE' 2> /dev/null || ls -la '$STATE')\" = \"\$before\" ]"
+kill "$HOLDER"
+rm -f /run/fivenines_setup.lock
+
+request 1.51.0
+run_updater
+check "a release that states 1.50.0 raises the floor" "live_is 1.51.0 && last_is 1.51.0 installed && floor_is 1.50.0"
+check "its MIN_VERSION stands beside the active updater, root's" \
+    "[ \"\$(cat '$SBX/libexec/MIN_VERSION')\" = 1.50.0 ] && [ \"\$(stat -c '%U %a' '$SBX/libexec/MIN_VERSION')\" = 'root 644' ]"
+check "a version at the floor is still offered" "[ \"\$(status_of on_disk)\" = '1.50.0 1.51.0' ]"
+request 1.52.0
+run_updater
+check "a release without MIN_VERSION leaves the floor" "live_is 1.52.0 && floor_is 1.50.0"
+request 1.53.0
+run_updater
+check "a release that states a lower one never lowers it" "live_is 1.53.0 && floor_is 1.50.0"
+for case in "1.53.1 refused version_mismatch" "1.53.2 refused version_mismatch" "1.53.3 failed download" "1.53.4 refused hash"; do
+    # shellcheck disable=SC2086 # three words
+    set -- $case
+    request "$1"
+    mirror_mark
+    run_updater
+    check "MIN_VERSION malformed, above VERSION, not served, tampered with ($1): $2 $3, before the tarball" \
+        "live_is 1.53.0 && last_is $1 $2 $3 && floor_is 1.50.0 && ! asked | grep -q 'tar.gz'"
+done
+
+# The order: recorded before anything else of the release.
+: > "$SBX/crash_after_manifest"
+request 1.54.0
+mirror_mark
+run_updater
+check "a run killed right after the manifest check has recorded the floor" \
+    "live_is 1.53.0 && floor_is 1.53.0 && [ ! -e '$SBX/crash_after_manifest' ] && ! asked | grep -q 'tar.gz'"
+run_updater
+check "the next run installs the release" "live_is 1.54.0 && last_is 1.54.0 installed"
+rm -f "$CFG/update_request"
+run_updater
+check "on_disk leaves out the committed 1.52.0, below the floor and still there" \
+    "[ \"\$(status_of on_disk)\" = '1.53.0 1.54.0' ] && ls '$INSTALL/releases' | grep -q '^1.52.0-' && grep -q '^1.52.0-' '$STATE/committed'"
+request 1.52.0
+mirror_mark
+run_updater
+check "a committed version below the floor is refused, nothing downloaded" \
+    "live_is 1.54.0 && last_is 1.52.0 refused below_min_version && [ -z \"\$(asked)\" ]"
+request 1.52.0 nonce-floor
+run_updater
+check "a retry nonce changes nothing, and it is not held as failed" \
+    "live_is 1.54.0 && last_is 1.52.0 refused below_min_version && ! grep -q '^1.52.0 ' '$STATE/failed'"
+rm -f "$CFG/update_request"
+run_updater --update-now 1.52.0
+rc=$?
+check "--update-now below the floor is refused too" "[ $rc -ne 0 ] && live_is 1.54.0 && last_is 1.52.0 refused below_min_version"
+run_updater --update-now 1.53.0
+check "a committed version at the floor is not" "live_is 1.53.0 && last_is 1.53.0 installed"
+request 1.54.0
+run_updater
+check "and back" "live_is 1.54.0"
+
+# The rollback of an open transaction ignores the floor.
+request 1.55.0
+run_updater
+check "a release that states itself and fails: rolled back below the floor" \
+    "live_is 1.54.0 && last_is 1.55.0 rolled_back api_error && floor_is 1.55.0"
+rm -f "$CFG/update_request"
+run_updater
+rc=$?
+check "the host below its floor goes on: a run works, its status reads, on_disk does not name the running release" \
+    "[ $rc -eq 0 ] && live_is 1.54.0 && [ \"\$(status_of min_version)\" = 1.55.0 ] && [ -z \"\$(status_of on_disk)\" ] && [ \"\$(status_of enabled)\" = 1 ]"
+request 1.54.0
+run_updater
+check "a request for the very release it runs is no refusal" "live_is 1.54.0 && last_is 1.55.0 rolled_back api_error"
+# 1.55.0 failed here, and its rollback is still the last record (#512): once
+# the floor goes above it, the floor is why it is refused, and is said.
+request 1.55.0
+run_updater
+check "a failed version at the floor keeps its rollback on record" "last_is 1.55.0 rolled_back api_error && grep -q 'refusing 1.55.0: failed_before' '$SBX/last.log'"
+printf '1.55.1\n' > "$SBX/libexec/MIN_VERSION"
+mirror_mark
+run_updater
+check "a failed version now below the floor: below_min_version is the record, over its rollback" \
+    "live_is 1.54.0 && floor_is 1.55.1 && last_is 1.55.0 refused below_min_version && grep -q '^1.55.0 ' '$STATE/failed' && [ -z \"\$(asked)\" ]"
+request 1.55.0 nonce-floor-2
+run_updater
+check "a new retry nonce does not retry it" "live_is 1.54.0 && last_is 1.55.0 refused below_min_version && ! grep -q 'retrying 1.55.0' '$SBX/last.log'"
+request 1.56.0
+run_updater
+check "a request above the floor goes through" "live_is 1.56.0 && last_is 1.56.0 installed && [ \"\$(status_of on_disk)\" = 1.56.0 ]"
+: > "$SBX/crash_at_rolling_back"
+request 1.56.1
+run_updater
+check "a run killed as it rolls back" "grep -q '^phase=rolling_back' '$STATE/journal' && floor_is 1.56.1"
+rm -f "$CFG/update_request"
+run_updater
+check "the next run finishes that rollback, below the floor" "live_is 1.56.0 && last_is 1.56.1 rolled_back api_error && floor_is 1.56.1"
+
+# Root by hand.
+cp "$MIRROR/r2/v1.54.0/$BIN.tar.gz" "$SBX/b.tar.gz"
+run_updater --install-tarball "$SBX/b.tar.gz" --version 1.54.0
+rc=$?
+check "a tarball below the floor installs with a warning, the floor stays" \
+    "[ $rc -eq 0 ] && live_is 1.54.0 && grep -q 'older than 1.56.1' '$SBX/last.log' && floor_is 1.56.1 && [ -z \"\$(status_of on_disk)\" ]"
+request 1.57.0
+run_updater
+check "and an update above the floor follows" "live_is 1.57.0 && last_is 1.57.0 installed"
+rm -f "$CFG/update_request"
+cp "$MIRROR/r2/v1.58.0/$BIN.tar.gz" "$SBX/b.tar.gz"
+run_updater --install-tarball "$SBX/b.tar.gz" --version 1.58.0
+check "a tarball, whose manifest the updater never saw, raises the floor" "live_is 1.58.0 && floor_is 1.57.0"
+
+# The files beside the updater and in the live tree.
+rm -f "$FLOOR"
+run_updater
+check "a floor lost, or never recorded, is read again from the installed package" "floor_is 1.57.0"
+printf 'version=1.x\n' > "$FLOOR"
+run_updater
+check "so is a damaged one, and the log says so" "floor_is 1.57.0 && grep -q 'cannot be read: it starts again' '$SBX/last.log'"
+rm -f "$FLOOR" "$SBX/libexec/MIN_VERSION"
+run_updater
+check "from the live release alone, after an updater that placed no MIN_VERSION" "floor_is 1.57.0"
+printf '1.57.1\n' > "$SBX/libexec/MIN_VERSION"
+run_updater
+check "what an installer put beside the updater raises it" "floor_is 1.57.1"
+printf '1.0.0\n' > "$SBX/libexec/MIN_VERSION"
+run_updater
+check "and never lowers it" "floor_is 1.57.1 && ! grep -q 'ignored' '$SBX/last.log'"
+for kind in link other grammar lines big directory; do
+    rm -rf "$SBX/libexec/MIN_VERSION"
+    case "$kind" in
+        link) printf '1.57.9\n' > "$SBX/elsewhere"; ln -s "$SBX/elsewhere" "$SBX/libexec/MIN_VERSION" ;;
+        other) printf '1.57.9\n' > "$SBX/libexec/MIN_VERSION"; chown fivenines "$SBX/libexec/MIN_VERSION" ;;
+        grammar) printf '1.57.09\n' > "$SBX/libexec/MIN_VERSION" ;;
+        lines) printf '1.57.9\n1.57.9\n' > "$SBX/libexec/MIN_VERSION" ;;
+        big) { printf '1.57.9\n'; yes '' | head -n 100; } > "$SBX/libexec/MIN_VERSION" ;;
+        directory) mkdir "$SBX/libexec/MIN_VERSION" ;;
+    esac
+    run_updater
+    rc=$?
+    check "an unusable MIN_VERSION ($kind) changes nothing, and is said" \
+        "[ $rc -eq 0 ] && live_is 1.58.0 && floor_is 1.57.1 && grep -q 'ignored' '$SBX/last.log'"
+    run_updater
+    check "once ($kind)" "! grep -q 'ignored' '$SBX/last.log'"
+done
+rm -rf "$SBX/libexec/MIN_VERSION"
+run_updater
+
+echo "=== the daily read of the latest MIN_VERSION ==="
+mkdir -p "$MIRROR/r2/latest" "$MIRROR/gh/latest"
+printf '1.59.0\n' > "$MIRROR/r2/latest/VERSION"
+mirror_mark
+run_updater
+check "off by default: no request leaves the host" "[ -z \"\$(asked)\" ] && floor_is 1.57.1"
+sh "$UPDATER" --min-version-refresh maybe > /dev/null 2>&1
+check "--min-version-refresh takes on or off" "[ $? -ne 0 ] && [ ! -e '$STATE/min_version_refresh' ]"
+sh "$UPDATER" --min-version-refresh on > /dev/null 2>&1
+printf 'enabled=0\n' > "$SBX/etc/fivenines_updater.conf"
+mirror_mark
+run_updater
+check "on, under the local veto: the new release's MIN_VERSION is read, nothing is installed" \
+    "live_is 1.58.0 && floor_is 1.58.0 && [ \"\$(status_of min_version)\" = 1.58.0 ] && [ \"\$(status_of high_water)\" = 1.58.0 ]"
+check "four small files after latest/VERSION, no tarball" \
+    "[ \"\$(asked)\" = '/r2/latest/VERSION /r2/v1.59.0/SHA256SUMS /r2/v1.59.0/SHA256SUMS.sig /r2/v1.59.0/VERSION /r2/v1.59.0/MIN_VERSION ' ]"
+check "the time of the read is kept, root's 0600" \
+    "grep -Eqx 'at=[0-9]+' '$STATE/min_version_checked' && [ \"\$(stat -c '%U:%G %a' '$STATE/min_version_checked')\" = 'root:root 600' ]"
+mirror_mark
+run_updater
+check "not twice a day" "[ -z \"\$(asked)\" ]"
+make_read_due
+mirror_mark
+run_updater
+check "nothing new: one small request" "[ \"\$(asked)\" = '/r2/latest/VERSION ' ] && ! grep -qx 'at=1000' '$STATE/min_version_checked'"
+rm -f "$MIRROR/r2/latest/VERSION"
+make_read_due
+mirror_mark
+run_updater
+rc=$?
+check "a read that fails costs the run nothing, and says so" \
+    "[ $rc -eq 0 ] && live_is 1.58.0 && floor_is 1.58.0 && grep -qx 'at=1000' '$STATE/min_version_checked' && grep -q 'tried again later' '$SBX/last.log'"
+mirror_mark
+run_updater
+check "and is not tried again at once" "[ -z \"\$(asked)\" ]"
+printf '1.58.0\n' > "$MIRROR/r2/latest/VERSION"
+make_read_due
+run_updater
+check "a latest release older than the last one read is no success" "grep -qx 'at=1000' '$STATE/min_version_checked' && floor_is 1.58.0"
+rm -f "$SBX/etc/fivenines_updater.conf"
+
+# The request goes first, and one written during the read is not left for the
+# next hour.
+printf '1.60.0\n' > "$MIRROR/r2/latest/VERSION"
+make_read_due
+request 1.59.0
+mirror_mark
+run_updater
+check "a pending request goes before the read" \
+    "live_is 1.59.0 && last_is 1.59.0 installed && asked | grep -q '1.59.0/$BIN.tar.gz .*/latest/VERSION '"
+printf '1.60.0' > "$SBX/request_during_read"
+printf '1.61.0\n' > "$MIRROR/r2/latest/VERSION"
+make_read_due
+run_updater
+check "a request written during the read is dealt with by the same run" \
+    "[ ! -e '$SBX/request_during_read' ] && live_is 1.60.0 && last_is 1.60.0 installed && ! grep -qx 'at=1000' '$STATE/min_version_checked'"
+# Nothing of the first request's failure is held against the second's.
+request 1.61.1
+printf '1.61.2' > "$SBX/request_during_read"
+make_read_due
+# (The runs killed above left theirs.)
+work_dirs=$(find "$STATE" -maxdepth 1 -name 'tmp.*' | sort)
+run_updater
+check "two refused requests in one run: only the release that is broken itself is in the failed set" \
+    "[ ! -e '$SBX/request_during_read' ] && live_is 1.60.0 && last_is 1.61.2 refused signature && grep -q '^1.61.1 ' '$STATE/failed' && ! grep -q '^1.61.2 ' '$STATE/failed'"
+check "and neither leaves a work directory" "[ \"\$(find '$STATE' -maxdepth 1 -name 'tmp.*' | sort)\" = \"\$work_dirs\" ]"
+rm -f "$CFG/update_request"
+sh "$UPDATER" --min-version-refresh off > /dev/null 2>&1
+make_read_due
+mirror_mark
+run_updater
+check "off again: no request" "[ -z \"\$(asked)\" ] && grep -qx 'enabled=0' '$STATE/min_version_refresh'"
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"

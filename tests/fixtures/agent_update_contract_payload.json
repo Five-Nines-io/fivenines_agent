@@ -10,8 +10,9 @@
     "enabled": "false when the operator turned auto-update off locally (I5), or in an error block: send no target.",
     "last_run_age_s": "Whole seconds since the updater's last run, whatever it did; null when unknown or in the future (a clock step). A large value means the trigger is not firing, except for updater user, which runs only when the agent starts it.",
     "high_water": "Highest version ever committed on the host (A1), or null.",
-    "on_disk": "Versions on disk that were committed healthy here, ascending, at most 8: with high_water, what the updater accepts at or below the high-water mark.",
-    "last": "The last attempt, or null when there was none: {version, from, result, reason, age_s}. result in in_progress, installed, kept_unconfirmed, rolled_back, refused, failed. reason a word of the updater's closed vocabulary, or null, never free text. Refused or failed before any switch: signature, hash, version_mismatch (the signed manifest, its digest, or its VERSION or the binary's --version against the target), check_imports, migration_hook (the release's --check-imports or its migration hook failed as the agent account: the release itself is broken), below_high_water, failed_before (a release older than one this host ran, or one that failed here, asked again without a new retry nonce), disk_space, download (the host or the mirrors, not the release). Rolled back after the switch: health_timeout, crash_loop, api_error (the API rejected the new version's payloads). Failed: interrupted (the updater died while switching; the previous release runs). Reserved for later updaters: needs_password, reboot_pending, disabled, locked. The agent ships any [a-z][a-z_]{0,31} word, so a reader must tolerate a word it does not know. age_s whole seconds since the attempt's last change.",
+    "min_version": "The oldest version the host's updater still accepts (X.Y.Z), as the signed releases it has read stated it; it never goes down. null when unknown: an updater from before MIN_VERSION, which leaves the line out, or a floor not recorded yet; an agent from before the field sends no key: read both alike. The updater refuses a request below it (refused, below_min_version), whatever on_disk or high_water says.",
+    "on_disk": "Versions on disk that were committed healthy here, ascending, at most 8: with high_water, what the updater accepts at or below the high-water mark. An updater that has a min_version lists nothing below it, so the version the agent runs can be missing (a rollback can bring a host back below min_version: it keeps running, and an update to a version at or above min_version goes through).",
+    "last": "The last attempt, or null when there was none: {version, from, result, reason, age_s}. result in in_progress, installed, kept_unconfirmed, rolled_back, refused, failed. reason a word of the updater's closed vocabulary, or null, never free text. Refused or failed before any switch: signature, hash, version_mismatch (the signed manifest, its digest, or its VERSION or the binary's --version against the target), check_imports, migration_hook (the release's --check-imports or its migration hook failed as the agent account: the release itself is broken), below_high_water, failed_before (a release older than one this host ran, or one that failed here, asked again without a new retry nonce), below_min_version (a version below min_version: nothing is downloaded, the version is not held as failed, and a retry nonce changes nothing), disk_space, download (the host or the mirrors, not the release). Rolled back after the switch: health_timeout, crash_loop, api_error (the API rejected the new version's payloads). Failed: interrupted (the updater died while switching; the previous release runs). Reserved for later updaters: needs_password, reboot_pending, disabled, locked. The agent ships any [a-z][a-z_]{0,31} word, so a reader must tolerate a word it does not know. age_s whole seconds since the attempt's last change.",
     "error": "null, or why the status file could not be read: unreadable, not_regular, too_large, malformed (then every other field is empty and enabled false)."
   },
   "config_contract": {
@@ -33,6 +34,7 @@
         "enabled": true,
         "last_run_age_s": 37,
         "high_water": "1.25.0",
+        "min_version": null,
         "on_disk": [
           "1.25.0"
         ],
@@ -49,6 +51,7 @@
         "enabled": true,
         "last_run_age_s": 5,
         "high_water": "1.24.6",
+        "min_version": null,
         "on_disk": [
           "1.24.5",
           "1.24.6"
@@ -64,14 +67,15 @@
       }
     },
     "installed": {
-      "description": "The design's example: 1.25.0 committed healthy (progress and acked), the active updater is now 1.25.0's.",
-      "status_file": "updater=systemd\nupdater_version=1.25.0\nenabled=1\nlast_run=1765965388\nhigh_water=1.25.0\non_disk=1.24.6 1.25.0\nlast_version=1.25.0\nlast_from=1.24.6\nlast_result=installed\nlast_reason=\nlast_at=1765962000\n",
+      "description": "The design's example: 1.25.0 committed healthy (progress and acked), the active updater is now 1.25.0's. No release has stated an oldest accepted version yet: min_version 0.0.0.",
+      "status_file": "updater=systemd\nupdater_version=1.25.0\nenabled=1\nlast_run=1765965388\nhigh_water=1.25.0\nmin_version=0.0.0\non_disk=1.24.6 1.25.0\nlast_version=1.25.0\nlast_from=1.24.6\nlast_result=installed\nlast_reason=\nlast_at=1765962000\n",
       "payload": {
         "updater": "systemd",
         "updater_version": "1.25.0",
         "enabled": true,
         "last_run_age_s": 212,
         "high_water": "1.25.0",
+        "min_version": "0.0.0",
         "on_disk": [
           "1.24.6",
           "1.25.0"
@@ -95,6 +99,7 @@
         "enabled": true,
         "last_run_age_s": 212,
         "high_water": "1.25.0",
+        "min_version": null,
         "on_disk": [
           "1.24.6",
           "1.25.0"
@@ -118,6 +123,7 @@
         "enabled": true,
         "last_run_age_s": 60,
         "high_water": "1.24.6",
+        "min_version": null,
         "on_disk": [
           "1.24.5",
           "1.24.6"
@@ -141,6 +147,7 @@
         "enabled": true,
         "last_run_age_s": 30,
         "high_water": "1.24.6",
+        "min_version": null,
         "on_disk": [
           "1.24.5",
           "1.24.6"
@@ -164,6 +171,7 @@
         "enabled": true,
         "last_run_age_s": 30,
         "high_water": "1.25.0",
+        "min_version": null,
         "on_disk": [
           "1.24.6",
           "1.25.0"
@@ -178,6 +186,51 @@
         "error": null
       }
     },
+    "refused_below_min_version": {
+      "description": "1.26.0 states 1.25.0 as the oldest accepted version, and the server asks for 1.24.6 again, committed here before and still on disk: refused, nothing downloaded, 1.24.6 not held as failed. on_disk does not offer it.",
+      "status_file": "updater=systemd\nupdater_version=1.26.0\nenabled=1\nlast_run=1765965570\nhigh_water=1.26.0\nmin_version=1.25.0\non_disk=1.25.0 1.26.0\nlast_version=1.24.6\nlast_from=1.26.0\nlast_result=refused\nlast_reason=below_min_version\nlast_at=1765965570\n",
+      "payload": {
+        "updater": "systemd",
+        "updater_version": "1.26.0",
+        "enabled": true,
+        "last_run_age_s": 30,
+        "high_water": "1.26.0",
+        "min_version": "1.25.0",
+        "on_disk": [
+          "1.25.0",
+          "1.26.0"
+        ],
+        "last": {
+          "version": "1.24.6",
+          "from": "1.26.0",
+          "result": "refused",
+          "reason": "below_min_version",
+          "age_s": 30
+        },
+        "error": null
+      }
+    },
+    "rolled_back_below_min_version": {
+      "description": "1.26.0 states 1.26.0 as the oldest accepted version and did not start: the updater put 1.25.0 back. A rollback goes below min_version; the host runs 1.25.0, which on_disk no longer names, and an update to a later version goes through.",
+      "status_file": "updater=windows\nupdater_version=1.25.0\nenabled=1\nlast_run=1765965540\nhigh_water=1.25.0\nmin_version=1.26.0\non_disk=\nlast_version=1.26.0\nlast_from=1.25.0\nlast_result=rolled_back\nlast_reason=crash_loop\nlast_at=1765964700\n",
+      "payload": {
+        "updater": "windows",
+        "updater_version": "1.25.0",
+        "enabled": true,
+        "last_run_age_s": 60,
+        "high_water": "1.25.0",
+        "min_version": "1.26.0",
+        "on_disk": [],
+        "last": {
+          "version": "1.26.0",
+          "from": "1.25.0",
+          "result": "rolled_back",
+          "reason": "crash_loop",
+          "age_s": 900
+        },
+        "error": null
+      }
+    },
     "failed_download": {
       "description": "Both mirrors failed within the transaction's deadline: failed / download, retried at a later run with a backoff.",
       "status_file": "updater=systemd\nupdater_version=1.24.6\nenabled=1\nlast_run=1765965480\nhigh_water=1.24.6\non_disk=1.24.6\nlast_version=1.25.0\nlast_from=1.24.6\nlast_result=failed\nlast_reason=download\nlast_at=1765965480\n",
@@ -187,6 +240,7 @@
         "enabled": true,
         "last_run_age_s": 120,
         "high_water": "1.24.6",
+        "min_version": null,
         "on_disk": [
           "1.24.6"
         ],
@@ -209,6 +263,7 @@
         "enabled": false,
         "last_run_age_s": 15,
         "high_water": "1.25.0",
+        "min_version": null,
         "on_disk": [
           "1.24.6",
           "1.25.0"
@@ -232,6 +287,7 @@
         "enabled": true,
         "last_run_age_s": 259200,
         "high_water": "1.25.0",
+        "min_version": null,
         "on_disk": [
           "1.25.0"
         ],
@@ -248,6 +304,7 @@
         "enabled": true,
         "last_run_age_s": 259200,
         "high_water": "1.25.0",
+        "min_version": null,
         "on_disk": [
           "1.24.7",
           "1.25.0"
@@ -271,6 +328,7 @@
         "enabled": false,
         "last_run_age_s": null,
         "high_water": null,
+        "min_version": null,
         "on_disk": [],
         "last": null,
         "error": "malformed"

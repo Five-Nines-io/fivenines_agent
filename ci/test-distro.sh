@@ -73,10 +73,17 @@ use_centos7_vault() {
 
 # dnf by default stays on a mirror as slow as 1 kB/s for as long as it takes:
 # under 1 MB/s for 10 seconds, it goes to the next one. Should that leave no
-# mirror, the second call takes whatever there is, at dnf's own pace: the
-# limit may only save time, never cost a package.
+# mirror, the second try takes whatever there is. Each has a limit, and only
+# downloads (under 47 seconds as a rule): the install then takes what they left
+# on the disk, and is never cut in the middle.
 dnf_install() {
-  dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q "$@" || dnf install -y -q "$@"
+  timeout -k 10 60 dnf --setopt=timeout=10 --setopt=minrate=1000k install -y -q --downloadonly "$@" \
+    || timeout -k 10 180 dnf install -y -q --downloadonly "$@" \
+    || {
+      echo "dnf could not download the packages, in two tries of 70 and 190 seconds at most" >&2
+      return 1
+    }
+  dnf install -y -q "$@"
 }
 
 # Debian 11's LTS ended in 2026-08: its security suite's packages left
@@ -96,6 +103,13 @@ use_debian11_security_archive() {
   grep -rh debian-security /etc/apt/sources.list /etc/apt/sources.list.d 2> /dev/null || true
 }
 
+# apt waits for a slow mirror as long as it answers: past a minute (a few
+# seconds as a rule) the download starts again, on what may be another server,
+# then at apt's own pace.
+patient_apt() {
+  timeout -k 10 60 apt-get "$@" || apt-get "$@"
+}
+
 install_test_deps() {
   if command -v apk > /dev/null 2>&1; then
     # Alpine
@@ -113,7 +127,8 @@ install_test_deps() {
     # still signature-checked, nothing from these repos reaches the agent under
     # test). The option is repeated inline rather than held in a variable so
     # that the lint job sees no unquoted word splitting.
-    apt-get -o Acquire::Check-Valid-Until=false update -qq \
+    patient_apt -o Acquire::Check-Valid-Until=false update -qq \
+      && patient_apt -o Acquire::Check-Valid-Until=false install -y -qq --download-only python3 wget openssl sudo ca-certificates \
       && apt-get -o Acquire::Check-Valid-Until=false install -y -qq python3 wget openssl sudo ca-certificates
   else
     echo "no supported package manager found"

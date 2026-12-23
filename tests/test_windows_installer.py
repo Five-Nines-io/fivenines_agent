@@ -115,6 +115,7 @@ def _constant(path, name):
         ("Get-ManifestDigest", SETUP, UPDATE),
         ("Save-ReleaseFile", SETUP, UPDATE),
         ("Confirm-ReleaseMsi", SETUP, UPDATE),
+        ("Write-MinVersionWarning", SETUP, UPDATE),
         ("Get-PreflightVerdict", SETUP, UPDATE),
         ("Invoke-AccountPreflight", SETUP, UPDATE),
         ("New-PrivateWorkDirectory", SETUP, UPDATE),
@@ -2173,7 +2174,7 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
             unchecked.append(line.strip())
     assert unchecked == [
         "if (@(Get-Products).Count -gt 0) "
-        '{ Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn" -Wait | Out-Null }'
+        '{ Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait | Out-Null }'
     ]
     assert checked == 10
 

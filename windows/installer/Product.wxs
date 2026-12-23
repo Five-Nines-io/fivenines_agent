@@ -363,6 +363,15 @@
               KeyPath="yes" />
       </Component>
 
+      <!-- The oldest version the updaters still accept, beside the updater,
+           which records it at its next run (fivenines_updater.ps1). -->
+      <Component Id="MinVersionFile">
+        <File Id="MinVersion"
+              Source="..\..\MIN_VERSION"
+              Name="MIN_VERSION"
+              KeyPath="yes" />
+      </Component>
+
       <!-- The Windows Update helper's installer (UpdateHelper.ps1): the
            task, its directory and its event source, run by
            InstallUpdateHelper/KeepUpdateHelper and RemoveUpdateHelper. -->
@@ -692,7 +701,7 @@ try {
       $ours = @();
       $image = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent' -ErrorAction SilentlyContinue).ImagePath;
       if ($image -and (Split-Path -Parent $image.Trim(34 -as 'char')) -eq $folder) {
-        $ours = '_internal', 'CHECK_IMPORTS', 'CreateServiceAccount.ps1', 'DelegateWmiStorageNamespace.ps1', 'SetTokenFileAcl.ps1', 'UpdateHelper.ps1', 'fivenines_updater.ps1', 'fivenines-agent-service.exe', 'fivenines-agent-service.xml', 'fivenines-agent-windows-amd64.exe';
+        $ours = '_internal', 'CHECK_IMPORTS', 'MIN_VERSION', 'CreateServiceAccount.ps1', 'DelegateWmiStorageNamespace.ps1', 'SetTokenFileAcl.ps1', 'UpdateHelper.ps1', 'fivenines_updater.ps1', 'fivenines-agent-service.exe', 'fivenines-agent-service.xml', 'fivenines-agent-windows-amd64.exe';
       };
       $other = @(Get-ChildItem -LiteralPath $folder -Force | Where-Object { $ours -notcontains $_.Name });
       if ($other.Count) { $why = 'holds other files (' + (($other | Select-Object -First 5 -ExpandProperty Name) -join ', ') + ')' };

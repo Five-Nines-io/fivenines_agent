@@ -294,7 +294,8 @@ Assert "the other settings of a .env are kept byte for byte" ($wrong.Count -eq 0
 # The three releases, as a server of your own publishes them.
 Invoke-Expression (Get-Fn "fivenines_setup.ps1" "Get-MsiProperty")
 function Write-Sums([string]$dir) {
-    $sums = -join ($MsiName, "VERSION" | ForEach-Object { "{0}  {1}`n" -f (Get-FileHash -LiteralPath (Join-Path $dir $_) -Algorithm SHA256).Hash.ToLowerInvariant(), $_ })
+    $listed = @($MsiName, "VERSION", "MIN_VERSION" | Where-Object { Test-Path -LiteralPath (Join-Path $dir $_) })
+    $sums = -join ($listed | ForEach-Object { "{0}  {1}`n" -f (Get-FileHash -LiteralPath (Join-Path $dir $_) -Algorithm SHA256).Hash.ToLowerInvariant(), $_ })
     [System.IO.File]::WriteAllText((Join-Path $dir "SHA256SUMS"), $sums)
     Invoke-OpenSsl dgst -sha256 -sign (Join-Path $Packages "release.key") -out (Join-Path $dir "SHA256SUMS.sig") (Join-Path $dir "SHA256SUMS")
 }
@@ -306,6 +307,9 @@ foreach ($letter in "a", "b", "c") {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -LiteralPath $msi -Destination (Join-Path $dir $MsiName)
     [System.IO.File]::WriteAllText((Join-Path $dir "VERSION"), "$($versions[$letter])`n")
+    # A states itself as the oldest version the updaters accept; B and C list
+    # no MIN_VERSION, as a release from before it.
+    if ($letter -eq "a") { [System.IO.File]::WriteAllText((Join-Path $dir "MIN_VERSION"), "$($versions[$letter])`n") }
     Write-Sums $dir
 }
 $A, $B, $C = $versions["a"], $versions["b"], $versions["c"]
@@ -606,6 +610,16 @@ exit 0
     Assert-OnlyOwn
     Disable-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName | Out-Null
 
+    Start-Step "the daily read of the latest MIN_VERSION"
+    Assert "turned on" ((Invoke-Script $Updater @("-MinVersionRefresh", "on")) -eq 0)
+    Assert "nothing is asked yet" (@(Get-Gets).Count -eq 0)
+    Assert "a run goes well" ((Invoke-Script $Updater @("-Once")) -eq 0)
+    Assert-Asked $Own @("/agent/latest/VERSION", "/agent/v$A/SHA256SUMS", "/agent/v$A/SHA256SUMS.sig", "/agent/v$A/VERSION", "/agent/v$A/MIN_VERSION")
+    Assert "it is recorded" ((Read-Shared (Join-Path $State "min_version")) -ceq "version=$A`n" -and (Test-Path -LiteralPath (Join-Path $State "min_version_checked")))
+    Assert "nothing is installed" ((Test-Installed $B) -and @(Get-Gets) -notcontains "/agent/v$A/$MsiName")
+    Assert "turned off" ((Invoke-Script $Updater @("-MinVersionRefresh", "off")) -eq 0)
+    Assert-OnlyOwn
+
     Start-Step "a release that ends before its first tick"
     Request-Version $C "own-2"
     Invoke-Script $Updater @("-Once") | Out-Null
@@ -649,6 +663,13 @@ exit 0
     Assert "an install without -Server too" ((Invoke-Script $Setup @("-Token", $Token)) -eq 1)
     Invoke-Script $Updater @("-UpdateNow", "-Version", $B) | Out-Null
     Assert "and the updater" (Test-Installed $A)
+    # The daily read too: it fails, the run does not. The updater's task may
+    # be the one that makes it, holding the lock.
+    Invoke-Script $Updater @("-MinVersionRefresh", "on") | Out-Null
+    Assert "a run with the daily read on goes well" ((Invoke-Script $Updater @("-Once")) -eq 0)
+    for ($i = 0; $i -lt 30 -and -not (Test-Path -LiteralPath (Join-Path $State "min_version_tried")); $i++) { Start-Sleep -Seconds 2 }
+    Assert "the daily read was tried, and failed" ((Test-Path -LiteralPath (Join-Path $State "min_version_tried")) -and -not (Test-Path -LiteralPath (Join-Path $State "min_version_checked")))
+    Invoke-Script $Updater @("-MinVersionRefresh", "off") | Out-Null
     Assert "nobody is asked for anything" (@(Get-Asked | Where-Object { $_ -notlike "POST *" }).Count -eq 0)
     Set-ItemProperty -LiteralPath $AgentKey -Name Server -Value $SixUrl
 

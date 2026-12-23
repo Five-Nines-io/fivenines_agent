@@ -89,8 +89,9 @@ jobs:
 
   # The Python tests, on the system the agent mostly runs on, with the 100%
   # coverage CONTRIBUTING.md asks for. Those of windows.yml run the same suite
-  # on Windows, where the Linux-only tests skip and 100% is out of reach. One
-  # process, on purpose: some tests time threads and signals.
+  # on Windows, where the Linux-only tests skip and 100% is out of reach. The
+  # agent's own tests stay in one process, on purpose: some time threads and
+  # signals. The others run beside them.
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -766,7 +767,20 @@ jobs:
           persist-credentials: false
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
+        run: |
+          # Seconds as a rule. When the machine's first server has not sent it in
+          # a minute, the others get one. The install then has them all again,
+          # without a limit: a slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          download() {
+            sudo timeout -k 10 60 apt-get install -y --download-only shellcheck
+          }
+          if ! download; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            download || true
+            sudo mv "$servers.all" "$servers" || true
+          fi
+          sudo apt-get install -y shellcheck
 
       - name: Run shellcheck on install scripts
         run: |
@@ -790,6 +804,7 @@ jobs:
             ci/test-pve-ceph-conf.sh \
             ci/check-nosec.sh \
             ci/check-glibc-floor.sh \
+            ci/check-min-version.sh \
             ci/requirements/compile.sh \
             fivenines_updater.sh \
             fivenines-agent-updater.openrc \
@@ -808,6 +823,28 @@ jobs:
       # drifted copy of those in one installer is a security regression.
       - name: Verify shared functions are in sync
         run: sh ci/build-scripts.sh --check
+
+      # Other programs tell an updater that keeps an oldest accepted version
+      # (#497) from an earlier one by --features: v1.24.12's, the last release
+      # without it, must answer with an error, and this one with its line.
+      # Copies in directories of their own, no start.sh beside them (a system
+      # installation's), run as root as the installed one is.
+      - name: Verify what the updaters answer to --features
+        run: |
+          git fetch --no-tags --depth 1 origin tag v1.24.12
+          old="$(mktemp -d)"; new="$(mktemp -d)"
+          git show v1.24.12:fivenines_updater.sh > "$old/fivenines_updater.sh"
+          cp fivenines_updater.sh "$new/"
+          status=0; said="$(sudo sh "$old/fivenines_updater.sh" --features 2>&1)" || status=$?
+          echo "v1.24.12: exit $status: $said"
+          case "$status $said" in
+            *min_version*) echo "v1.24.12 names min_version"; exit 1 ;;
+            "1 "*"Unknown option."*) ;;
+            *) echo "expected exit 1 and 'Unknown option.'"; exit 1 ;;
+          esac
+          status=0; said="$(sudo sh "$new/fivenines_updater.sh" --features 2>&1)" || status=$?
+          echo "this one: exit $status: $said"
+          [ "$status $said" = "0 min_version=1" ] || exit 1
 
       # The copy of a Proxmox VE node's Ceph client settings the system
       # installers write for the agent (fivenines_server#3011): the real
@@ -891,6 +928,8 @@ jobs:
   # as root in a throwaway container per userland (GNU, BusyBox, RHEL):
   # forged and mixed manifests, older releases, hostile requests, a crash at
   # each journal phase, rollbacks. Signed with a key made for the run.
+  # Each half of the sections on its own runner: the "half" lines of the script
+  # say which section runs in which.
   test-updater:
     if: *whole
     runs-on: ubuntu-latest
@@ -898,6 +937,7 @@ jobs:
       fail-fast: false
       matrix:
         image: ["debian:12", "alpine:3.21", "rockylinux:9", "ubuntu:24.04"]
+        half: [1, 2]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -911,9 +951,10 @@ jobs:
         timeout-minutes: 25
         env:
           IMAGE: ${{ matrix.image }}
+          HALF: ${{ matrix.half }}
         run: |
           docker run --rm --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
-            "$IMAGE" sh /src/ci/test-updater.sh /fake-agent
+            "$IMAGE" sh /src/ci/test-updater.sh /fake-agent "$HALF"
 
   # The updater in user mode with the user installers, as a user without any
   # privilege (the script makes one, then runs itself as that user), per
@@ -1099,7 +1140,17 @@ jobs:
             sudo "$@" apt-get update -qq \
               && sudo "$@" apt-get install -y -qq --no-install-recommends --download-only $packages
           }
-          download timeout 60 || download timeout 60 || download env
+          # The second try leaves out the first server of the machine's list: it
+          # was as slow again (3 minutes lost once). The last one has them all: a
+          # slow server is better than none.
+          servers=/etc/apt/apt-mirrors.txt
+          if ! download timeout 60; then
+            { sudo cp "$servers" "$servers.all" && sudo sed -i '/priority:1$/d' "$servers"; } || true
+            others=0
+            download timeout 60 || others=$?
+            sudo mv "$servers.all" "$servers" || true
+            [ "$others" -eq 0 ] || download env
+          fi
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $packages
 
@@ -1548,6 +1599,12 @@ jobs:
             exit 1
           fi
 
+      # MIN_VERSION, the oldest version the updaters still accept: one
+      # version, not above this release's, not below what an earlier release
+      # stated (the script reads every earlier tag, hence fetch-depth: 0).
+      - name: Refuse a MIN_VERSION that does not hold
+        run: sh ci/check-min-version.sh "${GITHUB_REF#refs/tags/v}"
+
       # A published version is never rewritten: a re-run of this tag, or a
       # workflow_dispatch on it, stops here rather than replacing assets
       # hosts may already have checked. A DRAFT is not published: the
@@ -1614,6 +1671,9 @@ jobs:
           # refuse a manifest without it, and a release older than the one
           # installed (an older release's manifest is genuinely signed too).
           printf '%s\n' "${GITHUB_REF#refs/tags/v}" > release/VERSION
+          # The oldest version the updaters still accept, checked above. The
+          # same file is in every tarball's updater/ and in the MSI.
+          cp MIN_VERSION release/
           ls -la release/
 
       - name: Extract version from tag

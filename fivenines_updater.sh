@@ -18,6 +18,11 @@
 #     accepted once verified; one at or below it only when it was committed
 #     healthy here and is still on disk; a version that failed here is refused
 #     until the server sends a new retry nonce, honoured at most once an hour;
+#   - a release states the oldest version the updaters still accept
+#     (MIN_VERSION, under the same signature); the highest one read here is
+#     kept in the state directory (min_version) and never goes down. A request
+#     below it is refused, whatever was committed here; only the rollback of
+#     a transaction in progress goes below it;
 #   - root never writes, renames or deletes by name in a directory the agent
 #     account can write: releases live in /opt/fivenines/releases (root's),
 #     the state in /var/lib/fivenines-updater (root:fivenines 0750).
@@ -34,6 +39,10 @@
 #   fivenines_updater.sh --enable | --disable
 #                                         turn automatic updates on or off (the local veto)
 #   fivenines_updater.sh --status         print the status the agent reports
+#   fivenines_updater.sh --features       what this updater keeps, one name=value per line
+#   fivenines_updater.sh --min-version-refresh on | off
+#                                         read the latest release's MIN_VERSION once a day
+#                                         (off by default), whatever the local veto says
 #   fivenines_updater.sh --install-tarball FILE [--version X] [--no-service] [--lock-held]
 #                                         install a tarball an installer verified
 #
@@ -117,6 +126,12 @@ RETRY_INTERVAL=3600
 REFUSAL_BACKOFF=3600
 DOWNLOAD_BACKOFF_MIN=300
 DOWNLOAD_BACKOFF_MAX=21600
+# The daily read of the latest release's MIN_VERSION (--min-version-refresh
+# on): once a day, a failed one tried again after an hour, each of its two
+# steps (the latest version, then that release's manifest) cut at a minute.
+MIN_VERSION_PERIOD=86400
+MIN_VERSION_RETRY=3600
+MIN_VERSION_DEADLINE=60
 LOOP_SLEEP=60
 LOOP_PERIOD=3600
 SMOKE_TIMEOUT=120
@@ -958,6 +973,91 @@ raise_high_water() {
     if [ -z "$rhw_now" ] || version_newer "$1" "$rhw_now"; then
         state_write high_water 600 "version=${1}
 "
+    fi
+}
+
+# The oldest version the updaters still accept, as the releases read here
+# stated it: the highest value seen, empty when none was recorded yet. Other
+# programs read the file: its path, owner, mode and content are a contract
+# (tests/fixtures/min_version_contract.json).
+min_version() {
+    mv_now=$(kv "${STATE_DIR}/min_version" version)
+    if valid_version "$mv_now"; then
+        printf '%s' "$mv_now"
+    fi
+}
+
+raise_min_version() {
+    rmv_now=$(min_version)
+    if [ -z "$rmv_now" ] && [ -s "${STATE_DIR}/min_version" ]; then
+        log "the record of the oldest accepted version cannot be read: it starts again at ${1}"
+    fi
+    if [ -z "$rmv_now" ] || version_newer "$1" "$rmv_now"; then
+        state_write min_version 600 "version=${1}
+"
+    fi
+}
+
+below_min_version() {
+    bmv_floor=$(min_version)
+    [ -n "$bmv_floor" ] && version_newer "$bmv_floor" "$1"
+}
+
+# Raise the recorded floor to what the packages installed here state: the
+# MIN_VERSION beside the active updater (the installers and finish_commit put
+# it there), and the live release's own (an updater from before MIN_VERSION
+# that installed this release placed the script alone; a user installation
+# has only this one). Writes the file on the first run, 0.0.0 included. One
+# that cannot be used changes nothing, and is said once, not at every run.
+seed_min_version() {
+    raise_min_version 0.0.0 || return 1
+    smv_ignored=""
+    smv_dir=$(release_dir_of "$(live_target)")
+    if [ -n "$smv_dir" ]; then
+        seed_min_version_from "${RELEASES_DIR}/${smv_dir}/${BINARY_NAME}/updater/MIN_VERSION" || return 1
+    fi
+    if [ "$USER_MODE" != "1" ]; then
+        seed_min_version_from "${ACTIVE_DIR}/MIN_VERSION" || return 1
+    fi
+    if [ "$smv_ignored" = "$(cat "${STATE_DIR}/min_version_ignored" 2> /dev/null)" ]; then
+        return 0
+    fi
+    if [ -z "$smv_ignored" ]; then
+        rm -f "${STATE_DIR}/min_version_ignored"
+        return 0
+    fi
+    log "ignored, not a MIN_VERSION file of this installation's (path, inode, time, size): ${smv_ignored}"
+    state_write min_version_ignored 600 "$smv_ignored"
+}
+
+# Raise the floor to MIN_VERSION file $1's value, when there is one: a
+# regular file, root's alone (the user's in user mode), holding one version.
+seed_min_version_from() {
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        return 0
+    fi
+    smf_value=""
+    if [ ! -L "$1" ] && [ -f "$1" ]; then
+        if [ "$USER_MODE" = "1" ]; then
+            owner_only_path "$1" && smf_value=$(read_min_version_file "$1")
+        else
+            root_only_chain "$1" && smf_value=$(read_min_version_file "$1")
+        fi
+    fi
+    if valid_version "$smf_value"; then
+        raise_min_version "$smf_value"
+        return
+    fi
+    smv_ignored="${smv_ignored:+$smv_ignored, }${1} $(LC_ALL=C stat -c '%i %Y %s' "$1" 2> /dev/null)"
+}
+
+# The content of a MIN_VERSION file of at most 64 bytes: one version and
+# nothing else (a second line stays in the value, which valid_version then
+# refuses). A larger one reads empty.
+read_min_version_file() {
+    rmf_size=$(wc -c < "$1" 2> /dev/null | tr -d ' ')
+    if valid_uint "$rmf_size" && [ "$rmf_size" -le 64 ]; then
+        tr -d '\r' < "$1" 2> /dev/null
     fi
 }
 
@@ -1918,7 +2018,29 @@ load_manifest() {
         FAIL_REASON=version_mismatch
         return 1
     fi
-    return 0
+    read_signed_min_version
+}
+
+# The release's MIN_VERSION, under the manifest load_manifest has just
+# checked: recorded here, before anything else of the release is fetched. A
+# release from before MIN_VERSION lists none and leaves the floor as it is.
+read_signed_min_version() {
+    if [ -z "$(sha256_from_sums "$MANIFEST" MIN_VERSION || true)" ]; then
+        return 0
+    fi
+    check_artifact MIN_VERSION "${WORK}/MIN_VERSION" "$SMALL_CAP" || return 1
+    rsm_value=$(read_min_version_file "${WORK}/MIN_VERSION")
+    if ! valid_version "$rsm_value" || version_newer "$rsm_value" "$TARGET"; then
+        log "the signed MIN_VERSION is no version, or is above ${TARGET}"
+        FAIL_RESULT=refused
+        FAIL_REASON=version_mismatch
+        return 1
+    fi
+    if ! raise_min_version "$rsm_value"; then
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
 }
 
 # Fetch artifact $1 into $2 and check it against the transaction's manifest.
@@ -2721,10 +2843,15 @@ finish_commit() {
     if [ -f "${fc_rel}/fivenines_updater.sh" ] \
         && { ! valid_version "$fc_active" || ! version_newer "$fc_active" "$J_TARGET"; }; then
         place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755 || return 1
+        if [ "$USER_MODE" != "1" ] && [ -f "${fc_rel}/MIN_VERSION" ]; then
+            place_file "${fc_rel}/MIN_VERSION" "${ACTIVE_DIR}/MIN_VERSION" 644 || return 1
+        fi
         state_write updater_version 600 "version=${J_TARGET}
 " || return 1
         install_updater_units "$fc_rel" || return 1
     fi
+    # A tarball an installer handed over: no manifest was read here.
+    seed_min_version || return 1
     write_release_record \
         || print_warning "Could not record the installed release in ${INSTALL_DIR}/release_version."
     # An installer's switch (--no-service) leaves the previous agent running
@@ -3240,6 +3367,12 @@ handle_request() {
     if [ "$TARGET" = "$hr_live" ] && [ -n "$(release_dir_of "$(live_target)")" ]; then
         return 0
     fi
+    # Below the oldest version the updaters accept: refused before anything
+    # else, committed here or not, asked by the server or by root.
+    if below_min_version "$TARGET"; then
+        refuse "$TARGET" "$hr_live" below_min_version
+        return 1
+    fi
     if is_failed "$TARGET" && [ "$MODE" = "update-now" ]; then
         # The operator asks for it: the failed mark goes.
         clear_failed "$TARGET"
@@ -3292,6 +3425,9 @@ at=$(now)
     fi
     FAIL_RESULT=""
     FAIL_REASON=""
+    # An earlier request of this run's (updater_main) may have set them.
+    FAIL_BINARY=0
+    FAIL_NO_VERSION=0
     last_record "$TARGET" "$hr_live" in_progress ""
     write_status
     if ! fetch_and_stage; then
@@ -3352,6 +3488,10 @@ write_status() {
     for ws_dir in $(committed_dirs); do
         if [ -d "${RELEASES_DIR}/${ws_dir}" ]; then
             ws_v=$(version_of_dir "$ws_dir")
+            if below_min_version "$ws_v"; then
+                # Never accepted again: not offered.
+                continue
+            fi
             case " $ws_on_disk " in
                 *" $ws_v "*) ;;
                 *) ws_on_disk="${ws_on_disk:+$ws_on_disk }$ws_v" ;;
@@ -3366,6 +3506,7 @@ updater_version=${ws_uv}
 enabled=${ws_enabled}
 last_run=$(now)
 high_water=$(high_water)
+min_version=$(min_version)
 on_disk=${ws_on_disk}
 last_version=$(kv "$lf" version)
 last_from=$(kv "$lf" from)
@@ -3844,6 +3985,86 @@ run_once() {
     return "$hr_rc"
 }
 
+# ---------------------------------------------------------------------------
+# The daily read of the latest release's MIN_VERSION: off unless root turned
+# it on (--min-version-refresh on). Nothing is installed, and the local veto
+# does not stop it. Its files in STATE_DIR: min_version_refresh (enabled=,
+# written by the option alone), min_version_tried (at= the last try, version=
+# the last release read) and min_version_checked (at= the last read that
+# succeeded).
+
+set_min_version_refresh() {
+    state_write min_version_refresh 600 "enabled=${1}
+"
+}
+
+# Is the time $1 less than $2 seconds ago? (One in the future is not: a
+# clock that went back never holds the read off.)
+within() {
+    valid_uint "$1" || return 1
+    wi_age=$(($(now) - $1))
+    [ "$wi_age" -ge 0 ] && [ "$wi_age" -lt "$2" ]
+}
+
+min_version_read_due() {
+    [ "$(kv "${STATE_DIR}/min_version_refresh" enabled)" = "1" ] || return 1
+    ! within "$(kv "${STATE_DIR}/min_version_checked" at)" "$MIN_VERSION_PERIOD" \
+        && ! within "$(kv "${STATE_DIR}/min_version_tried" at)" "$MIN_VERSION_RETRY"
+}
+
+# One read, when it is due (min_version_read_due): at the end of an automatic
+# run, whose request is dealt with by then. One small request
+# (latest/VERSION); only a release not read yet costs its manifest,
+# signature, VERSION and MIN_VERSION, checked as an update checks them.
+refresh_min_version() {
+    rfm_seen=$(kv "${STATE_DIR}/min_version_tried" version)
+    valid_version "$rfm_seen" || rfm_seen=""
+    # Before the read: one cut short is a try too.
+    state_write min_version_tried 600 "at=$(now)
+version=${rfm_seen}
+" || return 1
+    if ! TARGET=$(latest_version_hint); then
+        log "could not read the latest release's version: tried again later"
+        return 1
+    fi
+    if [ -n "$rfm_seen" ] && version_newer "$rfm_seen" "$TARGET"; then
+        log "the latest release reads ${TARGET}, after ${rfm_seen}: tried again later"
+        return 1
+    fi
+    if [ "$TARGET" != "$rfm_seen" ]; then
+        drop_work_dir
+        WORK=$(make_work_dir) || return 1
+        TXN_END=$(($(now) + MIN_VERSION_DEADLINE))
+        FAIL_RESULT=""
+        FAIL_REASON=""
+        rfm_ok=1
+        load_manifest || rfm_ok=0
+        drop_work_dir
+        if [ "$rfm_ok" = "0" ]; then
+            log "could not read release ${TARGET}'s MIN_VERSION: ${FAIL_RESULT} (${FAIL_REASON}), tried again later"
+            return 1
+        fi
+        state_write min_version_tried 600 "at=$(now)
+version=${TARGET}
+" || return 1
+    fi
+    state_write min_version_checked 600 "at=$(now)
+" || return 1
+    write_status
+}
+
+drop_work_dir() {
+    if [ -n "$WORK" ]; then
+        rm -rf "$WORK"
+    fi
+    WORK=""
+}
+
+# What tells one request of the agent's from the next, unread.
+request_stat() {
+    LC_ALL=C stat -c '%i %Y %s' "${AGENT_CONFIG_DIR}/update_request" 2> /dev/null || echo none
+}
+
 install_tarball() {
     if ! reconcile; then
         print_error "An earlier update could not be closed (see above): nothing was installed."
@@ -3893,6 +4114,10 @@ install_tarball() {
         return 1
     fi
     TARGET="$STAGED_VERSION"
+    if below_min_version "$TARGET"; then
+        # Root's own choice; automatic updates keep their floor.
+        print_warning "Release ${TARGET} is older than $(min_version), the oldest version automatic updates accept on this host: installed as asked, and that limit stays."
+    fi
     if [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ]; then
         # This very build is live: a re-run puts the release's own startup
         # definition back (the installers repair a damaged one: they put
@@ -4040,7 +4265,7 @@ updater_main() {
             fi
             trap 'if [ -n "$lp_child" ]; then kill -TERM "-$lp_child" 2> /dev/null || kill "$lp_child" 2> /dev/null; fi; exit 0' TERM INT HUP
             while :; do
-                lp_sig=$(LC_ALL=C stat -c '%i %Y %s' "${AGENT_CONFIG_DIR}/update_request" 2> /dev/null || echo none)
+                lp_sig=$(request_stat)
                 if [ "$lp_sig" != "$lp_seen" ] || [ "$(($(now) - lp_last))" -ge "$LOOP_PERIOD" ]; then
                     # shellcheck disable=SC2086 # setsid, or nothing
                     $lp_setsid sh "$ACTIVE_UPDATER" --once &
@@ -4060,6 +4285,37 @@ updater_main() {
             ;;
         --status)
             cat "${STATE_DIR}/status" 2> /dev/null
+            return 0
+            ;;
+        --features)
+            # What other programs may rely on here. No lock, no state, no
+            # download. An updater from before this option prints "Unknown
+            # option." and returns 1.
+            echo "min_version=1"
+            return 0
+            ;;
+        --min-version-refresh)
+            if [ "$USER_MODE" = "1" ]; then
+                print_error "--min-version-refresh is for system installations: nothing runs a user installation's updater every day."
+                return 1
+            fi
+            case "${2:-}" in
+                on) MV_REFRESH=1 ;;
+                off) MV_REFRESH=0 ;;
+                *)
+                    print_error "Use --min-version-refresh on or --min-version-refresh off."
+                    return 1
+                    ;;
+            esac
+            # prepare makes the state directory on a host where nothing ran
+            # yet. No lock: a run never writes this file.
+            prepare || return 1
+            set_min_version_refresh "$MV_REFRESH" || return 1
+            if [ "$MV_REFRESH" = "1" ]; then
+                print_success "The latest release's MIN_VERSION is read once a day."
+            else
+                print_success "The latest release's MIN_VERSION is no longer read daily."
+            fi
             return 0
             ;;
         --enable | --disable)
@@ -4136,10 +4392,23 @@ updater_main() {
     trap release_lock EXIT
     trap 'exit 1' INT TERM HUP
     mr=0
+    seed_min_version || log "could not record the oldest accepted version in ${STATE_DIR}"
     if [ "$MODE" = "install" ]; then
         install_tarball || mr=$?
     else
         run_once || mr=$?
+    fi
+    if [ "$MODE" = "auto" ] && min_version_read_due; then
+        # After the request, and its outcome is its own, never the run's. A
+        # request the agent wrote meanwhile is dealt with now: the systemd
+        # path unit does not see a change made while the service runs.
+        mr_seen=$(request_stat)
+        drop_work_dir
+        refresh_min_version || true
+        if [ "$(request_stat)" != "$mr_seen" ]; then
+            mr=0
+            run_once || mr=$?
+        fi
     fi
     return "$mr"
 }

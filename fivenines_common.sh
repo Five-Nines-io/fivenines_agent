@@ -1997,6 +1997,11 @@ install_updater_files() {
     # updater does not install leaves the active updater as it was
     # (restore_updater_files).
     set -- "fivenines_updater.sh ${iuf_dir}/fivenines_updater.sh 755"
+    # The oldest version the updaters still accept, beside the updater, which
+    # records it at its next run. A release from before it carries none.
+    if [ -f "${iuf_src}/MIN_VERSION" ]; then
+        set -- "$@" "MIN_VERSION ${iuf_dir}/MIN_VERSION 644"
+    fi
     if [ -d /run/systemd/system ]; then
         set -- "$@" "fivenines-agent-updater.service /etc/systemd/system/fivenines-agent-updater.service 644" \
             "fivenines-agent-updater.path /etc/systemd/system/fivenines-agent-updater.path 644" \
@@ -2009,13 +2014,19 @@ install_updater_files() {
     # release keeps it, and so does a manual install of one. The release's
     # version is the tarball's (AGENT_RELEASE_VERSION, known only when it
     # verified against the signed manifest); unknown versions (a pinned
-    # digest, a custom URL, no record) replace it as before.
+    # digest, a custom URL, no record) replace it as before, but for a script
+    # from before MIN_VERSION: it would no longer hold automatic updates to
+    # the oldest version recorded on this host.
     iuf_active=$(active_updater_version)
     IUF_ACTIVE="$iuf_active"
     if [ -f "${iuf_dir}/fivenines_updater.sh" ] && is_release_version "$iuf_active" \
         && is_release_version "${AGENT_RELEASE_VERSION:-}" \
         && release_version_older "$AGENT_RELEASE_VERSION" "$iuf_active"; then
         print_warning "The active updater (${iuf_active}) is newer than this release's (${AGENT_RELEASE_VERSION}): kept."
+        set --
+    elif grep -qF 'min_version=1' "${iuf_dir}/fivenines_updater.sh" 2> /dev/null \
+        && ! grep -qF 'min_version=1' "${iuf_src}/fivenines_updater.sh" 2> /dev/null; then
+        print_warning "This release's updater is from before MIN_VERSION: the active one is kept, with the oldest version it accepts."
         set --
     fi
     iuf_saved="${WORK_DIR}/updater-previous"
@@ -2159,6 +2170,28 @@ active_updater_version() {
         sed -n 's/^version=//p' "$auv_record" 2> /dev/null | head -n 1
     fi
 }
+
+# An install without the updater (install_updater_files' status 2), said when
+# it is older than the oldest version automatic updates accept on this host,
+# as the updater recorded it (root's): root's choice, and that limit stays.
+# The updater says it itself for the tarballs it installs.
+warn_below_min_version() {
+    wbm_record=/var/lib/fivenines-updater/min_version
+    wbm_floor=""
+    if [ -f "$wbm_record" ] && [ ! -L "$wbm_record" ] \
+        && [ "$(stat -c %u "$wbm_record" 2> /dev/null)" = "0" ]; then
+        wbm_floor=$(sed -n 's/^version=//p' "$wbm_record" 2> /dev/null | head -n 1)
+    fi
+    if ! is_release_version "$wbm_floor" || [ "$wbm_floor" = "0.0.0" ]; then
+        return 0
+    fi
+    if ! is_release_version "${AGENT_RELEASE_VERSION:-}"; then
+        print_warning "Automatic updates accept no version older than ${wbm_floor} on this host; this build's version is not known. That limit stays."
+    elif release_version_older "$AGENT_RELEASE_VERSION" "$wbm_floor"; then
+        print_warning "Release ${AGENT_RELEASE_VERSION} is older than ${wbm_floor}, the oldest version automatic updates accept on this host: installed as asked, and that limit stays."
+    fi
+}
+
 # Put the single-binary launcher install_updater_files moved aside back, when
 # the updater installed nothing in its place.
 restore_legacy_launcher() {

@@ -90,6 +90,11 @@ def count(value):
     return _within(value, 0, COUNT_MAX)
 
 
+def size(value):
+    """A number of bytes given as an integer."""
+    return _within(value, 0, BYTES_MAX)
+
+
 def counter(value):
     """A count Kubernetes leaves out when it is 0."""
     return 0 if value is None else count(value)

@@ -139,3 +139,14 @@ files. A weekly cold build of `main` checks that every download still resolves.
 The jobs that publish never run on a pull request. Before tagging a release
 that includes an update of an action they use, push it on a `feature/**` branch
 so the pre-release and its attestation run once with the new version.
+
+## The oldest version the updaters accept
+
+`MIN_VERSION` at the root of the repository is one line, `X.Y.Z`. Every release
+publishes it, signed, and every updater that reads that release refuses older
+versions from then on. It only goes up: a host never forgets the highest value
+it has read, so a release cannot take one back. To raise it, change the file in
+the pull request that prepares the release. The release job refuses a value that
+is not `X.Y.Z`, is above the release's own version, or is below that of an
+earlier release (`ci/check-min-version.sh`). A host whose new release does not
+work still goes back to its previous one, whatever its version.
