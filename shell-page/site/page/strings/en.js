@@ -177,7 +177,7 @@ export default {
     deleted: ({ name }) => [`${name ?? 'The machine'} was deleted`, 'The instance was removed from Fivenines, and its shells closed with it.'],
     stopped: () => ['Fivenines stopped all shells', 'For every customer, while we look into a problem. Your machines and your keys are unchanged.'],
     serverProblem: ({ name }) => ['Fivenines had a problem', `It is our side, not ${name ?? 'the machine'}. We closed your shell because we could no longer check it. Try again in a few minutes.`],
-    replaced: () => ['Another page took this shell over', 'It goes on there, not here. If that was not you, end it from the app now.'],
+    replaced: () => ['Another page took this shell over', "This shell's link was opened in another page, which cut this one off. It cannot go on in either: the machine closes it within 3 minutes."],
     keyUnknown: ({ name }) => [`${name ?? 'The machine'} does not trust your key`, `Root has not added it there, or has removed it. One command adds it, run as root on ${name ?? 'the machine'}.`],
     noAnswer: () => ['The machine did not answer', 'We waited a minute. If it is up, look at the agent on it:'],
     ourSide: () => ['Fivenines cannot carry shells right now', 'It is our side that is down, not your machine. Nothing to do on it: try again in a few minutes.'],

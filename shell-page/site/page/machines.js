@@ -15,16 +15,17 @@ const all = () => {
 const looks = (name) => name.replace(/[._-]/g, '').replaceAll('0', 'o').replace(/[1i]/g, 'l')
 
 // { is: 'known', before } where `before` is its last name, if another; 'changed'; 'lookalike'
-// of the name `like`; or 'new'.
+// of the name `like`, another machine's; or 'new'.
 export const recognize = async ({ name, identity }) => {
   const key = await pointHash(identity)
   const known = all()
   const here = known.find((machine) => machine.name === name)
   if (here) return { is: here.key === key ? 'known' : 'changed' }
+  // Before anything its key says: a machine known by its key may take the name of another.
+  const like = known.find((machine) => machine.key !== key && looks(machine.name) === looks(name))
+  if (like) return { is: 'lookalike', like: like.name }
   const before = known.find((machine) => machine.key === key)
-  if (before) return { is: 'known', before: before.name }
-  const like = known.find((machine) => looks(machine.name) === looks(name))
-  return like ? { is: 'lookalike', like: like.name } : { is: 'new' }
+  return before ? { is: 'known', before: before.name } : { is: 'new' }
 }
 
 // One name for a key, and one key for a name.

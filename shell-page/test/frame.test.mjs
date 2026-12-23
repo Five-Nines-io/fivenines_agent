@@ -3,6 +3,7 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createSocket } from 'node:dgram'
+import { readFileSync } from 'node:fs'
 import { ENGINES, mountTerminal, print, refusals, SITE, startBrowser } from './browser.mjs'
 import { OPEN } from './host.mjs'
 
@@ -35,6 +36,16 @@ const reachOut = async (stun) => {
   }
   await new Promise((done) => setTimeout(done, 1500))
 }
+
+test('whatever the library gives no width is counted as an accent', () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const [, bare] = /^const BARE = String\.raw`(.*)`$/m.exec(read('../site/terminal/terminal.js'))
+  const isBare = new RegExp(`[${bare}]`, 'u')
+  const ranges = [...read('../node_modules/@xterm/xterm/src/common/input/UnicodeV6.ts').matchAll(/\[0x([0-9A-F]+), 0x([0-9A-F]+)\]/gi)].map(([, ...ends]) => ends.map((end) => parseInt(end, 16)))
+  assert.ok(ranges.length > 100)
+  const missed = ranges.flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, at) => String.fromCodePoint(from + at))).filter((character) => !isBare.test(character))
+  assert.deepEqual(missed, [])
+})
 
 for (const engine of ENGINES) {
   describe(engine, () => {
@@ -200,6 +211,14 @@ for (const engine of ENGINES) {
       const frame = await mountTerminal(page)
       const show = (...bytes) => print(page, frame, Buffer.concat(bytes.map((part) => typeof part === 'string' ? Buffer.from(part) : Buffer.of(part))))
       const row = async (at) => (await page.frameLocator('iframe').locator('.xterm-rows > div').nth(at).textContent()).trimEnd()
+      // The mark that some files begin with goes to the terminal like the rest, as in the recording.
+      await frame.evaluate(() => {
+        const { write } = Terminal.prototype
+        globalThis.given = ''
+        Terminal.prototype.write = function (text, ...rest) { given += text; return write.call(this, text, ...rest) }
+      })
+      await show('\ufeff')
+      assert.equal(await frame.evaluate(() => given), '\ufeff')
       // The byte ends the sequence, so what follows is text, and hides or shows nothing.
       await show('\x1b', 0xff, '[8mshown')
       assert.match(await row(0), /\[8mshown$/)
@@ -212,7 +231,103 @@ for (const engine of ENGINES) {
       for (const byte of Buffer.from('\u20ac')) await show(byte)
       await show('!')
       assert.equal(await row(3), '\u20ac!')
-      assert.equal(await page.evaluate(() => heard.drawn), Buffer.byteLength('\x1b_[8mshown\r\n\x1b[8mbefore\x1b_[0mafter\x1b[0m\r\n_x_y\ufeffz\r\n\u20ac!'))
+      assert.equal(await page.evaluate(() => heard.drawn), Buffer.byteLength('\ufeff\x1b_[8mshown\r\n\x1b[8mbefore\x1b_[0mafter\x1b[0m\r\n_x_y\ufeffz\r\n\u20ac!'))
+      await page.context().close()
+    })
+
+    test('an order repeated two thousand million times stops at the size of the screen', async () => {
+      const page = await openPage()
+      const frame = await mountTerminal(page)
+      const { cols, rows } = await page.evaluate(() => heard.sizes.at(-1))
+      const screen = () => frame.evaluate(() => [...document.querySelectorAll('.xterm-rows > div')].map((row) => row.textContent.trimEnd()))
+      // How long it takes, and the longest time the page could do nothing.
+      const read = (text) => page.evaluate(async (bytes) => {
+        const [from, all] = [performance.now(), heard.drawn + bytes.length]
+        let [last, held] = [from, 0]
+        terminal.write(new Uint8Array(bytes))
+        while (heard.drawn < all) {
+          await new Promise((next) => setTimeout(next, 5))
+          held = Math.max(held, performance.now() - last)
+          last = performance.now()
+        }
+        return { took: last - from, held }
+      }, [...Buffer.from(text)])
+
+      const lines = Array.from({ length: rows }, (_, at) => `line ${at}`)
+      const full = `\x1bc${lines.join('\r\n')}\x1b[2;1HA`
+      const empty = [...lines.slice(0, 1), ...Array(rows - 1).fill('')]
+      const AT_MOST = {
+        b: [rows * cols, Array(rows).fill('A'.repeat(cols))],
+        I: [cols, null],
+        Z: [cols, null],
+        L: [rows, empty],
+        M: [rows, empty],
+        S: [rows, Array(rows).fill('')],
+        T: [rows, Array(rows).fill('')]
+      }
+      for (const [final, [most, left]] of Object.entries(AT_MOST)) {
+        for (const count of [2147483647, most + 1]) {
+          const { took } = await read(`${full}\x1b[${count}${final}`)
+          assert.ok(took < 3000, `${count} ${final}: ${took} ms`)
+        }
+        if (left) {
+          await print(page, frame, '\x1b[?25l')
+          assert.deepEqual((await screen()).slice(0, -1), left.slice(0, -1), final)
+        }
+        // As much as a frame holds of the largest that passes.
+        const order = `A\x1b[${most}${final}`
+        const { took, held } = await read(order.repeat(28_000 / order.length))
+        assert.ok(took < 30_000 && held < 1500, `28 KB of ${final}: ${took} ms, ${held} without an answer`)
+      }
+      // In its turn, and as it was when it is small.
+      await print(page, frame, '\x1bcab\x1b[3b!\r\n\x1b[2Ix\x1b[Zy')
+      assert.deepEqual((await screen()).slice(0, 2), ['abbbb!', `${' '.repeat(16)}y`])
+      assert.deepEqual(page.said, [])
+      await page.context().close()
+    })
+
+    test('a letter keeps 16 accents, however many are put on it, and by whatever way', async () => {
+      const page = await openPage()
+      const frame = await mountTerminal(page)
+      const first = async () => (await page.frameLocator('iframe').locator('.xterm-rows > div').first().textContent()).trimEnd()
+      const kept = async (text) => { await print(page, frame, `\x1bc${text}`); return first() }
+      const accents = (count, accent = '\u0301') => accent.repeat(count)
+      assert.equal(await kept(`a${accents(16)}b${accents(3)}c`), `a${accents(16)}b${accents(3)}c`)
+      for (const more of [accents(300), `${accents(8, '\u06de')}${accents(300)}`, accents(40, '\x7f\u0301'), accents(40, '\x00\u0301'), accents(40, '\ufeff\u0301'), accents(40, '\u{e0100}'), accents(40, '\u{1e8d0}')]) {
+        assert.ok([...await kept(`a${more}b`)].length <= 18, JSON.stringify(more.slice(0, 20)))
+      }
+      // Across two frames too, and a letter after the first begins again.
+      await print(page, frame, `\x1bca${accents(10)}`)
+      await print(page, frame, `${accents(10)}b`)
+      await print(page, frame, `${accents(10)}c`)
+      await print(page, frame, `${accents(16)}d`)
+      assert.equal(await first(), `a${accents(16)}b${accents(10)}c${accents(16)}d`)
+
+      // Whole characters are counted, those of two halves too: cut between two frames, or between
+      // two of the pieces that the library is given.
+      const wide = '\u{1e8d0}'
+      const bytes = Buffer.from(`a${accents(20, wide)}b`)
+      await print(page, frame, '\x1bc')
+      for (const byte of bytes) await print(page, frame, Buffer.of(byte))
+      assert.equal(await first(), `a${accents(16, wide)}b`)
+      for (const before of [254, 255, 256]) {
+        assert.equal(await kept(`${'\0'.repeat(before - 2)}a${accents(20, wide)}b`), `a${accents(16, wide)}b`, `${before}`)
+        assert.equal(await kept(`${'\0'.repeat(before - 2)}\u{1f600}b`), '\u{1f600}b', `${before}`)
+      }
+
+      const [took, held] = await page.evaluate(async (count) => {
+        const bytes = new TextEncoder().encode(`a${'\u0301'.repeat(count)}`)
+        const [from, all] = [performance.now(), heard.drawn + bytes.length]
+        let [last, held] = [from, 0]
+        terminal.write(bytes)
+        while (heard.drawn < all) {
+          await new Promise((next) => setTimeout(next, 5))
+          held = Math.max(held, performance.now() - last)
+          last = performance.now()
+        }
+        return [last - from, held]
+      }, 128_000)
+      assert.ok(took < 5000 && held < 1500, `${took} ms, ${held} without an answer`)
       await page.context().close()
     })
 
@@ -235,7 +350,7 @@ for (const engine of ENGINES) {
         '<img src=x onerror=alert(1)><script>alert(1)</script>', // HTML, as text
         '\x1b]1337;File=inline=1:AAAA\x07', '\x1bPq#0;2;0;0;0~-\x1b\\', '\x1b_Gf=24;AAAA\x1b\\', // images
         '\x1b[8;9999;9999t', '\x1b[3;0;0t', '\x1b[5t', // the window's size and place
-        '\x1b[999999999;999999999H', '\x1b[2147483647b', '\x1b[38;2;999;999;999m', '\x1b[1;99999r', // numbers out of range
+        '\x1b[999999999;999999999H', 'x\x1b[2147483647b', '\x1b[38;2;999;999;999m', '\x1b[1;99999r', // numbers out of range
         `\x1b]0;${'A'.repeat(200000)}`, '\x18', // a sequence that does not end
         `\x1b[${';'.repeat(5000)}m`, '\u202e\u200b\ufeff\ufffe', '\x1b[?1049h\x1b[?25l'
       ].join('') + '\x1bcstill here')

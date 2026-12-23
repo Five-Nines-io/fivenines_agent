@@ -177,7 +177,7 @@ export default {
     deleted: ({ name }) => [`${name ?? 'Die Maschine'} wurde gelöscht`, 'Die Instanz wurde aus Fivenines entfernt, und ihre Shells wurden mit ihr geschlossen.'],
     stopped: () => ['Fivenines hat alle Shells gestoppt', 'Für alle Kunden, während wir ein Problem untersuchen. Ihre Maschinen und Ihre Schlüssel sind unverändert.'],
     serverProblem: ({ name }) => ['Fivenines hatte ein Problem', `Es liegt an uns, nicht an ${name ?? 'der Maschine'}. Wir haben Ihre Shell geschlossen, weil wir sie nicht mehr prüfen konnten. Versuchen Sie es in einigen Minuten erneut.`],
-    replaced: () => ['Eine andere Seite hat diese Shell übernommen', 'Sie läuft dort weiter, nicht hier. Wenn Sie das nicht waren, beenden Sie sie jetzt in der App.'],
+    replaced: () => ['Eine andere Seite hat diese Shell übernommen', 'Der Link dieser Shell wurde auf einer anderen Seite geöffnet, die diese hier getrennt hat. Sie läuft auf keiner von beiden weiter: Die Maschine schließt sie innerhalb von 3 Minuten.'],
     keyUnknown: ({ name }) => [`${name ?? 'Die Maschine'} kennt Ihren Schlüssel nicht`, `Root hat ihn dort nicht hinzugefügt oder wieder entfernt. Ein Befehl fügt ihn hinzu, als root auf ${name ?? 'der Maschine'} ausgeführt.`],
     noAnswer: () => ['Die Maschine hat nicht geantwortet', 'Wir haben eine Minute gewartet. Wenn sie läuft, sehen Sie sich den Agenten darauf an:'],
     ourSide: () => ['Fivenines kann gerade keine Shells öffnen', 'Die Störung liegt bei uns, nicht an Ihrer Maschine. Dort ist nichts zu tun: Versuchen Sie es in einigen Minuten erneut.'],

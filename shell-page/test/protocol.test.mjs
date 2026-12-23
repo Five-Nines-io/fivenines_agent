@@ -1,11 +1,12 @@
 // The page's side of the protocol against the vectors of docs/remote-shell-protocol.md, which
 // the machine's side is held to as well. WebCrypto is the same in Node and in the browsers.
 import assert from 'node:assert/strict'
+import { createCipheriv } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { lateness, since } from '../site/page/clock.js'
 import * as frames from '../site/page/frames.js'
-import { machineCode, readHello, requestMessage, sessionKeys, typedCode, writeRequest } from '../site/page/protocol.js'
+import { machineCode, makeOnceKey, readHello, requestMessage, sessionKeys, typedCode, writeRequest } from '../site/page/protocol.js'
 import { Machine, makePasskey } from './machine.mjs'
 import { Incoming, Outgoing, numbered, readMessage } from '../site/page/transport.js'
 
@@ -83,6 +84,27 @@ test('the two keys of a session, and every frame sealed and opened to the byte',
   const refused = vectors.frames.refused.filter(({ from }) => from === 'machine')
   assert.ok(refused.length > 5)
   for (const { name, counter, message } of refused) await assert.rejects(async () => frames.open(keys.theirs, BigInt(counter), readMessage(bytes(message), { begun: true }).sealed), undefined, name)
+})
+
+test('a frame whose padding is not zero is refused, whoever sealed it', async () => {
+  const { theirs: key } = await sessionKeys(await half(), base64url(theirs.public), bytes(vectors.keys.salt))
+  const sealed = (at) => {
+    const plain = Buffer.alloc(128)
+    plain.set([frames.OUTPUT, 0, 2, 104, 105])
+    if (at) plain[at] = 1
+    const iv = Buffer.alloc(12)
+    iv[11] = 1
+    const cipher = createCipheriv('aes-256-gcm', bytes(vectors.keys.machine_sends_with), iv)
+    return Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()])
+  }
+  assert.equal(Buffer.from((await frames.open(key, 1n, sealed())).body).toString(), 'hi')
+  for (const at of [5, 64, 127]) await assert.rejects(frames.open(key, 1n, sealed(at)), /not a frame/)
+})
+
+test('no secret key can be read out of WebCrypto', async () => {
+  const once = await makeOnceKey()
+  const keys = await sessionKeys(once.privateKey, base64url(theirs.public), bytes(vectors.keys.salt))
+  assert.deepEqual([once.privateKey, keys.ours, keys.theirs].map(({ extractable }) => extractable), [false, false, false])
 })
 
 test('the machine starts with a keepalive, and says nothing after its close', () => {

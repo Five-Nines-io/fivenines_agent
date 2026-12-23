@@ -27,8 +27,11 @@ of every file, so that a file received from the site can be compared with this f
 ## What it takes from a link
 
 What follows the `#` of a link never reaches a server. It is read once, then leaves the
-address bar. Each value has one shape (`site/page/link.js`), and a link with another opens
-nothing. From a link, the page never takes:
+address bar. A browser may still write the whole link in its history file, as Chromium and
+Firefox do. By then its first ticket is used, or too old after a minute; with the second, good
+for a day, whoever reads that file can cut the shell and nothing more. Each value has one
+shape (`site/page/link.js`), and a link with another opens nothing. From a link, the page
+never takes:
 
 - an address: every one it leads to is written in `site/page/addresses.js`;
 - a sentence: a code chooses among the page's own, and an unknown code has its card too;
@@ -88,6 +91,12 @@ that is sandboxed without an origin, so that a fault in it gives nothing else:
   facts from it, checks the shape of each, and listens to no other message;
 - the library is given text, not bytes: it drops what is not UTF-8, which the recording keeps as
   U+FFFD, so the same bytes could hide on the screen what the recording shows;
+- an order to repeat something is held to the size of the screen, as a real terminal does: the
+  library would count to two thousand million. What the machine prints is read in small pieces,
+  because some browsers run the frame and the page on one thread, and "End session" must
+  answer whatever is printed;
+- at most 16 characters without a width (accents, mostly) stay on a letter, as in the replay of
+  a recording: a browser takes seconds to draw a letter that has a hundred thousand;
 - the first key in the frame gives the keyboard to the library: WebKit lets a frame focus its
   content only once a person did something in it;
 - a link, a title or a clipboard order printed by the machine does nothing.

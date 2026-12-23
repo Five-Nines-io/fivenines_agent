@@ -110,7 +110,7 @@ const showSign = (t, link, { hello, machine, code, accounts, until, sign }) => {
     sudo.hidden = !account.sudo
     says.textContent = account.sudo ? words.withSudo(name) : words.ordinary
   }
-  if (choose) choose.addEventListener('change', () => { account = accounts[choose.selectedIndex]; draw() })
+  if (choose) choose.addEventListener('change', () => { if (!choose.disabled) { account = accounts[choose.selectedIndex]; draw() } })
   draw()
 
   const nothingSigned = h('div', { role: 'status', class: 'said' })
@@ -121,7 +121,10 @@ const showSign = (t, link, { hello, machine, code, accounts, until, sign }) => {
     size: 'medium',
     body: form(async () => {
       nothingSigned.replaceChildren()
+      // What is on the screen is what is being signed.
+      if (choose) choose.disabled = true
       if (await sign(account)) return new Promise(() => {}) // the terminal takes this card's place
+      if (choose) Object.assign(choose, { disabled: false, selectedIndex: accounts.indexOf(account) })
       nothingSigned.replaceChildren(banner('info', 'info', words.nothingSigned.title, words.nothingSigned.text))
     },
     nothingSigned,
@@ -213,20 +216,24 @@ export const openShell = (t, link, signal, live) => {
     back: () => screen?.back(),
     over: (why) => {
       if (signal.aborted) return
-      ended = why
-      card.abort()
-      screen?.close()
       if (screen) live(false)
-      // The code is worth typing even now: the next shell then opens without it.
-      if (!askingCode) over()
+      end(why)
     }
+  }
+  const end = (why) => {
+    ended = why
+    card.abort()
+    screen?.close()
+    // The code is worth typing even now: the next shell then opens without it.
+    if (!askingCode) over()
   }
   showContact(t, link)
   const session = new Session(link, heard)
   signal.addEventListener('abort', () => session.leave())
   // Whoever leaves the page ends the shell: nothing can take it back. The machine need not
-  // wait three minutes to know it.
-  addEventListener('pagehide', () => session.leave(), { signal })
-  // The browser may show it again as it was, with a terminal that nothing answers.
-  addEventListener('pageshow', ({ persisted }) => { if (persisted && !ended) heard.over('reloaded') }, { signal })
+  // wait three minutes to know it. The browser may keep the page as it was, and show it again:
+  // it keeps this card, not the terminal and its text.
+  addEventListener('pagehide', () => { session.leave(); if (!ended) end('reloaded') }, { signal })
+  // Until then the tab is one that lost its shell, which a reload says.
+  addEventListener('pageshow', ({ persisted }) => { if (persisted) live(false) }, { signal })
 }

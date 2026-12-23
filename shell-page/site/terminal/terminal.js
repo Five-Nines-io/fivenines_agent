@@ -18,6 +18,7 @@ const THEME = {
 
 const MOST = 1000 // columns or rows, as the page takes them
 const SCROLLBAR = 14 // drawn by xterm.js over its right edge
+const PIECE = 256 // characters read at once
 
 // xterm.js does not say why it sends something. The event being handled does: it sends a key,
 // a paste, a click or the wheel while it handles that event, and its answers while it reads
@@ -28,8 +29,56 @@ const byHand = (text) => {
   const event = window.event
   return HAND.includes(event?.type) || (event?.type === 'mousemove' && event.buttons > 0) || !text.startsWith('\x1b')
 }
-// What is pasted holds no escape of its own: it could end the paste, and go on as keys.
+// Between the two marks of a paste (bracketed mode), an escape of its own could end it, and
+// the rest would go on as keys: it is taken out. Without that mode there are no marks, nothing
+// tells a paste from keys, and one that starts with an escape keeps that one.
 const unescaped = (text) => window.event?.type === 'paste' ? text.replace(/(?!^)\x1b(?!\[201~$)/g, '') : text
+
+// xterm.js repeats an order as many times as it is told, up to two thousand million times. A
+// real terminal stops at the size of its screen, beyond which nothing changes. So does this
+// one, and the library's own handler then runs: the parser it shows to all gives a copy of
+// the numbers, the one inside gives them to correct. The other orders with a count (@, P, X
+// and the moves) end at the edge by themselves. After a promise the library looks at its
+// clock, and lets the browser breathe before the next order if it is time.
+const clampCounts = (terminal) => {
+  const clamp = (finals, most) => {
+    for (const final of finals) {
+      terminal._core.registerCsiHandler({ final }, ({ params }) => {
+        params[0] = Math.min(params[0], most())
+        return params[0] > 1 && Promise.resolve(false)
+      })
+    }
+  }
+  clamp('LMST', () => terminal.rows)
+  clamp('IZ', () => terminal.cols)
+  // A character counts with the marks put on it.
+  clamp('b', () => {
+    const { active } = terminal.buffer
+    const { cursorX, cursorY, baseY } = active
+    const line = active.getLine(baseY + cursorY)
+    const longest = Math.max(1, ...[1, 2].map((back) => line.getCell(cursorX - back)?.getChars().length ?? 0))
+    return Math.max(1, Math.floor(terminal.rows * terminal.cols / longest))
+  })
+}
+
+// A cell takes every accent put on it, and drawing one that has a hundred thousand holds the
+// browser for seconds. No writing puts 16 on a letter: those beyond are dropped, here and in
+// the replay of a recording alike. BARE is all that xterm.js gives no width (or a newer table
+// than its own). A control character does not start the count again, since it skips some.
+const BARE = String.raw`\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff\u06de\u1734\u302e\u302f`
+const MOST_BARE = 16
+const thinned = () => {
+  const [run, one, last] = [new RegExp(`[${BARE}\\p{Cc}]+`, 'gu'), new RegExp(`[${BARE}]`, 'gu'), new RegExp(`[${BARE}\\p{Cc}]$`, 'u')]
+  let count = 0
+  return (text) => {
+    const kept = text.replace(run, (found, at) => {
+      if (at > 0) count = 0
+      return found.replace(one, (character) => ++count > MOST_BARE ? '' : character)
+    })
+    if (text && !last.test(text)) count = 0
+    return kept
+  }
+}
 
 const MAC = /^(Mac|iP)/.test(navigator.platform)
 // The keys that the terminal keeps for itself, by what they do.
@@ -67,6 +116,7 @@ const start = async (port) => {
   })
   // A machine names no address behind another text (OSC 8): the text is shown, as text.
   terminal.parser.registerOscHandler(8, () => true)
+  clampCounts(terminal)
 
   terminal.open(box)
 
@@ -120,8 +170,14 @@ const start = async (port) => {
   // the same bytes could hide a text here and show it there. So it gets text, decoded as the
   // machine does. What is said drawn is counted in bytes, even for a piece of a character.
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  const thin = thinned()
   port.onmessage = ({ data }) => {
-    terminal.write(decoder.decode(data.write, { stream: true }), () => port.postMessage({ drawn: data.write.length }))
+    // Between two writes too, but never inside one, and a few characters may redraw the whole
+    // screen. So each write holds few: the page, which shares its thread with the frame in some
+    // browsers, keeps answering.
+    const text = thin(decoder.decode(data.write, { stream: true }))
+    for (let at = 0; at < text.length; at += PIECE) terminal.write(text.slice(at, at + PIECE))
+    terminal.write('', () => port.postMessage({ drawn: data.write.length }))
   }
 }
 

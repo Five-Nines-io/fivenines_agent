@@ -177,7 +177,7 @@ export default {
     deleted: ({ name }) => [`${name ?? 'La machine'} a été supprimée`, "L'instance a été retirée de Fivenines, et ses shells se sont fermés avec elle."],
     stopped: () => ['Fivenines a arrêté tous les shells', "Pour tous les clients, le temps d'étudier un problème. Vos machines et vos clés n'ont pas changé."],
     serverProblem: ({ name }) => ['Fivenines a eu un problème', `Cela vient de chez nous, pas de ${name ?? 'la machine'}. Nous avons fermé votre shell car nous ne pouvions plus le contrôler. Réessayez dans quelques minutes.`],
-    replaced: () => ['Une autre page a repris ce shell', "Il continue là-bas, plus ici. Si ce n'est pas vous, terminez-le tout de suite depuis l'application."],
+    replaced: () => ['Une autre page a repris ce shell', "Le lien de ce shell a été ouvert dans une autre page, ce qui a coupé celle-ci. Il ne peut continuer dans aucune des deux : la machine le ferme d'ici 3 minutes."],
     keyUnknown: ({ name }) => [`${name ?? 'La machine'} ne connaît pas votre clé`, `Root ne l'y a pas ajoutée, ou l'a retirée. Une commande l'ajoute, lancée en root sur ${name ?? 'la machine'}.`],
     noAnswer: () => ["La machine n'a pas répondu", "Nous avons attendu une minute. Si elle est en marche, regardez l'agent dessus :"],
     ourSide: () => ['Fivenines ne peut pas ouvrir de shell pour le moment', 'La panne est chez nous, pas sur votre machine. Rien à y faire : réessayez dans quelques minutes.'],

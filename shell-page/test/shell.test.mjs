@@ -48,6 +48,23 @@ for (const engine of ENGINES) {
       await page.context().close()
     })
 
+    test('End session answers while the terminal reads the slowest output there is', async () => {
+      const { page, machine, titled } = await at()
+      const [cols, rows] = [0, 2].map((at) => machine.heard[0].body.readUInt16BE(at))
+      const order = `x\x1b[${cols * rows}b`
+      machine.output('\x1b[2147483647b'.concat(order.repeat(28_000 / order.length)).repeat(4))
+      await page.waitForTimeout(300)
+      const from = performance.now()
+      await page.click('text=End session')
+      await machine.until(() => machine.heard.at(-1).kind === 'close')
+      const took = performance.now() - from
+      assert.ok(took < 3000, `${took} ms`)
+      assert.ok(machine.acks.length < 5, 'the output was not slow')
+      await titled('You ended the shell on web-1')
+      assert.deepEqual([page.said, machine.fault], [[], null])
+      await page.context().close()
+    })
+
     test('whoever ends it before the terminal is there is heard all the same', async () => {
       const it = await atMachine(browser, { known: true })
       const { page, machine } = it
@@ -324,11 +341,21 @@ for (const engine of ENGINES) {
     })
 
     test('a page that the browser brings back as it was says that its shell is lost', async () => {
-      const { page, machine, titled } = await at()
-      await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
+      const { page, machine, titled, shows, reopen } = await at()
+      machine.output('a secret on the screen')
+      await shows('a secret')
+      // What it keeps is what it shows then: not the terminal.
+      const kept = await page.evaluate(() => {
+        dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+        return [document.querySelector('h1').textContent, document.querySelectorAll('iframe').length]
+      })
+      assert.deepEqual(kept, ['This tab lost its shell', 0])
       await machine.until(() => machine.closed === 1000)
       await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
       await titled('This tab lost its shell')
+      // From there another shell opens.
+      await reopen()
+      await page.waitForSelector('.signed')
       await page.context().close()
     })
 

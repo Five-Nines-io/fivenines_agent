@@ -16,7 +16,7 @@ for (const engine of ENGINES) {
     const texts = (page, selector) => page.$$eval(selector, (all) => all.map((one) => one.textContent))
 
     test('a first shell: the code is shown, the request says what was read, and the terminal opens', async () => {
-      const { page, machine, open, titled, enter, shows, remembered } = await at({ answers: false })
+      const { page, machine, open, titled, enter, shows, remembered } = await at({ answers: false, most: 45 })
       await open()
       assert.equal(page.url(), `${SITE}/`, 'the link stayed in the address bar')
       await titled('Contacting your machine')
@@ -27,13 +27,13 @@ for (const engine of ENGINES) {
       await titled('You are about to open a shell')
       assert.deepEqual([await page.textContent('.name'), await page.textContent('.code code'), await page.textContent('.account')], ['web-1', codeOf(machine), 'shell-marcWith sudo'])
       assert.equal(await page.isVisible('.account .word'), false)
-      assert.deepEqual(await texts(page, '.facts dd'), ['60 minutes, or 15 without typing', 'Ends the shell', 'What the terminal shows, kept one year', 'Not recorded, only what appears of it'])
+      assert.deepEqual(await texts(page, '.facts dd'), ['45 minutes, or 15 without typing', 'Ends the shell', 'What the terminal shows, kept one year', 'Not recorded, only what appears of it'])
       assert.deepEqual(await remembered(), {}, 'nothing is known of a machine before a person signs for it')
 
       await enter()
       assert.deepEqual(await remembered(), { 'web-1': fingerprintOf(machine) })
       const { user, sudo, max_minutes: most } = machine.request
-      assert.deepEqual([user, sudo, most], ['shell-marc', false, 60])
+      assert.deepEqual([user, sudo, most], ['shell-marc', false, 45])
       machine.output('\x1b[1mmarc@web-1\x1b[0m:~$ ')
       await shows('marc@web-1:~$')
       assert.deepEqual(machine.heard.map(({ kind }) => kind), ['resize', 'alive'])
@@ -46,10 +46,13 @@ for (const engine of ENGINES) {
       await open()
       await page.waitForSelector('.signed')
       assert.equal(await page.locator('.code').count(), 0)
-      machine.name = 'db-1'
-      await reopen()
-      await page.waitForSelector('.say:has-text("Last time, it was called web-1.")')
-      assert.equal(await page.locator('.code').count(), 0)
+      for (const name of ['web1', 'db-1']) { // like its own last name, or not
+        machine.name = name
+        await reopen()
+        await page.waitForSelector(`.name:text-is("${name}")`)
+        await page.waitForSelector('.say:has-text("Last time, it was called web-1.")')
+        assert.equal(await page.locator('.code').count(), 0)
+      }
       await enter()
       assert.deepEqual(await remembered(), { 'db-1': fingerprintOf(machine) })
       await page.context().close()
@@ -76,14 +79,67 @@ for (const engine of ENGINES) {
     })
 
     test('a name that looks like a known one asks for the code, one that only follows it does not', async () => {
-      const { page, machine, open, titled, reopen } = await at({ name: 'web-l', known: { 'web-1': 'A'.repeat(43) } })
+      const { page, machine, open, titled, reopen } = await at({ name: 'web-l', known: { 'web-1': 'A'.repeat(43), 'db-0.io': 'B'.repeat(43) } })
       await open()
-      await page.waitForSelector('[name=code]')
-      await titled('You are about to open a shell')
-      assert.match(await page.textContent('.heading'), /This browser knows web-1, and this machine calls itself web-l\./)
+      for (const [name, known] of [['web-l', 'web-1'], ['web-i', 'web-1'], ['web.1', 'web-1'], ['db-o.io', 'db-0.io'], ['db0.l0', 'db-0.io']]) {
+        machine.name = name
+        await reopen()
+        await page.waitForSelector(`p:has-text("This browser knows ${known}, and this machine calls itself ${name}.")`)
+        await titled('You are about to open a shell')
+        assert.equal(await page.locator('[name=code]').count(), 1)
+      }
       machine.name = 'web-2'
       await reopen()
       await page.waitForSelector('.signed')
+      await page.context().close()
+    })
+
+    test('a machine this browser knows cannot take the name of another, nor one like it, without the code', async () => {
+      const { identity } = new Machine({ passkeys: [] })
+      const { page, machine, open, titled, reopen, remembered } = await at({ identity, known: { 'web-1': fingerprintOf({ identity }), 'db-1': 'A'.repeat(43) } })
+      await open()
+      await page.waitForSelector('.signed')
+      machine.name = 'db-1'
+      await reopen()
+      await titled('This may not be db-1')
+      machine.name = 'db1'
+      await reopen()
+      await page.waitForSelector('p:has-text("This browser knows db-1, and this machine calls itself db1.")')
+      assert.ok(!(await page.textContent('body')).includes('it was called'))
+      await page.fill('[name=code]', codeOf(machine))
+      await page.click('[type=submit]')
+      await page.waitForSelector('.signed')
+      assert.deepEqual(await remembered(), { 'db-1': 'A'.repeat(43), db1: fingerprintOf(machine) })
+      await page.context().close()
+    })
+
+    test('the account cannot be changed while the passkey is asked for', async () => {
+      const passkeys = [makePasskey()]
+      const [{ hash: key }] = passkeys
+      const { page, machine, open, sign } = await at({ passkeys, fault: 'held', accounts: [{ key, user: 'shell-marc', sudo: false }, { key, user: 'shell-root', sudo: true }] })
+      await open()
+      await sign()
+      await page.waitForFunction(() => globalThis.passkeyGo)
+      assert.equal(await page.isDisabled('.account select'), true)
+      // A list that was already open may still change.
+      const change = () => page.evaluate(() => {
+        const list = document.querySelector('.account select')
+        list.selectedIndex = 1
+        list.dispatchEvent(new Event('change'))
+      })
+      const shown = async () => [await page.$eval('.account select', (list) => list.value), await page.isVisible('.account .word')]
+      await change()
+      assert.equal((await shown())[1], false)
+      await page.evaluate(() => passkeyGo('closed'))
+      await page.waitForSelector('.banner:has-text("Nothing was signed")')
+      assert.deepEqual(await shown(), ['shell-marc', false])
+      assert.equal(await page.isDisabled('.account select'), false)
+      await change()
+      assert.deepEqual(await shown(), ['shell-root', true])
+      await page.evaluate(() => { globalThis.passkeyFault = null })
+      await sign()
+      await machine.until(() => machine.request)
+      assert.deepEqual([machine.request.user, machine.request.sudo], ['shell-root', true])
       await page.context().close()
     })
 

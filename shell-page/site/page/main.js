@@ -25,7 +25,8 @@ const wasLost = () => { try { return sessionStorage.getItem(LOST) !== null } cat
 
 const open = () => {
   const link = readLink(location.hash)
-  // What the link carries leaves the address bar, and the tab's history, at once.
+  // What the link carries leaves the address bar, and this tab's own history, at once. The
+  // browser may still keep the address it was opened with, in the history of all its tabs.
   if (location.hash) history.replaceState(null, '', location.origin + location.pathname)
   if (isLive) return // another link does not end a shell
   // The passkey window of the link before, if one is open, closes with its card.
