@@ -369,3 +369,27 @@ def test_the_daily_read():
         ps_value = re.search(rf"(?m)^\${ps} = (\d+)$", _read("fivenines_updater.ps1"))
         sh_value = re.search(rf"(?m)^{sh}=(\d+)$", _read("fivenines_updater.sh"))
         assert ps_value and sh_value and ps_value.group(1) == sh_value.group(1)
+
+
+# Value: protects=a host installed for a server of its own never asking fivenines.io or GitHub, the daily read included; fails_when=a download picks its address outside of the one function that knows the recorded server; why_new=the daily read came with one such rule, the recorded server with another; seam=none; no_claim=what is asked, which ci/test-own-server.sh and ci/test-windows-updater.ps1 count
+def test_one_place_decides_where_releases_come_from():
+    callers = set()
+    name = None
+    for line in _read("fivenines_updater.sh").splitlines():
+        started = re.match(r"([a-z_]+)\(\) \{", line)
+        if started:
+            name = started.group(1)
+        if re.search(r"(^|[\s!])fetch_url ", line) and not line.lstrip().startswith(
+            "#"
+        ):
+            callers.add(name)
+    assert callers == {"fetch_from_release"}
+    assert "fetch_from_release latest VERSION" in _sh_function("latest_version_hint")
+    script = _read("fivenines_updater.ps1")
+    functions = re.findall(r"(?ms)^function ([\w-]+) \{(.*?)^\}", script)
+    users = {
+        name
+        for name, body in functions
+        if "$ReleaseMirrors" in body or "$LatestVersionUrl" in body
+    }
+    assert users == {"Get-ReleaseSource"}

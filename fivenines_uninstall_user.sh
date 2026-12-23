@@ -21,7 +21,7 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # characters) are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
 USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
-USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp update_request progress acked agent.lock"
+USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp update_request progress acked agent.lock fivenines_server_ca.crt fivenines_server_ca.crt.fivenines-new .env.fivenines-new"
 
 # Colors for output
 RED='\033[0;31m'
@@ -77,7 +77,14 @@ start_spellings() {
 # made with FIVENINES_INSTALL_DIR, run here without it), its agent could not
 # be stopped nor its @reboot line found, while the default config directory,
 # with the TOKEN that agent may be using, would still be deleted: refused.
-if [ ! -f "$INSTALL_DIR/start.sh" ]; then
+# One case apart: an install for a server of your own (--server) cut before
+# it wrote start.sh. Its record there and the .env here name the same server,
+# so the two directories are one installation's.
+cut_short() {
+    cs_server=$(sed -n 's/^server=//p' "$INSTALL_DIR/updater.conf" 2> /dev/null | head -n 1)
+    [ -n "$cs_server" ] && [ "$(head -n 1 "$CONFIG_DIR/.env" 2> /dev/null)" = "API_URL=$cs_server" ]
+}
+if [ ! -f "$INSTALL_DIR/start.sh" ] && ! cut_short; then
     print_warning "No user-level installation in $INSTALL_DIR (no start.sh)."
     echo "If it was installed with FIVENINES_INSTALL_DIR or FIVENINES_CONFIG_DIR, run this again with the same values."
     echo "To remove what is left of one whose directory is already gone, delete $CONFIG_DIR yourself."

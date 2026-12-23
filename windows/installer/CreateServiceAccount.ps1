@@ -7,7 +7,9 @@
 # LocalSystem as a placeholder; this script switches it to the dedicated
 # low-priv account. It also creates or secures the agent's two directories
 # under %ProgramData% and, given -Token, writes the config directory's TOKEN
-# (see Grant-AgentDirectory and Write-AgentToken).
+# (see Grant-AgentDirectory and Write-AgentToken). Given -Server, it records
+# that server for the updater and names it in the directory's .env before it
+# writes TOKEN, so no agent ever sends its token anywhere else.
 #
 # Behavior (the decision itself is Get-AccountPlan, below):
 #   * If the account does not exist and no Password is supplied, we generate
@@ -75,7 +77,11 @@ param(
     # the agent's token to msiexec), the config directory's TOKEN is kept,
     # and the step refuses before it changes anything when there is none
     # (see $keepToken below).
-    [string]$Token
+    [string]$Token,
+    # The MSI's SERVER: a Fivenines server of your own, HOST[:PORT]. Empty
+    # (every install for fivenines.io, and the updater's upgrades), a host
+    # keeps the server it has (Update-KeptEnv).
+    [string]$Server = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -83,6 +89,83 @@ $ErrorActionPreference = "Stop"
 # An install without TOKEN keeps the TOKEN the config directory holds; with
 # neither it fails before anything changes, as it always has.
 $keepToken = $PSBoundParameters.ContainsKey("Token") -and [string]::IsNullOrEmpty($Token)
+
+# A server of your own (-Server, the MSI's SERVER): its address as
+# https://host[:port], or $null when it is not one. The rules of the Linux
+# installers' server_url (tests/fixtures/server_addresses.json holds the
+# cases both are checked against), a strict part of what the agent reads in
+# API_URL: a name, an IPv4 address, an IPv6 one (in brackets before a port),
+# a port. Https only: plain http is for a server on the same machine, which
+# never runs Windows. An international name goes in its xn-- form.
+function ConvertTo-ServerUrl {
+    param([string]$Address)
+
+    if ($Address -cnotmatch '^[\x21-\x7e]{1,300}\z') { return $null }
+    $m = [regex]::Match($Address.ToLowerInvariant(),
+        '^(?:https://)?(?:\[(?<six>[^\[\]/]*)\]|(?<six>[^:\[\]/]*:[^:\[\]/]*:[^\[\]/]*)|(?<name>[^:\[\]/]*))(?::(?<port>[0-9]{1,5}))?/?\z')
+    if (-not $m.Success) { return $null }
+    if ($m.Groups["six"].Success) {
+        $six = $m.Groups["six"].Value
+        $groups = {
+            param([string]$Part)
+            if ($Part -eq "") { return 0 }
+            if ($Part -cnotmatch '^[0-9a-f]{1,4}(:[0-9a-f]{1,4})*\z') { return 99 }
+            return $Part.Split(':').Count
+        }
+        $at = $six.IndexOf("::", [System.StringComparison]::Ordinal)
+        if ($at -lt 0) {
+            if ((& $groups $six) -ne 8) { return $null }
+        } elseif ((& $groups $six.Substring(0, $at)) + (& $groups $six.Substring($at + 2)) -gt 7) {
+            return $null
+        }
+        $server = "[$six]"
+    } else {
+        $server = $m.Groups["name"].Value
+        if ($server -cmatch '^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}\z') {
+            if (@($server.Split('.') | Where-Object { [int]$_ -gt 255 }).Count -gt 0) { return $null }
+        } else {
+            $server = $server -creplace '\.\z', ''
+            if ($server.Length -gt 253) { return $null }
+            foreach ($label in $server.Split('.')) {
+                if ($label -cnotmatch '^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\z') { return $null }
+            }
+            # Read as a number, not a name, by some resolvers (10.1).
+            if ($server.Split('.')[-1] -cmatch '^([0-9]+|0x[0-9a-f]*)\z') { return $null }
+        }
+    }
+    if ($m.Groups["port"].Success) {
+        $port = [int]$m.Groups["port"].Value
+        if ($port -lt 1 -or $port -gt 65535) { return $null }
+        if ($port -ne 443) { $server = "{0}:{1}" -f $server, $port }
+    }
+    return "https://$server"
+}
+
+# The lines of a .env but the ones that set API_URL, byte for byte (each
+# character is one byte), without a byte order mark, which would hide the
+# first of them.
+function Get-OtherSettings {
+    param([byte[]]$Bytes)
+
+    if (-not $Bytes) { return "" }
+    $skip = 0
+    if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { $skip = 3 }
+    $text = [System.Text.Encoding]::GetEncoding(28591).GetString($Bytes, $skip, $Bytes.Length - $skip)
+    if ($text.IndexOf([char]0) -ge 0) { throw "it is not a UTF-8 text file" }
+    $kept = foreach ($line in [regex]::Split($text, '(?<=\n)|(?<=\r)(?!\n)')) {
+        if ($line -notmatch '^[ \t]*(export[ \t]+)?["'']?API_URL["'']?([ \t\r\n=:]|\z)') { $line }
+    }
+    return (@($kept) -join "")
+}
+
+# Refused before anything changes, as a password this step cannot use is.
+# An IPv6 address comes with parentheses for its brackets (setup.ps1), which
+# Windows Installer would read as the name of a property.
+$serverUrl = $null
+if ($Server) {
+    $serverUrl = ConvertTo-ServerUrl ($Server.Replace("(", "[").Replace(")", "]"))
+    if (-not $serverUrl) { throw "SERVER is not the address of a server: HOST or HOST:PORT is expected (an international name in its xn-- form)." }
+}
 
 # Resolve the qualified ServiceAccount to a bare local-account name.
 # [ComputerName]\name and .\name both refer to the local machine; anything
@@ -588,7 +671,12 @@ $agentDirectories = @($configDirectory, $logsDirectory)
 #     name (a hard link) is left as it is, except that a file whose owner
 #     would be refused (another account, or the account an uninstall
 #     deleted, whose files a reinstall finds) is given to Administrators
-#     with the directory's ACEs alone, protected or not;
+#     with the directory's ACEs alone, protected or not. Each file left so
+#     is named in the MSI's log;
+#   * an install without SERVER writes a .env again for the account when it
+#     is as this installer wrote it for another one (ReadOfAnotherAccount):
+#     Administrators own it, so the rule above leaves it, and the agent
+#     could not read it;
 #   * TOKEN is written into a new file of a random name created relative to
 #     the config directory's handle, with its protected DACL in the call,
 #     then renamed over TOKEN relative to that same handle: a rename
@@ -1231,7 +1319,10 @@ function Initialize-AgentDirectoryType {
                         outcome.FilesUpdated++;
                         continue;
                     }
-                    if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) { continue; }
+                    if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) {
+                        outcome.FilesSkipped.Add(name + " (permissions of its own)");
+                        continue;
+                    }
                     RawAcl updated = Inherit(descriptor, dacl, descriptor.Owner, true);
                     if (SameEffect(updated, descriptor.DiscretionaryAcl)) { continue; }
                     Write(file, null, updated, false, name);
@@ -1449,13 +1540,19 @@ function Initialize-AgentDirectoryType {
             }
         }
 
-        // The TOKEN the directory path holds, as ASCII: a plain file with
-        // one name, of 1 to 4096 bytes, opened relative to the directory's
-        // checked handle without following a link at it. Null when the
-        // directory or TOKEN does not exist; throws on a refusal (a link, a
-        // directory, a hard link, an empty or oversized file). Changes
-        // nothing.
+        // The TOKEN the directory path holds, as ASCII (ReadNamed).
         public static string ReadToken(string path, string root) {
+            byte[] data = ReadNamed(path, root, "TOKEN", 4096, false);
+            return data == null ? null : System.Text.Encoding.ASCII.GetString(data);
+        }
+
+        // What the file name of the directory path holds: a plain file with
+        // one name, of 1 to most bytes (or none, with empty), opened
+        // relative to the directory's checked handle without following a
+        // link at it. Null when the directory or the file does not exist;
+        // throws on a refusal (a link, a directory, a hard link, an empty or
+        // oversized file). Changes nothing.
+        public static byte[] ReadNamed(string path, string root, string name, int most, bool empty) {
             byte[] previous = Enable("SeBackupPrivilege");
             try {
                 using (Chain chain = OpenChain(path, root, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null, false)) {
@@ -1463,27 +1560,18 @@ function Initialize-AgentDirectoryType {
                     if (chain.Missing) { return null; }
                     SafeFileHandle file;
                     bool created;
-                    int status = Open(chain.Leaf, "TOKEN", FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE, null, out file, out created);
+                    int status = Open(chain.Leaf, name, FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE, null, out file, out created);
                     if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return null; }
-                    if (status < 0) { throw NtFailure("cannot open TOKEN in " + path, status); }
+                    if (status < 0) { throw NtFailure("cannot open " + name + " in " + path, status); }
                     using (file) {
-                        FileInformation info = Information(file, "TOKEN");
-                        if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { throw new InvalidOperationException("TOKEN in " + path + " is a junction or a symbolic link"); }
-                        if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) { throw new InvalidOperationException("TOKEN in " + path + " is not a file"); }
-                        if (info.Links != 1) { throw new InvalidOperationException("TOKEN in " + path + " has " + info.Links + " names (a hard link)"); }
-                        if (info.SizeHigh != 0 || info.SizeLow == 0 || info.SizeLow > 4096) {
-                            throw new InvalidOperationException("TOKEN in " + path + " is empty or larger than 4096 bytes");
+                        FileInformation info = Information(file, name);
+                        if ((info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { throw new InvalidOperationException(name + " in " + path + " is a junction or a symbolic link"); }
+                        if ((info.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) { throw new InvalidOperationException(name + " in " + path + " is not a file"); }
+                        if (info.Links != 1) { throw new InvalidOperationException(name + " in " + path + " has " + info.Links + " names (a hard link)"); }
+                        if (info.SizeHigh != 0 || (info.SizeLow == 0 && !empty) || info.SizeLow > most) {
+                            throw new InvalidOperationException(name + " in " + path + " is empty or larger than " + most + " bytes");
                         }
-                        byte[] data = new byte[info.SizeLow];
-                        int read = 0;
-                        using (System.IO.FileStream stream = new System.IO.FileStream(file, System.IO.FileAccess.Read)) {
-                            while (read < data.Length) {
-                                int n = stream.Read(data, read, data.Length - read);
-                                if (n <= 0) { break; }
-                                read += n;
-                            }
-                        }
-                        return System.Text.Encoding.ASCII.GetString(data, 0, read);
+                        return Contents(file, info);
                     }
                 }
             } finally {
@@ -1491,14 +1579,109 @@ function Initialize-AgentDirectoryType {
             }
         }
 
-        // Writes token as the file TOKEN of the directory path: a new file
+        // The bytes of the open file, whose size the caller has checked.
+        static byte[] Contents(SafeFileHandle file, FileInformation info) {
+            byte[] data = new byte[info.SizeLow];
+            int read = 0;
+            using (System.IO.FileStream stream = new System.IO.FileStream(file, System.IO.FileAccess.Read)) {
+                while (read < data.Length) {
+                    int n = stream.Read(data, read, data.Length - read);
+                    if (n <= 0) { break; }
+                    read += n;
+                }
+            }
+            Array.Resize(ref data, read);
+            return data;
+        }
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool LookupAccountSidW(string system, byte[] sid, StringBuilder name, ref uint nameSize, StringBuilder domain, ref uint domainSize, out int use);
+
+        // Whether sid is a user's, or nobody's any more (SidTypeUser,
+        // SidTypeDeletedAccount, ERROR_NONE_MAPPED). One that cannot be
+        // looked up now, such as a domain group while the domain does not
+        // answer, counts as nobody's.
+        static bool UserOrDeleted(SecurityIdentifier sid) {
+            byte[] bytes = new byte[sid.BinaryLength];
+            sid.GetBinaryForm(bytes, 0);
+            StringBuilder name = new StringBuilder(1024), domain = new StringBuilder(1024);
+            uint nameSize = 1024, domainSize = 1024;
+            int use;
+            if (LookupAccountSidW(null, bytes, name, ref nameSize, domain, ref domainSize, out use)) { return use == 1 || use == 6; }
+            return Marshal.GetLastWin32Error() == 1332;
+        }
+
+        // What the file name of the directory path holds when it is as
+        // WriteNamed wrote it for another account than sid (the account an
+        // uninstall deleted, or the one the service ran as before): one
+        // name, of at most most bytes, its protected DACL granting
+        // Administrators, SYSTEM and that one account FullControl and
+        // nothing else (an account, not a group: sid may be in one, and
+        // read the file already). sid cannot read it, and UpdateFiles leaves it, its
+        // owner being Administrators: the caller writes it again for sid.
+        // Null for any other file; unnamed then says that its permissions
+        // are its own and give sid nothing, which is the administrator's
+        // choice. The rights and the bytes come from one handle, which
+        // follows no link. Changes nothing.
+        public static byte[] ReadOfAnotherAccount(string path, string root, string sid, string name, int most, out bool unnamed) {
+            unnamed = false;
+            SecurityIdentifier account = new SecurityIdentifier(sid);
+            byte[] previous = Enable("SeBackupPrivilege");
+            try {
+                using (Chain chain = OpenChain(path, root, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null, false)) {
+                    if (chain.Refusal != null) { throw new InvalidOperationException(chain.Refusal); }
+                    if (chain.Missing) { return null; }
+                    SafeFileHandle file;
+                    bool created;
+                    int status = Open(chain.Leaf, name, FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_ALL, FILE_OPEN, 0, null, out file, out created);
+                    if (status == STATUS_OBJECT_NAME_NOT_FOUND) { return null; }
+                    if (status < 0) { throw NtFailure("cannot open " + name + " in " + path, status); }
+                    using (file) {
+                        FileInformation info = Information(file, name);
+                        if ((info.Attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 || info.Links != 1) { return null; }
+                        RawSecurityDescriptor descriptor = Read(file, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, name);
+                        RawAcl dacl = descriptor.DiscretionaryAcl;
+                        if (dacl == null || (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) { return null; }
+                        bool ours = AllowOnly(dacl);
+                        bool administrators = false, system = false;
+                        SecurityIdentifier other = null;
+                        foreach (GenericAce ace in dacl) {
+                            CommonAce common = ace as CommonAce;
+                            if (common == null) { continue; }
+                            SecurityIdentifier who = common.SecurityIdentifier;
+                            if (who == account) { return null; }
+                            if ((common.AccessMask & FULL_CONTROL) != FULL_CONTROL || (common.AceFlags & AceFlags.InheritOnly) != 0) { ours = false; }
+                            if (who == Administrators) { administrators = true; }
+                            else if (who == LocalSystem) { system = true; }
+                            else if (other == null) { other = who; }
+                            else if (other != who) { ours = false; }
+                        }
+                        if (!ours || !administrators || !system || other == null || !UserOrDeleted(other) || OwnerRefusal(name, descriptor.Owner, account) != null ||
+                            info.SizeHigh != 0 || info.SizeLow > most) {
+                            unnamed = true;
+                            return null;
+                        }
+                        return Contents(file, info);
+                    }
+                }
+            } finally {
+                Restore(previous);
+            }
+        }
+
+        // Writes token as the file TOKEN of the directory path (WriteNamed),
+        // UTF-8, no BOM, no newline: what the agent reads.
+        public static void WriteToken(string path, string root, string sid, string token) {
+            WriteNamed(path, root, sid, "TOKEN", new UTF8Encoding(false).GetBytes(token));
+        }
+
+        // Writes data as the file name of the directory path: a new file
         // of a random name, created relative to the directory's checked
         // handle with its protected DACL (sid, Administrators and SYSTEM,
-        // FullControl) in the call, written (UTF-8, no BOM, no newline: what
-        // the agent reads), then renamed over TOKEN relative to that same
-        // handle, which replaces whatever stood at TOKEN without writing
-        // through it. Throws on a refusal.
-        public static void WriteToken(string path, string root, string sid, string token) {
+        // FullControl) in the call, written, then renamed over name relative
+        // to that same handle, which replaces whatever stood there without
+        // writing through it. Throws on a refusal.
+        public static void WriteNamed(string path, string root, string sid, string name, byte[] data) {
             SecurityIdentifier account = new SecurityIdentifier(sid);
             byte[] previous = Enable("SeRestorePrivilege", "SeBackupPrivilege");
             try {
@@ -1506,7 +1689,7 @@ function Initialize-AgentDirectoryType {
                 // directory for writing, which a handle shared for reading
                 // only would refuse.
                 using (Chain chain = OpenChain(path, root, FILE_ADD_FILE, FILE_SHARE_READ | FILE_SHARE_WRITE, null, false)) {
-                    if (chain.Refusal != null) { throw new InvalidOperationException(chain.Refusal + ", so the installer will not write TOKEN in it"); }
+                    if (chain.Refusal != null) { throw new InvalidOperationException(chain.Refusal + ", so the installer will not write " + name + " in it"); }
                     if (chain.Missing) { throw new DirectoryNotFoundException(path + " does not exist"); }
                     RawAcl acl = new RawAcl(GenericAcl.AclRevision, 3);
                     acl.InsertAce(acl.Count, Full(account, false));
@@ -1514,7 +1697,7 @@ function Initialize-AgentDirectoryType {
                     acl.InsertAce(acl.Count, Full(LocalSystem, false));
                     byte[] descriptor = Binary(new RawSecurityDescriptor(ControlFlags.SelfRelative | ControlFlags.DiscretionaryAclPresent |
                         ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInherited, Administrators, null, null, acl));
-                    string temporary = ".TOKEN.fivenines-tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+                    string temporary = "." + name + ".fivenines-tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
                     SafeFileHandle file;
                     bool created;
                     int status = Open(chain.Leaf, temporary, GENERIC_WRITE | DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES, 0, FILE_CREATE,
@@ -1523,23 +1706,22 @@ function Initialize-AgentDirectoryType {
                     using (file) {
                         bool renamed = false;
                         try {
-                            byte[] data = new UTF8Encoding(false).GetBytes(token);
                             uint written;
                             if (!WriteFile(file, data, (uint)data.Length, out written, IntPtr.Zero) || written != data.Length) {
                                 throw Failure("cannot write " + temporary);
                             }
                             if (!FlushFileBuffers(file)) { throw Failure("cannot flush " + temporary); }
-                            Rename(file, chain.Leaf, "TOKEN");
+                            Rename(file, chain.Leaf, name);
                             renamed = true;
-                            FileInformation mine = Information(file, "TOKEN");
+                            FileInformation mine = Information(file, name);
                             SafeFileHandle check;
-                            status = Open(chain.Leaf, "TOKEN", FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null, out check, out created);
-                            if (status < 0) { throw NtFailure("cannot open TOKEN again", status); }
+                            status = Open(chain.Leaf, name, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, FILE_OPEN, 0, null, out check, out created);
+                            if (status < 0) { throw NtFailure("cannot open " + name + " again", status); }
                             using (check) {
-                                FileInformation there = Information(check, "TOKEN");
+                                FileInformation there = Information(check, name);
                                 if (there.VolumeSerial != mine.VolumeSerial || there.IndexHigh != mine.IndexHigh || there.IndexLow != mine.IndexLow ||
                                     there.Links != 1 || (there.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-                                    throw new InvalidOperationException("TOKEN in " + path + " is not the file just written");
+                                    throw new InvalidOperationException(name + " in " + path + " is not the file just written");
                                 }
                             }
                         } catch {
@@ -1593,6 +1775,48 @@ function Write-AgentToken {
         [FiveninesAgentDirectory]::WriteToken($Directory, $Root, $Sid, $Token)
     } catch {
         throw ("Could not write TOKEN in {0}: {1}" -f $Directory, $_.Exception.GetBaseException().Message)
+    }
+}
+
+# The .env an install without SERVER finds. One the installer wrote for an
+# account the service no longer runs as (fivenines_uninstall.ps1 leaves the
+# file and deletes its account; msiexec /x leaves both) is written again for
+# this one, with the same bytes. The agent ends at each start on a .env it
+# may not read, so the install fails when that one cannot be written, as it
+# does for TOKEN. One an administrator gave permissions of its own is left as
+# it is, and said when they do not name the account; that, and a .env this
+# step cannot read, never fail the install.
+function Update-KeptEnv {
+    param([string]$Directory, [string]$Root, [string]$Sid, [string]$AccountName)
+
+    try {
+        $unnamed = $false
+        $data = [FiveninesAgentDirectory]::ReadOfAnotherAccount($Directory, $Root, $Sid, ".env", 65536, [ref]$unnamed)
+    } catch {
+        Write-Host ("Warning: the .env in {0} could not be checked: {1}" -f $Directory, $_.Exception.GetBaseException().Message)
+        return
+    }
+    if ($null -ne $data) {
+        try {
+            [FiveninesAgentDirectory]::WriteNamed($Directory, $Root, $Sid, ".env", $data)
+        } catch {
+            throw ("The .env in {0} can be read by another account only, and could not be written again for '{1}': {2}. Close what holds it open, or remove it, and install again." -f
+                $Directory, $AccountName, $_.Exception.GetBaseException().Message)
+        }
+    }
+    try {
+        if ($null -ne $data) {
+            Write-Host ("Kept the .env in {0}, written again for '{1}': only the account before it could read it." -f $Directory, $AccountName)
+        } elseif ($unnamed) {
+            Write-Host ("Warning: the .env in {0} has permissions of its own, which do not name '{1}'. The agent does not start when it cannot read that file." -f $Directory, $AccountName)
+        }
+        $kept = [FiveninesAgentDirectory]::ReadNamed($Directory, $Root, ".env", 65536, $true)
+        # More than a byte order mark is missing: the line that sets API_URL.
+        if ($null -ne $kept -and (Get-OtherSettings $kept).Length -lt $kept.Length - 3) {
+            Write-Host ("SERVER was not given, and the .env in {0} sets API_URL: the agent reports to the server it names." -f $Directory)
+        }
+    } catch {
+        Write-Host ("Warning: the .env in {0} could not be checked: {1}" -f $Directory, $_.Exception.GetBaseException().Message)
     }
 }
 
@@ -1688,6 +1912,17 @@ if ($keepToken) {
     $keptToken = $keptToken.Trim()
     if ($keptToken -cnotmatch '^[A-Za-z0-9._-]{1,256}\z') {
         throw ("TOKEN is empty and the TOKEN in {0} is not a token: pass the agent token to msiexec as TOKEN=<value>." -f $configDirectory)
+    }
+}
+
+# A server of your own: the .env there is, whose other lines are kept, read
+# through the same handles before anything changes.
+if ($serverUrl) {
+    try {
+        Initialize-AgentDirectoryType
+        $otherSettings = Get-OtherSettings ([FiveninesAgentDirectory]::ReadNamed($configDirectory, $programData, ".env", 65536, $true))
+    } catch {
+        throw ("The .env in {0} cannot be read: {1}" -f $configDirectory, $_.Exception.GetBaseException().Message)
     }
 }
 
@@ -1809,6 +2044,32 @@ if ($storedSid -ne $sid) {
     throw ("Service 'fivenines-agent' runs as '{0}' after sc.exe config, not as '{1}' ({2})." -f $objectName, $qualified, $sid)
 }
 Write-Host ("Configured service 'fivenines-agent' to run as '{0}'." -f $qualified)
+
+# The server of your own: for the updater first, then in the agent's .env,
+# whose first line it is, where no quote left open further down hides it.
+if ($serverUrl) {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $agentKey = $machine.CreateSubKey("SOFTWARE\Five-Nines.io\fivenines-agent")
+        try {
+            $agentKey.SetValue("Server", $serverUrl, [Microsoft.Win32.RegistryValueKind]::String)
+        } finally {
+            $agentKey.Dispose()
+        }
+    } finally {
+        $machine.Dispose()
+    }
+    try {
+        [FiveninesAgentDirectory]::WriteNamed($configDirectory, $programData, $sid, ".env",
+            [System.Text.Encoding]::GetEncoding(28591).GetBytes("API_URL=$serverUrl`n$otherSettings"))
+    } catch {
+        throw ("Could not write .env in {0}: {1}" -f $configDirectory, $_.Exception.GetBaseException().Message)
+    }
+    Write-Host ("The agent reports to {0}, and its updates come from there." -f $serverUrl)
+} else {
+    Update-KeptEnv -Directory $configDirectory -Root $programData -Sid $sid -AccountName $bareName
+}
 
 # TOKEN last, once the service runs as the account: a step that fails
 # before leaves the TOKEN it found.

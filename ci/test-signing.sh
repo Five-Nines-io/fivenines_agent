@@ -157,8 +157,10 @@ wget_commands() {
 
 # Prints every command on stdin that breaks the rule, nothing when all hold.
 # Deliberately literal, and closed on anything it does not know:
-#   - the only options are -q, -T N and -O NAME, NAME a bare file name (no
-#     `/`, so neither ./NAME nor a path into /tmp). Anything else is reported:
+#   - the only options are -q, -T N, --ca-certificate=/FILE (it adds an
+#     authority; the certificate is checked all the same) and -O NAME, NAME a
+#     bare file name (no `/`, so neither ./NAME nor a path into /tmp).
+#     Anything else is reported, --no-check-certificate first:
 #     -qO and --output-document for being spelled differently, -c because it
 #     keeps an existing file and exits 0, which is #160 all over again;
 #   - every other word before the first separator is the one URL;
@@ -174,7 +176,7 @@ unpinned_wgets() {
       if ($i == "&&" || $i == "||" || $i == ";" || $i == "|") break
       if ($i == "-O") { out = $(i + 1); i++; continue }
       if ($i == "-T") { i++; continue }
-      if ($i == "-q") continue
+      if ($i == "-q" || $i ~ /^--ca-certificate=\/[^ ]+$/) continue
       if (substr($i, 1, 1) == "-") bad = 1; else urls++
     }
     if (i <= NF && $i == "&&") {
@@ -197,6 +199,10 @@ unpinned_wgets() {
 flagged() { printf '%s\n' "$@" | wget_commands - | unpinned_wgets | wc -l | tr -d ' '; }
 check "the wget lint flags the #160 command (no -O)" \
   "$(flagged 'wget -T 3 -q https://example.invalid/fivenines_setup.sh && sudo bash fivenines_setup.sh TOKEN')" "1"
+check "the wget lint flags a certificate left unchecked" \
+  "$(flagged 'wget -T 3 -q --no-check-certificate -O fivenines_setup.sh https://example.invalid/fivenines_setup.sh && sudo sh fivenines_setup.sh TOKEN')" "1"
+check "the wget lint accepts an authority named by its file" \
+  "$(flagged 'wget -T 3 -q --ca-certificate=/etc/ssl/ca.pem -O fivenines_setup.sh https://example.invalid/fivenines_setup.sh && sudo sh fivenines_setup.sh TOKEN')" "0"
 check "the wget lint flags a download with no -O and nothing after it" \
   "$(flagged 'wget -q https://example.invalid/SHA256SUMS')" "1"
 check "the wget lint sees a wget with no options at all" \
@@ -2689,7 +2695,7 @@ system_uninstall() {
        s|/etc/systemd/system|$MOVE/u-units|g;s|/etc/init.d|$MOVE/u-init|g
        s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g
        s|/usr/local/libexec/fivenines|$MOVE/u-libexec|g;s|/var/lib/fivenines-updater|$MOVE/u-state|g
-       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g
+       s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/etc/fivenines_server_ca.crt|$MOVE/u-ca|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g
        s|/etc/fivenines_setup.lock|$MOVE/u-lock|g" \
     "$ROOT/fivenines_uninstall.sh" > "$MOVE/run/fivenines_uninstall.sh"
   # MOVE_OPT_ACCEPT: the link taken as linked_dir_target would take one of
@@ -4929,6 +4935,12 @@ upd_run() {
       printf 'old timer\n' > "$UPD/units/fivenines-agent-updater.timer"
       printf 'enabled=1\n' > "$UPD/conf"
     fi
+    if [ "$2" = dangling ]; then
+      ln -s "$UPD/nowhere" "$UPD/conf"
+    fi
+    if [ "$2" = server ]; then
+      printf 'enabled=1\nserver=https://mon.example\n' > "$UPD/conf"
+    fi
     if [ "$3" = file ]; then
       printf 'single binary\n' > "$UPD/opt/fivenines_agent"
     elif [ "$3" = dir ]; then
@@ -4973,6 +4985,10 @@ check "--no-auto-update writes enabled=0 on a new host" \
 check "--no-auto-update turns an enabled host off" \
   "$(upd_run 0 old link)" "0|enabled=0|new fivenines_updater.sh|new fivenines-agent-updater.path|link"
 check "keep leaves an existing setting as it is" "$(upd_run keep old link | cut -d'|' -f2)" "enabled=1"
+check "a configuration that is a dangling link: rc 2, the link left, nothing written" \
+  "$(upd_run 0 dangling link)|$(readlink "$UPD/conf")|$(ls "$UPD/nowhere" 2>/dev/null)" "2||||link|$UPD/nowhere|"
+check "--no-auto-update keeps the server the configuration names" \
+  "$(upd_run 0 server link | cut -d'|' -f1,2)|$(sed -n 's/^server=//p' "$UPD/conf")" "0|enabled=0|https://mon.example"
 check "a new host is on by default" "$(upd_run keep none link | cut -d'|' -f2)" "enabled=1"
 check "a single-binary launcher is moved aside, not removed" \
   "$(upd_run keep none file | cut -d'|' -f5)" "none:single binary"
@@ -5175,6 +5191,12 @@ check "a tarball without the updater: rc 2, nothing but the veto written" \
 # shellcheck disable=SC2016 # expanded by iuu_run's eval
 check "a veto that is a link: rc 2, the link left" \
   "$(iuu_run 'ln -s /dev/null "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 0)|$(readlink "$IUU/inst/updater.conf")" "2||||/dev/null"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "a veto that is a dangling link: rc 2, the link left, nothing written" \
+  "$(iuu_run 'ln -s "$IUU/nowhere" "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 0)|$(readlink "$IUU/inst/updater.conf")|$(ls "$IUU/nowhere" 2>/dev/null)" "2||||$IUU/nowhere|"
+# shellcheck disable=SC2016 # expanded by iuu_run's eval
+check "--no-auto-update keeps the server the veto's file names" \
+  "$(iuu_run 'printf "enabled=1\nserver=https://mon.example\n" > "$INSTALL_DIR/updater.conf"' "$IUU/with.tar.gz" 0)|$(sed -n 's/^server=//p' "$IUU/inst/updater.conf")" "0|0|# the release updater||https://mon.example"
 # shellcheck disable=SC2016 # expanded by iuu_run's eval
 check "a directory at current: rc 2, nothing installed" \
   "$(iuu_run 'mkdir "$INSTALL_DIR/current"' "$IUU/with.tar.gz" 1)" "2|1||"

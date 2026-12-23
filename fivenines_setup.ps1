@@ -10,6 +10,10 @@
 #   iwr https://releases.fivenines.io/latest/fivenines_setup.ps1 -OutFile setup.ps1
 #   .\setup.ps1 -Token <enrollment-token>
 #
+# For a Fivenines server of your own, from that server:
+#   iwr -UseBasicParsing https://<server>/agent/latest/fivenines_setup.ps1 -OutFile setup.ps1
+#   .\setup.ps1 -Token <enrollment-token> -Server <server>
+#
 # What this script does (each step is idempotent enough to re-run on failure):
 #   1. Verifies it's running elevated.
 #   2. Downloads fivenines-agent-windows-amd64.msi from the configured URL
@@ -61,7 +65,13 @@ param(
     # asked; -NoUpdateHelper removes it (UPDATEHELPER=0). Neither keeps the
     # choice an earlier install recorded.
     [switch]$UpdateHelper,
-    [switch]$NoUpdateHelper
+    [switch]$NoUpdateHelper,
+
+    # A Fivenines server of your own, HOST[:PORT]: the agent reports to it,
+    # and the MSI and every later update come from it alone, checked
+    # against the release key as ever. An authority of your own goes in the
+    # machine's trusted root certificates first.
+    [string]$Server = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -616,11 +626,49 @@ function Get-ManifestDigest {
     return $null
 }
 
+# A URL of the server of your own ($ServerUrl), into $OutFile when one is
+# given: straight from it, through no proxy (the agent uses none) and
+# following no redirect, so nothing is asked of another host. The
+# certificate is checked as for every download. HttpWebRequest, as the
+# updater does: Windows PowerShell 5.1's Invoke-WebRequest cannot leave the
+# proxy out.
+function Save-ServerFile {
+    param([string]$Uri, [string]$OutFile)
+
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+    $request = [System.Net.HttpWebRequest]::Create($Uri)
+    $request.Timeout = 30000
+    $request.ReadWriteTimeout = 30000
+    $request.AllowAutoRedirect = $false
+    $request.Proxy = $null
+    $request.UserAgent = "fivenines-agent-installer"
+    $response = $request.GetResponse()
+    try {
+        if ([int]$response.StatusCode -ne 200) { throw ("{0} answers {1}, not 200" -f $Uri, [int]$response.StatusCode) }
+        if ($OutFile) {
+            $in = $response.GetResponseStream()
+            $out = [System.IO.File]::Create($OutFile)
+            try {
+                $in.CopyTo($out)
+            } finally {
+                $out.Dispose()
+                $in.Dispose()
+            }
+        }
+    } finally {
+        $response.Close()
+    }
+}
+
 # Downloads one file of the release. Without the progress display, in here
 # alone: Windows PowerShell 5.1 redraws it for every block it writes, which
 # took 35 s for the 21 MB MSI where the download itself takes under one.
 function Save-ReleaseFile {
     param([string]$Uri, [string]$OutFile)
+    if ($ServerUrl -and $Uri.StartsWith("$ServerUrl/", [System.StringComparison]::Ordinal)) {
+        Save-ServerFile -Uri $Uri -OutFile $OutFile
+        return
+    }
     $ProgressPreference = "SilentlyContinue"
     Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing
 }
@@ -1008,6 +1056,242 @@ function Invoke-AccountPreflight {
     }
 }
 
+# A server of your own (-Server, the MSI's SERVER): its address as
+# https://host[:port], or $null when it is not one. The rules of the Linux
+# installers' server_url (tests/fixtures/server_addresses.json holds the
+# cases both are checked against), a strict part of what the agent reads in
+# API_URL: a name, an IPv4 address, an IPv6 one (in brackets before a port),
+# a port. Https only: plain http is for a server on the same machine, which
+# never runs Windows. An international name goes in its xn-- form.
+function ConvertTo-ServerUrl {
+    param([string]$Address)
+
+    if ($Address -cnotmatch '^[\x21-\x7e]{1,300}\z') { return $null }
+    $m = [regex]::Match($Address.ToLowerInvariant(),
+        '^(?:https://)?(?:\[(?<six>[^\[\]/]*)\]|(?<six>[^:\[\]/]*:[^:\[\]/]*:[^\[\]/]*)|(?<name>[^:\[\]/]*))(?::(?<port>[0-9]{1,5}))?/?\z')
+    if (-not $m.Success) { return $null }
+    if ($m.Groups["six"].Success) {
+        $six = $m.Groups["six"].Value
+        $groups = {
+            param([string]$Part)
+            if ($Part -eq "") { return 0 }
+            if ($Part -cnotmatch '^[0-9a-f]{1,4}(:[0-9a-f]{1,4})*\z') { return 99 }
+            return $Part.Split(':').Count
+        }
+        $at = $six.IndexOf("::", [System.StringComparison]::Ordinal)
+        if ($at -lt 0) {
+            if ((& $groups $six) -ne 8) { return $null }
+        } elseif ((& $groups $six.Substring(0, $at)) + (& $groups $six.Substring($at + 2)) -gt 7) {
+            return $null
+        }
+        $server = "[$six]"
+    } else {
+        $server = $m.Groups["name"].Value
+        if ($server -cmatch '^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}\z') {
+            if (@($server.Split('.') | Where-Object { [int]$_ -gt 255 }).Count -gt 0) { return $null }
+        } else {
+            $server = $server -creplace '\.\z', ''
+            if ($server.Length -gt 253) { return $null }
+            foreach ($label in $server.Split('.')) {
+                if ($label -cnotmatch '^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\z') { return $null }
+            }
+            # Read as a number, not a name, by some resolvers (10.1).
+            if ($server.Split('.')[-1] -cmatch '^([0-9]+|0x[0-9a-f]*)\z') { return $null }
+        }
+    }
+    if ($m.Groups["port"].Success) {
+        $port = [int]$m.Groups["port"].Value
+        if ($port -lt 1 -or $port -gt 65535) { return $null }
+        if ($port -ne 443) { $server = "{0}:{1}" -f $server, $port }
+    }
+    return "https://$server"
+}
+
+# What the agent's .env gives a setting: its last line that names it, as the
+# agent reads it. $null when none does, "" for a line without a value. Only
+# read here, and never through a link.
+function Get-DotEnvSetting {
+    param([string]$Name)
+
+    $directory = Get-Item -LiteralPath (Join-Path $env:ProgramData "fivenines_agent") -Force -ErrorAction SilentlyContinue
+    if (-not $directory) { return $null }
+    $file = Get-Item -LiteralPath (Join-Path $directory.FullName ".env") -Force -ErrorAction SilentlyContinue
+    if (-not $file) { return $null }
+    if (([int]$directory.Attributes -band 0x400) -ne 0 -or ([int]$file.Attributes -band 0x400) -ne 0 -or $file.PSIsContainer) {
+        throw "$($file.FullName) is a link or not a file"
+    }
+    $value = $null
+    foreach ($line in ([System.IO.File]::ReadAllText($file.FullName) -split '\r\n|\n|\r')) {
+        $m = [regex]::Match($line, ('^[ \t]*(?:export[ \t]+)?["'']?{0}["'']?(?:[ \t]*=[ \t]*(?:''(?<v>[^'']*)''|"(?<v>[^"]*)"|(?<v>.*))|[ \t:]|\z)' -f $Name), "IgnoreCase")
+        if ($m.Success) { $value = ($m.Groups["v"].Value -replace '[ \t]#.*\z', '').Trim() }
+    }
+    return $value
+}
+
+# Why the installed agent would not report to the server of your own this
+# host is for, or $null when its .env names it: a .env lost or edited since
+# leaves an agent that reports to fivenines.io under your server's record.
+function Get-AddressRefusal {
+    param([string]$ServerUrl)
+
+    $what = "does not name $ServerUrl"
+    try {
+        $named = Get-DotEnvSetting "API_URL"
+        if ($named -and (ConvertTo-ServerUrl $named) -ceq $ServerUrl) { return $null }
+    } catch {
+        $what = "cannot be read ({0})" -f $_.Exception.GetBaseException().Message
+    }
+    return ("{0} {1}, the server this host was installed for, so the agent would report to another one. Make API_URL={2} its first line, remove every other line that sets API_URL, restart the service fivenines-agent, then run this script again." -f (Join-Path $env:ProgramData "fivenines_agent\.env"), $what, $ServerUrl)
+}
+
+# The server of your own this host was installed for (-Server, the MSI's
+# SERVER), as https://host[:port]: the Server value of the agent's registry
+# key, which only administrators can write (the updater's AutoUpdate is
+# beside it). $null when none was recorded: the host uses fivenines.io.
+# Throws on a value that cannot be used, never read as "none", which would
+# send this host to fivenines.io's mirrors.
+function Get-RecordedServer {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $machine.OpenSubKey("SOFTWARE\Five-Nines.io\fivenines-agent")
+        if (-not $key) { return $null }
+        try {
+            $value = $key.GetValue("Server", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        } finally {
+            $key.Dispose()
+        }
+    } finally {
+        $machine.Dispose()
+    }
+    if ($null -eq $value) { return $null }
+    if ($value -isnot [string] -or $value -cnotmatch '^https://[a-z0-9._:\[\]-]{1,300}\z') {
+        throw 'the server recorded for this host (the value Server of HKLM\SOFTWARE\Five-Nines.io\fivenines-agent) is not an address'
+    }
+    return $value
+}
+
+# Whether this MACHINE trusts the certificate of the server of your own:
+# the agent's service and the updater's task run as other accounts than the
+# administrator typing this, whose own store may hold the authority. The
+# handshake's chain is built again with the machine's stores alone. Nothing
+# is loosened: a certificate is accepted only when the ordinary check and
+# this one both pass. Revocation is not asked for, as in every .NET
+# download: most private authorities publish no list.
+function Initialize-ServerCheckType {
+    if (([System.Management.Automation.PSTypeName]"FiveninesServerCheck").Type) { return }
+    Add-Type -TypeDefinition @"
+using System;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+    public static class FiveninesServerCheck {
+        // Null when the machine trusts host's certificate; else "name" (it is
+        // another host's) or "chain: <what Windows says>". Throws when the
+        // server cannot be reached or does not speak TLS.
+        public static string Refusal(string host, int port, int milliseconds) {
+            string refusal = null;
+            using (Socket socket = Connect(host, port, milliseconds)) {
+                socket.ReceiveTimeout = milliseconds;
+                socket.SendTimeout = milliseconds;
+                RemoteCertificateValidationCallback check = delegate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) {
+                    refusal = Judge(certificate, chain, errors);
+                    return refusal == null;
+                };
+                using (SslStream stream = new SslStream(new NetworkStream(socket, false), false, check)) {
+                    try {
+                        stream.AuthenticateAsClient(host, null, SslProtocols.Tls12, false);
+                    } catch (AuthenticationException) {
+                        if (refusal == null) { throw; }
+                    }
+                }
+            }
+            return refusal;
+        }
+
+        // The first of host's addresses, IPv4 and IPv6, that takes the connection.
+        static Socket Connect(string host, int port, int milliseconds) {
+            Exception last = new TimeoutException("no answer from " + host + " on port " + port);
+            foreach (IPAddress address in Dns.GetHostAddresses(host)) {
+                Socket socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                try {
+                    IAsyncResult connecting = socket.BeginConnect(address, port, null, null);
+                    if (!connecting.AsyncWaitHandle.WaitOne(milliseconds)) { throw new TimeoutException("no answer from " + address + " on port " + port); }
+                    socket.EndConnect(connecting);
+                    return socket;
+                } catch (Exception e) {
+                    socket.Close();
+                    last = e;
+                }
+            }
+            throw last;
+        }
+
+        static string Judge(X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) {
+            if (certificate == null || (errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0) { return "chain: it shows no certificate"; }
+            if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0) { return "name"; }
+            X509Chain machine = new X509Chain(true);
+            machine.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            machine.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1"));
+            if (chain != null) {
+                machine.ChainPolicy.ExtraStore.AddRange(chain.ChainPolicy.ExtraStore);
+                foreach (X509ChainElement element in chain.ChainElements) { machine.ChainPolicy.ExtraStore.Add(element.Certificate); }
+            }
+            bool trusted = machine.Build(new X509Certificate2(certificate));
+            if (trusted && errors == SslPolicyErrors.None) { return null; }
+            string said = "";
+            foreach (X509ChainStatus status in (trusted && chain != null ? chain : machine).ChainStatus) {
+                said += (said == "" ? "" : ", ") + status.Status;
+            }
+            return "chain: " + said;
+        }
+    }
+"@
+}
+
+# One look at the server of your own before anything changes: this machine
+# trusts its certificate, and it answers /up as a Fivenines server does.
+# Throws what to fix.
+function Confirm-OwnServer {
+    param([string]$ServerUrl, [string]$WorkDir)
+
+    $address = [Uri]$ServerUrl
+    # Add-Type writes and loads its assembly in %TEMP%: the private work
+    # directory, not one the administrator's unelevated processes can write.
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    try {
+        $env:TEMP = $WorkDir
+        $env:TMP = $WorkDir
+        Initialize-ServerCheckType
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+    try {
+        $refusal = [FiveninesServerCheck]::Refusal($address.DnsSafeHost, $address.Port, 15000)
+    } catch {
+        throw ("{0} does not answer: {1}" -f $ServerUrl, $_.Exception.GetBaseException().Message)
+    }
+    if ($refusal -eq "name") {
+        throw ("The certificate {0} shows is not one for {1}: use the name it was made for." -f $ServerUrl, $address.DnsSafeHost)
+    }
+    if ($refusal) {
+        throw ("This machine does not trust the certificate of {0} ({1}). If it comes from an authority of your own, add that authority to the machine's trusted root certificates, not only to yours, then run this script again: Import-Certificate -FilePath <file> -CertStoreLocation Cert:\LocalMachine\Root" -f
+            $ServerUrl, ($refusal -replace '^chain: ', ''))
+    }
+    try {
+        Save-ServerFile -Uri "$ServerUrl/up"
+    } catch {
+        throw ("{0}/up does not answer as a Fivenines server does: {1}" -f $ServerUrl, $_.Exception.GetBaseException().Message)
+    }
+    Write-Host "$ServerUrl answers."
+}
+
 $passwordArgument = $null
 if ($ServiceAccountPassword) {
     try {
@@ -1031,6 +1315,61 @@ $installedAgent = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVers
     Select-Object -First 1
 $installedVersion = if ($installedAgent) { [string]$installedAgent.DisplayVersion } else { "" }
 
+# A server of your own. An installation keeps the server it was made for:
+# leaving -Server out never sends it to fivenines.io, and a run over the
+# version already installed would not reach the MSI's step that writes the
+# address.
+$ServerUrl = $null
+$dashboard = "the fivenines.io dashboard"
+$recordedServer = $null
+$recordRefusal = $null
+try {
+    $recordedServer = Get-RecordedServer
+} catch {
+    $recordRefusal = $_.Exception.GetBaseException().Message
+}
+if ($PSBoundParameters.ContainsKey("Server")) {
+    $ServerUrl = ConvertTo-ServerUrl $Server
+    if (-not $ServerUrl) {
+        Write-Error "-Server is not the address of a server: HOST or HOST:PORT is expected (an international name in its xn-- form). Nothing was changed." -ErrorAction Continue
+        exit 1
+    }
+    if ($installedAgent -and $recordedServer -cne $ServerUrl) {
+        Write-Error ("An agent is already installed here, and not for {0}: remove it with fivenines_uninstall.ps1, then run this script again. Nothing was changed." -f $ServerUrl) -ErrorAction Continue
+        exit 1
+    }
+    # Its releases come from it alone, whoever else has the file.
+    if ($PSBoundParameters.ContainsKey("MsiUrl")) {
+        Write-Error ("-MsiUrl does not go with a server of your own: the agent is downloaded from {0}. Run this script again without -MsiUrl. Nothing was changed." -f $ServerUrl) -ErrorAction Continue
+        exit 1
+    }
+    # A .env an earlier agent left here is kept but for its address, and the
+    # agent does not start on an authority file it cannot find.
+    $keptAuthority = $null
+    try {
+        $keptAuthority = Get-DotEnvSetting "API_CA_FILE"
+    } catch {
+        Write-Error ("{0}. Nothing was changed." -f $_.Exception.GetBaseException().Message) -ErrorAction Continue
+        exit 1
+    }
+    if ($keptAuthority -and -not [System.IO.File]::Exists($keptAuthority)) {
+        Write-Error ("API_CA_FILE in {0} names a file that does not exist, and the agent would not start. Remove that line (an authority in Cert:\LocalMachine\Root needs none), then run this script again. Nothing was changed." -f (Join-Path $env:ProgramData "fivenines_agent\.env")) -ErrorAction Continue
+        exit 1
+    }
+    try {
+        Confirm-OwnServer -ServerUrl $ServerUrl -WorkDir $WorkDir
+    } catch {
+        Write-Error ("{0} Nothing was changed." -f $_) -ErrorAction Continue
+        exit 1
+    }
+    $dashboard = "the dashboard of $ServerUrl"
+    $MsiUrl = "$ServerUrl/agent/latest/fivenines-agent-windows-amd64.msi"
+} elseif ($recordedServer -or $recordRefusal) {
+    $was = if ($recordedServer) { $recordedServer } else { "a server of your own ($recordRefusal)" }
+    Write-Error ("This host was installed for {0}, and no -Server was given. To install for that server again, add -Server HOST[:PORT]. To report to fivenines.io instead, first run fivenines_uninstall.ps1. Nothing was changed." -f $was) -ErrorAction Continue
+    exit 1
+}
+
 Write-Host "Downloading $MsiUrl..."
 try {
     Save-ReleaseFile -Uri $MsiUrl -OutFile $MsiPath
@@ -1047,6 +1386,21 @@ try {
     exit 1
 }
 Write-Host ("MSI version: {0}" -f $msiVersion)
+# An MSI from before SERVER ignores it: that agent, and its updater, would
+# use fivenines.io.
+if ($ServerUrl -and (Get-MsiProperty -MsiPath $MsiPath -Name "SERVERPROPERTY") -cne "SERVER") {
+    Write-Error ("Refusing to install the release {0} serves ({1}): it is older than the agent's support for a server of your own. Update that server first. Nothing was changed." -f $ServerUrl, $msiVersion) -ErrorAction Continue
+    exit 1
+}
+# Over the version already installed the MSI writes nothing: .env must name
+# the server already.
+if ($ServerUrl -and $installedAgent -and $installedAgent.PSChildName -eq (Get-MsiProductCode $MsiPath)) {
+    $addressRefusal = Get-AddressRefusal $ServerUrl
+    if ($addressRefusal) {
+        Write-Error "$addressRefusal Nothing was changed." -ErrorAction Continue
+        exit 1
+    }
+}
 Write-MinVersionWarning -MsiVersion ([string]$msiVersion)
 
 # Mark-of-the-Web is what makes SmartScreen / Defender silently refuse a
@@ -1088,6 +1442,9 @@ if (-not $applied) {
     }
     if ($UpdateHelper) { $msiArgs += "UPDATEHELPER=1" }
     if ($NoUpdateHelper) { $msiArgs += "UPDATEHELPER=0" }
+    # Parentheses for an IPv6 address's brackets, which Windows Installer
+    # would read as the name of a property.
+    if ($ServerUrl) { $msiArgs += "SERVER=" + $ServerUrl.Replace("[", "(").Replace("]", ")") }
     # The MSI replaces a newer release only when asked (Product.wxs); the
     # script has already decided, in Confirm-ReleaseMsi, that it may.
     if ($env:FIVENINES_ALLOW_DOWNGRADE -eq "1") {
@@ -1121,6 +1478,15 @@ Write-Host "Starting service..."
 # messages at this time". Start-Service is idempotent against a service
 # already transitioning to Running, so this redundant call is safe.
 Start-Sleep -Seconds 2
+# Never an agent that would report elsewhere than to your server.
+if ($ServerUrl) {
+    $addressRefusal = Get-AddressRefusal $ServerUrl
+    if ($addressRefusal) {
+        Stop-Service -Name "fivenines-agent" -Force -ErrorAction SilentlyContinue
+        Write-Error "$addressRefusal The service was stopped." -ErrorAction Continue
+        exit 1
+    }
+}
 # Never a service that does not run as its own account: a run over the
 # version already installed never reaches the MSI's account step.
 try {
@@ -1211,7 +1577,7 @@ if (-not $helperOn -and $helperScript) {
 # recorded install source, which a repair reads.
 Remove-EarlierWorkDirectories -Keep $WorkDir
 
-Write-Host "Done. The agent will appear on the fivenines.io dashboard shortly."
+Write-Host "Done. The agent will appear on $dashboard shortly."
 
 # msiexec asked for a restart (3010): the work is done, and this exit code
 # lets a deployment tool (Intune, ConfigMgr) schedule the restart.

@@ -2238,6 +2238,71 @@ Check "a daily read that fails is tried again later, not at once" {
     Assert-Equal (Read-StateText "min_version_checked") $checked "an older latest release counts as a read"
     Assert-MinVersion "1.2.2" "recorded"
 }
+# Value: protects=a host installed for a server of its own never asking fivenines.io or GitHub for the daily read; fails_when=the read picks an address itself, falls back to the mirrors when the record cannot be used or that server does not answer, or does so while an earlier update stays open; why_new=the read and the recorded server came apart; seam=the registry value is scripted, local mirrors, msiexec and health scripted; no_claim=the registry read and the real downloads, which ci/windows-own-server.ps1 plays
+Check "the daily read asks the recorded server alone, whatever happens" {
+    $script:Recorded = $null
+    function Get-RecordedServer {
+        if ($script:Recorded -eq "unusable") { throw "the server recorded for this host is not an address" }
+        return $script:Recorded
+    }
+    function Set-ReadDue {
+        $script:Downloads.Clear()
+        Write-StateText "min_version_checked" "at=1000`n"
+        Write-StateText "min_version_tried" "at=1000`nversion=`n"
+    }
+    $files = @("latest/VERSION") + @("SHA256SUMS", "SHA256SUMS.sig", "VERSION", "MIN_VERSION" | ForEach-Object { "v2.0.6/$_" })
+    $wholeRead = ($files | ForEach-Object { "https://monitor.test/agent/$_" }) -join ","
+    $agent = Join-Path $MirrorRoot "monitor.test\agent"
+    New-Item -ItemType Directory -Path (Join-Path $agent "latest") -Force | Out-Null
+    $released = Publish-TestRelease "monitor.test" "2.0.6" -MinVersion "1.2.1"
+    Copy-Item -LiteralPath $released -Destination $agent -Recurse
+    $latest = Join-Path $agent "latest\VERSION"
+    [System.IO.File]::WriteAllText($latest, "2.0.6`n", [System.Text.Encoding]::ASCII)
+    # fivenines.io's mirrors serve another one, which must not be seen.
+    Publish-TestRelease "mirror-one.test" "2.0.7" -MinVersion "1.2.2" | Out-Null
+    Publish-Latest "2.0.7"
+
+    # An update that stays open: its rollback's msiexec fails at every run.
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:InstallCodes["1.2.3"] = 1603
+    Request-Version "1.2.5" "n1"
+    Set-MinVersionRefresh $true
+    foreach ($open in @($true, $false)) {
+        $what = if ($open) { "an update open" } else { "no update open" }
+        if ($open) {
+            $script:Recorded = "unusable"
+            Invoke-UpdaterRun -Now $false -NowVersion ""
+            Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase"
+        } else {
+            Reset-Machine
+            Set-MinVersionRefresh $true
+        }
+        $before = Get-MinVersion
+        $script:Recorded = "unusable"
+        Set-ReadDue
+        Assert-Failure { Invoke-MinVersionRead } "failed" "download"
+        Assert-Equal $script:Downloads.Count 0 "requests with a record that cannot be used ($what)"
+        Assert-Equal (Read-StateText "min_version_checked") "at=1000`n" "a failed read counts as one ($what)"
+        Assert-Equal (Get-MinVersion) $before "recorded by a failed read ($what)"
+        Invoke-MinVersionRead
+        Assert-Equal $script:Downloads.Count 0 "tried again at once ($what)"
+
+        $script:Recorded = "https://monitor.test"
+        Set-ReadDue
+        Invoke-MinVersionRead
+        Assert-Equal ($script:Downloads -join ",") $wholeRead "requests with a recorded server ($what)"
+        Assert-MinVersion "1.2.1" "recorded from it ($what)"
+        Assert-True ([long](Get-StateValues "min_version_checked")["at"] -gt 1000) "the read does not count ($what)"
+    }
+    # It does not answer: no other is tried.
+    Remove-Item -LiteralPath $latest -Force
+    Set-ReadDue
+    $refusal = $null
+    try { Invoke-MinVersionRead } catch { $refusal = $_.Exception.Message }
+    Assert-True $refusal "a read nobody answered passed"
+    Assert-Equal ($script:Downloads -join ",") "https://monitor.test/agent/latest/VERSION" "requests when it does not answer"
+}
 # Value: protects=a program telling this updater from an earlier one without changing the host; fails_when=-Features prints anything else, fails, or makes the state directory; why_new=new switch; seam=none (a process of its own, on the real %ProgramData%); no_claim=an account that is no administrator
 Check "-Features prints what the updater keeps and touches nothing" {
     $copyDir = New-Scratch

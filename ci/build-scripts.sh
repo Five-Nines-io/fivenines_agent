@@ -122,6 +122,22 @@ for func in remove_as_owner root_only_path root_only_chain linked_dir_target; do
     check_function_in "$func" "$SCRIPT_DIR/fivenines_uninstall.sh"
 done
 
+# A server of your own (--server, #502): what an address is, how a
+# certificate file is read, how that server is asked, and where its record
+# is. The updates only read the record, and so does the updater, which gets
+# its own certificate file; the setups write it too.
+for func in server_url make_server_bundle server_get read_server_record; do
+    # shellcheck disable=SC2086
+    check_function_in "$func" $ALL_SCRIPTS "$SCRIPT_DIR/fivenines_updater.sh"
+done
+for func in copy_ca_file download_from_server use_server; do
+    # shellcheck disable=SC2086
+    check_function_in "$func" $ALL_SCRIPTS
+done
+for func in check_server write_server_record other_settings server_env env_server choose_server; do
+    check_function_in "$func" "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_setup_user.sh"
+done
+
 # Functions the verification chain DEPENDS on but which cannot be canonical:
 # download_with_fallback and download_release_file fetch with wget in the
 # system scripts and through download_file (wget or curl) in the user scripts.

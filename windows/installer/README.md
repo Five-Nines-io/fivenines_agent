@@ -200,7 +200,8 @@ This directory builds the Windows MSI installer for the fivenines agent.
   `msiexec /i` runs over the installed version leave it empty), before
   anything changes (1603 under `/qn`), and `ARPNOREPAIR` takes the Repair
   button out of Apps & Features. To install the agent again, run
-  `fivenines_uninstall.ps1 -KeepAccount`, then `fivenines_setup.ps1`. A
+  `fivenines_uninstall.ps1 -KeepAccount`, then `fivenines_setup.ps1` (with the
+  same `-Server` for a server of your own: the uninstall forgets it). A
   repair runs the installed release's own package, so this covers the
   agents installed from this package on. The Windows E2E runs a refused
   `msiexec /fa` and checks the service's account, start type and process.
@@ -309,6 +310,35 @@ swaps it for a per-host token on first sync via `synchronizer._swap_token`.
 Cross-platform enrollment hardening is tracked separately (declined as a
 TODO in the eng review).
 
+### A Fivenines server of your own
+
+`SERVER=HOST[:PORT]` (what `fivenines_setup.ps1 -Server` passes) installs the
+agent for that server: the account step (`CreateServiceAccount.ps1`) records
+its address in the value `Server` of
+`HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`, where the updater and the
+update script read where releases come from, then writes `API_URL` as the first
+line of the config directory's `.env`, keeping its other lines, then `TOKEN`:
+the service starts after all three. An IPv6 address goes in parentheses,
+`SERVER=(2001:db8::5):8443`, since Windows Installer reads brackets as the name
+of a property. Without `SERVER` a host keeps the server it has: the record is
+not touched, and a `.env` that sets `API_URL` still decides where the agent
+reports, which the MSI's log says. An uninstall leaves that `.env` and may
+delete the account it was written for, whom alone it grants besides SYSTEM and
+Administrators: the next install, with or without `SERVER`, writes it again for
+its own account, with the same content, and fails when it cannot. A `.env` with any other permissions of
+its own is an administrator's choice: it is left as it is, and the log says when
+they do not name the agent's account. An agent that may not read its `.env`
+stops and names the file and the account in its own log, rather than report to
+fivenines.io. The authority of its certificate goes in
+the machine's trusted roots first. The MSI itself asks that server for nothing;
+`fivenines_setup.ps1` checks it before `msiexec` runs. An MSI that reads
+`SERVER` says so in its property `SERVERPROPERTY`; for a server of your own the
+bootstraps refuse one that does not, which would install an agent that reports
+to fivenines.io. They also stop when the config directory's `.env` does not
+name the recorded server.
+`ci/windows-own-server.ps1` (windows.yml's `smoke-msi-own-server` job) plays an
+install, updates, rollbacks and a removal against such a server.
+
 ### Another install folder
 
 `INSTALLFOLDER` names another folder than `%ProgramFiles%\fivenines-agent`:
@@ -347,7 +377,9 @@ msiexec /x {ProductCode} /qn
 Or via Programs and Features. Uninstall stops + deregisters the service,
 removes the install dir, the config dir, and the logs, and the Windows Update
 helper's task, directory, event source and recorded choice. A folder named in
-`INSTALLFOLDER` stays, empty.
+`INSTALLFOLDER` stays, empty. A recorded `SERVER` stays, with whatever `.env`
+and `TOKEN` the config directory still holds: `fivenines_uninstall.ps1` removes
+the record and the address.
 
 ## What's verified vs what needs Windows-side polish
 
