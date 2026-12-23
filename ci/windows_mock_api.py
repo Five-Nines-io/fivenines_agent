@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Mock fivenines API for the Windows E2E (smoke-msi in windows.yml).
+"""Mock fivenines API for the Windows E2E (the smoke-msi jobs in windows.yml).
 
 The installed agent reaches it through API_URL=localhost:PORT in its .env
 (plain HTTP, synchronizer.get_conn). Every POST is answered with a config

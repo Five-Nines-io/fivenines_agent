@@ -1751,9 +1751,10 @@ jobs:
           path: coverage-windows.xml
           retention-days: 7
 
+  # Beside the tests, not after them: a red test still fails the workflow,
+  # which is what a release waits for.
   build-windows-binary:
     name: Build frozen agent (PyInstaller)
-    needs: test-windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1947,6 +1948,11 @@ jobs:
             ${{ runner.temp }}/updater-e2e/release.key
           retention-days: 7
 
+  # The E2E on this runner, in four jobs that need only the built packages
+  # and start together. Steps share the machine's one installation, so a job
+  # is a chain: this one goes from the fresh install to
+  # fivenines_uninstall.ps1. Each job first gives the built-in groups their
+  # German names, and uploads its own logs.
   smoke-msi:
     name: E2E smoke (install -> service -> report -> uninstall)
     needs: build-msi
@@ -1961,184 +1967,6 @@ jobs:
         with:
           name: windows-ci-msi
           path: .
-
-      - name: Download the updater E2E packages
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-ci-updater-e2e
-          path: updater-e2e
-
-      # The bootstraps' MSI check (Confirm-ReleaseMsi) on the MSI this run
-      # built, under Windows PowerShell 5.1, against releases made here and
-      # signed with a throwaway key standing in for the release key, served
-      # through file:// URLs as the bootstraps download them. Here rather
-      # than in test-windows: Get-MsiProperty and Get-AuthenticodeSignature
-      # need a real MSI, and the E2E below pins this build's digest
-      # (FIVENINES_AGENT_SHA256), so no refusal of the manifest path ran
-      # anywhere else. Accepted: the MSI with a signed VERSION equal to its
-      # ProductVersion. Refused: a manifest without VERSION, a VERSION that is
-      # not the MSI's version, changed after signing or not MAJOR.MINOR.PATCH,
-      # a changed byte in the MSI, an MSI the manifest does not list, an
-      # installed agent newer than the MSI, and one whose version does not
-      # parse (unless FIVENINES_ALLOW_DOWNGRADE=1), and, even then, a
-      # downgrade to an MSI that does not name DOWNGRADEPROPERTY.
-      - name: Verify the bootstraps' MSI check against a signed release
-        shell: powershell
-        timeout-minutes: 15
-        run: |
-          $ErrorActionPreference = "Stop"
-          foreach ($fn in @('Get-MsiProperty', 'ConvertFrom-DerEcdsaSignature', 'Test-ReleaseManifestSignature', 'Get-ManifestDigest', 'Save-ReleaseFile', 'Confirm-ReleaseMsi')) {
-            $m = [regex]::Match((Get-Content fivenines_setup.ps1 -Raw), "(?ms)^function $fn \{.*?^\}")
-            if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
-            Invoke-Expression $m.Value
-          }
-          foreach ($var in @("FIVENINES_AGENT_SHA256", "FIVENINES_SKIP_VERIFY", "FIVENINES_ALLOW_DOWNGRADE")) {
-            Remove-Item -LiteralPath "Env:$var" -ErrorAction SilentlyContinue
-          }
-
-          # A throwaway P-256 key in place of the embedded release key.
-          $ecdsa = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
-          $q = $ecdsa.ExportParameters($false).Q
-          $spki = [byte[]](0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04) + $q.X + $q.Y
-          $testKey = "-----BEGIN PUBLIC KEY-----`n" + [Convert]::ToBase64String([byte[]]$spki) + "`n-----END PUBLIC KEY-----`n"
-          function Get-ReleaseSigningKey { return $testKey }
-          # .NET signs in P1363 (r and s, 32 bytes each); openssl, and so the
-          # release's SHA256SUMS.sig, in DER: SEQUENCE { INTEGER r, INTEGER s },
-          # each integer minimal, with a 0 byte before a high bit.
-          function ConvertTo-Der([byte[]]$P1363) {
-            $parts = foreach ($half in 0, 1) {
-              $v = [byte[]]$P1363[($half * 32)..($half * 32 + 31)]
-              $skip = 0
-              while ($skip -lt 31 -and $v[$skip] -eq 0) { $skip++ }
-              $v = [byte[]]$v[$skip..31]
-              if ($v[0] -ge 0x80) { $v = [byte[]](@(0) + $v) }
-              ,([byte[]](@(0x02, $v.Length) + $v))
-            }
-            $body = [byte[]]($parts[0] + $parts[1])
-            return ,([byte[]](@(0x30, $body.Length) + $body))
-          }
-          $sha = [Security.Cryptography.SHA256]::Create()
-          function Get-Sha256Hex([byte[]]$Bytes) {
-            return (($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString("x2") }) -join "")
-          }
-
-          $msiName = "fivenines-agent-windows-amd64.msi"
-          $msiFile = (Resolve-Path fivenines-agent.msi).Path
-          $msiBytes = [IO.File]::ReadAllBytes($msiFile)
-          $productVersion = [string](Get-MsiProperty -MsiPath $msiFile -Name "ProductVersion")
-          Write-Host "The built MSI's ProductVersion: $productVersion"
-          $root = Join-Path $env:RUNNER_TEMP "confirm-release-msi"
-          # A release directory: $Files (name -> bytes) served, each listed in
-          # the signed SHA256SUMS but those in $Unlisted, then $After (name ->
-          # bytes) written over the served files once the manifest is signed.
-          function New-Release([string]$Label, [hashtable]$Files, [string[]]$Unlisted = @(), [hashtable]$After = @{}) {
-            $dir = Join-Path $root $Label
-            New-Item -ItemType Directory -Path $dir -Force | Out-Null
-            $lines = @()
-            foreach ($n in ($Files.Keys | Sort-Object)) {
-              [IO.File]::WriteAllBytes((Join-Path $dir $n), [byte[]]$Files[$n])
-              if ($Unlisted -notcontains $n) { $lines += ("{0}  {1}" -f (Get-Sha256Hex ([byte[]]$Files[$n])), $n) }
-            }
-            $manifest = [Text.Encoding]::ASCII.GetBytes(($lines -join "`n") + "`n")
-            [IO.File]::WriteAllBytes((Join-Path $dir "SHA256SUMS"), $manifest)
-            $der = ConvertTo-Der ($ecdsa.SignData($manifest, [Security.Cryptography.HashAlgorithmName]::SHA256))
-            [IO.File]::WriteAllBytes((Join-Path $dir "SHA256SUMS.sig"), $der)
-            foreach ($n in $After.Keys) { [IO.File]::WriteAllBytes((Join-Path $dir $n), [byte[]]$After[$n]) }
-            return $dir
-          }
-          # The bootstraps' own sequence: download the MSI into a work
-          # directory, then check it.
-          function Invoke-Check([string]$Dir, [bool]$Installed = $false, [string]$InstalledVersion = "") {
-            $work = Join-Path $Dir ("work-" + [guid]::NewGuid())
-            New-Item -ItemType Directory -Path $work | Out-Null
-            $url = "file:///" + $Dir.Replace('\', '/') + "/" + $msiName
-            $downloaded = Join-Path $work $msiName
-            Save-ReleaseFile -Uri $url -OutFile $downloaded
-            return Confirm-ReleaseMsi -MsiPath $downloaded -MsiUrl $url -WorkDir $work -Installed $Installed -InstalledVersion $InstalledVersion
-          }
-          function Assert-Refused([string]$Label, [string]$Pattern, [scriptblock]$Call) {
-            $refusal = $null
-            try { & $Call | Out-Null } catch { $refusal = "$_" }
-            if (-not $refusal) { throw "${Label}: accepted" }
-            if ($refusal -notmatch $Pattern) { throw "${Label}: refused, but not for the expected reason: $refusal" }
-            Write-Host "${Label}: refused ($refusal)"
-          }
-          function Get-Ascii([string]$Text) { return ,([Text.Encoding]::ASCII.GetBytes($Text)) }
-          $genuineVersion = Get-Ascii "$productVersion`n"
-
-          $genuine = New-Release "genuine" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion }
-          $accepted = Invoke-Check $genuine
-          if ($accepted -ne $productVersion) { throw "the genuine release returned '$accepted', not '$productVersion'" }
-          if ((Invoke-Check $genuine $true $productVersion) -ne $productVersion) { throw "the same version installed was refused" }
-          if ((Invoke-Check $genuine $true "0.1.0") -ne $productVersion) { throw "an upgrade from an older version was refused" }
-          $crlf = New-Release "genuine-crlf" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "$productVersion`r`n") }
-          if ((Invoke-Check $crlf) -ne $productVersion) { throw "a VERSION ending in CRLF was refused" }
-          Write-Host "Accepted: the MSI with its signed VERSION, fresh, over the same version and over an older one."
-
-          Assert-Refused "no VERSION in the manifest" "lists no VERSION" {
-            Invoke-Check (New-Release "no-version" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -Unlisted @("VERSION"))
-          }
-          Assert-Refused "VERSION of another release" "signed VERSION is 0\.0\.1" {
-            Invoke-Check (New-Release "other-version" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "0.0.1`n") })
-          }
-          Assert-Refused "VERSION changed after signing" "Checksum mismatch for VERSION" {
-            Invoke-Check (New-Release "changed-version" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -After @{ "VERSION" = (Get-Ascii "99.0.0`n") })
-          }
-          Assert-Refused "VERSION not MAJOR.MINOR.PATCH" "VERSION is not a version number" {
-            Invoke-Check (New-Release "bad-version" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "$productVersion.0`n") })
-          }
-          $changed = [byte[]]$msiBytes.Clone()
-          $changed[$changed.Length - 1] = $changed[$changed.Length - 1] -bxor 1
-          Assert-Refused "a changed byte in the MSI" "Checksum mismatch for $([regex]::Escape($msiName))" {
-            Invoke-Check (New-Release "changed-msi" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -After @{ $msiName = $changed })
-          }
-          Assert-Refused "an MSI the manifest does not list" "is not listed" {
-            Invoke-Check (New-Release "unlisted-msi" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -Unlisted @($msiName))
-          }
-          Assert-Refused "an installed agent newer than the MSI" "refusing to downgrade.*FIVENINES_ALLOW_DOWNGRADE=1" {
-            Invoke-Check $genuine $true "99.0.0"
-          }
-          Assert-Refused "an installed agent whose version does not parse" "FIVENINES_ALLOW_DOWNGRADE=1" {
-            Invoke-Check $genuine $true ""
-          }
-          $env:FIVENINES_ALLOW_DOWNGRADE = "1"
-          try {
-            if ((Invoke-Check $genuine $true "not a version") -ne $productVersion) { throw "FIVENINES_ALLOW_DOWNGRADE=1 did not accept an unparsable installed version" }
-            if ((Invoke-Check $genuine $true "99.0.0") -ne $productVersion) { throw "FIVENINES_ALLOW_DOWNGRADE=1 did not accept a downgrade" }
-            # An MSI that does not name DOWNGRADEPROPERTY (a release built
-            # before its downgrade gate) cannot replace a newer release: the
-            # override refuses it rather than run a msiexec bound to fail.
-            # [string]: Join-Path's output is a PSObject, which a COM call
-            # made through InvokeMember refuses (DISP_E_TYPEMISMATCH).
-            $ungated = [string](Join-Path $root "ungated.msi")
-            Copy-Item -LiteralPath $msiFile -Destination $ungated -Force
-            $installer = New-Object -ComObject WindowsInstaller.Installer
-            $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($ungated, 1))
-            $view = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("DELETE FROM Property WHERE Property = 'DOWNGRADEPROPERTY'"))
-            [void]$view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
-            [void]$view.GetType().InvokeMember("Close", "InvokeMethod", $null, $view, $null)
-            [void]$database.GetType().InvokeMember("Commit", "InvokeMethod", $null, $database, $null)
-            foreach ($com in @($view, $database, $installer)) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($com) }
-            if (Get-MsiProperty -MsiPath $ungated -Name "DOWNGRADEPROPERTY") { throw "DOWNGRADEPROPERTY is still in the ungated copy" }
-            $ungatedRelease = New-Release "ungated" @{ $msiName = [IO.File]::ReadAllBytes($ungated); "VERSION" = $genuineVersion }
-            Assert-Refused "FIVENINES_ALLOW_DOWNGRADE=1 with an MSI that cannot replace a newer release" "cannot replace a newer one.*-KeepAccount" {
-              Invoke-Check $ungatedRelease $true "99.0.0"
-            }
-            if ((Invoke-Check $ungatedRelease $true "0.1.0") -ne $productVersion) { throw "the ungated MSI was refused for an upgrade" }
-          } finally {
-            Remove-Item -LiteralPath Env:FIVENINES_ALLOW_DOWNGRADE
-          }
-          # A pinned digest reads no manifest and no VERSION, as before.
-          $env:FIVENINES_AGENT_SHA256 = Get-Sha256Hex $msiBytes
-          try {
-            $bare = Join-Path $root "pinned"
-            New-Item -ItemType Directory -Path $bare -Force | Out-Null
-            [IO.File]::WriteAllBytes((Join-Path $bare $msiName), $msiBytes)
-            if ((Invoke-Check $bare) -ne $productVersion) { throw "a pinned digest was refused" }
-          } finally {
-            Remove-Item -LiteralPath Env:FIVENINES_AGENT_SHA256
-          }
-          Write-Host "Confirm-ReleaseMsi refuses every case above, and keeps the pinned-digest path."
 
       # A non-English Windows, simulated: its built-in group names are
       # translated (German here), which is what failed the install with 1603
@@ -3156,6 +2984,241 @@ jobs:
           if ((Get-StorageAceSids) -contains $sid) { throw "fivenines_uninstall.ps1 left the WMI grant for $sid" }
           Write-Host "fivenines_uninstall.ps1 deleted the account and its WMI grant."
 
+      - name: Cleanup service account
+        if: always()
+        shell: pwsh
+        run: Remove-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue
+
+      - name: Upload install/uninstall logs (on failure or always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs
+          path: |
+            install.log
+            repair.log
+            update-maintenance.log
+            uninstall.log
+            rotate.log
+            uninstall-rotate.log
+            reinstall.log
+            uninstall2.log
+            install-planted.log
+            uninstall-planted.log
+            install-squatted.log
+            install-no-token.log
+            ${{ runner.temp }}/mock-api/requests.jsonl
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The bootstraps' check of a signed release, then the package over earlier
+  # releases and under the next one (the downgrade reuses the v1.24.7 MSI the
+  # upgrade downloads).
+  smoke-msi-upgrade:
+    name: E2E smoke (release check, upgrade, downgrade)
+    needs: build-msi
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download MSI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ci-msi
+          path: .
+
+      # The bootstraps' MSI check (Confirm-ReleaseMsi) on the MSI this run
+      # built, under Windows PowerShell 5.1, against releases made here and
+      # signed with a throwaway key standing in for the release key, served
+      # through file:// URLs as the bootstraps download them. Here rather
+      # than in test-windows: Get-MsiProperty and Get-AuthenticodeSignature
+      # need a real MSI, and the E2E below pins this build's digest
+      # (FIVENINES_AGENT_SHA256), so no refusal of the manifest path ran
+      # anywhere else. Accepted: the MSI with a signed VERSION equal to its
+      # ProductVersion. Refused: a manifest without VERSION, a VERSION that is
+      # not the MSI's version, changed after signing or not MAJOR.MINOR.PATCH,
+      # a changed byte in the MSI, an MSI the manifest does not list, an
+      # installed agent newer than the MSI, and one whose version does not
+      # parse (unless FIVENINES_ALLOW_DOWNGRADE=1), and, even then, a
+      # downgrade to an MSI that does not name DOWNGRADEPROPERTY.
+      - name: Verify the bootstraps' MSI check against a signed release
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($fn in @('Get-MsiProperty', 'ConvertFrom-DerEcdsaSignature', 'Test-ReleaseManifestSignature', 'Get-ManifestDigest', 'Save-ReleaseFile', 'Confirm-ReleaseMsi')) {
+            $m = [regex]::Match((Get-Content fivenines_setup.ps1 -Raw), "(?ms)^function $fn \{.*?^\}")
+            if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
+            Invoke-Expression $m.Value
+          }
+          foreach ($var in @("FIVENINES_AGENT_SHA256", "FIVENINES_SKIP_VERIFY", "FIVENINES_ALLOW_DOWNGRADE")) {
+            Remove-Item -LiteralPath "Env:$var" -ErrorAction SilentlyContinue
+          }
+
+          # A throwaway P-256 key in place of the embedded release key.
+          $ecdsa = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+          $q = $ecdsa.ExportParameters($false).Q
+          $spki = [byte[]](0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04) + $q.X + $q.Y
+          $testKey = "-----BEGIN PUBLIC KEY-----`n" + [Convert]::ToBase64String([byte[]]$spki) + "`n-----END PUBLIC KEY-----`n"
+          function Get-ReleaseSigningKey { return $testKey }
+          # .NET signs in P1363 (r and s, 32 bytes each); openssl, and so the
+          # release's SHA256SUMS.sig, in DER: SEQUENCE { INTEGER r, INTEGER s },
+          # each integer minimal, with a 0 byte before a high bit.
+          function ConvertTo-Der([byte[]]$P1363) {
+            $parts = foreach ($half in 0, 1) {
+              $v = [byte[]]$P1363[($half * 32)..($half * 32 + 31)]
+              $skip = 0
+              while ($skip -lt 31 -and $v[$skip] -eq 0) { $skip++ }
+              $v = [byte[]]$v[$skip..31]
+              if ($v[0] -ge 0x80) { $v = [byte[]](@(0) + $v) }
+              ,([byte[]](@(0x02, $v.Length) + $v))
+            }
+            $body = [byte[]]($parts[0] + $parts[1])
+            return ,([byte[]](@(0x30, $body.Length) + $body))
+          }
+          $sha = [Security.Cryptography.SHA256]::Create()
+          function Get-Sha256Hex([byte[]]$Bytes) {
+            return (($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString("x2") }) -join "")
+          }
+
+          $msiName = "fivenines-agent-windows-amd64.msi"
+          $msiFile = (Resolve-Path fivenines-agent.msi).Path
+          $msiBytes = [IO.File]::ReadAllBytes($msiFile)
+          $productVersion = [string](Get-MsiProperty -MsiPath $msiFile -Name "ProductVersion")
+          Write-Host "The built MSI's ProductVersion: $productVersion"
+          $root = Join-Path $env:RUNNER_TEMP "confirm-release-msi"
+          # A release directory: $Files (name -> bytes) served, each listed in
+          # the signed SHA256SUMS but those in $Unlisted, then $After (name ->
+          # bytes) written over the served files once the manifest is signed.
+          function New-Release([string]$Label, [hashtable]$Files, [string[]]$Unlisted = @(), [hashtable]$After = @{}) {
+            $dir = Join-Path $root $Label
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $lines = @()
+            foreach ($n in ($Files.Keys | Sort-Object)) {
+              [IO.File]::WriteAllBytes((Join-Path $dir $n), [byte[]]$Files[$n])
+              if ($Unlisted -notcontains $n) { $lines += ("{0}  {1}" -f (Get-Sha256Hex ([byte[]]$Files[$n])), $n) }
+            }
+            $manifest = [Text.Encoding]::ASCII.GetBytes(($lines -join "`n") + "`n")
+            [IO.File]::WriteAllBytes((Join-Path $dir "SHA256SUMS"), $manifest)
+            $der = ConvertTo-Der ($ecdsa.SignData($manifest, [Security.Cryptography.HashAlgorithmName]::SHA256))
+            [IO.File]::WriteAllBytes((Join-Path $dir "SHA256SUMS.sig"), $der)
+            foreach ($n in $After.Keys) { [IO.File]::WriteAllBytes((Join-Path $dir $n), [byte[]]$After[$n]) }
+            return $dir
+          }
+          # The bootstraps' own sequence: download the MSI into a work
+          # directory, then check it.
+          function Invoke-Check([string]$Dir, [bool]$Installed = $false, [string]$InstalledVersion = "") {
+            $work = Join-Path $Dir ("work-" + [guid]::NewGuid())
+            New-Item -ItemType Directory -Path $work | Out-Null
+            $url = "file:///" + $Dir.Replace('\', '/') + "/" + $msiName
+            $downloaded = Join-Path $work $msiName
+            Save-ReleaseFile -Uri $url -OutFile $downloaded
+            return Confirm-ReleaseMsi -MsiPath $downloaded -MsiUrl $url -WorkDir $work -Installed $Installed -InstalledVersion $InstalledVersion
+          }
+          function Assert-Refused([string]$Label, [string]$Pattern, [scriptblock]$Call) {
+            $refusal = $null
+            try { & $Call | Out-Null } catch { $refusal = "$_" }
+            if (-not $refusal) { throw "${Label}: accepted" }
+            if ($refusal -notmatch $Pattern) { throw "${Label}: refused, but not for the expected reason: $refusal" }
+            Write-Host "${Label}: refused ($refusal)"
+          }
+          function Get-Ascii([string]$Text) { return ,([Text.Encoding]::ASCII.GetBytes($Text)) }
+          $genuineVersion = Get-Ascii "$productVersion`n"
+
+          $genuine = New-Release "genuine" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion }
+          $accepted = Invoke-Check $genuine
+          if ($accepted -ne $productVersion) { throw "the genuine release returned '$accepted', not '$productVersion'" }
+          if ((Invoke-Check $genuine $true $productVersion) -ne $productVersion) { throw "the same version installed was refused" }
+          if ((Invoke-Check $genuine $true "0.1.0") -ne $productVersion) { throw "an upgrade from an older version was refused" }
+          $crlf = New-Release "genuine-crlf" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "$productVersion`r`n") }
+          if ((Invoke-Check $crlf) -ne $productVersion) { throw "a VERSION ending in CRLF was refused" }
+          Write-Host "Accepted: the MSI with its signed VERSION, fresh, over the same version and over an older one."
+
+          Assert-Refused "no VERSION in the manifest" "lists no VERSION" {
+            Invoke-Check (New-Release "no-version" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -Unlisted @("VERSION"))
+          }
+          Assert-Refused "VERSION of another release" "signed VERSION is 0\.0\.1" {
+            Invoke-Check (New-Release "other-version" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "0.0.1`n") })
+          }
+          Assert-Refused "VERSION changed after signing" "Checksum mismatch for VERSION" {
+            Invoke-Check (New-Release "changed-version" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -After @{ "VERSION" = (Get-Ascii "99.0.0`n") })
+          }
+          Assert-Refused "VERSION not MAJOR.MINOR.PATCH" "VERSION is not a version number" {
+            Invoke-Check (New-Release "bad-version" @{ $msiName = $msiBytes; "VERSION" = (Get-Ascii "$productVersion.0`n") })
+          }
+          $changed = [byte[]]$msiBytes.Clone()
+          $changed[$changed.Length - 1] = $changed[$changed.Length - 1] -bxor 1
+          Assert-Refused "a changed byte in the MSI" "Checksum mismatch for $([regex]::Escape($msiName))" {
+            Invoke-Check (New-Release "changed-msi" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -After @{ $msiName = $changed })
+          }
+          Assert-Refused "an MSI the manifest does not list" "is not listed" {
+            Invoke-Check (New-Release "unlisted-msi" @{ $msiName = $msiBytes; "VERSION" = $genuineVersion } -Unlisted @($msiName))
+          }
+          Assert-Refused "an installed agent newer than the MSI" "refusing to downgrade.*FIVENINES_ALLOW_DOWNGRADE=1" {
+            Invoke-Check $genuine $true "99.0.0"
+          }
+          Assert-Refused "an installed agent whose version does not parse" "FIVENINES_ALLOW_DOWNGRADE=1" {
+            Invoke-Check $genuine $true ""
+          }
+          $env:FIVENINES_ALLOW_DOWNGRADE = "1"
+          try {
+            if ((Invoke-Check $genuine $true "not a version") -ne $productVersion) { throw "FIVENINES_ALLOW_DOWNGRADE=1 did not accept an unparsable installed version" }
+            if ((Invoke-Check $genuine $true "99.0.0") -ne $productVersion) { throw "FIVENINES_ALLOW_DOWNGRADE=1 did not accept a downgrade" }
+            # An MSI that does not name DOWNGRADEPROPERTY (a release built
+            # before its downgrade gate) cannot replace a newer release: the
+            # override refuses it rather than run a msiexec bound to fail.
+            # [string]: Join-Path's output is a PSObject, which a COM call
+            # made through InvokeMember refuses (DISP_E_TYPEMISMATCH).
+            $ungated = [string](Join-Path $root "ungated.msi")
+            Copy-Item -LiteralPath $msiFile -Destination $ungated -Force
+            $installer = New-Object -ComObject WindowsInstaller.Installer
+            $database = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($ungated, 1))
+            $view = $database.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $database, @("DELETE FROM Property WHERE Property = 'DOWNGRADEPROPERTY'"))
+            [void]$view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
+            [void]$view.GetType().InvokeMember("Close", "InvokeMethod", $null, $view, $null)
+            [void]$database.GetType().InvokeMember("Commit", "InvokeMethod", $null, $database, $null)
+            foreach ($com in @($view, $database, $installer)) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($com) }
+            if (Get-MsiProperty -MsiPath $ungated -Name "DOWNGRADEPROPERTY") { throw "DOWNGRADEPROPERTY is still in the ungated copy" }
+            $ungatedRelease = New-Release "ungated" @{ $msiName = [IO.File]::ReadAllBytes($ungated); "VERSION" = $genuineVersion }
+            Assert-Refused "FIVENINES_ALLOW_DOWNGRADE=1 with an MSI that cannot replace a newer release" "cannot replace a newer one.*-KeepAccount" {
+              Invoke-Check $ungatedRelease $true "99.0.0"
+            }
+            if ((Invoke-Check $ungatedRelease $true "0.1.0") -ne $productVersion) { throw "the ungated MSI was refused for an upgrade" }
+          } finally {
+            Remove-Item -LiteralPath Env:FIVENINES_ALLOW_DOWNGRADE
+          }
+          # A pinned digest reads no manifest and no VERSION, as before.
+          $env:FIVENINES_AGENT_SHA256 = Get-Sha256Hex $msiBytes
+          try {
+            $bare = Join-Path $root "pinned"
+            New-Item -ItemType Directory -Path $bare -Force | Out-Null
+            [IO.File]::WriteAllBytes((Join-Path $bare $msiName), $msiBytes)
+            if ((Invoke-Check $bare) -ne $productVersion) { throw "a pinned digest was refused" }
+          } finally {
+            Remove-Item -LiteralPath Env:FIVENINES_AGENT_SHA256
+          }
+          Write-Host "Confirm-ReleaseMsi refuses every case above, and keeps the pinned-digest path."
+
+      # As in smoke-msi: every step below must find the groups by SID.
+      - name: Rename the built-in groups as a German Windows names them
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $names = @{
+            "S-1-5-32-558" = "Leistungsueberwachungsbenutzer"
+            "S-1-5-32-545" = "Benutzer"
+            "S-1-5-32-544" = "Administratoren"
+          }
+          foreach ($sid in $names.Keys) {
+            Rename-LocalGroup -SID $sid -NewName $names[$sid]
+            Write-Host "$sid -> $((Get-LocalGroup -SID $sid).Name)"
+          }
+          if (Get-LocalGroup -Name "Performance Monitor Users" -ErrorAction SilentlyContinue) {
+            throw "the English group name still resolves"
+          }
+
       # An existing install upgraded by this MSI, from v1.22.1 (whose MSI
       # registered the service plain Automatic with no failure actions) and
       # from v1.24.7 (the last release before the required-privileges list
@@ -3447,6 +3510,64 @@ jobs:
           if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-downgrade.log) failed: $($p.ExitCode)" }
           if (@(Get-Products).Count -ne 0) { throw "the downgraded agent did not uninstall" }
 
+      - name: Cleanup service account
+        if: always()
+        shell: pwsh
+        run: Remove-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue
+
+      - name: Upload install/uninstall logs (on failure or always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs-upgrade
+          path: |
+            upgrade-old-*.log
+            upgrade-*.log
+            uninstall-upgrade-*.log
+            downgrade*.log
+            uninstall-downgrade.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The Windows updater through its scheduled task, on a host of its own.
+  smoke-msi-updater:
+    name: E2E smoke (updater)
+    needs: build-msi
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the updater E2E packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ci-updater-e2e
+          path: updater-e2e
+
+      # As in smoke-msi: every step below must find the groups by SID.
+      - name: Rename the built-in groups as a German Windows names them
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $names = @{
+            "S-1-5-32-558" = "Leistungsueberwachungsbenutzer"
+            "S-1-5-32-545" = "Benutzer"
+            "S-1-5-32-544" = "Administratoren"
+          }
+          foreach ($sid in $names.Keys) {
+            Rename-LocalGroup -SID $sid -NewName $names[$sid]
+            Write-Host "$sid -> $((Get-LocalGroup -SID $sid).Name)"
+          }
+          if (Get-LocalGroup -Name "Performance Monitor Users" -ErrorAction SilentlyContinue) {
+            throw "the English group name still resolves"
+          }
+
+      - name: Setup Python (mock API)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
       # The updater end to end, through its scheduled task, as SYSTEM: a
       # host installed with AUTOUPDATE=0 (the veto), then A -> B on the
       # server's request, back to A (a committed release's kept MSI), then
@@ -3673,27 +3794,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: msi-logs
+          name: msi-logs-updater
           path: |
             updater-e2e-logs/
-            install.log
-            repair.log
-            update-maintenance.log
-            uninstall.log
-            rotate.log
-            uninstall-rotate.log
-            reinstall.log
-            uninstall2.log
-            install-planted.log
-            uninstall-planted.log
-            install-squatted.log
-            install-no-token.log
-            upgrade-old-*.log
-            upgrade-*.log
-            uninstall-upgrade-*.log
-            downgrade*.log
-            uninstall-downgrade.log
-            ${{ runner.temp }}/mock-api/requests.jsonl
           retention-days: 7
           if-no-files-found: ignore
 
