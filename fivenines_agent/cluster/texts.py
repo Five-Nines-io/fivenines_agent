@@ -31,7 +31,12 @@ _REPEATED_RE = re.compile(
     r"|(invalid (?:port|URL escape|character) \\*\").*?(\\*\"))",
     re.DOTALL,
 )
-_LABEL = r"(?:pass|pwd|secret|token|credential|api[_-]?key)"
+# A whole word that holds a label. Each word is looked at once, from its start:
+# from each label in it, a long one would cost the square of its length.
+_LABELLED = (
+    r"(?<![\w.-])(?=[\w.-]*?(?:pass|pwd|secret|token|credential|api[_-]?key))"
+    r"[\w.-]*+"
+)
 # Between two words of a command, quoted or not.
 _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
 # What comes before a password: "password=", "password: " before a quote,
@@ -39,15 +44,17 @@ _NEXT = r"""(?:\\*["'],?\s*|\s+)"""
 # of a JSON text whose value is quoted too, those of a registry's credentials
 # included: 'secret "x-token": not found' names a secret and holds none.
 _ASSIGNED_RE = re.compile(
-    rf"{_LABEL}[\w.-]*\s*(?:=\s*|:\s*(?=\\*[\"']))"
-    rf"|(?<![\w.-])-[\w.-]*{_LABEL}[\w.-]*{_NEXT}"
-    rf"""|{_LABEL}[\w.-]*{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
-    rf"|(?:{_LABEL}[\w.-]*|\"(?:auth|identitytoken|registrytoken))"
+    rf"{_LABELLED}\s*(?:=\s*|:\s*(?=\\*[\"']))"
+    rf"|(?=-){_LABELLED}{_NEXT}"
+    rf"""|{_LABELLED}{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
+    rf"|(?:{_LABELLED}|\"(?:auth|identitytoken|registrytoken))"
     r"\\*\"\s*:\s*(?=\\*\")",
     re.IGNORECASE,
 )
 # Not an apostrophe.
 _OPENING_RE = re.compile(r"""\\*"|(?<!\w)\\*'""")
+_MARK_RE = re.compile(r"""\\*["']""")
+_UNTIL_BLANK_RE = re.compile(r"\S*")
 # Go's %q, or what is left of one in a text cut short.
 _QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)("|\\?\Z)')
 _WORD_RE = re.compile(r"[^\s\"]+")
@@ -82,7 +89,8 @@ _TOKEN_RE = re.compile(
     r"gh[oprsu]_[0-9A-Za-z_]{30,}|github_pat_[0-9A-Za-z_]{30,}"  # GitHub
     r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|soat|ffct)-[\w.-]{20,}"  # GitLab
     r"|dckr_[op]at_[\w-]{20,}"  # Docker Hub
-    r"|xox[a-z]-[\w.-]{10,}|xapp-[\w-]{10,}"  # Slack
+    # Slack; "xapp-controller" names an image.
+    r"|(?:xox[a-z]|xapp)-[0-9][\w.-]{9,}"
     r"|npm_[0-9A-Za-z]{30,}|pypi-AgE[\w-]{30,}"
     r"|[rs]k_(?:live|test)_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z+/=]{20,}"  # Stripe
     r"|sk-(?:ant|proj|svcacct|admin|or)-[\w-]{30,}|hf_[0-9A-Za-z]{30,}"  # Models
@@ -153,11 +161,10 @@ def _quoted(match):
     return f'"{_unnamed(match[1]) if split else match[1]}{match[2]}'
 
 
-def _open_quote(text, end):
+def _open_quote(text, end, begin=0, opened=None):
     """The match of the quote that is open at `end`, its backslashes included;
-    None when none is."""
-    opened = None
-    for found in re.finditer(r"""\\*["']""", text[:end]):
+    None when none is. `opened` is the one that was open at `begin`."""
+    for found in _MARK_RE.finditer(text, begin, end):
         if opened is None:
             opened = _OPENING_RE.match(text, found.start())
         elif found[0] == opened[0]:
@@ -177,16 +184,19 @@ def _without_assigned(text):
     can be part of it. A quoted one goes whole, and one inside a longer quoted
     text goes with the rest of that text."""
     kept, at = [], 0
+    seen, around = 0, None
     while label := _ASSIGNED_RE.search(text, at):
         start = label.end()
         kept += [text[at:start], _REDACTED]
-        around, own = _open_quote(text, start), _OPENING_RE.match(text, start)
+        # From the last label on, not from the start of the text each time.
+        around, seen = _open_quote(text, start, seen, around), start
+        own = _OPENING_RE.match(text, start)
         if own and (around is None or around[0] == own[0]):
             at = _closing(own[0], text, own.end())[1]
         elif around:
             at = _closing(around[0], text, start)[0]
         else:
-            at = start + len(re.match(r"\S*", text[start:])[0])
+            at = _UNTIL_BLANK_RE.match(text, start).end()
     return "".join(kept) + text[at:]
 
 

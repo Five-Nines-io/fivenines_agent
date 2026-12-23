@@ -2,6 +2,7 @@
 
 import random
 import string
+import sys
 import time
 from urllib.parse import quote
 
@@ -238,6 +239,7 @@ TOKENS = [
     f"glpat-{RUN[:20]}",
     f"dckr_pat_{RUN[:27]}",
     f"xoxb-{RUN[:12]}-{RUN[:24]}",
+    f"xapp-1-{RUN[:11]}-{RUN[:24]}",
     f"npm_{RUN[:36]}",
     f"pypi-AgEIcHlwaS5vcmc{RUN}",
     f"sk_live_{RUN[:24]}",
@@ -273,6 +275,8 @@ def test_a_token_that_says_what_it_is_goes(token):
         "reg.example/npm_proxy_cache_of_the_whole_company_x86:1",
         "reg.example/team/gho_st-writer:release-2026-12-23-build-1234567",
         "ghcr.io/example/xapp:1",
+        "reg.example/xapp-controller:1",
+        "reg.example/xoxo-frontend-service:1",
     ],
 )
 def test_the_name_of_an_image_is_no_token(image):
@@ -340,17 +344,35 @@ def test_a_long_text_takes_no_time():
     assert time.monotonic() - begun < 10
 
 
-def test_what_a_text_costs_follows_its_length():
-    """A pod has 10,000 of them, and a read 45 seconds."""
+@pytest.mark.parametrize(
+    "piece",
+    ["a", "a b ", "a.-", "pass", "-pass", "token-", "x-token.", "token= "]
+    + ["pass='a' ", 'pass="a" ', "secret -v ", "--password x ", "pass    "],
+)
+def test_what_a_text_costs_follows_its_length(piece):
+    """A push can have 10,000 of them, and a read has 45 seconds. Four times
+    the length may cost some four times more, not sixteen; both lengths are read
+    whole."""
+    # This process's own time, whatever else the machine does; Windows counts it
+    # in steps longer than what is measured.
+    clock = time.perf_counter if sys.platform == "win32" else time.process_time
 
-    def cost(text):
-        begun = time.process_time()
+    def cost(length):
+        text = (piece * length)[:length]
+        begun = clock()
         message(text)
-        return time.process_time() - begun
+        return clock() - begun
 
-    for piece in ("a", "a b ", "a.-", "pass", "token-"):
-        text = piece * 4000
-        assert min(cost(text) for _ in range(3)) < 0.25
+    assert 4 * 480 < texts._READ_MAX
+    costs = [(cost(480), cost(4 * 480)) for _ in range(12)]
+    short, long = map(min, zip(*costs))
+    assert long < 8 * short
+
+
+@pytest.mark.parametrize("sign", ["=", " = ", " =", " : ", " :"])
+def test_a_password_after_a_flag_goes_however_it_is_assigned(sign):
+    left = message(f'run --db-password{sign}"planted words" now')
+    assert left == "run --db-password=[REDACTED] now"
 
 
 MOUNT = 'MountVolume.SetUp failed for volume "media" : '

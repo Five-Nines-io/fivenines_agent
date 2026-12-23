@@ -420,6 +420,23 @@ def test_oom():
     )
 
 
+def test_a_kill_in_a_container_that_ended_well_since_is_no_problem():
+    kill = ended(ago(22), "OOMKilled", 137)
+    done = status_of(
+        "setup", restarts=1, state=ended(ago(21), "Completed", 0), last=kill
+    )
+    status = {"initContainerStatuses": [done]}
+    row = row_of(k.pod(spec={"initContainers": [k.container("setup")]}, status=status))
+    assert row["last_oom"] == {"container": "setup", "finished_at": ago(22)}
+    assert row["problem"] is None
+    # Of two, the one whose last end it was, though it is the older one.
+    older = ended(ago(30), "OOMKilled", 137)
+    status["containerStatuses"] = [status_of(last=older)]
+    row = row_of(k.pod(spec={"initContainers": [k.container("setup")]}, status=status))
+    assert row["last_oom"]["container"] == "setup"
+    assert (row["problem"]["container"], row["problem"]["since"]) == ("app", ago(30))
+
+
 def test_an_old_kill_is_remembered_and_no_problem():
     statuses = [status_of(last=ended(ago(60), "OOMKilled", 137))]
     row = row_of(k.pod(status={"containerStatuses": statuses}))

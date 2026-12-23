@@ -364,7 +364,7 @@ node's own filesystems (k3s' `local-path`: the claim's size limits nothing); `ow
 ### 4.6 `warnings`
 
 One row per (object, reason), from the events whose type is not `Normal`. When several events make one row, `count` is their sum,
-and the newest gives the rest.
+and the newest gives the rest. An event without a reason, or without an object, makes no row and is not counted in `total`.
 
 The text of a failed mount quotes the command and its arguments, where `mountOptions` can hold a password (`mount failed: ...
 Mounting command: ... Mounting arguments: ... Output: ...`). The agent takes out all that stands from `Mounting command:` or

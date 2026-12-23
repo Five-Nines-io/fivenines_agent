@@ -839,6 +839,20 @@ def test_a_sample_from_before_the_pod(kubernetes, timestamp, known):  # noqa: F8
     )
 
 
+def test_a_pod_without_a_node_has_no_usage(kubernetes):  # noqa: F811
+    """What the metrics API still says under its name is that of another."""
+    cluster(kubernetes)
+    kubernetes.fail(kubelet.PATH, (500, ""))
+    waits = next(
+        item
+        for item in kubernetes.lists["pods"]
+        if item["metadata"]["name"] == "postgres-0"
+    )
+    assert figures(read(kubernetes))[1]["postgres-0"] is not None
+    del waits["spec"]["nodeName"]
+    assert figures(read(kubernetes))[1]["postgres-0"] is None
+
+
 def test_without_the_nodes_no_kubelet_is_asked(kubernetes, lines):  # noqa: F811
     cluster(kubernetes)
     kubernetes.fail(kubelet.PATH, (403, ""))

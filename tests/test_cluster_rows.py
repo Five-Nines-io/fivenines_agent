@@ -231,6 +231,13 @@ def test_a_paused_deployment_scaled_to_0():
     assert (row["desired"], row["paused"]) == (0, True)
 
 
+def test_two_images_that_begin_as_a_token_does_stay_two():
+    images = [f"reg.example/xapp-{name}:1" for name in ("controller", "monitoring")]
+    containers = [k.container(image=image) for image in images]
+    item = k.deployment(spec={"template": k.template(*containers)})
+    assert made("deployment", item)["images"] == images
+
+
 def test_images_are_listed_once_and_five_at_most():
     images = ["a:1", "a:1", "", "b", "c", "d", "e", "f"]
     containers = [k.container(image=image) for image in images]

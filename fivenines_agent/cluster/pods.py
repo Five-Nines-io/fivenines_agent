@@ -124,7 +124,7 @@ def pod(item, now, loops):
     phase = status.get("phase")
     ready = obj(conditions(item).get("Ready")).get("status")
     keys = identity(item)
-    kill = _last_kill(status)
+    kill = _last_kill(_ends(status))
     row = {
         **keys,
         "node": values.string(spec.get("nodeName")),
@@ -143,7 +143,7 @@ def pod(item, now, loops):
         "last_oom": kill
         and {"container": kill[1], "finished_at": values.moment(kill[0])},
     }
-    problem = _problem(item, row, kill, now, loops.get(keys["uid"]))
+    problem = _problem(item, row, now, loops.get(keys["uid"]))
     if problem and problem["since"]:
         # A node's clock can be ahead of this one: nothing began in the future.
         problem["since"] = min(problem["since"], values.moment(now))
@@ -212,11 +212,12 @@ def _ends(status):
                 yield container.get("name"), end
 
 
-def _last_kill(status):
-    """(when, container, exit code) of the last end for lack of memory."""
+def _last_kill(ends):
+    """(when, container, exit code) of the last of `ends`, those of _ends(),
+    for lack of memory."""
     kills = [
         (at, container, values.exit_code(end.get("exitCode")))
-        for name, end in _ends(status)
+        for name, end in ends
         if end.get("reason") == "OOMKilled"
         and (at := values.seconds(end.get("finishedAt"))) is not None
         and (container := values.string(name)) is not None
@@ -247,7 +248,7 @@ def _containers(spec, status):
     return [container for container in found if not container.done]
 
 
-def _problem(item, row, kill, now, looping_since):
+def _problem(item, row, now, looping_since):
     """The first that applies, or None. The order is the contract's."""
     spec, status = obj(item.get("spec")), obj(item.get("status"))
     if row["deleting_since"] is not None:
@@ -295,6 +296,8 @@ def _problem(item, row, kill, now, looping_since):
         since = min(filter(None, (since, looping_since)), default=None)
         return _described("crash_loop", since, container, spec, reason)
 
+    # Not of a container that ended well since, as an init container does.
+    kill = _last_kill((c.name, c.ended) for c in containers)
     if row["ready"] and kill and now - kill[0] < OOM_WINDOW:
         at, name, exit_code = kill
         return {

@@ -217,7 +217,10 @@ def fill_node(row, read, failed, metrics):
 
 def fill_pod(row, read, metrics):
     by_name = _name_of(row)
-    if row["node"] in read:
+    if row["node"] is None:
+        # It runs nowhere yet: a sample under its name is that of another.
+        usage = None
+    elif row["node"] in read:
         pods = read[row["node"]].pods
         usage = pods.get(row["uid"]) or pods.get(by_name)
     else:
