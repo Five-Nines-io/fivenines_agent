@@ -163,6 +163,16 @@ def test_recordings(case):
     assert said == (case["verdict"], case["proven_bytes"])
 
 
+def test_long_lines():
+    said = []
+    for case in VECTORS["long_lines"]:
+        text = case["before"] + "x" * case["times"] + case["after"]
+        verdict, proven = reference.recording_verdict(text.encode(), *given(case))
+        assert (verdict, proven) == (case["verdict"], case["proven_bytes"])
+        said.append(verdict)
+    assert said == ["whole", "changed", "cut"] + ["changed"] * 3
+
+
 def test_every_beginning_of_a_recording_is_a_cut_one():
     case = VECTORS["recording"][0]
     whole, proven = case["text"].encode(), 0

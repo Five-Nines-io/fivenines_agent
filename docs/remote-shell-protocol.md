@@ -322,6 +322,10 @@ file: UTF-8, one JSON value per line, each line ended by one line feed.
 An event is `[seconds since the one before, code, text]`, with three decimals. Times are rounded to the
 millisecond from the start of the session, then subtracted, so that the errors do not add up.
 
+**A line is 262,144 bytes at most**, its line feed included, so that a reader can keep one in memory. An `o` holds at most
+32,768 bytes read from the terminal, and what waited of a cut character; at six characters for a byte, that is under
+200,000. A longer line is `changed`, ended or not.
+
 | Code | |
 |---|---|
 | `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD |

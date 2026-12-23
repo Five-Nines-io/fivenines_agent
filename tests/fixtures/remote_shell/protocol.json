@@ -4373,6 +4373,68 @@
    "proven_bytes": 0
   }
  ],
+ "long_lines": [
+  {
+   "name": "the longest line",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+   "before": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[1.000,\"o\",\"",
+   "times": 262129,
+   "after": "\"]\n[0.100,\"s\",\"NMFEEsyppxCQUaYRcauqLWFY4tOpY79kNDWpsbRxdKGwLpDFBaBJtU5vqZ7Edmdvz7UnTd6OfluaHWLfVrCwWg\"]\n",
+   "verdict": "whole",
+   "proven_bytes": 262555
+  },
+  {
+   "name": "a line one byte longer",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+   "before": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[1.000,\"o\",\"",
+   "times": 262130,
+   "after": "\"]\n[0.100,\"s\",\"jXtqmmm6qo2ggqNmAcU3ZWZbNarPEscc6OZQKM0lWvLl2huNgsl7t1jd62BeSlJ4UCl5s5vu2eWXqyIVp4FqAQ\"]\n",
+   "verdict": "changed",
+   "proven_bytes": 0
+  },
+  {
+   "name": "a line cut at the longest",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+   "before": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[1.000,\"o\",\"",
+   "times": 262131,
+   "after": "",
+   "verdict": "cut",
+   "proven_bytes": 0
+  },
+  {
+   "name": "a line that does not end",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+   "before": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[1.000,\"o\",\"",
+   "times": 262132,
+   "after": "",
+   "verdict": "changed",
+   "proven_bytes": 0
+  },
+  {
+   "name": "a first line that does not end",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+   "before": "",
+   "times": 262144,
+   "after": "",
+   "verdict": "changed",
+   "proven_bytes": 0
+  },
+  {
+   "name": "a first line too long",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+   "before": "{\"later\":\"",
+   "times": 262144,
+   "after": "\",\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[0.100,\"s\",\"AEjHbiizH6a5GzyF88ToB0Wrn5Y_2eOaIOf_D82p6oJvE8UPa8luDp6aZZDqCl-vK30_2o9q8o2aKh87nZy_pw\"]\n",
+   "verdict": "changed",
+   "proven_bytes": 0
+  }
+ ],
  "sealed": {
   "recipient": "04d907fe3302d19a20c63527f09e5e10d0d46a93e2e9ae61762e41715fd913d5e0ad468ede0daf031f1325c9f63869406748bb55b273706ab995828a4f04ddeadf",
   "info": "666976656e696e65732d7368656c6c2f7265636f7264696e672d6b657900464e5348454c4c315e18efcf6eee651a0b8f3a526c1d4e7a9f205d3c8e1a7b641263460f13d165b7091b50541a01d74a69fc8897b23d13a81de53eea61f80d36",

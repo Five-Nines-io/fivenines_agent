@@ -74,6 +74,7 @@ BLOCK = 128
 
 MAGIC = b"FNSHELL1"
 MORE, LAST = 0x01, 0x02
+MAX_LINE = 262_144  # of a recording, its line feed included
 
 LABEL = r"[a-z][a-z0-9-]{0,23}"
 NAME = r"[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?"
@@ -837,13 +838,13 @@ def recording_problems(
     lines = text.split(b"\n")
     rest = lines.pop()  # nothing, or a line cut short
     if not lines:
-        return "cut", 0
-    identity = first_line(lines[0], session)
+        return "cut" if len(rest) < MAX_LINE else "changed", 0
+    identity = first_line(lines[0], session) if len(lines[0]) < MAX_LINE else None
     if identity is None or (machine is not None and sha(identity) != machine):
         return "changed", 0
     at, signed = len(lines[0]) + 1, 0
     for i, line in enumerate(lines[1:], 2):
-        said = event(line)
+        said = event(line) if len(line) < MAX_LINE else None
         if said is None:
             return "changed", signed
         after = at + len(line) + 1
@@ -857,7 +858,7 @@ def recording_problems(
                 return "changed", signed
             signed = after
         at = after
-    return "cut", signed
+    return "cut" if len(rest) < MAX_LINE else "changed", signed
 
 
 # --- the vectors ------------------------------------------------------------
@@ -1768,6 +1769,41 @@ def recording_cases() -> list[Any]:
     return cases
 
 
+def long_line_cases() -> list[Any]:
+    """`before`, then `times` letters x, then `after`: too long to write out."""
+    cases = []
+    for name, line, times, ended in (
+        ("the longest line", b'[1.000,"o","%b"]\n', MAX_LINE - 15, True),
+        ("a line one byte longer", b'[1.000,"o","%b"]\n', MAX_LINE - 14, True),
+        ("a line cut at the longest", b'[1.000,"o","%b', MAX_LINE - 13, False),
+        ("a line that does not end", b'[1.000,"o","%b', MAX_LINE - 12, False),
+        ("a first line that does not end", b"%b", MAX_LINE, False),
+        ("a first line too long", b'{"later":"%b",', MAX_LINE, False),
+    ):
+        text = line % (b"x" * times)
+        if ended:
+            text = recording_with(text)
+        elif line[:1] == b"{":
+            text += recording_with()[1:]
+        elif len(line) > 2:
+            text = recording_whole().splitlines(keepends=True)[0] + text
+        verdict, proven = recording_verdict(text, SESSION, sha(point(IDENTITY)))
+        before, after = text.split(b"x" * times)
+        cases.append(
+            {
+                "name": name,
+                "session": SESSION,
+                "machine": b64u(sha(point(IDENTITY))),
+                "before": before.decode(),
+                "times": times,
+                "after": after.decode(),
+                "verdict": verdict,
+                "proven_bytes": proven,
+            }
+        )
+    return cases
+
+
 SHORT_SIGNATURE = b'[1,"s","' + b"A" * 84 + b'"]\n'
 
 
@@ -2237,6 +2273,7 @@ def build() -> dict[str, Any]:
         "window": window_cases(),
         "clock": {"machine": clock_cases(), "page": lateness_cases()},
         "recording": recording_cases(),
+        "long_lines": long_line_cases(),
         "sealed": sealed_cases(),
         "hpke": HPKE_VECTORS,
     }
