@@ -160,7 +160,7 @@ class Loop:
         while True:
             now = self._clock.monotonic()
             # From when it was due, so nothing drifts; from now when it starts
-            # early (another secret) or late (a machine that was starved).
+            # late (a machine that was starved).
             started = due if 0 <= now - due < 1 else now
             self._touch()
             try:
@@ -168,7 +168,7 @@ class Loop:
             except Exception as e:
                 self._say("defect", failure("This turn failed", e))
                 due = started + MINUTE
-            self._wait(self._on_grid(started, due))
+            due = self._wait(started, self._on_grid(started, due))
 
     def _on_grid(self, started, due):
         """`due`, or the first turn after now when that one is past."""
@@ -178,12 +178,16 @@ class Loop:
         step = min(due - started, MINUTE)
         return due + math.ceil(late / step) * step
 
-    def _wait(self, due):
+    def _wait(self, started, due):
+        """Until `due`, or sooner with another secret: one turn a minute at
+        most all the same. When it was."""
         while (left := due - self._clock.monotonic()) > 0:
             self._touch()
             if self._replaced():
-                return
+                due = max(started + MINUTE, self._clock.monotonic())
+                continue
             self._clock.sleep(min(left, SLICE))
+        return due
 
     def _replaced(self):
         """After a 401, take the secret a person put in the Secret since."""
@@ -196,7 +200,7 @@ class Loop:
         if secret is None or secret in self._refused:
             return False
         self._say("secret", "The Secret holds another secret: using it", "info")
-        self._secret, self._copy = secret, False
+        self._secret = secret
         return True
 
     def _touch(self):
@@ -316,10 +320,12 @@ class Loop:
         except (NoAnswer, _Stuck) as e:
             order = door.Order(MINUTE, f"No answer from {url}: {e}")
         else:
-            order = door.order(call, answer, credential)
-            if answer.http_status == 401 and credential == self._secret:
-                if call == "enroll":
-                    order = _COPY_REFUSED
+            # A copy enrolls with the original's secret: that 401 refuses the
+            # secret, not the key, and is handled as one to a push.
+            with_secret = credential == self._secret and answer.http_status == 401
+            order = door.order("collect" if with_secret else call, answer, credential)
+            if with_secret:
+                self._copy = False
                 self._refused.add(credential)
                 self._unsaved = False
         self._say("server", order.text, order.level)
@@ -452,11 +458,5 @@ class Loop:
             self._say("secret", "The cluster's secret is kept in its Secret", "info")
 
 
-# A copy enrolls with the original's secret, so this 401 is not the key's.
-_COPY_REFUSED = door.Order(
-    door.HOUR,
-    "The server no longer knows the cluster this one is a copy of: it was "
-    "deleted or its secret revoked in Fivenines; asking again each hour",
-)
 # What _patch returns for a write that failed: None is a success.
 _FAILED = object()

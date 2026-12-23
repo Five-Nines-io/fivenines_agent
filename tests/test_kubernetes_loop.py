@@ -723,13 +723,30 @@ def test_after_a_401_another_secret_is_used_at_once(world):
     assert world.answers()[-1] == "collect_200_stored"
 
 
+def test_a_secret_replaced_in_the_middle_of_the_hour(world):
+    world.hold()
+    world.stub.revoke()
+    world.stub.add_cluster(OTHER)
+    sleep = world.clock.sleep
+
+    def replace(seconds):
+        sleep(seconds)
+        if world.clock.now >= begin + 1000 and world.api.held() == OLD:
+            world.api.put(OTHER)
+            world.api.sync()
+
+    begin, world.clock.sleep = world.clock.now, replace
+    calls = world.run(HOUR)
+    assert calls[:3] == [(0, "collect"), (1020, "collect"), (1080, "collect")]
+
+
 def test_a_secret_put_back_after_its_own_401_is_not_used(world):
     world.hold()
     world.stub.revoke()
     world.run(1)
     world.api.put(OTHER)
     world.api.sync()
-    assert world.run(31)[-1][1] == "collect"
+    assert world.run(61)[-1] == (60, "collect")
     assert world.calls[-1][2] == OTHER
     world.api.put(OLD)
     world.api.sync()
@@ -756,20 +773,21 @@ def test_a_copy_enrolls_with_its_secret_then_asks_each_quarter(world):
     assert world.answers()[-1] == "collect_200_stored"
 
 
-def test_a_copy_whose_secret_is_refused_enrolls_again_each_hour(world):
+def test_a_copy_whose_secret_is_refused_enrolls_no_more(world):
     world.hold()
     world.stub.answer("collect", "409_copy", times=1)
     world.run(1)
     world.stub.revoke()
     world.key_file.unlink()  # not looked at
-    assert world.run(HOUR + 1) == [(0, "enroll"), (HOUR, "enroll")]
-    assert "a copy of" in texts(world, "error")[-1]
+    assert world.run(HOUR + 1) == [(0, "enroll"), (HOUR, "collect")]
+    assert "will not enroll again by itself" in texts(world, "error")[-1]
     assert {credential for _when, _call, credential in world.calls} == {OLD}
-    # Somebody puts another cluster's secret there: no copy any more.
+    # A person gives it another secret.
     world.api.put(OTHER)
     world.api.sync()
     world.stub.add_cluster(OTHER)
-    assert world.run(31) == [(0, "collect")]
+    assert world.run(61) == [(0, "collect"), (60, "collect")]
+    assert [credential for *_, credential in world.calls[-2:]] == [OLD, OTHER]
 
 
 def test_a_copy_that_restarts_before_its_file_follows(world):
