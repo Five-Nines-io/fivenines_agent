@@ -1879,7 +1879,10 @@ jobs:
       # each shipping a copy of fivenines_updater.ps1 pointed at a local
       # HTTPS mirror (127.0.0.1:18443) and at a throwaway release key, the
       # next one with an agent whose metadata says the next version (what
-      # its --version and its records print).
+      # its --version and its records print). A third, one version higher
+      # again, whose service definition names a config directory that does
+      # not exist: its agent passes the pre-flight, finds no TOKEN and ends
+      # before its first tick (#499).
       - name: Build the updater E2E packages
         shell: pwsh
         run: |
@@ -1908,26 +1911,37 @@ jobs:
           $parts = $version.Split(".")
           $next = "{0}.{1}.{2}" -f $parts[0], $parts[1], ([int]$parts[2] + 1)
           $agent = Resolve-Path "dist\windows\fivenines-agent-windows-amd64"
-          $nextAgent = Join-Path $out "agent-next"
-          Copy-Item -LiteralPath $agent -Destination $nextAgent -Recurse
-          $info = @(Get-ChildItem -LiteralPath (Join-Path $nextAgent "_internal") -Directory -Filter "fivenines_agent-*.dist-info")
-          if ($info.Count -ne 1) { throw "the frozen agent carries $($info.Count) fivenines_agent metadata directories" }
-          $metadata = Join-Path $info[0].FullName "METADATA"
-          $patched = [regex]::Replace([System.IO.File]::ReadAllText($metadata), '(?m)^Version: [^\r\n]*', "Version: $next")
-          [System.IO.File]::WriteAllText($metadata, $patched)
-          Rename-Item -LiteralPath $info[0].FullName -NewName "fivenines_agent-$next.dist-info"
-          $printed = (& (Join-Path $nextAgent "fivenines-agent-windows-amd64.exe") --version | Out-String).Trim()
-          if ($printed -ne "fivenines-agent $next") { throw "the next agent prints '$printed'" }
+          $last = "{0}.{1}.{2}" -f $parts[0], $parts[1], ([int]$parts[2] + 2)
+          $agents = @{}
+          foreach ($v in @($next, $last)) {
+            $copy = Join-Path $out "agent-$v"
+            Copy-Item -LiteralPath $agent -Destination $copy -Recurse
+            $info = @(Get-ChildItem -LiteralPath (Join-Path $copy "_internal") -Directory -Filter "fivenines_agent-*.dist-info")
+            if ($info.Count -ne 1) { throw "the frozen agent carries $($info.Count) fivenines_agent metadata directories" }
+            $metadata = Join-Path $info[0].FullName "METADATA"
+            $patched = [regex]::Replace([System.IO.File]::ReadAllText($metadata), '(?m)^Version: [^\r\n]*', "Version: $v")
+            [System.IO.File]::WriteAllText($metadata, $patched)
+            Rename-Item -LiteralPath $info[0].FullName -NewName "fivenines_agent-$v.dist-info"
+            $printed = (& (Join-Path $copy "fivenines-agent-windows-amd64.exe") --version | Out-String).Trim()
+            if ($printed -ne "fivenines-agent $v") { throw "the agent $v prints '$printed'" }
+            $agents[$v] = $copy
+          }
+          $winsw = (Resolve-Path "windows\winsw\fivenines-agent.xml").Path
+          $badWinsw = Join-Path $out "fivenines-agent.xml"
+          $xml = [System.IO.File]::ReadAllText($winsw)
+          $badXml = $xml.Replace("</executable>", '</executable><env name="CONFIG_DIR" value="C:\ProgramData\fivenines_nonexistent"/>')
+          if ($badXml -eq $xml) { throw "the service definition was not changed" }
+          [System.IO.File]::WriteAllText($badWinsw, $badXml)
 
           Push-Location windows/installer
           try {
-            foreach ($build in @(@($version, $agent, "updater-a.msi"), @($next, $nextAgent, "updater-b.msi"))) {
+            foreach ($build in @(@($version, $agent, "updater-a.msi", $winsw), @($next, $agents[$next], "updater-b.msi", $winsw), @($last, $agents[$last], "updater-c.msi", $badWinsw))) {
               wix build .\Product.wxs `
                 -ext WixToolset.Util.wixext `
                 -d "Version=$($build[0])" `
                 -d "AgentBinarySource=$($build[1])" `
                 -d "WinSwSource=..\..\dist\windows\WinSW.NET4.exe" `
-                -d "WinSwConfigSource=..\winsw\fivenines-agent.xml" `
+                -d "WinSwConfigSource=$($build[3])" `
                 -d "UpdaterSource=$updater" `
                 -arch x64 `
                 -o (Join-Path $out $build[2])
@@ -1936,7 +1950,7 @@ jobs:
           } finally {
             Pop-Location
           }
-          Remove-Item -LiteralPath $nextAgent -Recurse -Force
+          $agents.Values | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force }
 
       - name: Upload the updater E2E packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1945,6 +1959,7 @@ jobs:
           path: |
             ${{ runner.temp }}/updater-e2e/updater-a.msi
             ${{ runner.temp }}/updater-e2e/updater-b.msi
+            ${{ runner.temp }}/updater-e2e/updater-c.msi
             ${{ runner.temp }}/updater-e2e/release.key
           retention-days: 7
 
@@ -3572,7 +3587,8 @@ jobs:
       # host installed with AUTOUPDATE=0 (the veto), then A -> B on the
       # server's request, back to A (a committed release's kept MSI), then
       # B again with the API refusing its sends (rolled back to A, then
-      # held), served by a local HTTPS mirror signed with the throwaway key
+      # held), then C, whose agent ends before its first tick (rolled back
+      # to A after three ends, not at the end of the window), served by a local HTTPS mirror signed with the throwaway key
       # the test packages embed.
       - name: The updater installs, switches back and rolls back through its task
         shell: powershell
@@ -3593,7 +3609,9 @@ jobs:
           $msiB = (Resolve-Path "updater-e2e\updater-b.msi").Path
           $va = [string](Get-MsiProperty -MsiPath $msiA -Name "ProductVersion")
           $vb = [string](Get-MsiProperty -MsiPath $msiB -Name "ProductVersion")
-          Write-Host "A = $va, B = $vb"
+          $msiC = (Resolve-Path "updater-e2e\updater-c.msi").Path
+          $vc = [string](Get-MsiProperty -MsiPath $msiC -Name "ProductVersion")
+          Write-Host "A = $va, B = $vb, C = $vc"
 
           $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
           if (-not $openssl) { $openssl = Join-Path $env:ProgramFiles "Git\usr\bin\openssl.exe" }
@@ -3606,9 +3624,9 @@ jobs:
           }
           function Get-Sha256($Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
-          # The mirror: v<A>/ and v<B>/, each one signed manifest.
+          # The mirror: v<A>/, v<B>/ and v<C>/, each one signed manifest.
           $mirror = Join-Path $env:RUNNER_TEMP "updater-mirror"
-          foreach ($release in @(@($va, $msiA), @($vb, $msiB))) {
+          foreach ($release in @(@($va, $msiA), @($vb, $msiB), @($vc, $msiC))) {
             $dir = Join-Path $mirror ("releases\v{0}" -f $release[0])
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
             Copy-Item -LiteralPath $release[1] -Destination (Join-Path $dir "fivenines-agent-windows-amd64.msi")
@@ -3769,6 +3787,26 @@ jobs:
             Invoke-UpdaterTask "the same request again"
             Assert-Installed $va
             Assert-Last $vb "refused" "failed_before"
+
+            # C, whose agent ends before its first tick: rolled back to A.
+            Set-Control @{ agent_update = @{ version = $vc; retry = "e2e-4" } }
+            Wait-Request $vc
+            Invoke-UpdaterTask "A to C, which ends before its first tick"
+            Assert-Installed $va
+            Assert-Last $vc "rolled_back" "crash_loop"
+            $lines = @(Get-Content -LiteralPath (Join-Path $stateDir "updater.log"))
+            $at = @{}
+            foreach ($line in $lines) {
+              if ($line -match "^(\S+) msiexec /i $([regex]::Escape($vc)) ") { $at = @{ install = $Matches[1] } }
+              elseif ($at.install -and -not $at.exit -and $line -match "^(\S+) msiexec exit 0") { $at.exit = $Matches[1] }
+              elseif ($at.exit -and -not $at.verdict -and $line -match "^(\S+) health of $([regex]::Escape($vc)): crash_loop") { $at.verdict = $Matches[1] }
+            }
+            if (-not $at.verdict) { throw "the updater log does not say how C was judged" }
+            $took = ([datetime]$at.verdict - [datetime]$at.exit).TotalSeconds
+            Write-Host "C was judged a crash loop $took s after its install ended"
+            if ($took -gt 150) { throw "C was judged after $took s" }
+            $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
+            Wait-Metrics $va $since
 
             # A full uninstall takes the task, the state and the veto.
             $code = (Start-Process msiexec -ArgumentList "/x `"$msiA`" /qn /l*v `"$logs\uninstall-a.log`"" -Wait -PassThru).ExitCode
