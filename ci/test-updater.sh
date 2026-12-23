@@ -124,7 +124,8 @@ UPDATER="$SBX/updater.sh"
 
 # The updater with its constants pointed at the sandbox, and a crash hook:
 # journal_save kills the run once the file crash_at_<phase> exists. With an
-# argument, the health window lasts that many seconds.
+# argument, the health window lasts that many seconds; with a second one, a
+# process that ends without a report is a crash under that many (default 4).
 make_updater() {
     awk -v pub="$KEYS/test.pub" '
         /^release_signing_pubkey\(\) \{/ {
@@ -158,7 +159,7 @@ make_updater() {
         -e "s|^SAFE_PATH=.*|SAFE_PATH=$SBX/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
         -e "s|^HEALTH_MIN=.*|HEALTH_MIN=${1:-8}|" \
         -e "s|^HEALTH_MAX=.*|HEALTH_MAX=${1:-20}|" \
-        -e "s|^CRASH_LIFE_MAX=.*|CRASH_LIFE_MAX=4|" \
+        -e "s|^CRASH_LIFE_MAX=.*|CRASH_LIFE_MAX=${2:-4}|" \
         -e "s|^TICK_MARGIN=.*|TICK_MARGIN=2|" \
         -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
         -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
@@ -740,7 +741,7 @@ rmdir "$INSTALL/release_version"
 echo "=== a release whose processes end before their first report (#499) ==="
 # A window of a minute, and a service started again 1.5 s after it ended: a
 # release that crashes at every start is rolled back within a few restarts,
-# never at the end of the window; a slow start, two crashes and an operator's
+# never at the end of the window; two crashes, a slow start and an operator's
 # restarts are waited for.
 make_updater 60
 echo 1.5 > "$SBX/restart_delay"
@@ -755,9 +756,42 @@ request 1.45.6
 run_updater
 check "two processes that die, then one that works: installed" \
     "live_is 1.45.6 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(cat '$CFG/fake_crashes')\" = 2 ]"
+# Processes that last longer than CRASH_LIFE_MAX (an agent waiting for
+# agent.lock) are no crash loop: the window runs to its end. It holds three
+# of them (5 s each, and 1.5 s between two), a process being a crash under 2 s.
+make_updater 24 2
+request 1.45.9
+run_updater
+check "processes that end after a long wait: the window runs to its end" \
+    "live_is 1.45.6 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ]"
+# Only the run that made the switch counts them: one that resumes it judges
+# the records alone, until the window ends (time for five of them).
+make_updater 14
+: > "$SBX/crash_at_restarted"
+request 1.45.10
+run_updater
+check "crash at restarted, a release that crashes at every start: the run died there" \
+    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.10 ]"
+# The request is still there: the same run refuses it after the rollback, which
+# stays on record (#512).
+run_updater
+check "the run that resumes it waits for the window's end" \
+    "live_is 1.45.6 && grep -q 'refusing 1.45.10: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
+# The end of a process that reported counts in a run that resumes the switch.
+make_updater 40
+: > "$SBX/crash_at_restarted"
+request 1.45.12
+run_updater
+check "crash at restarted, a release that exits after each tick: the run died there" \
+    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.12 ]"
+run_updater
+check "the run that resumes it rolls it back, crash_loop" \
+    "live_is 1.45.6 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q 'ended after it reported (3 of 3)' '$SBX/last.log'"
+# The slow starts last: a rollback to one would wait for its first report.
+make_updater 60
 request 1.45.7
 run_updater
-check "a first report after 12 s: installed" "live_is 1.45.7 && [ \"\$(status_of last_result)\" = installed ]"
+check "a first report after 8 s: installed" "live_is 1.45.7 && [ \"\$(status_of last_result)\" = installed ]"
 request 1.45.8
 run_updater &
 early_run=$!
@@ -773,30 +807,9 @@ done
 wait "$early_run"
 check "restarted three times by an operator before its first report: installed" \
     "live_is 1.45.8 && [ \"\$(status_of last_result)\" = installed ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
-# Processes that last longer than CRASH_LIFE_MAX (an agent waiting for
-# agent.lock) are no crash loop: the window runs to its end.
-make_updater 35
-request 1.45.9
-run_updater
-check "processes that end after a long wait: the window runs to its end" \
-    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ]"
-# Only the run that made the switch counts them: one that resumes it judges
-# the records alone, until the window ends.
-make_updater 20
-: > "$SBX/crash_at_restarted"
-request 1.45.10
-run_updater
-check "crash at restarted, a release that crashes at every start: the run died there" \
-    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.10 ]"
-# The request is still there: the same run refuses it after the rollback, which
-# stays on record (#512).
-run_updater
-check "the run that resumes it waits for the window's end" \
-    "live_is 1.45.8 && grep -q 'refusing 1.45.10: failed_before' '$SBX/last.log' && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
 # An operator's restarts never count, whatever the processes reported (#517):
 # three of the release's, each restarted once the updater saw its record, then
 # a fourth left alone (a tick every 10 s, two needed).
-make_updater 60
 request 1.45.11
 run_updater &
 early_run=$!
@@ -817,16 +830,6 @@ done
 wait "$early_run"
 check "restarted three times by an operator, each process having reported: installed" \
     "[ $early_restarts -eq 3 ] && live_is 1.45.11 && [ \"\$(status_of last_result)\" = installed ] && ! grep -q 'agent process [0-9]* ended' '$SBX/last.log'"
-# The end of a process that reported counts in a run that resumes the switch.
-make_updater 40
-: > "$SBX/crash_at_restarted"
-request 1.45.12
-run_updater
-check "crash at restarted, a release that exits after each tick: the run died there" \
-    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.12 ]"
-run_updater
-check "the run that resumes it rolls it back, crash_loop" \
-    "live_is 1.45.11 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q 'ended after it reported (3 of 3)' '$SBX/last.log'"
 make_updater
 rm -f "$SBX/restart_delay"
 # What supervise-daemon's child_pid tells under OpenRC: a process gone while
