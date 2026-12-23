@@ -5,12 +5,20 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 import fivenines_agent.shell as shell
 
 HERE = os.path.dirname(shell.__file__)
 MODULES = sorted(
     name[:-3] for name in os.listdir(HERE) if name.endswith(".py") and name[0] != "_"
 )
+if sys.platform != "linux":  # the protocol alone loads there
+    MODULES = [
+        name
+        for name in MODULES
+        if name not in ("opening", "places", "program", "settings")
+    ]
 
 
 def test_it_loads_nothing_of_the_agent():
@@ -30,8 +38,19 @@ def test_it_loads_nothing_of_the_agent():
     assert ours == {"fivenines_agent.shell"} | {
         "fivenines_agent.shell." + name for name in MODULES
     }
-    for name in ("requests", "psutil", "dotenv", "certifi", "docker"):
+    for name in ("requests", "psutil", "dotenv", "certifi", "docker", "subprocess"):
         assert name not in loaded
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="for Linux")
+def test_the_program_loads_every_module():
+    """So `--check-imports`, which loads the program, checks all of them in the
+    binaries, and a session has them all before it refuses any import."""
+    script = "import sys, fivenines_agent.shell.program\nprint(' '.join(sys.modules))"
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    assert {"fivenines_agent.shell." + n for n in MODULES} <= set(done.stdout.split())
 
 
 def test_nothing_is_imported_late():

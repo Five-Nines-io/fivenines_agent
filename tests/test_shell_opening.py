@@ -1,0 +1,379 @@
+"""From the agent's first message to an accepted request, or to a refusal."""
+
+import os
+import sys
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("the remote shell is for Linux", allow_module_level=True)
+
+from fivenines_agent.shell import local, opening
+from fivenines_agent.shell.forms import fingerprint
+from fivenines_agent.shell.opening import Opening, why_stopped
+from fivenines_agent.shell.places import Places
+from tests import remote_shell_reference as reference
+from tests.shell_machine import FakeMachine, connected, request_for, start
+
+SEB = fingerprint(reference.point(reference.PASSKEY))
+REFUSED = local.hang_up(local.MACHINE, 1000, "refused")
+
+
+@pytest.fixture
+def fake(tmp_path):
+    return FakeMachine(tmp_path)
+
+
+class Agent:
+    """The other end of an opening."""
+
+    def __init__(self, fake):
+        self.lines = []
+        self.opening = Opening(fake.machine, self.lines.append, 0.0)
+
+    def send(self, message, now=1.0):
+        self.opening.receive(now, message)
+        return self.said()
+
+    def said(self):
+        messages = list(self.opening.to_agent)
+        self.opening.to_agent.clear()
+        return messages
+
+    def hello(self):
+        assert self.send(start()) == [local.dial(local.MACHINE)]
+        said = self.send(connected(), 2.0)
+        assert [m[0] for m in said] == [reference.HELLO], (said, self.lines)
+        return said[0]
+
+    def refused(self, said, word):
+        """The page has the word, and root a line that says why."""
+        assert said == [b"\x03" + word.encode(), REFUSED]
+        assert self.opening.over and self.opening.accepted is None
+        assert self.opening.next_time() == float("inf")
+        assert self.lines[-1].startswith(
+            f"session {reference.SESSION}: refused ({word}): "
+        )
+        return self.lines[-1]
+
+
+def test_a_session_that_opens(fake):
+    agent = Agent(fake)
+    hello = agent.hello()
+    assert agent.lines == []
+    assert agent.send(request_for(hello, {"max_minutes": 5})) == []
+    accepted = agent.opening.accepted
+    assert accepted.opened.account.user == "shell-seb"
+    assert accepted.opened.max_minutes == 5
+    assert accepted.settings.name == "web-1"
+    assert agent.lines == [
+        f"session {reference.SESSION}: accepted: seb, with the key SHA256:{SEB}"
+    ]
+    with open(fake.path("run/places/1"), encoding="ascii") as f:
+        assert f.read() == f"pid {os.getpid()}\nkey {SEB}\nuser shell-seb\n"
+    # What comes after is the session's.
+    assert agent.opening.next_time() == float("inf") and not agent.opening.over
+    agent.opening.tick(1e9)
+    agent.opening.stop()
+    agent.opening.agent_left()
+    assert agent.send(b"\x10") == [] and len(agent.lines) == 1
+
+
+def test_the_person_with_sudo(fake):
+    agent = Agent(fake)
+    values = {"user": "shell-ada", "sudo": True}
+    agent.send(request_for(agent.hello(), values, passkey=reference.OTHER_PASSKEY))
+    assert agent.opening.accepted.opened.account.sudo
+
+
+# --- no hello -------------------------------------------------------------------
+
+
+def off(fake):
+    fake.write("etc/shell/off", "")
+
+
+def off_as_a_link(fake):
+    os.symlink("/nowhere", fake.path("etc/shell/off"))
+
+
+def full(fake):
+    fake.write("etc/shell/config", fake.config(max_sessions=1))
+    places = Places(fake.machine.run, fake.top, os.getuid())
+    fake.held = places.take(1, 1, SEB)
+
+
+@pytest.mark.parametrize(
+    "change, word, why",
+    [
+        (off, "off", "root turned the shell off"),
+        (off_as_a_link, "off", "root turned the shell off"),
+        (lambda f: f.people(), "no_key", "no key in "),
+        (
+            lambda f: os.unlink(f.path("etc/shell/authorized_keys")),
+            "no_key",
+            "no key in ",
+        ),
+        (
+            lambda f: f.write("etc/machine-id", "another"),
+            "machine_changed",
+            "machine_id is not the one the machine's key was made with",
+        ),
+        (full, "busy", "1 sessions are open already (max_sessions)"),
+        (
+            lambda f: f.write("etc/shell/config", f.config(recording_key=None)),
+            "error",
+            "no recording_key",
+        ),
+        (lambda f: os.chmod(f.path("etc/shell"), 0o777), "error", "chmod go-w"),
+        (
+            lambda f: os.unlink(f.path("etc/shell/machine_key")),
+            "error",
+            "has no key yet",
+        ),
+        (lambda f: os.rmdir(f.path("run")), "error", "run is not there"),
+        (lambda f: os.chmod(f.path("run"), 0o777), "error", "chmod go-w"),
+    ],
+)
+def test_no_hello(fake, change, word, why):
+    change(fake)
+    agent = Agent(fake)
+    agent.send(start())
+    assert why in agent.refused(agent.send(connected()), word)
+
+
+def test_what_is_wrong_in_the_files_is_said_and_the_rest_is_used(fake):
+    with open(fake.path("etc/shell/authorized_keys"), "a", encoding="ascii") as f:
+        f.write("ssh-ed25519 AAAA seb\n")
+    fake.write("etc/shell/config", fake.config(colour="blue"))
+    agent = Agent(fake)
+    agent.hello()
+    assert "'colour' is not a setting" in agent.lines[0]
+    assert "line 3 is not used" in agent.lines[1] and len(agent.lines) == 2
+
+
+# --- a request that is refused ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "word, values, changes",
+    [
+        ("key_unknown", {}, {"passkey": reference.STRANGER}),
+        ("signature", {}, {"signature": lambda s: s[:-1] + bytes([s[-1] ^ 1])}),
+        ("request_user", {"user": "shell-ada"}, {}),
+        ("request_sudo", {"sudo": True}, {}),
+        ("request_form", {"max_minutes": "60"}, {}),
+    ],
+)
+def test_a_request_that_does_not_pass(fake, word, values, changes):
+    agent = Agent(fake)
+    line = agent.refused(
+        agent.send(request_for(agent.hello(), values, **changes)), word
+    )
+    assert "(the key SHA256:" in line
+    # Its place is free again.
+    assert Places(fake.machine.run, fake.top, os.getuid()).has_room(1)
+
+
+def test_a_request_that_is_cut(fake):
+    agent = Agent(fake)
+    agent.hello()
+    agent.refused(agent.send(b"\x02nonsense"), "malformed")
+
+
+def test_a_key_removed_since_the_hello_opens_nothing(fake):
+    agent = Agent(fake)
+    request = request_for(agent.hello())
+    fake.people(ada=reference.OTHER_PASSKEY)
+    agent.refused(agent.send(request), "key_unknown")
+
+
+def test_the_place_is_taken_before_the_keys_are_read(fake, monkeypatch):
+    """`remove` writes the keys, then reads the places: one of the two sees the
+    other."""
+    seen = []
+    read = opening.read_people
+
+    def looks(machine):
+        name = fake.path("run/places/1")
+        seen.append(os.path.exists(name) and open(name, encoding="ascii").read())
+        return read(machine)
+
+    agent = Agent(fake)
+    request = request_for(agent.hello())
+    monkeypatch.setattr(opening, "read_people", looks)
+    agent.send(request)
+    assert seen == [f"pid {os.getpid()}\nkey {SEB}\n"]
+
+
+def test_the_last_place_taken_since_the_hello(fake):
+    fake.write("etc/shell/config", fake.config(max_sessions=1))
+    first, second = Agent(fake), Agent(fake)
+    requests = [request_for(agent.hello()) for agent in (first, second)]
+    first.send(requests[0])
+    assert first.opening.accepted
+    second.refused(second.send(requests[1]), "busy")
+    assert first.opening.accepted.place
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        (lambda f: f.accounts.pop("shell-seb"), "no account on this machine any more"),
+        (
+            lambda f: f.write("etc/shadow", "shell-seb:!:1:0:99999:7::1:\n"),
+            "the account shell-seb has expired (chage -l shell-seb)",
+        ),
+        (
+            lambda f: f.write("etc/shell/accounts", "", 0o600),
+            "not an account that `shell allow` made",
+        ),
+    ],
+)
+def test_an_account_that_cannot_be_opened(fake, change, why):
+    change(fake)
+    agent = Agent(fake)
+    line = agent.refused(agent.send(request_for(agent.hello())), "account")
+    assert why in line
+    assert Places(fake.machine.run, fake.top, os.getuid()).has_room(1)
+
+
+def test_a_file_that_breaks_after_the_hello(fake):
+    agent = Agent(fake)
+    request = request_for(agent.hello())
+    os.chmod(fake.path("etc/shell/authorized_keys"), 0o666)
+    assert "chmod go-w" in agent.refused(agent.send(request), "error")
+
+
+def test_places_that_break_after_the_hello(fake):
+    agent = Agent(fake)
+    request = request_for(agent.hello())
+    os.chmod(fake.path("run/places"), 0o777)
+    assert "chmod go-w" in agent.refused(agent.send(request), "error")
+
+
+# --- the time -----------------------------------------------------------------------
+
+
+def test_an_agent_that_says_nothing(fake):
+    agent = Agent(fake)
+    assert agent.opening.next_time() == 10.0
+    agent.opening.tick(9.9)
+    assert not agent.opening.over
+    agent.opening.tick(10.0)
+    assert agent.opening.over and agent.said() == []
+    assert agent.lines == ["session (none): the agent did not say why it came"]
+
+
+def test_a_connection_that_never_comes(fake):
+    agent = Agent(fake)
+    agent.send(start(), 5.0)
+    assert agent.opening.next_time() == 125.0
+    agent.opening.tick(125.0)
+    assert agent.said() == [local.hang_up(local.MACHINE, 1000, "never_came")]
+    assert agent.opening.over
+
+
+def test_a_request_that_is_too_late(fake):
+    agent = Agent(fake)
+    request = request_for(agent.hello())
+    assert agent.opening.next_time() == 122.0
+    agent.refused(agent.send(request, now=122.0), "timeout")
+    assert agent.send(request, now=123.0) == []
+
+
+# --- an agent that breaks the rules --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "messages, why",
+    [
+        ([connected()], "it did not begin with a start"),
+        ([b"\x02x"], "it did not begin with a start"),
+        ([b"\x80short"], "not the id of a session"),
+        ([start(), b"\x02early"], "something before the connection"),
+        ([start(), start()], "something before the connection"),
+        ([start(), connected(local.RECORDING)], "a connection that was not asked for"),
+        ([start(), b"\x83\x09"], "not a connection of a session"),
+        ([start(), connected(), connected()], "not a request"),
+        ([start(), connected(), start()], "not a request"),
+        ([start(), connected(), b"\x86\x01\x03\xe8"], "not a request"),
+        ([start(), connected(), b"\x22" + bytes(8)], "not a request"),
+        ([start(), b"\x84\x01"], "a loss without a code"),
+    ],
+)
+def test_an_agent_that_breaks_the_rules(fake, messages, why):
+    agent = Agent(fake)
+    for message in messages[:-1]:
+        agent.send(message)
+    assert agent.send(messages[-1]) == [] and agent.opening.over
+    assert agent.lines[-1].endswith(f"the agent broke the rules between us: {why}")
+
+
+def test_a_message_of_a_newer_agent_is_ignored(fake):
+    agent = Agent(fake)
+    assert agent.send(b"\x87more") == []
+    hello = agent.hello()
+    assert agent.send(b"\xffmore") == []
+    agent.send(request_for(hello))
+    assert agent.opening.accepted
+
+
+def test_a_connection_that_is_lost(fake):
+    for messages in ([start()], [start(), connected()]):
+        agent = Agent(fake)
+        for message in messages:
+            agent.send(message)
+        assert agent.send(b"\x84\x01\x0f\xa1gone") == [] and agent.opening.over
+        assert "lost before a request was accepted" in agent.lines[-1]
+
+
+def test_an_agent_that_leaves(fake):
+    for why, said in (("", "ended"), ("Broken pipe", "ended: Broken pipe")):
+        agent = Agent(fake)
+        agent.opening.agent_left(why)
+        agent.opening.agent_left(why)
+        assert agent.opening.over
+        assert agent.lines == [f"session (none): the agent's connection {said}"]
+
+
+# --- a TERM --------------------------------------------------------------------------
+
+
+def test_a_term_before_a_request(fake):
+    agent = Agent(fake)
+    agent.opening.stop()
+    assert agent.opening.over and agent.said() == []
+
+    agent = Agent(fake)
+    agent.send(start())
+    agent.opening.stop()
+    assert agent.said() == [local.hang_up(local.MACHINE, 1000, "stopping")]
+
+    agent = Agent(fake)
+    agent.hello()
+    agent.opening.stop()
+    agent.refused(agent.said(), "error")
+
+    agent = Agent(fake)
+    agent.hello()
+    off(fake)
+    agent.opening.stop()
+    agent.refused(agent.said(), "off")
+    agent.opening.stop()  # it is over already
+    assert agent.said() == []
+
+    agent = Agent(fake)  # and no page is there to be told
+    agent.send(start())
+    agent.opening.stop()
+    assert agent.said() == [local.hang_up(local.MACHINE, 1000, "stopping")]
+
+
+def test_what_a_term_means(fake):
+    assert why_stopped(fake.machine, SEB) == 11
+    fake.people(ada=reference.OTHER_PASSKEY)
+    assert why_stopped(fake.machine, SEB) == 8
+    os.chmod(fake.path("etc/shell/authorized_keys"), 0o666)
+    assert why_stopped(fake.machine, SEB) == 11
+    off(fake)
+    assert why_stopped(fake.machine, SEB) == 7

@@ -361,10 +361,11 @@ def test_check_imports_in_a_fresh_interpreter_leaves_no_package_module_out():
         cwd=REPO_ROOT,
     )
     assert result.returncode == 0, result.stderr
-    # Not in the binaries yet: nothing in the agent starts the remote shell.
+    # The remote shell is for Linux.
+    left_out = [] if sys.platform == "linux" else ["fivenines_agent.shell"]
     assert result.stdout.splitlines() == [
         f"fivenines-agent {cli.VERSION}: imported agent",
-        "['fivenines_agent.shell']",
+        str(left_out),
     ]
 
 

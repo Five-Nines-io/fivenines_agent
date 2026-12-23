@@ -1,4 +1,5 @@
 import importlib
+import os
 import signal
 import sys
 import traceback
@@ -28,18 +29,43 @@ def escape_unencodable_output():
             stream.reconfigure(errors="backslashreplace")
 
 
+# What the root side of the remote shell starts with, whatever it was given.
+SHELL_ENVIRONMENT = {
+    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+    "LC_ALL": "C",
+    # Our OpenSSL reads its settings, when it is loaded, at a path nobody owns.
+    "OPENSSL_CONF": "/dev/null",
+}
+
+
+def shell(arguments):
+    """The root side of the remote shell, a program of its own. It runs before
+    anything of the agent is imported: the agent's .env and its environment are
+    not for a program that is root."""
+    os.environ.clear()
+    os.environ.update(SHELL_ENVIRONMENT)
+    from fivenines_agent.shell import program
+
+    return program.main(arguments)
+
+
 def check_imports(optional):
     """Import what importing the agent does not: the modules the agent imports
     only inside a function (snmp; tests/test_main_entry.py checks that no
     module of the package is left out), then each optional module the build
     says it bundles. An ImportError propagates, so the frozen binary exits
     non-zero."""
-    lazy = ("fivenines_agent.snmp", "fivenines_agent.windows_update_helper")
-    for name in lazy + tuple(optional):
+    lazy = ["fivenines_agent.snmp", "fivenines_agent.windows_update_helper"]
+    if sys.platform == "linux":
+        lazy.append("fivenines_agent.shell.program")  # it imports all the others
+    for name in lazy + list(optional):
         importlib.import_module(name)
 
 
 def start():
+    if sys.platform == "linux" and sys.argv[1:2] == ["shell"]:
+        sys.exit(shell(sys.argv[2:]))
+
     # Before anything prints: every print() of the process, the agent's log
     # lines, its capabilities banner and its threads' included.
     escape_unencodable_output()
