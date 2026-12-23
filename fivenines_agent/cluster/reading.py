@@ -333,6 +333,10 @@ class _Pass:
             ("nodes", usage.node_metrics, node_rows),
             ("pods", usage.pod_metrics, pod_rows),
         ):
+            if not of:
+                # Its list failed: nothing to fill, and time for the other.
+                found.append({})
+                continue
             failure = None
             try:
                 found.append(ask(self._api, of))

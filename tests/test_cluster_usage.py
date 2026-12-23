@@ -1,6 +1,7 @@
 """What nodes, pods and volumes use: the kubelets, over real connections, and
 metrics.k8s.io."""
 
+import json
 import pathlib
 import re
 import socket
@@ -240,17 +241,63 @@ def test_a_kubelet_that_hangs_up(kubernetes):  # noqa: F811
     assert failure(kubernetes.server, kubernetes.port) == "unreachable"
 
 
+WHOLE = b'{"node": {"nodeName": "shop-1"}}'
+
+
+def head(length):
+    return f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n".encode()
+
+
 @pytest.mark.parametrize("politely", [True, False])
 def test_an_answer_cut_short(kubernetes, politely):  # noqa: F811
     """With TLS' own goodbye, or the connection lost."""
 
-    def answer(handler):
-        handler.wfile.write(head(999) + b'\r\n{"node"')
-        if politely:
-            handler.connection.unwrap()
+    for begun in (b'{"node"', WHOLE):
 
-    kubernetes.fail(kubelet.PATH, answer)
-    assert failure(kubernetes.server, kubernetes.port) == "bad_json"
+        def answer(handler):
+            handler.wfile.write(head(999) + b"\r\n" + begun)
+            if politely:
+                handler.connection.unwrap()
+
+        kubernetes.fail(kubelet.PATH, answer)
+        assert failure(kubernetes.server, kubernetes.port) == "bad_json"
+
+
+CHUNKED = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+
+def nested(levels):
+    """Headers that the email package reads as parts within parts."""
+    return b"".join(
+        b"Content-Type:multipart/mixed;boundary=b%d%s--b%d%s" % (n, b"\r" * 2, n, b"\r")
+        for n in range(levels)
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        head(9) + nested(100) + b"\r\n" + (b"\r" * 60_000 + b"\r\n") * 50 + b"\r\n",
+        head(len(WHOLE)) + b"X-B: " + b"b" * 17_000 + b"\r\n\r\n" + WHOLE,
+        b"HTTP/1.1 100 Continue\r\n\r\n" * 100_000,
+        CHUNKED + b"-5\r\n{}\r\n",
+    ],
+    ids=["parts", "long", "continue", "chunk"],
+)
+def test_what_is_no_http_answer(kubernetes, answer):  # noqa: F811
+    """Its headers, handed to the email package, would take minutes."""
+    kubernetes.fail(kubelet.PATH, lambda handler: handler.wfile.write(answer))
+    start = time.monotonic()
+    error = failed(kubernetes.server, kubernetes.port)
+    assert time.monotonic() - start < 1.5
+    assert (error.error, error.certificate_end) == ("bad_json", CERTIFICATE_END)
+
+
+def test_an_answer_in_many_pieces(kubernetes):  # noqa: F811
+    body = json.dumps(k.summary()).encode() + b" " * 5000
+    pieces = b"".join(b"1\r\n%c\r\n" % byte for byte in body) + b"0\r\n\r\n"
+    kubernetes.fail(kubelet.PATH, lambda h: h.wfile.write(CHUNKED + pieces))
+    assert ask(kubernetes.server, kubernetes.port).usage["cpu_millis"] == 412
 
 
 def listening(serve):
@@ -284,10 +331,6 @@ def test_nobody_there(kubernetes):  # noqa: F811
     with socket.create_server(("127.0.0.1", 0)) as server:
         port = server.getsockname()[1]
     assert failure(kubernetes.server, port) == "unreachable"
-
-
-def head(length):
-    return f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n".encode()
 
 
 @pytest.mark.parametrize(
@@ -418,6 +461,27 @@ def test_eight_at_a_time_and_every_thread_ends(scripted):
     assert not [t for t in threading.enumerate() if t.name.startswith("kubelet")]
 
 
+@pytest.mark.parametrize("allowed", [0, 1, 3])
+def test_a_pod_that_may_start_few_threads(scripted, monkeypatch, allowed):
+    """The figures come all the same, fewer nodes at a time."""
+    start, started = threading.Thread.start, []
+
+    def refuse(thread):
+        if len(started) == allowed:
+            raise RuntimeError("can't start new thread")
+        started.append(thread)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+
+    def summary(port, _deadline):
+        time.sleep(0.01)
+        return port
+
+    found, failed, _next = scripted(summary, servers_and_endpoints(40))
+    assert (len(found), failed, len(started)) == (40, {}, allowed)
+
+
 def test_a_node_whose_kubelet_is_nowhere(scripted):
     endpoints = {"a": (None, 10250), "b": ("192.0.2.1", None)}
     found, failed, _next = scripted(None, endpoints)
@@ -491,6 +555,11 @@ def test_which_kubelet_comes_first(scripted, stuck, following):
     endpoints = servers_and_endpoints(10)
     found, _failed, first = scripted(summary, endpoints, "shop-0", budget=2)
     assert (len(found), first) == (10 - len(stuck), following)
+
+
+def test_a_read_without_time_for_a_kubelet_skips_none(scripted):
+    found, failed, first = scripted(None, servers_and_endpoints(20), "shop-0", -1)
+    assert (found, len(failed), first) == ({}, 20, "shop-0")
 
 
 def test_a_slow_kubelet_is_a_timeout_and_a_cut_one_a_deadline(scripted):
@@ -664,6 +733,16 @@ def test_metrics_stand_in_for_a_kubelet(kubernetes, lines):  # noqa: F811
     read(kubernetes, reader)
     assert [level for level, _line in lines] == ["error", "debug"]
     assert "forbidden (HTTP 403): 1 node(s), shop-1 for one" in lines[0][1]
+
+
+def test_metrics_of_nodes_that_are_not_known_are_not_asked(kubernetes):  # noqa: F811
+    """They would take the time of the pods' ones."""
+    cluster(kubernetes)
+    kubernetes.fail("nodes", (500, ""))
+    found = read(kubernetes)
+    used = {row["name"]: row["usage"] for row in found["pods"]["items"]}
+    assert used["postgres-0"]["cpu_millis"] == 3
+    assert kubernetes.asked("node_metrics") == []
 
 
 def test_metrics_stand_in_for_a_kubelet_that_says_too_much(

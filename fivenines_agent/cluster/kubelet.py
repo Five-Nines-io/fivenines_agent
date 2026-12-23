@@ -34,6 +34,8 @@ PATH = "/stats/summary"
 # and some 450 pods are as many as fit.
 RECEIVED_MAX = 4 * 1024 * 1024
 _PIECE = 64 * 1024
+# The status and the headers: a kubelet's are under 1 KB.
+_HEAD_MAX = 16 * 1024
 
 # The cause of a KubeletError when the deadline passed, not of an HTTP status.
 NO_ANSWER = "no answer in time"
@@ -102,6 +104,9 @@ class KubeletClient:
             failure = KubeletError("timeout", NO_ANSWER, end)
         except (OSError, http.client.HTTPException) as e:
             failure = KubeletError("unreachable", type(e).__name__, end)
+        except (ValueError, RecursionError) as e:
+            # What http.client and json make of an answer that is none.
+            failure = KubeletError("bad_json", type(e).__name__, end)
         # Out here, it does not hold the exception it comes from, nor the
         # answer with it.
         raise failure
@@ -123,16 +128,19 @@ class KubeletClient:
                     ERROR_OF_STATUS.get(response.status, "http_error"),
                     f"HTTP {response.status}",
                 )
+            # The lines of a body are the sizes of its chunks.
+            tls.head_left = RECEIVED_MAX
             # Never read(): it makes room for the length the answer claims.
-            return response.read(RECEIVED_MAX)
+            body = response.read(RECEIVED_MAX)
+            if response.length:
+                raise ReadError("bad_json", "cut short")
+            return body
 
     def _parsed(self, body, name, certificate_end, deadline):
         if not self._parsing.acquire(timeout=_left(deadline)):
             raise TimeoutError
         try:
             return _reduced(json.loads(body), name, certificate_end)
-        except (ValueError, RecursionError) as e:
-            raise ReadError("bad_json", type(e).__name__) from None
         finally:
             self._parsing.release()
 
@@ -168,6 +176,7 @@ class _Tls(io.RawIOBase):
         self._sock = sock
         self._deadline = deadline
         self._received = 0
+        self.head_left = _HEAD_MAX
         self._incoming, self._outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         self._tls = context.wrap_bio(
             self._incoming, self._outgoing, server_hostname=address
@@ -209,7 +218,7 @@ class _Tls(io.RawIOBase):
         self._do(self._tls.write, data)
 
     def makefile(self, _mode):
-        return io.BufferedReader(self, _PIECE)
+        return _Answer(self, _PIECE)
 
     def readable(self):
         return True
@@ -219,6 +228,19 @@ class _Tls(io.RawIOBase):
             return self._do(self._tls.read, len(buffer), buffer)
         except _HungUp:
             return 0
+
+
+class _Answer(io.BufferedReader):
+    """The lines of an answer, for http.client. It has the email package parse
+    the headers, and a few MB of what it takes for parts within parts are
+    minutes that no timeout counts."""
+
+    def readline(self, size=-1):
+        line = super().readline(size)
+        self.raw.head_left -= len(line)
+        if self.raw.head_left < 0:
+            raise ReadError("bad_json", "headers over 16 KB")
+        return line
 
 
 # The answer

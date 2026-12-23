@@ -108,13 +108,27 @@ def ask_kubelets(server, verify, endpoints, first, deadline, keep):
             failure = defect(e)
             return KubeletError(failure.error, failure.cause)
 
+    answers = {}
+    waiting = iter(names)
+
+    def work():
+        for name in waiting:
+            answers[name] = ask(name)
+
     # Every thread has ended when this is left.
     with ThreadPoolExecutor(AT_ONCE, "kubelet") as threads:
-        answers = dict(zip(names, threads.map(ask, names)))
+        try:
+            for _ in range(AT_ONCE - 1):
+                threads.submit(work)
+        except RuntimeError:
+            # The pod may not start another: fewer nodes at once, then.
+            pass
+        work()
     failed = {n: a for n, a in answers.items() if isinstance(a, KubeletError)}
     read = {n: a for n, a in answers.items() if n not in failed}
     late = [n for n in names if n in failed and failed[n].error == "deadline"]
-    again = [n for n in late if n not in names[:AT_ONCE]]
+    had_all = [n for n in names[:AT_ONCE] if answers[n] is not _NOT_ASKED]
+    again = [n for n in late if n not in had_all]
     return read, failed, (again + late + [first])[0]
 
 

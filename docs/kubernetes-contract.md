@@ -229,7 +229,8 @@ no `usage`, and `usage_missing` is `kubelet_unread`. The agent's own log names t
 
 `metrics_api` gives all the pods of a cluster in one answer, which has the same limit: past some 9,000 pods, those whose node's
 kubelet is not read have no `usage`. It knows a pod by its name alone, so a figure from before the pod was created, that of the
-pod it replaced, is not taken.
+pod it replaced, is not taken. When a pod is replaced under the same name during a read, one push can give the old pod the figure
+of the new one; the next push corrects it.
 
 The agent checks a kubelet's certificate against the cluster's CA before it sends its token. When that fails it sends nothing,
 and `metrics_api` is used, if the cluster has it. One setting of its environment, off by default, drops that check:
