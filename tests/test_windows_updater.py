@@ -94,7 +94,7 @@ def test_state_directory_removal_is_shared_with_the_uninstaller():
         assert "Remove-Item -LiteralPath $updaterState -Recurse" not in _read(path)
 
 
-# Value: protects=the agent's token staying out of every msiexec command line and MSI log the updater makes (the design: the updater never passes TOKEN); fails_when=an install or rollback hands msiexec TOKEN= or a value read from the agent's directory; why_new=new script; seam=none; no_claim=that the MSI keeps the TOKEN, which smoke-msi checks
+# Value: protects=the agent's token staying out of every msiexec command line and MSI log the updater makes (the design: the updater never passes TOKEN); fails_when=an install or rollback hands msiexec TOKEN= or a value read from the agent's directory; why_new=new script; seam=none; no_claim=that the MSI keeps the TOKEN, which smoke-msi-updater checks
 def test_updater_never_passes_token_to_msiexec():
     code = _code(UPDATER)
     assert "TOKEN=" not in code
@@ -123,7 +123,7 @@ def test_updater_never_passes_token_to_msiexec():
     )
 
 
-# Value: protects=the trust chain of an unattended install: one signed manifest, its VERSION equal to the target, the MSI's digest in it, its ProductVersion equal to VERSION, Authenticode valid when present (D8), the unattended marker; fails_when=a check is dropped or the MSI is read by Windows Installer before its digest is checked, or a refusal falls through to the other mirror (two manifests mixed); why_new=new script; seam=none; no_claim=that the checks behave, which smoke-msi's refusals prove
+# Value: protects=the trust chain of an unattended install: one signed manifest, its VERSION equal to the target, the MSI's digest in it, its ProductVersion equal to VERSION, Authenticode valid when present (D8), the unattended marker; fails_when=a check is dropped or the MSI is read by Windows Installer before its digest is checked, or a refusal falls through to the other mirror (two manifests mixed); why_new=new script; seam=none; no_claim=that the checks behave, which the refusals in ci/test-windows-updater.ps1 prove
 def test_release_is_checked_against_one_signed_manifest():
     body = _function(UPDATER, "Get-VerifiedRelease")
     order = [
@@ -216,7 +216,7 @@ def test_plan_says_when_a_password_is_needed():
     assert "needs_password = $needsPassword" in script
 
 
-# Value: protects=the rollback installs only the MSI kept with its recorded digest, never one fetched or found at the moment, and never undoes a release someone else installed meanwhile; fails_when=the digest check is dropped, the rollback runs whatever version is installed, or the target is not put in the failed set; why_new=new script; seam=none; no_claim=that the rollback succeeds, which smoke-msi's forced rollback proves
+# Value: protects=the rollback installs only the MSI kept with its recorded digest, never one fetched or found at the moment, and never undoes a release someone else installed meanwhile; fails_when=the digest check is dropped, the rollback runs whatever version is installed, or the target is not put in the failed set; why_new=new script; seam=none; no_claim=that the rollback succeeds, which smoke-msi-updater's forced rollback proves
 def test_rollback_uses_only_the_kept_msi():
     kept = _function(UPDATER, "Get-VerifiedKeptMsi")
     assert "Get-FileHash -LiteralPath $path -Algorithm SHA256" in kept
@@ -347,7 +347,7 @@ def test_status_and_outcomes_are_what_the_agent_reads():
     assert 'Write-StateText "status"' in status
 
 
-# Value: protects=the agent's files read without following a link, owned by the agent's account, a disk file of one name under its cap, printable ASCII; fails_when=a check is dropped (a junction, a hard link to a file of SYSTEM's, a named pipe that never answers, an oversized request); why_new=new reader; seam=none; no_claim=that the reader behaves, which smoke-msi's refusals prove
+# Value: protects=the agent's files read without following a link, owned by the agent's account, a disk file of one name under its cap, printable ASCII; fails_when=a check is dropped (a junction, a hard link to a file of SYSTEM's, a named pipe that never answers, an oversized request); why_new=new reader; seam=none; no_claim=that the reader behaves, which the refusals in ci/test-windows-updater.ps1 prove
 def test_agent_files_are_read_through_handles():
     reader = _function(UPDATER, "Initialize-AgentFileType")
     for check in (
@@ -371,7 +371,7 @@ def test_agent_files_are_read_through_handles():
     assert '-Name "update_request" -Cap $RequestCap' in request
 
 
-# Value: protects=the scheduled task the MSI registers: SYSTEM, every 5 minutes and at start-up after a delay, one instance at a time, the 64-bit PowerShell; fails_when=the principal, a trigger or the instance policy changes; why_new=new task; seam=none; no_claim=that Task Scheduler accepts the XML, which smoke-msi checks
+# Value: protects=the scheduled task the MSI registers: SYSTEM, every 5 minutes and at start-up after a delay, one instance at a time, the 64-bit PowerShell; fails_when=the principal, a trigger or the instance policy changes; why_new=new task; seam=none; no_claim=that Task Scheduler accepts the XML, which smoke-msi-updater checks
 def test_task_definition():
     xml = _function(UPDATER, "Get-UpdaterTaskXml")
     for element in (
@@ -390,7 +390,7 @@ def test_task_definition():
     assert _ps_constant("TaskName") == '"fivenines-agent-updater"'
 
 
-# Value: protects=what the MSI gives the updater: an install without TOKEN refused before an upgrade removes the earlier release unless the config directory holds one, the unattended marker, the script and the module list installed, the task registered on install and upgrade and removed on a full uninstall only; fails_when=one is dropped; why_new=new MSI pieces; seam=none; no_claim=that Windows Installer runs them as written, which smoke-msi checks
+# Value: protects=what the MSI gives the updater: an install without TOKEN refused before an upgrade removes the earlier release unless the config directory holds one, the unattended marker, the script and the module list installed, the task registered on install and upgrade and removed on a full uninstall only; fails_when=one is dropped; why_new=new MSI pieces; seam=none; no_claim=that Windows Installer runs them as written, which smoke-msi and smoke-msi-updater check
 def test_msi_gives_the_updater_what_it_needs():
     wxs = _read(PRODUCT_WXS)
     assert re.search(
@@ -443,7 +443,7 @@ def test_check_imports_file_matches_the_build_check():
     ) < build.index('"CHECK_IMPORTS"')
 
 
-# Value: protects=the local veto: -NoAutoUpdate on both bootstraps writes AutoUpdate=0 (also on a run over the installed version, which never reads AUTOUPDATE) and passes AUTOUPDATE=0; the uninstall removes the task, the state directory and the veto; fails_when=one side drops it; why_new=new switch; seam=none; no_claim=that the updater honours it, which smoke-msi checks
+# Value: protects=the local veto: -NoAutoUpdate on both bootstraps writes AutoUpdate=0 (also on a run over the installed version, which never reads AUTOUPDATE) and passes AUTOUPDATE=0; the uninstall removes the task, the state directory and the veto; fails_when=one side drops it; why_new=new switch; seam=none; no_claim=that the updater honours it, which smoke-msi-updater checks
 @pytest.mark.parametrize("path", [SETUP, UPDATE])
 def test_bootstraps_take_no_auto_update(path):
     text = _read(path)
@@ -467,7 +467,7 @@ def test_uninstall_removes_the_updater():
     assert "Remove-ItemProperty -LiteralPath $VetoKey -Name $VetoValue" in updater
 
 
-# Value: protects=the updater's own state: one run at a time through a lock in its directory (a named mutex any user could squat), and a directory owned by SYSTEM or Administrators that is not a link; fails_when=the lock goes back to a global mutex or the directory checks are dropped; why_new=new script; seam=none; no_claim=that the ACL holds, which smoke-msi reads
+# Value: protects=the updater's own state: one run at a time through a lock in its directory (a named mutex any user could squat), and a directory owned by SYSTEM or Administrators that is not a link; fails_when=the lock goes back to a global mutex or the directory checks are dropped; why_new=new script; seam=none; no_claim=that the ACL holds, which ci/test-windows-updater.ps1 reads
 def test_state_directory_and_lock():
     code = _code(UPDATER)
     assert "System.Threading.Mutex]::new" not in code
@@ -663,7 +663,7 @@ def test_smoke_runs_the_preflights_as_system_without_the_profile_folder():
     script = "ci/windows-preflight-appdata.ps1"
     workflow = _read(".github/workflows/windows.yml")
     smoke = workflow.split("\n  smoke-msi:\n", 1)[1].split(
-        "\n  installer-changed:\n", 1
+        "\n  smoke-msi-upgrade:\n", 1
     )[0]
     assert (
         f"-File {script.replace('/', chr(92))} -Repo . -Msi fivenines-agent.msi"
