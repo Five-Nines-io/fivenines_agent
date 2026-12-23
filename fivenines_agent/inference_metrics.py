@@ -64,6 +64,7 @@ import requests
 from fivenines_agent.debug import log
 from fivenines_agent.exposition import iter_samples
 from fivenines_agent.http_body import BodyOverBudget, BodyTooLarge, iter_capped_body
+from fivenines_agent.scrub import log_safe
 
 # Shared transport timeout (seconds), matching tsdb.py / caddy.py / apache.py. A
 # wedged inference server must never hang the whole collect tick.
@@ -382,8 +383,12 @@ def _parse_exposition(spec, chunks):
     for name, labels, value in iter_samples(
         chunks, spec.names_of_interest.__contains__
     ):
-        # A line that cannot be read, or a non-finite value: no reading.
-        if labels is None or not math.isfinite(value):
+        if labels is None:
+            # A whitelisted line that cannot be read: its model may be missing
+            # from models[], or a sum short, and nothing else would say so.
+            warnings.add(_WARN_INVALID_VALUES)
+            continue
+        if not math.isfinite(value):
             continue
         # Every quantity in this payload -- a queue count, a cumulative counter,
         # a seconds sum, a 0-1 fraction, a tokens/s rate -- is non-negative by
@@ -418,9 +423,11 @@ def _parse_exposition(spec, chunks):
             samples = grouped[model] = {}
         samples.setdefault(name, []).append(value)
     if foreign:
+        # A quoted label name can hold anything, a newline included.
+        names = log_safe(", ".join(sorted(foreign)))
         log(
             f"{spec.product} exposition carries labels a single {spec.product} "
-            f"does not emit ({', '.join(sorted(foreign))}) -- is metrics_url "
+            f"does not emit ({names}) -- is metrics_url "
             f"pointed at a Prometheus or a scrape proxy rather than the "
             f"{spec.product} API server?",
             "error",

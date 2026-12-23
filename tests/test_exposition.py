@@ -101,6 +101,16 @@ def test_non_finite_values_are_left_to_the_caller():
         "m 1_000",
         'm{a="b"} 0x10',
         "m \u0665",
+        # An unescaped quote in a value is not the start of another label.
+        'm{a="/x"b="/y"} 5',
+        'm{a="b",,c="d"} 5',
+        'm{,a="b"} 5',
+        "m{,} 5",
+        # float() would drop these around the number.
+        "m\r5",
+        "m \x0b5",
+        "m 5\x0c",
+        'm{a="b"}\x1c5',
     ],
 )
 def test_unreadable_line_of_a_wanted_name_is_told_never_guessed(line):
@@ -108,7 +118,12 @@ def test_unreadable_line_of_a_wanted_name_is_told_never_guessed(line):
 
 
 @pytest.mark.parametrize(
-    "line", ["", "   ", "\t", "# HELP m 5", "  # TYPE m gauge", "{m} 5", "other 5"]
+    "line",
+    [
+        *("", "   ", "\t", " \r", "# HELP m 5", "  # TYPE m gauge", "other 5"),
+        # A metric name that is not a plain word.
+        '{"m",a="b"} 5',
+    ],
 )
 def test_other_lines_yield_nothing(line):
     assert _read(line + "\nn 1\n") == [("n", {}, 1.0)]
@@ -179,6 +194,21 @@ def test_line_limit_does_not_depend_on_the_chunks(size):
         ("m", True, None),
         ("n", False, 1.0),
         ("m", True, None),
+    ]
+
+
+@pytest.mark.parametrize("size", [1, 1000, 64 * 1024, None])
+def test_blanks_before_a_line_hide_neither_its_name_nor_a_cut(size):
+    blanks = b" \t" * MAX_LINE_BYTES
+    longest = b"m" + b" " * (MAX_LINE_BYTES - 3) + b"55"
+    page = b"m 1\n" + blanks + b"m 42\n" + blanks + longest + b"\n"
+    page += b" m" + b" " * (MAX_LINE_BYTES - 2) + b"55\n" + blanks + b"\nn 1\n"
+    assert _read(page, size=size) == [
+        ("m", {}, 1.0),
+        ("m", {}, 42.0),
+        ("m", {}, 55.0),
+        ("m", None, None),
+        ("n", {}, 1.0),
     ]
 
 

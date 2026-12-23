@@ -37,7 +37,8 @@ def test_wall_clock_deadline_raises(monkeypatch):
     it, so the reader enforces its own wall-clock deadline."""
     clock = iter([0.0, 100.0])  # deadline computation, then first chunk check
     monkeypatch.setattr(time, "monotonic", lambda: next(clock))
-    resp = _resp([b"a", b"b"])
+    # An empty chunk counts too: a stream of them would never end.
+    resp = _resp([b"", b"b"])
     with pytest.raises(BodyOverBudget):
         read_capped_body(resp, 1024, 5)
     resp.close.assert_called_once()

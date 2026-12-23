@@ -451,15 +451,17 @@ def test_both_warnings_ride_together_sorted():
 # --- bounded body read -----------------------------------------------------
 
 
-def test_oversized_body_is_truncated_and_publishes_nothing():
+def test_oversized_body_is_truncated_and_publishes_nothing(capsys):
     # Half an exposition parses cleanly into a SHORT models list; a server that
     # prunes what is missing would vanish every model past the cut. Ship none.
-    big = b"x" * (inference_metrics._MAX_RESPONSE_BYTES + 1)
+    read = _series("vllm:num_requests_running", "1.0").encode()
+    big = b"x" * inference_metrics._MAX_RESPONSE_BYTES
     with patch(
         "fivenines_agent.inference_metrics.requests.get",
-        return_value=_resp(200, chunks=[big]),
+        return_value=_resp(200, chunks=[read, big]),
     ):
         out = vllm_metrics(metrics_url="http://x/metrics")
+    assert "body exceeded" in capsys.readouterr().out
     assert out == {
         "reachable": True,
         "models": [],
@@ -624,13 +626,41 @@ def test_label_escapes_are_undone_in_the_model_name():
     assert _only_model(body) == {"name": 'C:\\models\\a"}b', "requests_running": 5}
 
 
-def test_line_without_a_number_is_no_reading():
+@pytest.mark.parametrize(
+    "line",
+    [
+        'vllm:num_requests_running{model_name="b"}',
+        'vllm:num_requests_running{model_name="b"} abc',
+        "vllm:num_requests_running{model_name=b} 5",
+        'vllm:num_requests_running{model_name="b"' + " " * 65536 + "} 5",
+    ],
+)
+def test_unreadable_line_is_no_reading_and_is_flagged(line):
+    # Model b is gone from the list: a server that prunes must know it is short.
+    body = _series("vllm:num_requests_running", "1.0", model="a") + line + "\n"
+    assert _collect(body) == {
+        "reachable": True,
+        "models": [{"name": "a", "requests_running": 1}],
+        "read_warnings": ["invalid_values"],
+    }
+
+
+def test_unreadable_line_of_any_other_name_does_not_warn():
+    assert _collect("go_goroutines\nother{a=b} 1\n") == {
+        "reachable": True,
+        "models": [],
+    }
+
+
+def test_foreign_label_name_cannot_forge_a_log_line(capsys):
     body = (
-        'vllm:num_requests_running{model_name="m"}\n'
-        'vllm:num_requests_waiting{model_name="m"} abc\n'
-        "vllm:num_requests_running{model_name=m} 5\n"
+        'vllm:num_requests_running{model_name="m",pod="p",'
+        '"a\\n[ERROR] forged\x1b[2J"="1"} 5\n'
     )
-    assert _collect(body) == {"reachable": True, "models": []}
+    assert _collect(body)["read_warnings"] == ["foreign_labels"]
+    out = capsys.readouterr().out
+    assert "(a [ERROR] forged [2J, pod)" in out
+    assert "\x1b" not in out
 
 
 def test_reset_after_samples_were_read_is_still_unreachable():

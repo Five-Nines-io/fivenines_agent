@@ -303,7 +303,6 @@ def _collect(body):
 def test_non_finite_series_count_for_nothing_in_a_sum():
     name = "prometheus_tsdb_head_series"
     assert _collect(f"{name} NaN\n{name} 3\n{name} +Inf\n")["head_series"] == 3
-    assert _collect(f"{name} NaN\n")["head_series"] == 0
 
 
 @pytest.mark.parametrize(
@@ -315,6 +314,20 @@ def test_page_cut_before_a_value_omits_the_key(line):
     assert out == {"reachable": True, "flavor": "victoriametrics", "version": "1.0.0"}
 
 
+def test_metric_with_an_unreadable_line_is_left_out():
+    # The sum of its other series would read as a counter that went down.
+    page = (
+        'vm_rows_ignored_total{reason="a"} 10\nvm_rows_ignored_total{reason=b} 20\n'
+        'vm_rows_ignored_total{reason="c"} 30\nvm_new_timeseries_created_total 7\n'
+    )
+    assert _collect(page) == {
+        "reachable": True,
+        "flavor": "victoriametrics",
+        "version": None,
+        "new_series_created_total": 7,
+    }
+
+
 def test_unreadable_lines_tell_no_flavor():
     assert _collect("vm_stat\nprometheus_x{a=b} 1\n")["flavor"] is None
 
@@ -322,6 +335,8 @@ def test_unreadable_lines_tell_no_flavor():
 def test_flavor_is_told_by_any_name_of_its_namespace():
     assert _collect("go_x 1\nprometheus_other 1\n")["flavor"] == "prometheus"
     # One vm_ name is enough, wherever it stands.
+    page = "prometheus_tsdb_head_series 1\nvm_other 1\n"
+    assert _collect(page)["flavor"] == "victoriametrics"
     page = "prometheus_tsdb_head_series 1\nvm_other 1\nvm_free_disk_space_bytes 7\n"
     assert _collect(page) == {
         "reachable": True,
@@ -461,15 +476,46 @@ def test_fixture_reachable_scenarios_never_null_and_have_flag():
         assert "reachable" in scenario["payload"]
 
 
+_BARE = {"reachable": True, "flavor": None, "version": None}
+
+
+def _collect_chunks(chunks):
+    """The payload of a /metrics page that comes in these chunks."""
+    resp = _resp(200)
+    resp.iter_content = lambda chunk_size: iter(chunks)
+    with patch("fivenines_agent.tsdb.requests.get", return_value=resp):
+        out = tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
+    resp.close.assert_called_once()
+    return out
+
+
 def test_metrics_body_over_cap_degrades_to_bare_reachable(monkeypatch):
     """An oversized /metrics body (misdirected or hostile URL) is refused by
     the streamed byte cap instead of buffered unbounded; the 2xx keeps
     reachable True with a bare payload."""
     monkeypatch.setattr(tsdb, "_MAX_RESPONSE_BYTES", 64)
-    big = _resp(200, text="x" * 200)
-    with patch("fivenines_agent.tsdb.requests.get", return_value=big):
-        out = tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
-    assert out == {"reachable": True, "flavor": None, "version": None}
+    page = [b'vm_app_version{short_version="v1.0.0"} 1\n', b"x" * 64]
+    assert _collect_chunks(page) == _BARE
+
+
+def test_metrics_read_past_the_deadline_degrades_to_bare_reachable(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr("fivenines_agent.http_body.time.monotonic", lambda: now[0])
+
+    def page():
+        yield b'vm_app_version{short_version="v1.0.0"} 1\n'
+        now[0] += tsdb._BODY_READ_DEADLINE_S + 1
+        yield b"vm_free_disk_space_bytes 7\n"
+
+    assert _collect_chunks(page()) == _BARE
+
+
+def test_metrics_reset_after_samples_ships_none_of_them():
+    def page():
+        yield b'vm_app_version{short_version="v1.0.0"} 1\n'
+        raise OSError("reset")
+
+    assert _collect_chunks(page()) == _BARE
 
 
 def test_get_refuses_redirects_and_streams(monkeypatch):

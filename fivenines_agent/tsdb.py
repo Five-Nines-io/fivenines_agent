@@ -286,9 +286,11 @@ def _parse_exposition(chunks):
     name-of-interest to its list of ``(labels, value)`` series (so a caller can
     sum across labels or filter by one), and the two flags record whether any
     ``vm_*`` / ``prometheus_*`` metric was seen (the flavor sniff). ``value`` is
-    None for NaN / +Inf / -Inf, which a sum skips.
+    None for NaN / +Inf / -Inf, which a sum skips. A name one of whose lines
+    cannot be read is left out: the sum of the others would be a wrong total.
     """
     samples = {}
+    unreadable = set()
     seen = {"vm_": False, "prometheus_": False}
 
     def wanted(name):
@@ -300,6 +302,7 @@ def _parse_exposition(chunks):
 
     for name, labels, value in iter_samples(chunks, wanted):
         if labels is None:
+            unreadable.add(name)
             continue
         for prefix in seen:
             if name.startswith(prefix):
@@ -308,6 +311,8 @@ def _parse_exposition(chunks):
             samples.setdefault(name, []).append(
                 (labels, value if math.isfinite(value) else None)
             )
+    for name in unreadable:
+        samples.pop(name, None)
     return samples, seen["vm_"], seen["prometheus_"]
 
 
