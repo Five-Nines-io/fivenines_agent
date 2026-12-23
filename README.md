@@ -852,7 +852,9 @@ failed check leaves the currently installed unit exactly as it was.
 
 Each release builds **one** manifest, signs it once, and publishes that same
 signed file, with the same files, on both mirrors. It also lists `VERSION`, the
-release's version. The install and update scripts read the manifest once per
+release's version, and `MIN_VERSION`, the oldest version the updaters still
+accept (see [Automatic updates](#automatic-updates-linux-system-installation)).
+The install and update scripts read the manifest once per
 run and check every file of the run against it (the tarball, the startup
 definition, VERSION), so the files of one install always come from one
 release. They refuse a manifest that lists no `VERSION`, and a release older
@@ -1153,6 +1155,29 @@ works with automatic updates off, and also retries a release that failed
 before. `fivenines_update.sh` installs through the updater too, so a
 manual update gets the same checks and the same rollback.
 
+**The oldest version the updater accepts.** Each release states, in its
+signed `MIN_VERSION` file, the oldest version the updaters still accept. The
+updater keeps the highest one it has read, in
+`/var/lib/fivenines-updater/min_version` (`version=X.Y.Z`), and never lowers
+it. It refuses to install an older version (`refused` / `below_min_version`
+in the status), whether the server or `--update-now` asks for it and even if
+this host ran that version before. One exception: when a new release does
+not work, the updater still puts the previous one back, whatever its version.
+`fivenines_update.sh` can still install an older release (see
+[its variables](#installing-a-custom-or-pre-release-build));
+the recorded version stays.
+
+The updater reads this file when it installs a release. To have it also read
+the latest release's once a day, without installing anything, as root:
+
+```bash
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --min-version-refresh on   # or off (the default)
+```
+
+It then asks releases.fivenines.io once a day for the latest version number,
+and for four small files more when that release is new. This read works with
+automatic updates off.
+
 UNRAID and Synology are not updated automatically yet. Windows has
 its own updater, below.
 
@@ -1181,8 +1206,9 @@ sh ~/.local/fivenines/fivenines_updater.sh --update-now [X.Y.Z]
 ```
 
 `--disable` writes `enabled=0` to `~/.local/fivenines/updater.conf`.
-`fivenines_update_user.sh` installs through the updater too. An installation
-made before the updater is moved to this layout by its next
+`fivenines_update_user.sh` installs through the updater too. The oldest
+version the updater accepts works as above (`updater/min_version`), without
+the daily read. An installation made before the updater is moved to this layout by its next
 `fivenines_update_user.sh` run.
 
 ### User-Level Update (no sudo/root)
@@ -1260,6 +1286,21 @@ $updater = "$env:ProgramFiles\fivenines-agent\fivenines_updater.ps1"
 `HKLM\SOFTWARE\Five-Nines.io\fivenines-agent`, the local veto: no request
 from the server overrides it. `-UpdateNow` works with automatic updates off,
 and also retries a release that failed before.
+
+As on Linux, the updater keeps the oldest version it still accepts, as the
+releases state it, in `%ProgramData%\fivenines_updater\min_version`, and
+refuses an older one, except to put the previous release back when a new one
+does not work. An older MSI can still be installed by hand
+(`ALLOWDOWNGRADE=1`); the recorded version stays. An MSI from before
+`MIN_VERSION`, installed over a folder named in `INSTALLFOLDER`, refuses the
+`MIN_VERSION` file it finds there: leave `INSTALLFOLDER` out, or remove that
+file first. To read the latest
+release's `MIN_VERSION` once a day, without installing anything (off by
+default, and independent of `-Disable`):
+
+```powershell
+& $updater -MinVersionRefresh on   # or off
+```
 
 ## Remove
 

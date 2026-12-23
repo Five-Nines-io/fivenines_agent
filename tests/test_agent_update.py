@@ -390,6 +390,7 @@ FULL = textwrap.dedent(f"""\
     enabled=1
     last_run={NOW - 212}
     high_water=1.25.0
+    min_version=1.9.10
     on_disk=1.25.0 1.24.6 junk 1.9.10
     last_version=1.25.0
     last_from=1.24.6
@@ -406,6 +407,7 @@ def test_status_is_the_payload_block(tmp_path):
         "enabled": True,
         "last_run_age_s": 212,
         "high_water": "1.25.0",
+        "min_version": "1.9.10",
         "on_disk": ["1.9.10", "1.24.6", "1.25.0"],
         "last": {
             "version": "1.25.0",
@@ -425,11 +427,12 @@ def test_status_without_a_last_attempt(tmp_path):
     assert block["on_disk"] == []
     assert block["last_run_age_s"] is None
     assert block["high_water"] is None
+    assert block["min_version"] is None  # an updater from before it
 
 
 def test_status_fields_outside_their_grammar_read_null(tmp_path):
     text = (
-        "updater=windows\nenabled=1\nupdater_version=v1\nhigh_water=1.2\n"
+        "updater=windows\nenabled=1\nupdater_version=v1\nhigh_water=1.2\nmin_version=01.2.3\n"
         f"last_run={NOW + 50}\nlast_result=rolled_back\nlast_reason=Free Text!\n"
         "last_version=latest\nlast_at=yesterday\nupdater=systemd\nno equals sign\n"
     )
@@ -437,6 +440,7 @@ def test_status_fields_outside_their_grammar_read_null(tmp_path):
     assert block["updater"] == "windows"  # the first of a repeated key
     assert block["updater_version"] is None
     assert block["high_water"] is None
+    assert block["min_version"] is None
     assert block["last_run_age_s"] is None  # in the future
     assert block["last"] == {
         "version": None,

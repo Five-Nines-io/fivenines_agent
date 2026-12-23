@@ -64,6 +64,20 @@
 #                                               # (without -Version: the
 #                                               # latest release, never older
 #                                               # than the installed one)
+#   fivenines_updater.ps1 -Features             # what this updater keeps, one
+#                                               # name=value per line (no
+#                                               # elevation needed)
+#   fivenines_updater.ps1 -MinVersionRefresh on | off
+#                                               # read the latest release's
+#                                               # MIN_VERSION once a day (off
+#                                               # by default), whatever the
+#                                               # local veto says
+#
+# A release states the oldest version the updaters still accept
+# (MIN_VERSION, under the signed SHA256SUMS). The highest one read here is
+# kept in the state directory (min_version) and never goes down: a request
+# below it is refused, whatever was committed here; only the rollback of a
+# transaction in progress goes below it.
 
 [CmdletBinding(DefaultParameterSetName = "Once")]
 param(
@@ -73,6 +87,8 @@ param(
     [Parameter(ParameterSetName = "Disable")][switch]$Disable,
     [Parameter(ParameterSetName = "UpdateNow")][switch]$UpdateNow,
     [Parameter(ParameterSetName = "UpdateNow")][string]$Version = "",
+    [Parameter(ParameterSetName = "Features")][switch]$Features,
+    [Parameter(ParameterSetName = "MinVersionRefresh", Mandatory = $true)][ValidateSet("on", "off")][string]$MinVersionRefresh,
     # The MSI's custom actions: register the task (and record AUTOUPDATE when
     # the install was given one, "0" or "1"; empty leaves the veto as it is),
     # and remove the task and the updater's state on a full uninstall.
@@ -139,6 +155,14 @@ $RetryInterval = 3600
 $RefusalBackoff = 3600
 $DownloadBackoffMin = 300
 $DownloadBackoffMax = 21600
+# The daily read of the latest release's MIN_VERSION (-MinVersionRefresh on):
+# once a day, a failed one tried again after an hour, all of it within two
+# minutes.
+$MinVersionPeriod = 86400
+$MinVersionRetry = 3600
+$MinVersionDeadline = 120
+# While that read runs, the time every download must end by.
+$script:DownloadsEnd = $null
 # Byte caps per download, and the agent files' own caps.
 $MsiCap = 314572800
 $SmallCap = 65536
@@ -639,8 +663,10 @@ function Get-StateValues {
 
 # Written through a temporary file in the same directory, flushed, then
 # moved over the file: a run cut short leaves the previous file whole.
+# -AdministratorsOwn gives it to Administrators first, for a file other
+# programs read: an administrator's own run could leave it that user's.
 function Write-StateText {
-    param([string]$Name, [string]$Text)
+    param([string]$Name, [string]$Text, [switch]$AdministratorsOwn)
 
     $path = Join-Path $StateDir $Name
     $temporary = Join-Path $StateDir (".{0}.tmp" -f $Name)
@@ -651,6 +677,12 @@ function Write-StateText {
         $stream.Flush($true)
     } finally {
         $stream.Dispose()
+    }
+    if ($AdministratorsOwn) {
+        # The file's own ACL read first: Set-Acl writes all of what it is given.
+        $security = Get-Acl -LiteralPath $temporary
+        $security.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+        Set-Acl -LiteralPath $temporary -AclObject $security
     }
     if (Test-Path -LiteralPath $path) {
         # No backup file: PowerShell would pass $null as "", an illegal path.
@@ -876,6 +908,78 @@ function Set-HighWater {
     }
 }
 
+# The oldest version the updaters still accept, as the releases read here
+# stated it: the highest value seen, "" when none was recorded yet. Other
+# programs read the file: its path, owner, rights and content are a contract
+# (tests/fixtures/min_version_contract.json).
+function Get-MinVersion {
+    $v = (Get-StateValues "min_version")["version"]
+    if (Test-ReleaseVersion $v) { return $v }
+    return ""
+}
+
+function Set-MinVersion {
+    param([string]$Version)
+
+    $current = Get-MinVersion
+    if (-not $current -and (Read-StateText "min_version")) {
+        Write-UpdaterLog ("the record of the oldest accepted version cannot be read: it starts again at {0}" -f $Version)
+    }
+    if (-not $current -or (Compare-ReleaseVersion $Version $current) -gt 0) {
+        Write-StateText "min_version" ("version={0}`n" -f $Version) -AdministratorsOwn
+    }
+}
+
+function Test-BelowMinVersion {
+    param([string]$Version)
+
+    $floor = Get-MinVersion
+    return [bool]($floor -and (Compare-ReleaseVersion $Version $floor) -lt 0)
+}
+
+# The version a MIN_VERSION file of at most 64 bytes holds, "" when it holds
+# anything else.
+function Read-MinVersionFile {
+    param([string]$Path)
+
+    if ((Get-Item -LiteralPath $Path -Force).Length -gt 64) { return "" }
+    $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($Path)) -creplace '\r?\n\z', ''
+    if (Test-ReleaseVersion $text) { return $text }
+    return ""
+}
+
+# Raises the recorded floor to the MIN_VERSION the installed package put
+# beside this script: what a manual install, which shows the updater no
+# manifest, brings. Writes the file on the first run, 0.0.0 included. One
+# that cannot be used (no plain file, one another account could change, no
+# version in it) changes nothing, and is said once, not at every run.
+function Update-MinVersionFromPackage {
+    Set-MinVersion "0.0.0"
+    $path = Join-Path $AgentInstallDir "MIN_VERSION"
+    $ignored = ""
+    if (Test-Path -LiteralPath $path) {
+        $value = ""
+        $what = "unreadable"
+        try {
+            $item = Get-Item -LiteralPath $path -Force
+            $what = "{0} {1}" -f $item.LastWriteTimeUtc.Ticks, $(if ($item.PSIsContainer) { "directory" } else { $item.Length })
+            if (-not $item.PSIsContainer -and ([int]$item.Attributes -band 0x400) -eq 0 -and -not (Get-UnsafeScriptPath $path)) {
+                $value = Read-MinVersionFile $path
+            }
+        } catch {
+            $value = ""
+        }
+        if ($value) { Set-MinVersion $value } else { $ignored = "file={0}`n" -f $what }
+    }
+    if ($ignored -ceq [string](Read-StateText "min_version_ignored")) { return }
+    if (-not $ignored) {
+        Remove-StateFile "min_version_ignored"
+        return
+    }
+    Write-UpdaterLog ("{0} is ignored: no MIN_VERSION file only administrators can change" -f $path)
+    Write-StateText "min_version_ignored" $ignored
+}
+
 # version -> retry nonce it failed under ("" when none).
 function Get-FailedSet {
     $failed = @{}
@@ -997,7 +1101,7 @@ function Write-UpdaterStatus {
     $onDisk = @()
     $kept = Get-KeptMsis
     foreach ($v in $kept.Keys) {
-        if ($kept[$v].Committed -and (Test-Path -LiteralPath (Get-KeptMsiPath $v) -PathType Leaf)) { $onDisk += $v }
+        if ($kept[$v].Committed -and -not (Test-BelowMinVersion $v) -and (Test-Path -LiteralPath (Get-KeptMsiPath $v) -PathType Leaf)) { $onDisk += $v }
     }
     $onDisk = @($onDisk | Sort-Object { ConvertTo-UpdaterVersion $_ })
     $last = Get-StateValues "last"
@@ -1007,6 +1111,7 @@ function Write-UpdaterStatus {
         enabled = [int](Test-UpdaterEnabled)
         last_run = (Get-Epoch)
         high_water = (Get-HighWater)
+        min_version = (Get-MinVersion)
         on_disk = ($onDisk -join " ")
         last_version = $last["version"]
         last_from = $last["from"]
@@ -1574,6 +1679,13 @@ function Get-Download {
     $request.UserAgent = "fivenines-agent-updater"
     $request.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    if ($script:DownloadsEnd) {
+        $left = ($script:DownloadsEnd - (Get-Date)).TotalMilliseconds
+        if ($left -lt 1) { throw "no time left for $Url" }
+        if ($script:DownloadsEnd -lt $deadline) { $deadline = $script:DownloadsEnd }
+        $request.Timeout = [int][Math]::Min($request.Timeout, [Math]::Ceiling($left))
+        $request.ReadWriteTimeout = $request.Timeout
+    }
     $response = $request.GetResponse()
     try {
         if (-not $response.ResponseUri.AbsoluteUri.StartsWith("https://")) { throw "redirected off https: $Url" }
@@ -1605,6 +1717,32 @@ function Get-Download {
     }
 }
 
+# The release's MIN_VERSION, under the manifest Get-VerifiedRelease has just
+# checked ($Manifest, its text, from $Base): recorded here, before anything
+# else of the release is fetched. A release from before MIN_VERSION lists
+# none and leaves the floor as it is.
+function Read-SignedMinVersion {
+    param([string]$Manifest, [string]$Base, [string]$Directory, [string]$Version)
+
+    $digest = Get-ManifestDigest -Manifest $Manifest -Name "MIN_VERSION"
+    if (-not $digest) { return }
+    $path = Join-Path $Directory "MIN_VERSION"
+    try {
+        Get-Download -Url ($Base + "MIN_VERSION") -Path $path -Cap $SmallCap
+    } catch {
+        if ($_.Exception.Data["UpdaterReason"] -eq "disk_space") { throw }
+        throw (New-UpdaterFailure "failed" "download" ("{0}MIN_VERSION: {1}" -f $Base, $_.Exception.Message))
+    }
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) {
+        throw (New-UpdaterFailure "refused" "hash" ("{0}MIN_VERSION does not match the signed SHA256SUMS" -f $Base))
+    }
+    $value = Read-MinVersionFile $path
+    if (-not $value -or (Compare-ReleaseVersion $value $Version) -gt 0) {
+        throw (New-UpdaterFailure "refused" "version_mismatch" ("{0}MIN_VERSION is no version, or is above {1}" -f $Base, $Version))
+    }
+    Set-MinVersion $value
+}
+
 # A release checked against its ONE signed manifest, from the first mirror
 # that serves it whole: SHA256SUMS, SHA256SUMS.sig, VERSION and the MSI, all
 # from v<Version>/ of that mirror. Returns @{ Path; Sha; Code; Signed;
@@ -1613,9 +1751,10 @@ function Get-Download {
 # (a release that cannot be updated unattended: an MSI that does not say it
 # installs without TOKEN), failed/download (no mirror served it),
 # failed/disk_space (no room for it, or for what follows: its kept copy,
-# and with -Install its image and its install).
+# and with -Install its image and its install). -ManifestOnly stops before
+# the MSI and returns nothing: the release's MIN_VERSION is recorded by then.
 function Get-VerifiedRelease {
-    param([string]$Version, [string]$Directory, [switch]$Install)
+    param([string]$Version, [string]$Directory, [switch]$Install, [switch]$ManifestOnly)
 
     $errors = @()
     foreach ($mirror in $ReleaseMirrors) {
@@ -1660,6 +1799,8 @@ function Get-VerifiedRelease {
         if ($signedVersion -cne $Version) {
             throw (New-UpdaterFailure "refused" "version_mismatch" ("{0} serves release '{1}', not {2}" -f $base, $signedVersion, $Version))
         }
+        Read-SignedMinVersion -Manifest $text -Base $base -Directory $dir -Version $Version
+        if ($ManifestOnly) { return }
         try {
             Get-Download -Url ($base + $MsiName) -Path $msi -Cap $MsiCap -After @{ Stage = [bool]$Install; Keep = $true; Install = [bool]$Install }
         } catch {
@@ -2275,6 +2416,11 @@ function Invoke-Transaction {
     New-Item -ItemType Directory -Path $scratch | Out-Null
     try {
         $rollbackTarget = Confirm-RollbackTarget -Installed $Installed -Scratch $scratch
+        # Again: that read the installed release's manifest when its MSI was
+        # not kept yet, whose MIN_VERSION may be above an older target.
+        if (Test-BelowMinVersion $Target) {
+            throw (New-UpdaterFailure "refused" "below_min_version" ("{0} is older than {1}, the oldest version accepted here" -f $Target, (Get-MinVersion)))
+        }
         if ($Kept) {
             $release = @{ Path = (Get-KeptMsiPath $Target); Sha = $Kept.Sha; Code = $Kept.Code; Signed = $Kept.Signed }
         } else {
@@ -2471,6 +2617,16 @@ function Invoke-Request {
         return
     }
     if ($Target -eq $installed.Version) { return }
+    # Below the oldest version the updaters accept: refused before anything
+    # else, committed here or not, asked by the server or by an administrator.
+    if (Test-BelowMinVersion $Target) {
+        $last = Get-StateValues "last"
+        if ($last["version"] -ne $Target -or $last["reason"] -ne "below_min_version" -or $Mode -eq "update_now") {
+            Write-UpdaterLog ("{0} is older than {1}, the oldest version accepted here: refused" -f $Target, (Get-MinVersion))
+            Set-LastOutcome $Target $installed.Version "refused" "below_min_version"
+        }
+        return
+    }
     $now = Get-Epoch
 
     $failed = Get-FailedSet
@@ -2550,6 +2706,8 @@ function Invoke-Request {
                 Set-DoublingBackoff $Target $DownloadBackoffMin
             }
             "locked" { Set-Backoff $Target $DownloadBackoffMin }
+            # Refused at once by the next run, which reads the record first.
+            "below_min_version" { }
             # The release itself failed here (not a mirror serving
             # another release's files, which is refused/version_mismatch).
             { $result -eq "failed" -and $_ -in @("check_imports", "version_mismatch", "msiexec") } {
@@ -2560,6 +2718,63 @@ function Invoke-Request {
         }
         Set-LastOutcome $Target $installed.Version $result $reason
     }
+}
+
+# ---------------------------------------------------------------------------
+# The daily read of the latest release's MIN_VERSION: off unless an
+# administrator turned it on (-MinVersionRefresh on). Nothing is installed,
+# and the local veto does not stop it. Its files in the state directory:
+# min_version_refresh (enabled=, written by the option alone),
+# min_version_tried (at= the last try, version= the last release read) and
+# min_version_checked (at= the last read that succeeded).
+
+function Set-MinVersionRefresh {
+    param([bool]$Enabled)
+
+    Write-StateText "min_version_refresh" ("enabled={0}`n" -f [int]$Enabled)
+}
+
+# Is $At, a time a state file holds, less than $Seconds ago? (One in the
+# future is not: a clock that went back never holds the read off.)
+function Test-Within {
+    param([string]$At, [long]$Seconds)
+
+    $since = ConvertTo-Count $At
+    if ($null -eq $since) { return $false }
+    $age = (Get-Epoch) - $since
+    return ($age -ge 0 -and $age -lt $Seconds)
+}
+
+function Test-MinVersionReadDue {
+    if ((Get-StateValues "min_version_refresh")["enabled"] -ne "1") { return $false }
+    $checked = Get-StateValues "min_version_checked"
+    if (Test-Within -At $checked["at"] -Seconds $MinVersionPeriod) { return $false }
+    $tried = Get-StateValues "min_version_tried"
+    return -not (Test-Within -At $tried["at"] -Seconds $MinVersionRetry)
+}
+
+# One read, when it is due: at the end of a scheduled run, whose request is
+# dealt with by then. One small request (latest/VERSION); only a release not
+# read yet costs its manifest, signature, VERSION and MIN_VERSION, checked as
+# an update checks them. Throws when it could not be read.
+function Invoke-MinVersionRead {
+    if (-not (Test-MinVersionReadDue)) { return }
+    $seen = (Get-StateValues "min_version_tried")["version"]
+    if (-not (Test-ReleaseVersion $seen)) { $seen = "" }
+    # Before the read: one cut short is a try too.
+    Write-StateText "min_version_tried" ("at={0}`nversion={1}`n" -f (Get-Epoch), $seen)
+    $script:DownloadsEnd = (Get-Date).AddSeconds($MinVersionDeadline)
+    try {
+        $latest = Get-LatestReleaseVersion
+        if ($seen -and (Compare-ReleaseVersion $latest $seen) -lt 0) { throw ("the latest release reads {0}, after {1}" -f $latest, $seen) }
+        if ($latest -ne $seen) {
+            Get-VerifiedRelease -Version $latest -Directory $WorkRoot -ManifestOnly
+            Write-StateText "min_version_tried" ("at={0}`nversion={1}`n" -f (Get-Epoch), $latest)
+        }
+    } finally {
+        $script:DownloadsEnd = $null
+    }
+    Write-StateText "min_version_checked" ("at={0}`n" -f (Get-Epoch)) -AdministratorsOwn
 }
 
 # ---------------------------------------------------------------------------
@@ -2758,6 +2973,13 @@ function Invoke-UpdaterRun {
 # constants and functions and runs nothing.
 if ($MyInvocation.InvocationName -eq ".") { return }
 
+# What other programs may rely on here. No lock, no state, no download. An
+# updater from before this switch ends with an error.
+if ($Features) {
+    Write-Output "min_version=1"
+    exit 0
+}
+
 if (-not (Test-Elevated)) {
     Write-Error "Run fivenines_updater.ps1 from an elevated PowerShell session (or as SYSTEM)." -ErrorAction Continue
     exit 1
@@ -2810,6 +3032,19 @@ if ($Enable -or $Disable) {
     exit 0
 }
 
+if ($MinVersionRefresh) {
+    # No lock: a run never writes this file.
+    try {
+        Initialize-StateDirectory
+        Set-MinVersionRefresh ($MinVersionRefresh -eq "on")
+    } catch {
+        Write-Error ("The setting was not saved: {0}" -f $_.Exception.Message) -ErrorAction Continue
+        exit 1
+    }
+    Write-Output $(if ($MinVersionRefresh -eq "on") { "The latest release's MIN_VERSION is read once a day." } else { "The latest release's MIN_VERSION is no longer read daily." })
+    exit 0
+}
+
 if ($UpdateNow -and $Version -and -not (Test-ReleaseVersion $Version)) {
     Write-Error "-Version must be X.Y.Z." -ErrorAction Continue
     exit 1
@@ -2841,11 +3076,22 @@ try {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
+    try { Update-MinVersionFromPackage } catch { Write-UpdaterLog ("the oldest accepted version cannot be recorded: {0}" -f $_.Exception.Message) }
     Invoke-UpdaterRun -Now ([bool]$UpdateNow) -NowVersion $Version
 } catch {
     Write-UpdaterLog ("error: {0}" -f $_.Exception.Message)
     $exitCode = 1
 } finally {
+    # After the request, whatever became of it, and never the run's outcome.
+    if (-not $UpdateNow) {
+        # The status first: the read may take two minutes.
+        try {
+            if (Test-MinVersionReadDue) {
+                try { Write-UpdaterStatus } catch { Write-UpdaterLog ("the status file cannot be written: {0}" -f $_.Exception.Message) }
+                Invoke-MinVersionRead
+            }
+        } catch { Write-UpdaterLog ("the latest release's MIN_VERSION could not be read, tried again later: {0}" -f $_.Exception.Message) }
+    }
     try { Write-UpdaterStatus } catch { Write-UpdaterLog ("the status file cannot be written: {0}" -f $_.Exception.Message) }
     Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue
     $lock.Dispose()
