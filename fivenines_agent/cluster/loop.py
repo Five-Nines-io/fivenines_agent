@@ -22,6 +22,7 @@ import re
 import time
 import traceback
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
@@ -165,8 +166,8 @@ class Loop:
         self._unsaved = False  # it is not in the Secret yet
         self._refused = False  # the last answer to it was a 401
         self._copy = False  # the next call enrolls as a copy
-        # The secrets that got a 401, and no 200 since, or gave way to another
-        # one. The mounted file can still hold one of them, which nobody put
+        # The secrets that got a 401, and no answer that knows them since, or
+        # gave way to another one. The mounted file can still hold one of them, which nobody put
         # there since.
         self._spent = set()
         # The secret the server gave last, when another one found in the Secret
@@ -178,6 +179,7 @@ class Loop:
         # (the first, the last) of the readings in a row that found no thread
         self._starved = None
         self._said = {}  # subject -> (text, when)
+        self._later = None  # the lines _logged_after() holds
 
     def run(self):
         """For ever: a signal ends the process."""
@@ -275,7 +277,21 @@ class Loop:
         last, when = self._said.get(subject, (None, 0))
         if message != last or now - when >= REPEAT_SECONDS:
             self._said[subject] = (message, now)
-            log(message, level)
+            if self._later is None:
+                log(message, level)
+            else:
+                self._later.append((message, level))
+
+    @contextmanager
+    def _logged_after(self):
+        """What is said inside is logged at the end."""
+        self._later = []
+        try:
+            yield
+        finally:
+            later, self._later = self._later, None
+            for message, level in later:
+                log(message, level)
 
     def _fine(self, subject):
         """The trouble is over: the next one is logged at once."""
@@ -413,11 +429,13 @@ class Loop:
                 self._copy = False
                 self._spent.add(credential)
                 self._refused = True
-                if self._set_aside is not None:
-                    order = self._take_back()
-            elif door.recognizes(answer):
+            # Which of two secrets serves is the server's own word, both ways.
+            known = door.knows_secret(answer)
+            if known:
                 self._spent.discard(credential)
                 self._set_aside = None
+            elif known is False and self._set_aside is not None:
+                order = self._take_back()
         if order.secret is None:
             self._say("server", order.text, order.level)
         return order
@@ -500,17 +518,17 @@ class Loop:
         order = self._ask(started, "enroll", key or self._secret, body)
         if order.secret is None:
             return self._due(started, order)
-        # Nothing is logged before the secret is written: a stdout that nobody
-        # reads would block here, and the answer be lost.
-        self._take(order.secret)
-        self._set_aside, self._unsaved = None, True
-        self._save()
-        self._say("server", order.text, order.level)
-        # Another secret was found: until the server says which one works, the
-        # one it gave is in this process alone.
-        if order.push or self._set_aside is not None:
-            return self._push(started, reading)
-        return self._due(started, order)
+        # A stdout that nobody reads would block here, and the answer be lost.
+        with self._logged_after():
+            self._take(order.secret)
+            self._set_aside, self._unsaved = None, True
+            found = self._save()
+            self._say("server", order.text, order.level)
+            # Another secret was found: until the server says which one works,
+            # the one it gave is in this process alone.
+            if found:
+                return self._push(started, reading)
+        return self._push(started, reading) if order.push else self._due(started, order)
 
     def _introduction(self, reading):
         """(the body of an enroll, None), or (None, what is missing for it)."""

@@ -36,7 +36,7 @@ from fivenines_agent.cluster import __main__ as entry
 from fivenines_agent.cluster import door, loop, reading, settings, vault
 from tests import kubernetes_api
 from tests import kubernetes_objects as k
-from tests.kubernetes_stub import KubernetesStub, load
+from tests.kubernetes_stub import ANSWERS, KubernetesStub, load
 from tests.test_cluster_reading import one_of_each
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -670,6 +670,8 @@ def test_two_agents_that_enroll_at_once_do_not_lock_each_other_out(world, monkey
         ("410_ignored", True),
         ("429_rate_limited", False),
         ("503_unavailable", False),
+        ({"http_status": 200, "body": {}}, False),
+        ({"http_status": 503, "body": {"status": "pending"}}, False),
     ],
 )
 def test_a_secret_the_server_knows_is_not_given_up_at_its_next_401(
@@ -692,9 +694,72 @@ def test_a_secret_the_server_knows_is_not_given_up_at_its_next_401(
     assert (world.api.held() == world.loop._secret == OTHER) is known
 
 
-def test_a_403_of_a_proxy_says_nothing_of_a_secret():
-    for body in ({}, {"error": ["disabled"]}, {"error": "forbidden"}):
-        assert door.recognizes(door.Answer(403, body, 0)) is False
+def test_what_each_answer_of_the_contract_says_of_a_secret():
+    """A new answer to a push has to be given its place here."""
+    said = {None: set(), True: set(), False: set()}
+    for name, answer in ANSWERS.items():
+        if "collect" in answer["calls"]:
+            answer = door.Answer(answer["http_status"], answer["body"], 0)
+            said[door.knows_secret(answer)].add(name)
+    assert said == {
+        True: {
+            "collect_200_stored",
+            "collect_200_already_stored",
+            "collect_200_superseded",
+            "collect_202_pending",
+            "202_verifying",
+            "402_subscription_inactive",
+            "403_disabled",
+            "collect_403_no_room",
+            "collect_409_copy",
+            "410_ignored",
+        },
+        False: {"401_unauthorized"},
+        None: {
+            "400_bad_json",
+            "413_too_large",
+            "422_invalid",
+            "429_rate_limited",
+            "503_unavailable",
+        },
+    }
+
+
+@pytest.mark.parametrize("http_status", [200, 202, 401, 402, 403, 409, 410, 503])
+def test_an_answer_that_is_not_the_servers_says_nothing_of_a_secret(http_status):
+    """What stands before the server answers with the same statuses."""
+    for body in (
+        {},
+        {"status": "ok"},
+        {"status": ["stored"], "error": ["unauthorized"]},
+        {"status": "error", "error": "forbidden"},
+        # Words of the contract, with another status than theirs.
+        {"status": "unauthorized", "error": "stored"},
+    ):
+        answer = door.Answer(http_status, body, 0)
+        assert door.knows_secret(answer) is None
+
+
+@pytest.mark.parametrize("refusal", [{}, {"error": "forbidden"}])
+def test_a_401_that_is_not_the_servers_writes_over_nothing(world, refusal):
+    """A person installed the secret that works. Only the server's own word
+    gives it up for the one it gave before, and its word can come later."""
+
+    def install():
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    world.api.before = install
+    world.stub.add_cluster(OTHER)
+    world.stub.answer("collect", {"http_status": 401, "body": refusal}, times=1)
+    assert world.run(HOUR) == [(0, "enroll"), (0, "collect")]
+    given = world.loop._set_aside
+    assert world.api.held() == world.loop._secret == OTHER
+    world.stub.answer("collect", "401_unauthorized", times=1)
+    assert world.run(MINUTE + 1) == [(0, "collect"), (MINUTE, "collect")]
+    assert [credential for *_, credential in world.calls[1:]] == [OTHER, OTHER, given]
+    assert world.answers()[-2:] == ["401_unauthorized", "collect_200_stored"]
+    assert world.api.held() == given
 
 
 def test_a_secret_found_long_after_an_enroll_is_tried_at_once(world):
@@ -857,6 +922,32 @@ def test_nothing_is_said_between_an_enrollment_and_its_write(world, monkeypatch)
     world.api.before = lambda: order.append("write")
     world.run(1)
     assert order[:3] == ["write", "write", "log"]
+
+
+def test_nothing_is_said_before_the_push_that_settles_two_secrets(world, monkeypatch):
+    """The one the server gave is in this process alone until then."""
+    order, post = [], door.post
+
+    def install():
+        order.append("write")
+        if len(world.api.requests) == 2:
+            world.api.put(OTHER)
+
+    def ask(url, call, *rest):
+        order.append(call)
+        return post(url, call, *rest)
+
+    world.api.before = install
+    monkeypatch.setattr(door, "post", ask)
+    monkeypatch.setattr(loop, "log", lambda text, *_: order.append(text))
+    world.run(1)
+    calls, (found, enrolled, kept, back) = order[:-4], order[-4:]
+    assert set(calls) == {"write", "enroll", "collect"} and calls[-1] == "write"
+    assert found == "The Secret holds another secret: using it"
+    assert "nroll" in enrolled
+    assert kept == "The cluster's secret is kept in its Secret"
+    assert back.startswith("The secret found in the Secret is refused: going back")
+    assert world.api.held() == world.loop._secret != OTHER
 
 
 def test_a_write_that_cannot_even_start_ends_nothing(world):
