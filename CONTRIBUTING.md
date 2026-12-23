@@ -53,9 +53,8 @@ Each workflow ends with a check of all its jobs: `Linux checks` and
 `Windows checks (tests only)` after the quick tests. They are green only when
 every job passed; the domain controllers may be left out, when the installer did
 not change. While the pull request conflicts with `main`, GitHub starts no run
-and the checks are missing. A draft made ready before its quick tests ended
-keeps their last check as cancelled, under the text of its name's expression,
-until the next push: only the check of the whole run counts.
+and the checks are missing. A draft made ready before its quick tests ended lets
+them end, beside the whole run.
 
 A push to a branch without a pull request runs nothing, except on `feature/**`,
 where it publishes a pre-release, and `release/**`, where it does that and runs

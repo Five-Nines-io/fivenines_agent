@@ -1008,6 +1008,15 @@ def _whole():
     return rule.group(1)
 
 
+def _value(rule, said):
+    """What a workflow expression gives, its contexts read from `said`."""
+    rule = re.sub(
+        r"github[\w.]+|cancelled\(\)", lambda name: repr(said.get(name[0])), rule
+    )
+    rule = re.sub(r"!(?!=)", " not ", rule).replace("startsWith(", "str.startswith(")
+    return eval(rule.replace("&&", "and").replace("||", "or"))
+
+
 def test_a_pull_request_runs_everything_only_when_ready_and_read():
     # The builds push their image: a fork's code, or Dependabot's before a
     # person marked it ready, must not reach them, and a draft needs no build.
@@ -1024,6 +1033,36 @@ def test_a_pull_request_runs_everything_only_when_ready_and_read():
         "    types: [opened, synchronize, reopened, ready_for_review]\n" in head
     )
     assert "pull_request_target" not in _code(_workflow())
+
+
+@pytest.mark.parametrize(
+    "event, ref, draft, group, cancels",
+    [
+        ("pull_request", "refs/pull/1/merge", True, "refs/pull/1/merge-draft", True),
+        ("pull_request", "refs/pull/1/merge", False, "refs/pull/1/merge", True),
+        ("push", "refs/heads/main", None, "refs/heads/main", True),
+        ("schedule", "refs/heads/main", None, "cold-build", True),
+        ("workflow_dispatch", "refs/heads/ci-x", None, "refs/heads/ci-x", True),
+        ("push", "refs/tags/v1.23.0", None, "refs/tags/v1.23.0", False),
+    ],
+)
+def test_which_run_a_newer_one_cancels(event, ref, draft, group, cancels):
+    # A draft made ready keeps its short run and its green check; a tag's run
+    # is never cancelled, whatever comes after it.
+    said = {
+        "github.workflow": "Build and Release",
+        "github.event_name": event,
+        "github.ref": ref,
+        "github.event.pull_request.draft": draft,
+    }
+    block = _workflow().split("\nconcurrency:\n")[1].split("\n\n")[0]
+    lines = dict(line.strip().split(": ", 1) for line in block.splitlines())
+    assert set(lines) == {"group", "cancel-in-progress"}
+    name = re.sub(
+        r"\$\{\{ (.*?) \}\}", lambda rule: _value(rule[1], said), lines["group"]
+    )
+    assert name == "Build and Release-" + group
+    assert _value(lines["cancel-in-progress"][4:-3], said) is cancels
 
 
 def test_every_job_that_waits_for_none_says_when_it_runs():
@@ -1089,16 +1128,8 @@ def test_the_last_check_is_never_skipped_on_a_whole_run(event, whole, cancelled)
         "github.repository": "us/agent",
         "cancelled()": cancelled,
     }
-
-    def starts(text):
-        text = re.sub(
-            r"github[\w.]+|cancelled\(\)", lambda name: repr(said[name[0]]), text
-        )
-        text = re.sub(r"!(?!=)", " not ", text)
-        return eval(text.replace("&&", "and").replace("||", "or"))
-
-    assert starts(_whole()) is whole
-    assert starts(rule.strip("${} ")) is (whole or not cancelled)
+    assert _value(_whole(), said) is whole
+    assert _value(rule.strip("${} "), said) is (whole or not cancelled)
 
 
 @pytest.mark.parametrize(

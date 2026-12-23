@@ -26,9 +26,11 @@ on:
 # release's SHA256SUMS next to another's binaries -- stops every install.
 # Keyed on the full ref, since ref_name cannot tell a branch from a tag. The
 # weekly cold build gets a group of its own, so a merge to main cannot cancel
-# it (a cancelled run alerts nobody) and it cannot cancel main's build.
+# it (a cancelled run alerts nobody) and it cannot cancel main's build. So does
+# a draft: made ready before its tests end, it lets them end beside the whole
+# run, since a cancelled check would stay on the commit and read as a failure.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'cold-build' || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'cold-build' || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Read-only unless a job asks for more, whatever the repository (or a fork)
