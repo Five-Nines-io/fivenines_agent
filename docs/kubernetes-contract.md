@@ -222,8 +222,10 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 `usage.source` is `kubelet`, `metrics_api` or null (neither could be read: every figure is null). From `metrics_api` the four disk
 figures are null. `error`, a word of 3.2, says why the kubelet was not used; null when it was.
 
-The agent checks a kubelet's certificate against the cluster's CA before it sends its token, and never sends it when that fails,
-unless whoever installed it asked for that. `metrics_api` is then used, if the cluster has it.
+The agent checks a kubelet's certificate against the cluster's CA before it sends its token. When that fails it sends nothing,
+and `metrics_api` is used, if the cluster has it. One setting of its environment, off by default, drops that check:
+`KUBELET_INSECURE_SKIP_VERIFY=true`. The agent's token, which may only read what section 6 lists, then goes to whatever answers
+at a node's address.
 
 ### 4.2 `deployments`, `statefulsets`, `daemonsets`
 
@@ -271,7 +273,7 @@ Not listed, by definition: a pod that succeeded, and one that failed more than 2
 | `owner` | `{kind, name, uid}` of its workload, through its ReplicaSet or Job. Null for a pod nobody owns, a static pod included. An owner gone between two reads keeps its `kind` and `uid`, `name` null: it is no workload's copy, nor a pod of its own. An `ownerReference` can hold anything: an owner whose uid is not a UUID is read as no owner |
 | `restarts` | summed over its containers, init containers included |
 | `requests`, `limits` | `{cpu_millis, memory_bytes}`, summed over the containers that run together: its own and its sidecars, not the other init containers. No request counts as 0. A limit is null when one of them has none |
-| `usage` | `{cpu_millis, memory_bytes}`, or null when it was not read |
+| `usage` | `{cpu_millis, memory_bytes}`, the sum of its containers as `kubectl top pod` shows it, or null when it was not read |
 | `last_oom` | `{container, finished_at}` of its last kill for lack of memory, or null: one kill, one identity |
 | `problem` | null, or `{code, container, reason, message, since, exit_code, memory_limit_bytes}` |
 

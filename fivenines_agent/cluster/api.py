@@ -19,6 +19,7 @@ import os
 import re
 import ssl
 import time
+import traceback
 
 import requests
 import urllib3
@@ -34,6 +35,8 @@ SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 # API server ignore the limit and answer everything at once.
 PAGE_LIMIT = 250
 
+USER_AGENT = f"fivenines-kubernetes-agent/{VERSION}"
+
 JSON = "application/json"
 METADATA_ONLY = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 
@@ -45,7 +48,7 @@ CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 15
 
 _TOKEN_RE = re.compile(rb"[A-Za-z0-9._~+/=-]+")
-_ERROR_OF_STATUS = {
+ERROR_OF_STATUS = {
     401: "forbidden",
     403: "forbidden",
     404: "not_found",
@@ -64,6 +67,14 @@ class ReadError(Exception):
         super().__init__(f"{error} ({cause})")
         self.error = error
         self.cause = cause
+
+
+def defect(exception):
+    """The ReadError of a defect of ours: its type and its line. Never its text,
+    which can quote what the cluster sent."""
+    last = traceback.extract_tb(exception.__traceback__)[-1]
+    where = f"{os.path.basename(last.filename)}:{last.lineno}"
+    return ReadError("bad_json", f"{type(exception).__name__} at {where}")
 
 
 def _error_of(exception):
@@ -127,7 +138,7 @@ class ApiClient:
         self._session = requests.Session()
         self._session.trust_env = False
         self._session.verify = server.ca_file
-        self._session.headers["User-Agent"] = f"fivenines-kubernetes-agent/{VERSION}"
+        self._session.headers["User-Agent"] = USER_AGENT
         self._first_error = None
         self._answered = False
         self._refused = False
@@ -213,7 +224,7 @@ class ApiClient:
             if status != 200:
                 response.close()
                 raise ReadError(
-                    _ERROR_OF_STATUS.get(status, "http_error"), f"HTTP {status}"
+                    ERROR_OF_STATUS.get(status, "http_error"), f"HTTP {status}"
                 )
             body = json.loads(read_capped_body(response, BODY_MAX, self.left()))
         except BodyOverBudget:

@@ -119,7 +119,7 @@ def node(item):
         "capacity": _node_resources(status.get("capacity")),
         "allocatable": _node_resources(status.get("allocatable")),
         "kubelet_cert_not_after": None,
-        # Nothing asks the kubelets yet: not started.
+        # Until usage.py fills it.
         "usage": {
             "source": None,
             "error": "deadline",
@@ -131,6 +131,16 @@ def node(item):
             "image_disk_capacity_bytes": None,
         },
     }
+
+
+def kubelet_endpoint(item):
+    """(address, port) of a node's kubelet, either None when unknown."""
+    status = obj(item.get("status"))
+    endpoint = obj(obj(status.get("daemonEndpoints")).get("kubeletEndpoint"))
+    port = values.count(endpoint.get("Port"))
+    return _internal_ip(status.get("addresses")), (
+        port if port and port < 2**16 else None
+    )
 
 
 def _provider(provider_id):
@@ -337,7 +347,7 @@ def volume(item, mounts):
         "storage_class": values.string(spec.get("storageClassName")),
         "requested_bytes": values.bytes_of(asked.get("storage")),
         "node": (mounts or {}).get(claim),
-        # Nothing asks the kubelets yet.
+        # Until usage.py fills it.
         "usage": None,
         "usage_missing": (
             "not_mounted"

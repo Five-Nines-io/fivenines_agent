@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from fivenines_agent.cluster import reading
+from fivenines_agent.cluster import kubelet, reading, usage
 from fivenines_agent.cluster.fit import fit
 from fivenines_agent.cluster.reading import KUBE_SYSTEM, PATHS, SECTIONS, VERSION_PATH
 from tests import kubernetes_objects as k
@@ -84,7 +84,10 @@ def one_of_each(kubernetes):
     ]
     replicaset = "checkout-7c9d8b6f5d"
     kubernetes.lists.update(
-        nodes=[k.node(), k.dead_node()],
+        nodes=[
+            k.node(**kubernetes.kubelet),
+            k.merged(k.dead_node(), kubernetes.kubelet),
+        ],
         deployments=[k.deployment()],
         statefulsets=[k.statefulset()],
         daemonsets=[k.daemonset()],
@@ -139,7 +142,7 @@ def test_a_whole_read(kubernetes, lines):
     # A CronJob's runs are in its row, and nowhere else.
     assert names(found["jobs"]) == ["migrate"]
     assert found["cronjobs"]["items"][0]["last_run"]["name"] == "nightly-1"
-    assert found["volumes"]["items"][0]["usage_missing"] == "kubelet_unread"
+    assert found["volumes"]["items"][0]["usage_missing"] == "not_reported"
     assert found["volumes"]["items"][0]["node"] == "shop-1"
     assert lines == []
 
@@ -147,7 +150,10 @@ def test_a_whole_read(kubernetes, lines):
 def test_only_the_paths_the_rights_cover_are_asked(kubernetes):
     one_of_each(kubernetes)
     read(kubernetes)
-    allowed = {*PATHS.values(), KUBE_SYSTEM, VERSION_PATH}
+    # The same server stands for the kubelets.
+    allowed = {*PATHS.values(), KUBE_SYSTEM, VERSION_PATH, kubelet.PATH}
+    # What the kubelets say is not asked again.
+    allowed -= {usage.METRICS_NODES, usage.METRICS_PODS}
     assert {method for method, *_rest in kubernetes.requests} == {"GET"}
     assert {path for _method, path, *_rest in kubernetes.requests} == allowed
     assert kubernetes.asked("warnings")[0]["fieldSelector"] == "type!=Normal"
