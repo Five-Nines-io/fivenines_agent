@@ -1,6 +1,7 @@
 """Who holds the package manager's lock, and what a killed session leaves."""
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -63,6 +64,45 @@ def test_a_child_that_holds_it(fake, lock, call):
 def test_a_lock_of_one_that_can_only_read_it(fake, lock):
     with worker(lock, "r", "flock"):
         assert packages.holder(fake.machine) is None
+        open(lock + ".go", "w").close()
+
+
+@pytest.mark.parametrize("call", ["lockf", "flock"])
+def test_one_that_is_missing_from_the_table(fake, lock, tmp_path, call):
+    """The kernel gives it a page at a time, while other locks come and go."""
+    fake.write("etc/locks", "")
+    object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
+    readers = [worker(lock, "r", "flock"), worker(lock + ".other")]
+    if call == "flock":
+        open(lock + ".go", "w").close()
+        readers[0].wait(20)
+        os.unlink(lock + ".go")
+    with worker(lock, call=call) as child:
+        assert packages.holder(fake.machine) is None
+        assert packages.holder(fake.machine, sure=True) == (child.pid, lock)
+        for path in (lock, lock + ".other"):
+            open(path + ".go", "w").close()
+    with open(lock, "a") as f:  # it writes to it, and has no lock
+        readers.append(subprocess.Popen(["sleep", "0.5"], stdout=f))
+    assert packages.holder(fake.machine, sure=True) is None
+    for one in readers:
+        one.communicate()
+
+
+def test_the_table_is_read_again(fake, lock, monkeypatch):
+    """A kernel before 4.1 does not say it with the files of a process."""
+    tables = iter(["/dev/null", "/dev/null", "/proc/locks"])
+    monkeypatch.setattr(packages, "LOCKED", re.compile("nothing"))
+    real = open
+    monkeypatch.setattr(
+        packages,
+        "open",
+        lambda path: real(next(tables) if path == "/proc/locks" else path),
+        raising=False,
+    )
+    with worker(lock) as child:
+        assert packages.holder(fake.machine, sure=True) == (child.pid, lock)
+        assert next(tables, None) is None
         open(lock + ".go", "w").close()
 
 

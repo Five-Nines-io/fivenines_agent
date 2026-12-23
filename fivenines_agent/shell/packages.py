@@ -7,6 +7,7 @@ chooses: to write to the file of the lock takes root.
 
 import os
 import re
+from typing import Iterable
 
 from fivenines_agent.shell.processes import below
 from fivenines_agent.shell.settings import Machine
@@ -17,40 +18,48 @@ HELD = re.compile(
     r"\d+: (?:POSIX|FLOCK) +\S+ +WRITE +([0-9]+) [0-9a-f]+:[0-9a-f]+:([0-9]+) .*"
 )
 FLAGS = re.compile(r"flags:\s*([0-7]+)")
+# What Linux 4.1 and later say of a file that a process has open.
+LOCKED = re.compile(r"^lock:\s*\d+: (?:POSIX|FLOCK) +\S+ +WRITE ", re.MULTILINE)
+SURE = 3
+Files = list[tuple[str, os.stat_result]]
 
 
-def _writes_to(pid: int, wanted: os.stat_result) -> bool:
-    """Whether it has this very file open for writing. The table gives a number that
-    a file of another disk can have too, and a lock of rpm is open to all who can
-    read it."""
+def _writes_to(pid: int, wanted: os.stat_result, locked: bool = False) -> bool:
+    """Whether it has this very file open for writing, and `locked`. The table gives a
+    number that a file of another disk can have too, and a lock of rpm is open to all
+    who can read it."""
     for fd in os.listdir(f"/proc/{pid}/fd"):
         try:
             found = os.stat(f"/proc/{pid}/fd/{fd}")
             if not os.path.samestat(found, wanted):
                 continue
             with open(f"/proc/{pid}/fdinfo/{fd}") as f:
-                flags = FLAGS.search(f.read())
+                text = f.read()
             # Still the same: the number of one that is closed is given again.
             if not os.path.samestat(os.stat(f"/proc/{pid}/fd/{fd}"), wanted):
                 continue
         except OSError:
             continue  # closed meanwhile
+        flags = FLAGS.search(text)
         if flags and int(flags[1], 8) & os.O_ACCMODE:
-            return True
+            if not locked or LOCKED.search(text):
+                return True
     return False
 
 
-def holder(machine: Machine) -> tuple[int, str] | None:
-    """The process of this session that holds one, and which. None: nobody."""
-    files = []
-    for path in machine.package_locks:
+def _first(
+    held: Iterable[tuple[int, str, os.stat_result]], locked: bool = False
+) -> tuple[int, str] | None:
+    for pid, path, wanted in held:
         try:
-            found = os.stat(path)
+            if _writes_to(pid, wanted, locked):
+                return pid, path
         except OSError:
-            continue  # another kind of system
-        files.append((path, found))
-    if not files:
-        return None
+            pass  # it ended meanwhile
+    return None
+
+
+def _in_the_table(machine: Machine, files: Files) -> tuple[int, str] | None:
     with open(machine.locks) as f:
         rows = [row for line in f if (row := HELD.fullmatch(line.rstrip("\n")))]
     held = [
@@ -60,10 +69,26 @@ def holder(machine: Machine) -> tuple[int, str] | None:
         if int(row[2]) == found.st_ino
     ]
     ours = below() if held else ()
-    for pid, path, wanted in held:
+    return _first(one for one in held if one[0] in ours)
+
+
+def holder(machine: Machine, sure: bool = False) -> tuple[int, str] | None:
+    """The process of this session that holds one, and which. None: nobody.
+
+    The kernel gives its table a page at a time, and one that is held is missing from
+    it when another goes away at that moment. To be `sure`, the table is read again,
+    then the files of each process are looked at, which misses none."""
+    files: Files = []
+    for path in machine.package_locks:
         try:
-            if pid in ours and _writes_to(pid, wanted):
-                return pid, path
+            files.append((path, os.stat(path)))
         except OSError:
-            pass  # it ended meanwhile
-    return None
+            continue  # another kind of system
+    if not files:
+        return None
+    for _ in range(SURE if sure else 1):
+        if found := _in_the_table(machine, files):
+            return found
+    if not sure:
+        return None
+    return _first(((pid, *one) for pid in below() for one in files), locked=True)

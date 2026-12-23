@@ -723,6 +723,23 @@ def test_it_finishes_after_an_error_of_ours(fake, agent, lock, monkeypatch, told
     nothing_is_left(fake)
 
 
+def test_it_has_work_to_do_after_the_lock(fake, agent, lock, monkeypatch):
+    """As dnf, which writes in its history then."""
+    monkeypatch.setattr(running, "FINISH_EVERY", 0.01)
+    open(lock + ".after", "w").close()
+    pid = works(agent, lock)
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    open(lock + ".go", "w").close()
+    wait_for(lambda: running.holder(fake.machine, sure=True) is None)
+    time.sleep(0.2)
+    assert is_alive(pid) and not has_room(fake)
+    os.unlink(lock + ".after")
+    agent.end()
+    assert os.path.exists(lock + ".done")
+    nothing_is_left(fake)
+
+
 def test_the_idle_clock_stands_still_meanwhile(agent, lock, monkeypatch):
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
     held, holds = [], Session.hold_idle
@@ -741,22 +758,22 @@ def test_the_idle_clock_stands_still_meanwhile(agent, lock, monkeypatch):
 
 
 def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch):
-    """A package manager that was there still is."""
+    """One has ended, and whether another goes on is not known: it may."""
     works(agent, lock)
     agent.type("close")
     wait_for(lambda: any("may finish" in line for line in agent.lines))
     real, looks = running.holder, []
 
-    def fails(machine):
-        looks.append(machine)
+    def fails(machine, sure):
+        looks.append(sure)
         if len(looks) == 1:
             raise OSError(24, "Too many open files")
-        return real(machine)
+        return real(machine, sure)
 
     monkeypatch.setattr(running, "holder", fails)
-    wait_for(lambda: len(looks) > 1)
     open(lock + ".go", "w").close()
     agent.end()
+    assert looks == [True, True]
     assert os.path.exists(lock + ".done")
     nothing_is_left(fake)
 
@@ -794,7 +811,7 @@ def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
     agent.open()
 
-    def slow(self, known=None):
+    def slow(self, sure=False):
         if self._session.to_terminal:
             self._clock = lambda: program.now() + 200.0
 

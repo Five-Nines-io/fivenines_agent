@@ -196,7 +196,9 @@ def a_whole_session():
         agent, "env | grep -E '^(LD_|OPENSSL|PYTHON|_PYI|_MEI|INVOCATION|JOURNAL)'"
     )
     check("nothing of the program is in its environment", seen == "", seen)
-    seen = runs(agent, "grep -E 'NoNewPrivs|Seccomp:|SigIgn|SigBlk' /proc/$$/status")
+    seen = runs(
+        agent, "command grep -E 'NoNewPrivs|Seccomp:|SigIgn|SigBlk' /proc/$$/status"
+    )
     check(
         "nothing is taken from it",
         re.findall(r":\s*(\w+)", seen)[-2:] == ["0", "0"],
@@ -207,8 +209,9 @@ def a_whole_session():
     check("the shell has the machine's network", seen == here, seen)
     seen = os.readlink(f"/proc/{main}/ns/net")
     check("the program does not", seen != here, seen)
-    seen = runs(agent, "cat /proc/$$/cgroup; sudo -n cat /proc/self/cgroup")
-    check("sudo stays in the unit", seen.count(unit) >= 2, seen)
+    # Some systems move what sudo starts to a unit of its own: `a_program_that_is_killed`.
+    seen = runs(agent, "cat /proc/$$/cgroup")
+    check("the shell stays in the unit", unit in seen, seen)
     seen = said("systemctl", "stop", unit)
     check(
         "it cannot be stopped by hand",
@@ -244,10 +247,13 @@ def starts_what_stays(agent):
         print(f"SKIP: this machine refuses {NAMESPACE}: {seen}", flush=True)
         return
     runs(agent, f"({NAMESPACE} sleep 1000 > /dev/null 2>&1 &)")
-    wait_for(lambda: said("pgrep", "-fx", f"{NAMESPACE} sleep 1000"))
     ours = os.readlink("/proc/self/ns/pid")
-    there = {_namespace(pid) for pid in said("pgrep", "-fx", "sleep 1000").split()}
-    check("one of them has numbers of its own", there - {ours, None}, there)
+
+    def others():
+        every = said("pgrep", "-fx", "sleep 1000").split()
+        return {_namespace(pid) for pid in every} - {ours, None}
+
+    wait_for(others)
 
 
 def _namespace(pid):

@@ -18,20 +18,38 @@ TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
 
 
+def _fields(pid: int | str) -> list[bytes]:
+    """What `/proc/<pid>/stat` says after the name: that one can hold anything, blanks
+    and brackets too."""
+    with open(f"/proc/{pid}/stat", "rb") as f:
+        return f.read().rpartition(b")")[2].split()
+
+
+def _is_dead(fields: list[bytes]) -> bool:
+    """One whose first thread alone ended reads as dead too, and is not."""
+    return fields[0] in (b"Z", b"X") and int(fields[17]) <= 1
+
+
+def started_at(pid: int) -> int | None:
+    """In ticks since the boot: with it, a number names one process. None: it ended."""
+    try:
+        fields = _fields(pid)
+    except OSError:
+        return None
+    return None if _is_dead(fields) else int(fields[19])
+
+
 def _table(dead: bool = True) -> dict[int, tuple[int, int]]:
-    """Each process: its parent, and its group. One whose first thread alone ended
-    reads as dead too, and is not."""
+    """Each process: its parent, and its group."""
     table = {}
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
         try:
-            with open(f"/proc/{name}/stat", "rb") as f:
-                # The name of a program can hold anything, blanks and brackets too.
-                fields = f.read().rpartition(b")")[2].split()
+            fields = _fields(name)
         except OSError:
             continue  # it ended meanwhile
-        if dead or fields[0] not in (b"Z", b"X") or int(fields[17]) > 1:
+        if dead or not _is_dead(fields):
             table[int(name)] = int(fields[1]), int(fields[2])
     return table
 

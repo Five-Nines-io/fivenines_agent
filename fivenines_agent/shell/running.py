@@ -16,6 +16,7 @@ from fivenines_agent.shell.processes import (
     children,
     end_all,
     has_ended,
+    started_at,
     take_away_others,
 )
 from fivenines_agent.shell.relayed import Relayed
@@ -85,6 +86,7 @@ class Running:
         self._more_dead = False
         self._locks_at = now
         self._holds: tuple[int, str] | None = None
+        self._holder_began: int | None = None
         self._finish_until = NEVER
         self._finished = False  # nobody is waited for any more
 
@@ -279,19 +281,25 @@ class Running:
             self._terminal.close()
             self._terminal = None
 
-    def _holder(self, known: tuple[int, str] | None = None) -> tuple[int, str] | None:
-        """Who of the session holds the package manager's lock. One that is `known`
+    def _holder(self, sure: bool = False) -> tuple[int, str] | None:
+        """Who of the session holds the package manager's lock. One that is known
         still does when it cannot be read."""
         try:
-            return holder(self._machine)
+            return holder(self._machine, sure)
         except OSError as error:
-            if not known:
+            if not self._holds:
                 self._say(f"the package manager's lock cannot be read: {error}")
-            return known
+            return self._holds
+
+    def _holder_runs(self) -> bool:
+        if not self._holds or self._holder_began is None:
+            return False
+        return started_at(self._holds[0]) == self._holder_began
 
     def _lets_finish(self, now: float) -> bool:
         """Whether a package manager is still at work, and may be. Until it is done
-        nothing is ended, since what reads its output counts too."""
+        nothing is ended, since what reads its output counts too. It is done when it
+        ends: dnf lets go of the lock first, and then writes what it did."""
         if self._finished:
             return False
         if self._holds and now < self._clean_at and not self._relayed.all_at_once:
@@ -299,11 +307,13 @@ class Running:
         self._clean_at = now + FINISH_EVERY
         held = None
         if now < self._finish_until and not self._relayed.all_at_once:
-            held = self._holder(self._holds)
+            held = self._holds if self._holder_runs() else self._holder(sure=True)
         if held and not self._holds:
             self._say(f"process {held[0]} holds {held[1]}: it may finish")
         elif self._holds and not held:
             self._say(f"process {self._holds[0]} is waited for no more")
+        if held and held != self._holds:
+            self._holder_began = started_at(held[0])
         self._holds = held
         self._finished = held is None
         return not self._finished

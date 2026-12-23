@@ -28,6 +28,9 @@ if os.path.exists(sys.argv[1] + ".daemon"):
 print(f"pid={os.getpid()}=", flush=True)
 while not os.path.exists(sys.argv[1] + ".go"):
     time.sleep(0.01)
+while os.path.exists(sys.argv[1] + ".after"):
+    held.close()  # and it works on, without the lock
+    time.sleep(0.01)
 if os.path.exists(sys.argv[1] + ".more"):
     print("more" * 50_000, flush=True)  # over what a terminal keeps
 if daemon:  # as the script of a package that stops what it started
