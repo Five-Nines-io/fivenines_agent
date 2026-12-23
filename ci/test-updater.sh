@@ -123,7 +123,8 @@ STATE="$SBX/var/lib/fivenines-updater"
 UPDATER="$SBX/updater.sh"
 
 # The updater with its constants pointed at the sandbox, and a crash hook:
-# journal_save kills the run once the file crash_at_<phase> exists.
+# journal_save kills the run once the file crash_at_<phase> exists. With an
+# argument, the health window lasts that many seconds.
 make_updater() {
     awk -v pub="$KEYS/test.pub" '
         /^release_signing_pubkey\(\) \{/ {
@@ -151,11 +152,13 @@ make_updater() {
         -e "s|^PVE_CEPH_CONF=.*|PVE_CEPH_CONF=$SBX/etc/pve/ceph.conf|" \
         -e "s|^SYSTEMD_DIR=.*|SYSTEMD_DIR=$SBX/etc/systemd/system|" \
         -e "s|^OPENRC_DIR=.*|OPENRC_DIR=$SBX/etc/init.d|" \
+        -e "s|^OPENRC_VALUES=.*|OPENRC_VALUES=$SBX/run/openrc|" \
         -e "s|^R2_URL=.*|R2_URL=\"http://127.0.0.1:$PORT/r2\"|" \
         -e "s|^GITHUB_URL=.*|GITHUB_URL=\"http://127.0.0.1:$PORT/gh\"|" \
         -e "s|^SAFE_PATH=.*|SAFE_PATH=$SBX/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
-        -e "s|^HEALTH_MIN=.*|HEALTH_MIN=8|" \
-        -e "s|^HEALTH_MAX=.*|HEALTH_MAX=20|" \
+        -e "s|^HEALTH_MIN=.*|HEALTH_MIN=${1:-8}|" \
+        -e "s|^HEALTH_MAX=.*|HEALTH_MAX=${1:-20}|" \
+        -e "s|^CRASH_LIFE_MAX=.*|CRASH_LIFE_MAX=4|" \
         -e "s|^TICK_MARGIN=.*|TICK_MARGIN=2|" \
         -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
         -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
@@ -176,8 +179,9 @@ EOF
 }
 
 # A systemctl that starts the fake agent as the agent account, and starts it
-# again whenever it exits (Restart=always); its stop waits for the agent to
-# end, as systemd's does. A chown that records whether an agent process runs
+# again whenever it exits (Restart=always, after $SBX/restart_delay seconds,
+# 0.5 without it); its stop waits for the agent to end, as systemd's does,
+# and its show prints the last main PID and the unit's sub-state. A chown that records whether an agent process runs
 # when the Ceph configuration's copy lands ($SBX/pve_writes), and refuses to
 # give the config directory back while $SBX/chown_fails exists; an ls whose
 # listing of the Proxmox VE directory does not answer in time while
@@ -236,13 +240,20 @@ case "\$*" in
         fi
         pkill -KILL -u fivenines 2> /dev/null
         sleep 0.3
+        : > "$SBX/main_pid"
+        "$REAL_CHOWN" fivenines "$SBX/main_pid"
         (
             while :; do
-                su -s /bin/sh -c 'CONFIG_DIR="\$1" exec "\$2" > /dev/null 2>&1' fivenines sh "$CFG" "$INSTALL/fivenines_agent" < /dev/null > /dev/null 2>&1
-                sleep 0.5
+                echo running > "$SBX/main_state"
+                su -s /bin/sh -c 'echo "\$\$" > "\$3"; CONFIG_DIR="\$1" exec "\$2" > /dev/null 2>&1' fivenines sh "$CFG" "$INSTALL/fivenines_agent" "$SBX/main_pid" < /dev/null > /dev/null 2>&1
+                echo auto-restart > "$SBX/main_state"
+                sleep "\$(cat "$SBX/restart_delay" 2> /dev/null || echo 0.5)"
             done
         ) > /dev/null 2>&1 &
         echo "\$!" > "$SUP"
+        ;;
+    "show -p ExecMainPID -p SubState fivenines-agent.service")
+        printf 'ExecMainPID=%s\nSubState=%s\n' "\$(cat "$SBX/main_pid")" "\$(cat "$SBX/main_state")"
         ;;
 esac
 exit 0
@@ -386,6 +397,7 @@ for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "
     "1.31.0 healthy" "1.31.2 network" "1.31.3 idle" "1.42.0 healthy" "1.43.0 healthy" \
     "1.44.0 healthy" "1.44.1 healthy" "1.44.2 healthy" "1.44.3 answer" "1.44.4 answer" "1.44.5 healthy" "1.44.6 healthy" \
     "1.45.0 healthy" "1.45.1 crashtick" "1.45.2 slow" "1.45.3 hourly" \
+    "1.45.5 crash" "1.45.6 crashtwice" "1.45.7 slowstart" "1.45.8 slowstart" "1.45.9 longcrash" "1.45.10 crash" \
     "1.46.0 healthy" "1.46.1 answer" "1.46.2 healthy" "1.46.3 healthy" "1.46.4 healthy" "1.46.5 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
@@ -690,6 +702,91 @@ mkdir "$INSTALL/release_version"
 run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
 check "a directory at the release record's name is left, nothing moved into it" "live_is 1.45.4 && [ -d '$INSTALL/release_version' ] && [ -z \"\$(ls -A '$INSTALL/release_version')\" ] && [ ! -e '$INSTALL/release_version.fivenines-new' ]"
 rmdir "$INSTALL/release_version"
+
+echo "=== a release whose processes end before their first report (#499) ==="
+# A window of a minute, and a service started again 1.5 s after it ended: a
+# release that crashes at every start is rolled back within a few restarts,
+# never at the end of the window; a slow start, two crashes and an operator's
+# restarts are waited for.
+make_updater 60
+echo 1.5 > "$SBX/restart_delay"
+early_started=$(date +%s)
+request 1.45.5
+run_updater
+early_took=$(($(date +%s) - early_started))
+echo "    1.45.5 rolled back in ${early_took} s, a window of 60 s"
+check "1.45.5 dies before its first tick: rolled back, crash_loop, well before the window ends" \
+    "live_is 1.45.4 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = crash_loop ] && grep -q '^1.45.5 ' '$STATE/failed' && [ $early_took -lt 40 ]"
+request 1.45.6
+run_updater
+check "two processes that die, then one that works: installed" \
+    "live_is 1.45.6 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(cat '$CFG/fake_crashes')\" = 2 ]"
+request 1.45.7
+run_updater
+check "a first report after 12 s: installed" "live_is 1.45.7 && [ \"\$(status_of last_result)\" = installed ]"
+request 1.45.8
+run_updater &
+early_run=$!
+early_i=0
+while ! { grep -q '^phase=restarted' "$STATE/journal" && grep -q '^target=1.45.8' "$STATE/journal"; } && [ "$early_i" -lt 60 ]; do
+    sleep 0.5
+    early_i=$((early_i + 1))
+done
+for early_i in 1 2 3; do
+    sleep 2
+    "$SBX/bin/systemctl" restart fivenines-agent.service
+done
+wait "$early_run"
+check "restarted three times by an operator before its first report: installed" \
+    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = installed ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
+# Processes that last longer than CRASH_LIFE_MAX (an agent waiting for
+# agent.lock) are no crash loop: the window runs to its end.
+make_updater 35
+request 1.45.9
+run_updater
+check "processes that end after a long wait: the window runs to its end" \
+    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ]"
+# Only the run that made the switch counts them: one that resumes it judges
+# the records alone, until the window ends.
+make_updater 20
+: > "$SBX/crash_at_restarted"
+request 1.45.10
+run_updater
+check "crash at restarted, a release that crashes at every start: the run died there" \
+    "grep -q '^phase=restarted' '$STATE/journal' && [ \"\$(live_version)\" = 1.45.10 ]"
+# Left there, the request would be refused after the rollback, by the same
+# run, over the status read below.
+rm -f "$CFG/update_request"
+run_updater
+check "the run that resumes it waits for the window's end" \
+    "live_is 1.45.8 && [ \"\$(status_of last_result)\" = rolled_back ] && [ \"\$(status_of last_reason)\" = health_timeout ] && ! grep -q 'ended before its first report' '$SBX/last.log'"
+make_updater
+rm -f "$SBX/restart_delay"
+# What supervise-daemon's child_pid tells under OpenRC: a process gone while
+# its PID is still there ended by itself; no child_pid is a stopped service.
+# Prints "<PID known> <ended>".
+openrc_main() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    sh -c 'eval "$1"; INIT=openrc; OPENRC_VALUES=$2; service_main_process; echo "${SM_PID:+pid} ${SM_ENDED:-0}"' sh \
+        "$(sed -n -e '/^kv_text() {/,/^}/p' -e '/^valid_uint() {/,/^}/p' -e '/^service_main_process() {/,/^}/p' "$UPDATER")" "$SBX/openrc"
+}
+mkdir -p "$SBX/openrc"
+sleep 0.1 &
+early_dead=$!
+wait "$early_dead"
+# Not this script's own PID: it is 1 in the CI's containers, which is never a
+# service's.
+sleep 60 &
+early_alive=$!
+printf '%s' "$early_alive" > "$SBX/openrc/child_pid"
+early_live=$(openrc_main)
+kill "$early_alive"
+printf '%s' "$early_dead" > "$SBX/openrc/child_pid"
+early_ended=$(openrc_main)
+rm -f "$SBX/openrc/child_pid"
+early_none=$(openrc_main)
+check "OpenRC: a live process, one that ended, a stopped service" \
+    "[ '$early_live|$early_ended|$early_none' = 'pid 0|pid 1| 0' ]"
 
 echo "=== Ceph on Proxmox VE: the copy each switch rewrites (#410) ==="
 # The node's configuration as pmxcfs serves it (.version beside it), read by
