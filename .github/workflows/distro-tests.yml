@@ -67,6 +67,25 @@ jobs:
           # shellcheck disable=SC2086
           sh ci/test-distro-images.sh "$BINARY" agent test-output $IMAGES
 
+      # The ping checks (#494) for an unprivileged user. The runner is a real
+      # system, with the kernel range its distribution sets (the musl build
+      # does not run there); a container has its engine's.
+      - name: Ping from the runner itself
+        if: ${{ !cancelled() && startsWith(inputs.binary, 'linux-') }}
+        env:
+          BINARY: fivenines-agent-${{ inputs.binary }}
+        run: sh ci/test-ping.sh passes "$PWD/agent/$BINARY/$BINARY"
+
+      - name: Ping from the images, with the kernel range open and closed
+        if: ${{ !cancelled() }}
+        env:
+          BINARY: ${{ inputs.binary }}
+          IMAGES: ${{ inputs.images }}
+        run: |
+          # One argument per image.
+          # shellcheck disable=SC2086
+          sh ci/test-ping-images.sh "$BINARY" agent $IMAGES
+
       - name: Upload test logs on failure
         if: ${{ failure() && steps.distro-test.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

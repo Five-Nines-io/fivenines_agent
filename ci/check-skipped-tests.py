@@ -48,6 +48,9 @@ ALLOWED = {
         for scenario in ("key_expiring", "needs_login", "no_expiry")
     },
     # Windows only: windows.yml runs them.
+    "tests.test_icmp_windows": {
+        "test_the_real_api_over_ipv6_and_without_a_reply": "the real IP Helper API",
+    },
     "tests.test_state_file": {
         "test_a_replaced_token_keeps_its_protected_acl_on_windows": "Windows ACLs",
     },

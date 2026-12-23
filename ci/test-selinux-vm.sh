@@ -686,6 +686,18 @@ else
   echo "[FAIL] The dnf state does not read whole under Enforcing"
   CONFINED_OK=false
 fi
+# The ping checks (#494) on a real system: Rocky's own kernel range, the
+# fivenines account, the unit's sandbox and Enforcing.
+echo "net.ipv4.ping_group_range: $(vm_sudo "cat /proc/sys/net/ipv4/ping_group_range")"
+PING_RESULT=$(vm_sudo "sed -n '/^  \"uptime_checks\": \[/,/^  \]/p' /var/tmp/fivenines-confined.out" || true)
+echo "$PING_RESULT"
+if echo "$PING_RESULT" | grep -q '"outcome": "passed"' && echo "$PING_RESULT" | grep -q '"received": 3'; then
+  echo "[PASS] The agent pings as fivenines under Enforcing"
+else
+  echo "[FAIL] The agent does not ping as fivenines under Enforcing"
+  vm_sudo "grep icmp_ping /var/tmp/fivenines-confined.out" || true
+  CONFINED_OK=false
+fi
 # Every denial since the run started, not only those the agent's process
 # names: no attribution is complete (a child in another domain behind a
 # fork, a denial dbus-broker or systemd reports with its own pid), and the
