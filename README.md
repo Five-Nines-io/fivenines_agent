@@ -2999,10 +2999,13 @@ then, and the dashboard is told that this agent refuses. Any word there but `on`
 `yes`, `true` or `1` refuses as well, and so does a line that starts with that
 name and that the agent cannot read.
 
-On UNRAID, which rebuilds `/etc` at every boot, put that line in
-`/boot/config/custom/fivenines_agent/.env` instead, with every other line you
-want in the agent's `.env`. Add the first of these two to `/boot/config/go`, above
-the one that starts `fivenines_boot`, then run both once yourself:
+On UNRAID, which rebuilds `/etc` at every boot, add that line at the end of
+`/boot/config/custom/fivenines_agent/.env` instead, and create that file if there
+is none. Keep the lines already in it: on an agent installed with `--server`, they
+name your server, and without them the agent would report to fivenines.io. Any
+other line you want in the agent's `.env` goes in that file too. Add the first of
+these two to `/boot/config/go`, above the one that starts `fivenines_boot`, then
+run both once yourself, and again after each change of that file:
 
 ```bash
 install -D -m 0644 /boot/config/custom/fivenines_agent/.env /etc/fivenines_agent/.env
