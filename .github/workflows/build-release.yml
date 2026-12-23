@@ -986,11 +986,18 @@ jobs:
           path: ${{ github.workspace }}/test-output/
           retention-days: 7
 
-  # SELinux integration test (RockyLinux 9 VM with SELinux Enforcing)
+  # SELinux integration test (RockyLinux 9 VM with SELinux Enforcing), its
+  # three parts side by side, each in a VM of its own: in one VM it was the
+  # last job of every run. Each part fails when one of its tests did not run,
+  # and tests/test_release_workflow.py checks that the parts hold every test.
   test-selinux-vm:
     needs: [build-amd64]
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [policy, updater-system, updater-user]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1005,8 +1012,17 @@ jobs:
 
       - name: Install QEMU and cloud-init tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage netcat-openbsd
+          # Downloaded under a time limit, twice, then without one: a slow
+          # mirror held this step for 6 minutes once, 15 seconds otherwise.
+          packages="qemu-system-x86 qemu-utils genisoimage netcat-openbsd"
+          download() {
+            # shellcheck disable=SC2086
+            sudo "$@" apt-get update -qq \
+              && sudo "$@" apt-get install -y -qq --no-install-recommends --download-only $packages
+          }
+          download timeout 60 || download timeout 60 || download env
+          # shellcheck disable=SC2086
+          sudo apt-get install -y -qq --no-install-recommends $packages
 
       - name: Enable KVM access
         run: |
@@ -1028,19 +1044,20 @@ jobs:
 
       - name: Run SELinux VM test
         run: |
-          bash ci/test-selinux-vm.sh
+          bash ci/test-selinux-vm.sh ${{ matrix.part }}
         env:
           AGENT_TARBALL: artifacts/fivenines-agent-linux-amd64.tar.gz
           SCRIPTS_DIR: ${{ github.workspace }}
           ROCKY_IMAGE: /tmp/rocky9.qcow2
           VM_TIMEOUT: 600
+          CONSOLE_LOG: ${{ runner.temp }}/vm-console.log
 
       - name: Upload VM logs on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: selinux-vm-test-logs
-          path: /tmp/vm-console.log
+          name: selinux-vm-test-logs-${{ matrix.part }}
+          path: ${{ runner.temp }}/vm-console.log
           retention-days: 7
 
   # The updater with a real init system, the real agent and the real
