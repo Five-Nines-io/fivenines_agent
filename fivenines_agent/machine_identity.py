@@ -41,6 +41,15 @@ _ID_RE = re.compile(rb"[0-9a-f]{32}")
 _ZEROS = b"0" * 32
 
 
+def digest_of(raw, prefix):
+    """The digest of an id (bytes, as its source wrote it), or None when it is
+    not a valid one. The Kubernetes agent has its ids from its cluster."""
+    value = raw.strip().lower().replace(b"-", b"")
+    if _ID_RE.fullmatch(value) is None or value == _ZEROS:
+        return None
+    return hashlib.sha256(prefix + value).hexdigest()
+
+
 def _digest(paths, prefix):
     """(digest, None), or (None, why there is none). `why` never quotes what
     a file holds."""
@@ -54,10 +63,10 @@ def _digest(paths, prefix):
         except ValueError as e:
             # _read_bounded's own words: not a regular file, or too long.
             return None, f"{path}: {e}"
-        value = raw.strip().lower().replace(b"-", b"")
-        if _ID_RE.fullmatch(value) is None or value == _ZEROS:
+        digest = digest_of(raw, prefix)
+        if digest is None:
             return None, f"{path}: does not hold a valid id"
-        return hashlib.sha256(prefix + value).hexdigest(), None
+        return digest, None
     return None, f"{' and '.join(paths)}: no such file"
 
 
