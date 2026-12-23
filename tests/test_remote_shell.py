@@ -581,7 +581,9 @@ def test_only_linux_has_the_shell(monkeypatch, family):
 
 def test_linux_has_the_shell(machine, no_thread, monkeypatch):
     monkeypatch.setattr(remote_shell, "os_family", lambda: "linux")
-    assert isinstance(make_remote_shell(ACCOUNT, bool), RemoteShell)
+    shell = make_remote_shell(ACCOUNT, lambda: "stopping")
+    assert isinstance(shell, RemoteShell)
+    assert shell.stopping() == "stopping"
 
 
 def test_importing_the_agent_loads_nothing_for_the_shell():

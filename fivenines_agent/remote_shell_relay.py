@@ -160,13 +160,21 @@ class Socket(socket.socket):
 
 
 class Reading:
-    """What was read lately, by every Link: when the next unit may be."""
+    """When the next unit may be read, by any Link."""
 
     def __init__(self):
         self.due = 0.0
 
-    def took(self, units, now):
-        self.due = max(self.due, now - AT_ONCE) + units / UNITS_PER_SECOND
+    def turn(self, now):
+        """The time of one unit, kept for who asks: the connections that have
+        something to read go in turn, whatever comes on one of them."""
+        turn = max(self.due, now - AT_ONCE)
+        self.due = turn
+        self.took(1)
+        return turn
+
+    def took(self, units):
+        self.due += units / UNITS_PER_SECOND
 
 
 _reading = Reading()
@@ -187,6 +195,7 @@ class Link(ClientConnection):
         self._sock = sock
         self._ending = False
         self._unread = bytearray()  # came, and not given to the library yet
+        self._turn = None  # when the next unit of ours is
         self._later = None
         self._messages = 0
 
@@ -224,17 +233,21 @@ class Link(ClientConnection):
             self._later = None
         now = self.loop.time()
         queue = self.recv_messages
-        while self._unread and _reading.due <= now:
+        while self._unread and not queue.paused:
+            if self._turn is None:
+                self._turn = _reading.turn(now)
+            if self._turn > now:
+                self._later = self.loop.call_at(self._turn, self._feed)
+                break
+            self._turn = None
             piece = bytes(self._unread[:UNIT])
             del self._unread[:UNIT]
             self.heard = now  # it waited here: not a silence of the relay's
             self._messages = 0
             self._give(piece)
-            _reading.took(max(1, self._messages), now)
+            _reading.took(max(0, self._messages - 1))
         if self._unread:
             self.transport.pause_reading()
-            if not queue.paused:
-                self._later = self.loop.call_at(_reading.due, self._feed)
         elif not queue.paused:
             self.transport.resume_reading()
 

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -250,19 +251,24 @@ def test_a_bye_of_zero_again_and_again_keeps_the_pace(
 
 
 def test_what_the_line_does_not_know_is_ignored(certificate, trusted, dice):
-    """A type of tomorrow, text, an empty message, a bye of another size."""
+    """A type of tomorrow, text, an empty message, a bye or an open of another
+    size."""
+    unknown = (b"\x7fnew", "text", b"", BYE + b"x", b"\x31", OPEN[:-1], OPEN + b"x")
 
     async def chatty(link):
-        for message in (b"\x7fnew", "text", b"", BYE + b"x", b"\x31", OPEN):
+        for message in (*unknown, OPEN):
             await link.send(message)
         await link.close(1001)
 
     async def scenario(relay):
         relay.scripts = [chatty, fakes.hold]
+        opened = []
         async with Line(relay) as line:
+            line.worker.on_open = opened.append
             await eventually(lambda: len(relay.links) == 2)
             await eventually(lambda: line.shell.line.state == "up")
         assert dice.asked == [5]  # none of them was a bye
+        assert opened == [str(uuid.UUID(bytes=OPEN[1:]))]
 
     with_relay(certificate, scenario)
 
@@ -858,10 +864,12 @@ def test_pings_are_answered_no_faster_than_the_agent_reads(certificate, trusted,
 
 def test_the_allowance_does_not_pile_up():
     reading = relay_module.Reading()
-    reading.took(200, 1000.0)
-    assert reading.due == 1000.0  # at once, after hours of silence
-    reading.took(1000, 1000.0)
-    assert reading.due == 1000.5
+    turns = [reading.turn(1000.0) for _ in range(203)]
+    # A tenth of a second's worth at once after hours of silence, then in turn.
+    assert sum(turn <= 1000.0 for turn in turns) in (200, 201)
+    assert turns[-1] == pytest.approx(1000.001)
+    reading.took(1000)  # the last one's piece held 1001 messages
+    assert reading.turn(1000.0) == pytest.approx(1000.5015)
 
 
 def test_a_relay_that_pings_and_reads_nothing_is_dropped(
@@ -1294,6 +1302,22 @@ def test_the_root_side_is_asked_again_as_soon_as_a_file_changes(machine, monkeyp
     run(scenario())
 
 
+def test_sessions_that_cannot_be_counted_are_null(machine, monkeypatch):
+    """And the root side is still asked."""
+    monkeypatch.setattr(relay_module, "LOOK_EVERY", 0.01)
+    looks = []
+    monkeypatch.setattr(remote_shell, "session_ids", lambda: looks.append(1))
+
+    async def scenario():
+        shell = shell_for(None)
+        watch = asyncio.create_task(Worker(shell).watch_root_side())
+        await eventually(lambda: len(looks) > 3)
+        assert shell.sessions is None and not watch.done()
+        watch.cancel()
+
+    run(scenario())
+
+
 def test_what_is_watched():
     assert {path.removeprefix("/etc/fivenines_shell") for path in WATCHED} == {
         "",
@@ -1423,12 +1447,13 @@ def test_from_the_configuration_to_the_line_and_the_report(
     monkeypatch.setattr(relay_module, "LOOK_EVERY", 0.01)
     asked = threading.Event()
     go_on = threading.Event()
+    questions = []
 
     async def slow(reader, writer):
         asked.set()
         while not go_on.is_set():
             await asyncio.sleep(0.01)
-        await fakes.reports(_root_answer())(reader, writer)
+        await fakes.reports(_root_answer(), questions)(reader, writer)
 
     async def scenario(relay):
         async with fakes.root_side(machine.socket, slow):
@@ -1439,7 +1464,7 @@ def test_from_the_configuration_to_the_line_and_the_report(
             section = {
                 "relay": f"wss://localhost:{relay.port}",
                 "token": TOKEN,
-                "open": [],
+                "open": [str(uuid.UUID(int=1))],
             }
             started = time.monotonic()
             for _ in range(100):
@@ -1457,6 +1482,8 @@ def test_from_the_configuration_to_the_line_and_the_report(
                 "line": {"state": "up", "for_s": 0, "error": None},
             }
             assert json.dumps(report)
+            # The session it names reached the root side too.
+            await eventually(lambda: b"\x80\x00\x00\x00\x10" in questions)
             shell.configure({})
             await eventually(lambda: shell.line.state == "off")
             thread = shell._thread

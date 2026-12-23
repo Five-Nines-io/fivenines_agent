@@ -167,6 +167,7 @@ class Wire:
             return
         if self.link is None:
             self._task.cancel()
+            self._task = None  # at once: a dial may come right behind
             return
         self._goodbye = (code, reason)
         self._more.set()
@@ -181,7 +182,6 @@ class Wire:
         """Dial, carry until the connection is over, and say so."""
         link = await self._dial()
         since = link.loop.time()
-        self._forget()
         self.link = link
         self.session.tell(CONNECTED, bytes([self.which]))
         tasks = [
@@ -194,6 +194,7 @@ class Wire:
             for task in tasks:
                 task.cancel()
             link.transport.abort()
+            self._forget()
         self.link = None
         self._pace.lasted(link.loop.time() - since)
         if self._goodbye is None:
@@ -219,6 +220,9 @@ class Wire:
                 if e.error == "http_401":  # until /collect brings another token
                     await worker.until(lambda: worker.shell.configs != configs)
                 await asyncio.sleep(min(e.retry_after, RETRY_AFTER_MAX))
+            except Exception as e:  # out of threads, say: that passes
+                why = f"{type(e).__name__}: {log_safe(e)}"
+                log(f"Remote shell: {self.path}: {why}", "error")
 
     async def _read(self, link):
         with suppress(ConnectionClosed):
@@ -255,6 +259,11 @@ class Wire:
                 async with asyncio.timeout(PATIENCE):
                     await link.ping()
             while link.heard < pinged:
+                if link.recv_messages.paused:
+                    # The root side does not read, so nor do we: the relay's
+                    # answer may be there already.
+                    link.heard = now()
+                    break
                 if self._wrote > link.heard:
                     left = link.heard + PATIENCE_SENDING - now()
                 else:
