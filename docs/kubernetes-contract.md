@@ -231,8 +231,12 @@ unless whoever installed it asked for that. `metrics_api` is then used, if the c
 | `desired`, `ready`, `available`, `updated` | copies. The counters, never the `Available` condition, which can be true with no copy available |
 | `images` | 5 at most, cleaned as in 3.4 |
 | `paused` | false for a StatefulSet and a DaemonSet, which cannot be |
-| `rollout` | `complete`: the last version was rolled out; a copy lost since then changes nothing. `stuck`: `Progressing` is False, which only a Deployment can say. `progressing`: neither |
+| `rollout` | `complete`: the last version was rolled out; a copy lost since then changes nothing. `stuck`: `Progressing` is False, which only a Deployment can say. `progressing`: neither. Null when it cannot be told, see below |
 | `settled` | false while the controller has not seen the last change: the counters are then the former version's |
+
+- A StatefulSet is `complete` as soon as Kubernetes has no other version on its way (`currentRevision` is `updateRevision`): also
+  when a copy sits on a dead node, and when it is new or being scaled and its copies are not all there. The counters say that.
+- With the update strategy `OnDelete`, a copy changes when a person deletes it: `rollout` is null until all are updated.
 
 ### 4.3 `cronjobs` and `jobs`
 
@@ -290,7 +294,8 @@ the kubelet quotes a `subPathExpr` with its environment variables expanded.
 - `couldn't find key KEY in Secret `, `couldn't find key KEY in ConfigMap `
 - `container has runAsNonRoot and `, `container's runAsUser breaks non-root policy `
 
-- `container`: the first one the code applies to, init containers before the others. Null for `unplaced`, for `stuck_deleting`,
+- `container`: the first one the code applies to, init containers before the others; for a `crash_loop`, one that is not ready
+  before one that is. Null for `unplaced`, for `stuck_deleting`,
   and when no container is to blame (a dead node).
 - `reason`: Kubernetes' word, that of the waiting container or of the condition; null when there is none.
 - `since`: when the pod stopped being ready; for `unplaced`, when `PodScheduled` changed; for `oom`, when the container was
@@ -298,7 +303,9 @@ the kubelet quotes a `subPathExpr` with its environment variables expanded.
 - `exit_code`: that of the last end. `memory_limit_bytes`: the limit of the container that was killed.
 
 For a `crash_loop`, `reason` is the word of the last end (`Error`, `OOMKilled`, `StartError`), as `exit_code` is its code, and
-`CrashLoopBackOff` only when no last end is known: between two waits the word would otherwise change every minute.
+`CrashLoopBackOff` only when no last end is known: between two waits the word would otherwise change every minute. A container
+without a readiness probe is ready at each start: the agent keeps the first `since` in memory, so it can move once when the agent
+restarts.
 
 ### 4.5 `volumes`
 
@@ -362,6 +369,9 @@ Read only, and nothing else:
 - {apiGroups: [metrics.k8s.io], resources: [nodes, pods], verbs: [get, list]}
 - {apiGroups: [""], resources: [nodes/stats], verbs: [get]}
 ```
+
+It also asks `/version`, which every service account may read unless an administrator took that away: read when allowed,
+`git_version` null otherwise.
 
 In its own namespace, a Role lets it `patch` the one Secret that keeps the cluster's secret, by name. It cannot read that Secret
 through the API: it is mounted as a file. Never `nodes/proxy`, `exec`, ConfigMaps or any other Secret.
