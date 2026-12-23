@@ -130,7 +130,7 @@ def stub(network, entry, result):
     if error == "invalid_target":
         network.names[entry["host"]] = "0.0.0.0"
     elif error == "dns_failed":
-        network.names[entry["host"]] = socket.gaierror(-2, "unknown")
+        network.names[entry["host"]] = socket.gaierror(socket.EAI_NONAME, "unknown")
     elif error == "agent_error":
         network.pings[address] = ValueError("broken")
     elif entry["protocol"] == "icmp":
@@ -383,6 +383,27 @@ def test_contract_over_limit(agent, network):
     assert refused["offset_ms"] == 0
     same([refused], [expected])
     assert {one["outcome"] for one in by_id.values()} == {"passed"}
+
+
+@pytest.mark.parametrize("why", ["over_limit", "ping_unavailable"])
+def test_a_check_refused_while_it_runs_says_nothing_else(agent, network, why):
+    """Same id and version: its place in the list, or the account, changed."""
+    (entry,) = SCENARIOS["icmp_passed"]["config"]["uptime_checks"]
+    gate = network.pings["172.16.10.40"] = Gate(PingResult(3, [0.4], False))
+    config = {"uptime_checks": [entry], "interval": 10}
+    now = time.monotonic()
+    assert tick(agent, config, now - 5) == {"uptime_checks": []}
+    if why == "ping_unavailable":
+        agent.permissions = {"icmp_ping": False}
+    else:
+        others = [{"id": f"m{n}", "version": "1"} for n in range(300)]
+        config["uptime_checks"] = others + [entry]
+    told = tick(agent, config, now)["uptime_checks"]
+    gate.open.set()
+    told += tick(agent, config, now + 5)["uptime_checks"]
+    assert entry["id"] not in [one["id"] for one in told]
+    told = tick(agent, config, now + 60)["uptime_checks"]
+    assert [one["error"] for one in told if one["id"] == entry["id"]] == [why]
 
 
 @pytest.fixture

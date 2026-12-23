@@ -233,9 +233,52 @@ def test_what_the_system_still_holds_is_never_freed(windows, capsys):
     assert "still holds" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("ended", [0, 2])
+def test_what_the_system_never_ends_is_no_verdict(windows, ended):
+    never = (1e9, 0, 0, None)
+    silent = (1.0, 11010, 0, "no reply")
+    windows(*[silent] * ended, *[never] * (3 - ended))
+    with pytest.raises(OSError, match="never ended"):
+        icmp_windows.ping("10.0.0.1", 1)
+    # What a router said of the target stands.
+    windows((0.001, 11003, 0, "10.0.0.254"), never, never)
+    assert icmp_windows.ping("10.0.0.1", 1) == PingResult(3, [], True)
+
+
+@pytest.mark.parametrize("breaks", ["event", "send", "wait", "buffer"])
+def test_a_reply_wins_over_what_breaks_after_it(windows, monkeypatch, breaks):
+    # The first reply comes after the second request, which breaks.
+    fake = windows(ok(1.5, 1500), 87 if breaks == "send" else ok(0.5, 1))
+    if breaks == "event":
+        fake.events_left = 1
+    if breaks == "wait":
+        fake.failed_waits = {2}
+    if breaks == "buffer":
+        room = iter([ctypes.create_string_buffer(icmp_windows._BUFFER_BYTES)])
+        monkeypatch.setattr(ctypes, "create_string_buffer", lambda _n: take(room))
+    result = icmp_windows.ping("10.0.0.1", 2)
+    assert result.sent == (2 if breaks == "wait" else 1)
+    assert len(result.rtts) == 1 and not result.unreachable
+
+
+def take(room):
+    for one in room:
+        return one
+    raise MemoryError
+
+
+def test_no_memory_for_the_buffer_leaks_no_event(windows, monkeypatch):
+    fake = windows()
+    monkeypatch.setattr(ctypes, "create_string_buffer", lambda _n: take([]))
+    with pytest.raises(MemoryError):
+        icmp_windows.ping("10.0.0.1", 1)
+    made = 99 - fake.events_left
+    assert fake.closed == [("icmp", 7)] + [("event", n + 1) for n in range(made)]
+
+
 def test_what_the_system_gave_back_is_freed_by_the_next_ping(windows):
-    # The second packet has no event, while the first waits for its answer.
-    fake = windows(ok(1.5, 1), ok(0.001, 1), ok(0.001, 1), ok(0.001, 1))
+    # The second packet has no event, and the first is not answered.
+    fake = windows(ok(7.5, 1), ok(0.001, 1), ok(0.001, 1), ok(0.001, 1))
     fake.events_left = 1
     with pytest.raises(OSError):
         icmp_windows.ping("10.0.0.1", 2)
@@ -265,7 +308,8 @@ def test_a_system_that_ends_nothing_is_not_asked_for_ever(windows, monkeypatch):
     never = (1e9, 0, 0, None)
     fake = windows(*[never] * 9)
     for _ in range(2):
-        icmp_windows.ping("10.0.0.1", 1)
+        with pytest.raises(OSError, match="never ended"):
+            icmp_windows.ping("10.0.0.1", 1)
     with pytest.raises(OSError, match="too many"):
         icmp_windows.ping("10.0.0.1", 1)
     assert len(fake.answers) == 3

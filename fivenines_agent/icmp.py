@@ -65,6 +65,24 @@ def says_unreachable(e, version):
     return e.errno in _UNREACHABLE or (version == 6 and e.errno == errno.EADDRNOTAVAIL)
 
 
+# What an ICMP message, whatever it says, leaves on the socket for the next
+# call (the kernel's icmp_err_convert; ENONET has no name on Windows). Any
+# other error of a read is this machine's.
+_LEFT_BY_ICMP = _UNREACHABLE | {
+    errno.ECONNREFUSED,
+    errno.EMSGSIZE,
+    errno.ENOPROTOOPT,
+    errno.EOPNOTSUPP,
+    errno.EPROTO,
+    getattr(errno, "ENONET", 64),
+}
+
+
+def _left_by_icmp(e, version):
+    # EACCES: ICMPv6 "administratively prohibited".
+    return e.errno in _LEFT_BY_ICMP or (version == 6 and e.errno == errno.EACCES)
+
+
 # Linux values the socket module does not name.
 _SO_TIMESTAMPNS = 35
 _MSG_ERRQUEUE = 0x2000
@@ -190,13 +208,27 @@ class _SocketPing:
         self.poller.register(sock, select.POLLIN | select.POLLERR)
 
     def run(self):
+        # Something that breaks on this machine ends the sending. What was
+        # sent may still be answered, and what the network said stands.
+        broken = None
+        for step in (self._send_all, self._listen_to_the_last):
+            try:
+                step()
+            except OSError as e:
+                broken = e
+        if broken is not None and not self.rtts and not self.unreachable:
+            raise broken
+        return PingResult(self.sent, self.rtts, self.unreachable)
+
+    def _send_all(self):
         for sequence in range(1, PACKETS + 1):
             if not self._send(sequence):
-                break
+                return
             if sequence < PACKETS:
                 self._listen(time.monotonic() + GAP, sequence)
+
+    def _listen_to_the_last(self):
         self._listen(time.monotonic() + self.timeout)
-        return PingResult(self.sent, self.rtts, self.unreachable)
 
     def _send(self, sequence):
         """Send one request; False when the network is not there."""
@@ -243,8 +275,10 @@ class _SocketPing:
                 data, ancillary, _flags, source = self.sock.recvmsg(2048, 512)
             except BlockingIOError:
                 return
-            except OSError:
-                # An error about an earlier packet (_read_errors has it).
+            except OSError as e:
+                if not _left_by_icmp(e, self.target.version):
+                    raise
+                # About an earlier packet: _read_errors has the message.
                 return
             self._take_reply(data, ancillary, source, time.monotonic())
 
@@ -360,7 +394,8 @@ def _ping_command(address, timeout, family, count=PACKETS):
     completed = run_privileged(
         [command, "-n", "-c", str(count), "-W", str(wait), "--", address],
         # A second between two packets, then the wait, then a margin.
-        # run_privileged because a setuid ping cannot be killed.
+        # run_privileged, for a command the kernel itself holds: no kill ends
+        # it, and this thread must not wait for it.
         timeout=count - 1 + wait + 2,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,

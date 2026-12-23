@@ -92,6 +92,35 @@ def test_a_refused_check_answers_at_each_turn_without_running(scheduler):
     assert (one.started, one.ended) == (1060.0, 1060.0)
 
 
+def test_a_check_that_becomes_refused_ends_its_job(monkeypatch):
+    """Same id and version: over the limit now, or no ping any more."""
+    release = threading.Event()
+    ran = []
+    scheduler = CheckScheduler(run_threads=1)
+
+    def run(address):
+        ran.append(address)
+        release.wait(SOON)
+        return "late"
+
+    checks = [make("a", run=run), make("b", run=run)]
+    scheduler.begin(checks, 1000.0)
+    while not ran:
+        time.sleep(0.01)
+    refused = [one._replace(run=None, refused="no") for one in checks]
+    scheduler.begin(refused, 1010.0)
+    # Neither the one that runs nor the one that waits is waited for.
+    before = time.monotonic()
+    assert finished(scheduler) == []
+    assert time.monotonic() - before < SOON
+    release.set()
+    idle(scheduler)
+    assert ran == ["10.0.0.1"]
+    assert finished(scheduler, 0) == []
+    scheduler.begin(refused, 1060.0)
+    assert told(finished(scheduler)) == [("a", None, "no"), ("b", None, "no")]
+
+
 def test_a_check_still_running_when_due_again_is_over_budget_once(scheduler):
     release = threading.Event()
     calls = []
@@ -180,6 +209,41 @@ def test_a_trouble_that_lasts_is_said_once_an_hour(scheduler, monkeypatch, capsy
     assert "ENOBUFS" in turn(1, 1240.0)[0]
 
 
+@pytest.mark.parametrize("error", [MemoryError(), SystemExit()])
+@pytest.mark.parametrize("breaks", ["log", "result"])
+def test_a_trouble_that_cannot_be_told_costs_no_thread(monkeypatch, error, breaks):
+    """No memory left: the f-string of the log line, or the result, raises."""
+    scheduler = CheckScheduler(run_threads=2)
+    broken = [True]
+
+    def run(address):
+        if broken:
+            raise error
+        return address
+
+    def raises(*_args, **_more):
+        raise MemoryError
+
+    monkeypatch.setattr(threading, "excepthook", lambda _args: None)
+    checks = [make(str(n), run=run) for n in range(4)]
+    with monkeypatch.context() as patch:
+        if breaks == "log":
+            patch.setattr(check_scheduler, "log", raises)
+        else:
+            patch.setattr(check_scheduler, "Finished", raises)
+        for turn in range(3):
+            scheduler.begin(checks, 1000.0 + 60 * turn)
+            for _ in range(4):
+                idle(scheduler)
+                # What still waits gets its threads at the next tick.
+                scheduler.begin(checks, 1000.0 + 60 * turn)
+            assert not scheduler._any_busy()
+        broken.clear()
+    scheduler.forget()
+    scheduler.begin(checks, 2000.0)
+    assert [one.error for one in finished(scheduler)] == [None] * 4
+
+
 def test_at_most_25_checks_run_at_once(scheduler):
     lock = threading.Lock()
     running = []
@@ -226,6 +290,9 @@ def test_the_first_address_the_system_gives(monkeypatch):
         (socket.gaierror(socket.EAI_NONAME, "unknown"), "dns_failed"),
         (socket.gaierror(socket.EAI_AGAIN, "try again"), "dns_failed"),
         (socket.gaierror(socket.EAI_FAIL, "failed"), "dns_failed"),
+        # The name exists and has no address: glibc's number, then Windows'.
+        (socket.gaierror(-5, "no address"), "dns_failed"),
+        (socket.gaierror(11004, "no data"), "dns_failed"),
         (OSError(check_scheduler.errno.ECONNREFUSED, "refused"), "dns_failed"),
         # This machine's trouble, not the name's.
         (socket.gaierror(socket.EAI_MEMORY, "memory"), "agent_error"),

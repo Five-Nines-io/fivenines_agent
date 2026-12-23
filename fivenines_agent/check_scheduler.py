@@ -32,6 +32,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextlib import suppress
 from typing import Any, Callable, NamedTuple, Optional
 
 from fivenines_agent.check_address import ip_literal
@@ -68,7 +69,8 @@ _SERVER_ERRORS = (
 class Check(NamedTuple):
     """`id` and `version` are the server's words, returned as they came.
     `run` is called with the IP address of `host`; with `refused` set, nothing
-    runs and the check answers that at each of its turns."""
+    runs, what was running or waiting included, and the check answers that at
+    each of its turns."""
 
     id: str
     version: str
@@ -189,6 +191,10 @@ class CheckScheduler:
                 if slots.get(check_id) is not slot and slot.job is not None:
                     slot.job.over = True
             self._slots = slots
+            for check in checks:
+                slot = slots[check.id]
+                if check.refused is not None and slot.busy():
+                    slot.job.over = True
             for lane in (self._lookups, self._runs):
                 lane.waiting = deque(job for job in lane.waiting if not job.over)
             # The position settles equal waits, so two checks are never
@@ -265,14 +271,17 @@ class CheckScheduler:
                 self._end(job, end, error=DNS_FAILED)
 
     def _say(self, what, e):
-        # Never the message, which can quote the target.
-        code = getattr(e, "errno", None)
-        line = f"Checks: {what}: {type(e).__name__} {errno.errorcode.get(code, code)}"
-        now = time.monotonic()
-        again = now - self._said.get(line, -math.inf) >= _SAY_AGAIN
-        if again:
-            self._said[line] = now
-        log(line, "error" if again else "debug")
+        """Log it, or not at all: without memory, this raises too."""
+        with suppress(Exception):
+            # Never the message, which can quote the target.
+            code = getattr(e, "errno", None)
+            name = errno.errorcode.get(code, code)
+            line = f"Checks: {what}: {type(e).__name__} {name}"
+            now = time.monotonic()
+            again = now - self._said.get(line, -math.inf) >= _SAY_AGAIN
+            if again:
+                self._said[line] = now
+            log(line, "error" if again else "debug")
 
     def _staff(self, lane):
         """Start threads for what waits in `lane`, up to its size."""
@@ -285,17 +294,14 @@ class CheckScheduler:
         except Exception as e:
             # No thread or no memory left on the host. The threads already
             # there take what waits; without any, nobody would.
-            self._say("no thread to run a check", e)
             while lane.waiting and not lane.threads:
                 self._end(lane.waiting.popleft(), time.monotonic(), error=AGENT_ERROR)
+            self._say("no thread to run a check", e)
 
     def _next(self, lane):
-        """The job a thread of `lane` takes, or None: the thread then ends."""
-        if not lane.waiting:
-            lane.threads -= 1
-            return None
-        job = lane.waiting.popleft()
+        """The job a thread of `lane` takes; one must wait."""
         now = time.monotonic()
+        job = lane.waiting.popleft()
         if job.started is None:
             job.started = now
         if job.address is None:
@@ -305,17 +311,33 @@ class CheckScheduler:
     # Below, on the lanes' threads.
 
     def _work(self, lane):
-        while True:
-            with self._changed:
-                job = self._next(lane)
-            if job is None:
-                return
-            try:
-                lane.work(job)
-            except Exception as e:
+        counted = True
+        try:
+            while True:
                 with self._changed:
-                    self._say(f"a {lane.name} broke", e)
-                    self._end(job, time.monotonic(), error=AGENT_ERROR)
+                    if not lane.waiting:
+                        # With the lock still held: whoever queues a check
+                        # after this must not count on this thread.
+                        lane.threads -= 1
+                        counted = False
+                        return
+                    job = self._next(lane)
+                self._do(lane, job)
+        finally:
+            # Whatever ended it, a thread that is gone is not counted: enough
+            # of them would leave no room for one that works.
+            if counted:
+                with self._changed:
+                    lane.threads -= 1
+
+    def _do(self, lane, job):
+        try:
+            lane.work(job)
+        except BaseException as e:
+            with self._changed:
+                # First, so that nothing below leaves the check busy for ever.
+                self._end(job, time.monotonic(), error=AGENT_ERROR)
+                self._say(f"a {lane.name} broke", e)
 
     def _look_up(self, job):
         address = None

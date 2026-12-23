@@ -722,6 +722,30 @@ def test_the_ping_is_reported_on_both_systems(windows, refusal):
         assert probe.get_reasons().get("icmp_ping") == refusal
 
 
+@pytest.mark.parametrize(
+    "windows, remedy, not_there",
+    [
+        (False, "ping_group_range", "iphlpapi"),
+        (True, "iphlpapi", "ping_group_range"),
+    ],
+)
+def test_the_hint_for_the_ping_is_true_of_the_system(
+    windows, remedy, not_there, capsys, monkeypatch
+):
+    import fivenines_agent.permissions as perm
+    monkeypatch.setattr(perm, "_probe", None)
+    with patch(
+        "fivenines_agent.permissions.is_windows", return_value=windows
+    ), patch(
+        "fivenines_agent.permissions.ping_refusal", return_value="refused"
+    ), _patched_probe({"default": True}, exclude=("_can_send_ping",)):
+        perm.print_capabilities_banner()
+        line = perm.get_permissions()._format_unavailable("icmp_ping", "unavailable")
+    out = capsys.readouterr().out
+    assert remedy in line and not_there not in line
+    assert remedy in out and not_there not in out
+
+
 def test_banner_uses_windows_groups(capsys):
     """On Windows, the banner shows Windows groupings: its Services section holds
     Windows services only, its Networking one the ping only, and there is no

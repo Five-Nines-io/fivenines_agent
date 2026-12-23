@@ -172,9 +172,13 @@ def _last_error():
 class _Request:
     """One echo request the system has, or had."""
 
-    def __init__(self, event):
-        self.event = event
+    def __init__(self, kernel32):
+        # The buffer first: an event made before it would have no owner to
+        # close it when there is no memory left.
         self.buffer = ctypes.create_string_buffer(_BUFFER_BYTES)
+        self.event = kernel32.CreateEventW(None, 1, 0, None)
+        if not self.event:
+            raise OSError(_last_error(), "CreateEvent")
         self.sent_at = 0.0
         self.over = False
 
@@ -190,7 +194,7 @@ class _WindowsPing:
         self.sent = 0
         self.rtts = []
         self.unreachable = False
-        # A status that speaks of this machine, not of the target.
+        # What broke on this machine: no word about the target.
         self.broken = None
         if self.target.version == 6:
             self.reply_type = _Echo6Reply
@@ -204,29 +208,39 @@ class _WindowsPing:
             raise OSError(_last_error(), "IcmpCreateFile")
 
     def run(self):
+        # Something that breaks on this machine ends the sending. What was
+        # sent may still be answered, and what the network said stands.
         try:
-            for number in range(1, PACKETS + 1):
-                request = self._send()
-                if number < PACKETS:
-                    self._wait(request, GAP)
-                    if request.over:
-                        time.sleep(REPLY_GAP)
+            self._try(self._send_all)
             for request in self.requests:
-                self._wait(request, self._left(request))
+                self._try(self._wait, request, self._left(request))
+            if not all(request.over for request in self.requests):
+                self.broken = self.broken or OSError(0, "a request never ended")
         finally:
             self._close()
         if self.broken is not None and not self.rtts and not self.unreachable:
-            raise OSError(self.broken, "the ping did not leave this machine")
+            raise self.broken
         return PingResult(self.sent, self.rtts, self.unreachable)
+
+    def _try(self, step, *args):
+        try:
+            step(*args)
+        except (OSError, MemoryError) as e:
+            self.broken = e
+
+    def _send_all(self):
+        for number in range(1, PACKETS + 1):
+            request = self._send()
+            if number < PACKETS:
+                self._wait(request, GAP)
+                if request.over:
+                    time.sleep(REPLY_GAP)
 
     def _left(self, request):
         return request.sent_at + self.timeout + _LATE - time.perf_counter()
 
     def _send(self):
-        event = self.kernel32.CreateEventW(None, 1, 0, None)
-        if not event:
-            raise OSError(_last_error(), "CreateEvent")
-        request = _Request(event)
+        request = _Request(self.kernel32)
         self.requests.append(request)
         common = (
             _PAYLOAD,
@@ -243,7 +257,7 @@ class _WindowsPing:
             target.address[:] = self.target.packed
             replies = self.iphlpapi.Icmp6SendEcho2(
                 self.handle,
-                event,
+                request.event,
                 None,
                 None,
                 ctypes.byref(source),
@@ -253,7 +267,7 @@ class _WindowsPing:
         else:
             replies = self.iphlpapi.IcmpSendEcho2(
                 self.handle,
-                event,
+                request.event,
                 None,
                 None,
                 struct.unpack("=I", self.target.packed)[0],
@@ -305,7 +319,7 @@ class _WindowsPing:
         elif status != _TIMED_OUT:
             # 11050 "general failure" and its like: no adapter up, a local
             # firewall.
-            self.broken = int(status)
+            self.broken = OSError(int(status), "the ping did not leave this machine")
 
     def _close(self):
         if self.free():

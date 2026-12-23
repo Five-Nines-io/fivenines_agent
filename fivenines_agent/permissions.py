@@ -123,6 +123,18 @@ CAPABILITY_HINTS = {
     "windows_update": "requires the Windows Update registry keys and its COM API",
 }
 
+# What a capability of both systems takes on Windows, where it differs.
+WINDOWS_CAPABILITY_HINTS = {
+    "icmp_ping": "requires the Windows ping API (iphlpapi.dll) to open",
+}
+
+
+def _capability_hint(cap):
+    if is_windows() and cap in WINDOWS_CAPABILITY_HINTS:
+        return WINDOWS_CAPABILITY_HINTS[cap]
+    return CAPABILITY_HINTS.get(cap)
+
+
 # Banner group layout per OS. Each entry is (section title, [capability keys]).
 LINUX_BANNER_GROUPS = [
     (
@@ -441,7 +453,7 @@ class PermissionProbe:
     def _format_unavailable(self, cap, verb):
         """Build the operator-facing log line for an unavailable capability."""
         msg = f"Capability '{cap}' {verb}"
-        hint = CAPABILITY_HINTS.get(cap)
+        hint = _capability_hint(cap)
         if hint:
             msg += f": {hint}"
         reason = self._capability_reasons.get(cap)
@@ -1409,9 +1421,8 @@ def print_capabilities_banner():
             if cap == "cgroup" and status:
                 name = f"Cgroup {status}"
 
-            hint = ""
-            if not status and cap in CAPABILITY_HINTS:
-                hint = f" ({CAPABILITY_HINTS[cap]})"
+            hint = None if status else _capability_hint(cap)
+            hint = f" ({hint})" if hint else ""
 
             write_line(f"    {icon} {name}{hint}")
         write_line("")

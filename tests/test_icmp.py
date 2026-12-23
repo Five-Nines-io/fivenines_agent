@@ -385,6 +385,60 @@ def test_the_route_goes_away_halfway(network):
     assert (result.sent, len(result.rtts), result.unreachable) == (1, 1, True)
 
 
+@pytest.mark.parametrize("code", [errno.ENETDOWN, errno.EPERM])
+def test_a_send_that_breaks_after_a_reply_keeps_the_reply(network, code):
+    # The first reply, 2.5 s after its request, comes once sending stopped.
+    result = network.ping(
+        lambda s, p: [(2.5, "reply", reply(p))] if s == 1 else OSError(code, "x"),
+        timeout=3,
+    )
+    assert (result.sent, len(result.rtts), result.unreachable) == (1, 1, False)
+
+
+@pytest.mark.parametrize(
+    "code", [errno.EPERM, errno.EACCES, errno.ENOMEM, errno.ENOBUFS]
+)
+def test_a_reply_this_machine_cannot_read_is_no_verdict(network, code):
+    with pytest.raises(OSError) as raised:
+        network.ping(lambda *_: [(0.001, "raise", OSError(code, "x"))])
+    assert raised.value.errno == code
+    # Before a reply, or after one: the reply is there.
+    for broken_at, sent in ((0.001, 1), (0.5, 2)):
+        result = network.ping(
+            lambda s, p: (
+                [
+                    (broken_at, "raise", OSError(code, "x")),
+                    (0.002, "reply", reply(p)),
+                ]
+                if s == 1
+                else []
+            )
+        )
+        assert (result.sent, len(result.rtts)) == (sent, 1)
+
+
+@pytest.mark.parametrize(
+    "address, code",
+    [
+        ("10.0.0.1", errno.ECONNREFUSED),
+        ("10.0.0.1", errno.EMSGSIZE),
+        ("10.0.0.1", errno.EPROTO),
+        ("fd00::1", errno.EACCES),
+    ],
+)
+def test_what_a_routers_message_leaves_on_the_socket_is_not_ours(
+    network, address, code
+):
+    left = [(0.001, "raise", OSError(code, "x"))]
+    assert network.ping(lambda *_: left, address=address) == PingResult(3, [], False)
+
+
+def test_a_send_that_breaks_after_no_reply_is_no_verdict(network):
+    with pytest.raises(OSError):
+        network.ping(lambda s, _p: [] if s == 1 else OSError(errno.ENETDOWN, "x"))
+    assert network.socket.closed
+
+
 def test_a_local_firewall_is_not_the_targets_failure(network):
     with pytest.raises(PermissionError):
         network.ping(lambda _s, _p: PermissionError(errno.EPERM, "firewall"))
@@ -444,7 +498,9 @@ def test_a_socket_that_breaks_is_the_agents_trouble(
     refuse_socket(monkeypatch, getattr(errno, code))
     with pytest.raises(OSError):
         icmp.ping(address, 1)
-    assert icmp.ping_refusal() == f"the ICMP socket failed ({code})"
+    # Windows names it WSAENETDOWN.
+    name = errno.errorcode[getattr(errno, code)]
+    assert icmp.ping_refusal() == f"the ICMP socket failed ({name})"
 
 
 @pytest.mark.parametrize(

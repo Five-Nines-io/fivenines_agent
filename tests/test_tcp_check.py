@@ -102,6 +102,7 @@ def connect(monkeypatch, address="10.0.0.1", **fake):
     ],
 )
 def test_failures(monkeypatch, address, error, expected):
+    monkeypatch.setattr(tcp_check, "is_windows", lambda: False)
     result = connect(monkeypatch, address, error=error)
     assert result == ConnectResult(error=expected)
 
@@ -122,6 +123,26 @@ def test_failures(monkeypatch, address, error, expected):
 def test_a_local_trouble_is_no_verdict(monkeypatch, address, code):
     with pytest.raises(OSError):
         connect(monkeypatch, address, error=OSError(code, "x"))
+
+
+@pytest.mark.parametrize(
+    "code", [errno.EACCES, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL, errno.ETIMEDOUT]
+)
+def test_a_socket_that_cannot_be_made_is_no_verdict(monkeypatch, code):
+    def refuse(*_args):
+        raise OSError(code, "x")
+
+    monkeypatch.setattr(tcp_check, "is_windows", lambda: False)
+    monkeypatch.setattr(tcp_check.socket, "socket", refuse)
+    with pytest.raises(OSError):
+        tcp_connect("fd00::1", 80, 2)
+
+
+def test_the_firewall_of_a_windows_host_is_no_verdict(monkeypatch):
+    # Windows has one code for "your own firewall refuses", over IPv6 too.
+    monkeypatch.setattr(tcp_check, "is_windows", lambda: True)
+    with pytest.raises(OSError):
+        connect(monkeypatch, "fd00::1", error=OSError(errno.EACCES, "x"))
 
 
 @pytest.mark.parametrize("error", [ConnectionResetError(), BrokenPipeError()])

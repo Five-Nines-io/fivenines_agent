@@ -8,6 +8,7 @@ from contextlib import suppress
 from typing import NamedTuple, Optional
 
 from fivenines_agent.check_address import ip_literal
+from fivenines_agent.env import is_windows
 from fivenines_agent.icmp import says_unreachable
 
 # struct tcp_info: tcpi_rtt (microseconds) and tcpi_total_retrans.
@@ -32,34 +33,37 @@ def tcp_connect(address, port, timeout):
     broke is on this machine (no file descriptor left, a local firewall)."""
     target = ip_literal(address)
     family = socket.AF_INET6 if target.version == 6 else socket.AF_INET
-    try:
-        with socket.socket(family, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout)
-            started = time.perf_counter()
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        started = time.perf_counter()
+        # Of the errors here, only the connect's speak of the target.
+        try:
+            sock.connect((address, port))
+        except (ConnectionResetError, BrokenPipeError):
             # A target that accepts and cuts at once may have done both before
             # this thread looks: the connection opened. A closed port is
             # ECONNREFUSED, never a reset.
-            with suppress(ConnectionResetError, BrokenPipeError):
-                sock.connect((address, port))
-            elapsed = (time.perf_counter() - started) * 1000
-            # Not getpeername(): it fails once the target has cut.
-            source, source_port = sock.getsockname()[:2]
-            if source_port == port and ip_literal(source) == target:
-                # Nobody listens on this local port: the kernel picked it as
-                # the source port and connected the socket to itself.
-                return ConnectResult(error=REFUSED)
-            return ConnectResult(rtt_ms=_round_trip(sock, elapsed))
-    except ConnectionRefusedError:
-        return ConnectResult(error=REFUSED)
-    except TimeoutError:
-        return ConnectResult(error=TIMEOUT)
-    except OSError as e:
-        # Over IPv6 a firewall's "administratively prohibited", which firewalld
-        # answers by default, arrives as EACCES.
-        prohibited = target.version == 6 and e.errno == errno.EACCES
-        if prohibited or says_unreachable(e, target.version):
-            return ConnectResult(error=UNREACHABLE)
-        raise
+            pass
+        except ConnectionRefusedError:
+            return ConnectResult(error=REFUSED)
+        except TimeoutError:
+            return ConnectResult(error=TIMEOUT)
+        except OSError as e:
+            # Over IPv6 a firewall's "administratively prohibited", which
+            # firewalld answers by default, arrives as EACCES. On Windows
+            # EACCES is the firewall of this machine.
+            denied = target.version == 6 and e.errno == errno.EACCES
+            if (denied and not is_windows()) or says_unreachable(e, target.version):
+                return ConnectResult(error=UNREACHABLE)
+            raise
+        elapsed = (time.perf_counter() - started) * 1000
+        # Not getpeername(): it fails once the target has cut.
+        source, source_port = sock.getsockname()[:2]
+        if source_port == port and ip_literal(source) == target:
+            # Nobody listens on this local port: the kernel picked it as the
+            # source port and connected the socket to itself.
+            return ConnectResult(error=REFUSED)
+        return ConnectResult(rtt_ms=_round_trip(sock, elapsed))
 
 
 def _round_trip(sock, elapsed):
