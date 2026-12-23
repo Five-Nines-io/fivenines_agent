@@ -53,6 +53,9 @@ function Get-AgentFault([string]$Same, [Nullable[datetime]]$StartedAfter, [datet
     $seen = $Same
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     while ($true) {
+        # Before the look: a process seen after this moment was alive at it. The
+        # event log can take a second to read, and the process can end meanwhile.
+        $looked = Get-Date
         $agent = Get-AgentProcess
         $stops = @(Get-UnexpectedStops $Since)
         if ($stops.Count -gt 0) {
@@ -65,7 +68,7 @@ function Get-AgentFault([string]$Same, [Nullable[datetime]]$StartedAfter, [datet
             $seen = $agent
             $start = Get-AgentStart $agent
             if ($null -ne $StartedAfter -and $start -lt $StartedAfter) { return "the agent process $(($agent -split ' ')[0]) is from before" }
-            if (((Get-Date) - $start).TotalSeconds -ge $script:AgentHoldSeconds) { return $null }
+            if (($looked - $start).TotalSeconds -ge $script:AgentHoldSeconds) { return $null }
         } elseif ($watch.Elapsed.TotalSeconds -ge $script:AgentStartSeconds) {
             return "no agent process after $($script:AgentStartSeconds) seconds, the service is $((Get-Service -Name 'fivenines-agent' -ErrorAction SilentlyContinue).Status)"
         }
@@ -73,12 +76,13 @@ function Get-AgentFault([string]$Same, [Nullable[datetime]]$StartedAfter, [datet
     }
 }
 
-# What the service manager and the agent wrote, for a failure.
+# What the service manager and the agent wrote, for a failure. A link in the log
+# directory is not followed: it can lead to any file.
 function Get-AgentHistory([datetime]$Since = $script:AgentChecksSince) {
     Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; StartTime = $Since } -ErrorAction SilentlyContinue |
         Where-Object { $_.Message -match "Fivenines Monitoring Agent|fivenines-agent" } | Sort-Object TimeCreated |
         ForEach-Object { "{0:HH:mm:ss.fff} {1} {2}" -f $_.TimeCreated, $_.Id, ($_.Message -replace "\s+", " ") }
-    Get-ChildItem (Join-Path $env:ProgramData "fivenines_agent\logs") -File -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem (Join-Path $env:ProgramData "fivenines_agent\logs") -File -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) } | ForEach-Object {
         "===== $($_.Name) (last 40 lines)"
         Get-Content -LiteralPath $_.FullName -Tail 40 -ErrorAction SilentlyContinue
     }

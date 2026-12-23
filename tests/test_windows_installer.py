@@ -2690,10 +2690,40 @@ LOOKS_AT_RUNNING = {
 def _looks_at_running(code):
     """How many of these lines compare something with Running, wait for it, or
     call a function that does nothing more."""
-    operator = r"(?:-c?(?:eq|ne|match|notmatch|like|in|contains)\b|WaitForStatus\()"
-    running = r"[^\"'\n]*(?:[\"'][^\"'\n]*\bRunning\s*[\"']|::Running\b)"
-    call = r"(?<!function )\bWait-(?:Agent)?Running\b"
-    return len(re.findall(rf"(?mi)^(?!\s*#).*(?:{operator}{running}|{call}).*$", code))
+    operator = r"-[ci]?(?:eq|ne|(?:not)?(?:match|like|in|contains))\b"
+    running = r"(?:[\"'][^\"'\n]*\bRunning\s*[\"']|::Running\b)"
+    # A list, a variable or a type's name can stand between the two, nothing else.
+    between = r"(?:[ \t(@,$\[\].\w]|'[^'\n]*'|\"[^\"\n]*\")*"
+    look = (
+        rf"(?:{operator}|WaitForStatus\(){between}{running}"
+        # The constant can stand on the left.
+        rf"|{running}[\s)]*{operator}"
+        r"|(?<!function )\bWait-(?:Agent)?Running\b"
+    )
+    return len(re.findall(rf"(?mi)^(?!\s*#).*(?:{look}).*$", code))
+
+
+# Value: protects=the guard below, which counts what this finds; fails_when=a way to compare a service with Running is no longer found, the constant on the left included, or a line that compares nothing is; why_new=a comparison starting with the constant went unseen; seam=none; no_claim=a state kept in a variable of another name first
+@pytest.mark.parametrize(
+    "line, looks",
+    [
+        ('if ((Get-Service $s).Status -ne "Running") { throw }', 1),
+        ("if ('Running' -ne (Get-Service $s).Status) { throw }", 1),
+        ('if ("Running" -notin (Get-Service $s).Status) { throw }', 1),
+        ('if ((Get-Service $s).Status -ine "Running") { throw }', 1),
+        ("if ($s.Status -notin @('StartPending', 'Running')) { throw }", 1),
+        ("if ($s.Status -notin @($pending, 'Running')) { throw }", 1),
+        ("while ([ServiceControllerStatus]::Running -ne $s.Status) { }", 1),
+        ('$s.WaitForStatus("Running", "00:01:00")', 1),
+        ("Wait-Running $Label", 1),
+        ("function Wait-Running($Label) {", 0),
+        ("# if ('Running' -ne $s.Status) { throw }", 0),
+        ('Write-Error "Service did not reach Running"', 0),
+        ('if ($name -notin $excluded) { Write-Host "$name is Running" }', 0),
+    ],
+)
+def test_every_way_to_look_at_running_is_found(line, looks):
+    assert _looks_at_running(f"          {line}\n") == looks
 
 
 # Value: protects=the E2E's word that the agent runs: the service manager restarts a crashed agent after 10 seconds, so one look at Running passes on an agent that crashes at every start; fails_when=a step or a script takes one more look at Running, or waits for it, instead of calling Assert-AgentRunning; why_new=ten such looks were green whatever the agent did; seam=none; no_claim=that Assert-AgentRunning is red on such an agent, which only a Windows machine shows
@@ -2734,6 +2764,12 @@ def test_the_shared_check_of_a_running_agent():
     assert "Id = 7031, 7034; StartTime = $Since" in code
     assert '-not $Same) { return "no agent process was running before" }' in code
     assert "$start -lt $StartedAfter) { return" in code
+    # The age is the one at the look, whatever the event log takes to read.
+    look = re.search(
+        r"(?s)\$looked = Get-Date\n +\$agent = Get-AgentProcess\n(.*?)\n}", code
+    )
+    assert "($looked - $start).TotalSeconds -ge" in look.group(1)
+    assert "Get-Date" not in look.group(1)
     # The Windows tests job, a draft's too, shows that it still turns red.
     tests = _job(_read(WINDOWS_WORKFLOW), "test-windows")
     assert tests.count(". ./%s" % AGENT_RUNNING) == 1

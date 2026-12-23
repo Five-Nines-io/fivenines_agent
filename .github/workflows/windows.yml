@@ -1869,6 +1869,18 @@ jobs:
           $watch = [System.Diagnostics.Stopwatch]::StartNew()
           $script:Looks = @("14 " + (Get-Date).AddSeconds(-8).Ticks); $script:Look = 0; $script:Stops = @()
           if ($null -ne (Get-AgentFault @since) -or $watch.Elapsed.TotalSeconds -lt 1.5) { throw "an agent 8 seconds old was not held to its 10 seconds" }
+          # 5 seconds old when seen, gone while the event log is read: the 6
+          # seconds that read takes are not the agent's. Its start is set during
+          # the look, so a slow machine does not make it older.
+          function Get-UnexpectedStops { if ($script:Look -eq 1) { Start-Sleep -Seconds 6 } }
+          function Get-AgentProcess {
+            $script:Look++
+            if ($script:Look -eq 1) { return "15 " + (Get-Date).AddSeconds(-5).Ticks }
+          }
+          $script:Look = 0
+          $fault = Get-AgentFault @since
+          if ("$fault" -notlike "*is gone*") { throw "an agent that ended during a slow read of the event log: expected [is gone], got [$fault]" }
+          Write-Host "ok   an agent that ended during a slow read of the event log -> [$fault]"
 
       # fivenines_updater.ps1's functions, dot-sourced: the handle reader on
       # real files and links, signed releases on local mirrors, the
@@ -2852,7 +2864,10 @@ jobs:
             $scOut = & sc.exe config fivenines-agent start= delayed-auto 2>&1
             if ($LASTEXITCODE -ne 0) { throw "sc.exe config back to delayed-auto failed: $scOut" }
           }
+          $began = Get-Date
           Restart-Service -Name "fivenines-agent"
+          Assert-Installed
+          Assert-AgentRunning "back on its account" -StartedAfter $began
           Write-Host "A service running as another account is refused; its account is untouched."
 
           # On its account, the fallback after a failed msiexec starts the
