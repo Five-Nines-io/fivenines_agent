@@ -85,7 +85,8 @@ _MAIL_RE = re.compile(
 )
 # "?" and "#" in a word: a query or a fragment begins there. But not in the name
 # Azure's own programs give a call: "azure.BearerAuthorizer#WithAuthorization".
-_QUERY_RE = re.compile(r"(?:\?|(?<!Client)(?<!Authorizer)#)(?=\S)")
+_QUERY_RE = re.compile(r"\?|#(?=\S)")
+_CALL_RE = re.compile(r"""[\\"'(]*[\w.]+(?:Client|Authorizer)""")
 # What can be open before one, and what closes it.
 _OPENING_RE = re.compile(r"""\\*["'`]|\(""")
 _HOST_RE = re.compile(r"://([^\s\"'`\\/?#]*)")
@@ -168,16 +169,15 @@ def _names_a_user(text):
     return "@" in _NO_USER_RE.sub("", _MAIL_RE.sub("", text))
 
 
-def _query_end(text, at, start):
-    """Where the query that begins at `start` ends, its word being read from
-    `at`; None when nothing tells."""
-    head = re.split(r"\s", text[at:start])[-1]
+def _query_end(text, start, head):
+    """Where the query that begins at `start`, behind `head` in its word, ends;
+    None when nothing tells."""
     opened = _OPENING_RE.findall(head)
     if not opened:
         end = _BLANK_RE.search(text, start).start()
         return None if _OPENING_RE.search(text, start, end) else end
     mark = ")" if opened[-1] == "(" else opened[-1]
-    closed = re.compile(rf"\S*?(?<!\\)(?={re.escape(mark)}(?![\w\\\"'`]))")
+    closed = re.compile(rf"\S*?(?<!\\)(?={re.escape(mark)}[.,;:)\]}}>]*(?:\s|\Z))")
     found = closed.match(text, start)
     return found and found.end()
 
@@ -191,7 +191,16 @@ def _without_secrets(text):
             stop = host.start(1)
             break
     while (query := _QUERY_RE.search(text, at, stop)) is not None:
-        end = _query_end(text, at, query.start())
+        head = re.split(r"\s", text[at : query.start()])[-1]
+        if query[0] == "#":
+            begins = not _CALL_RE.fullmatch(head)
+        else:
+            # Behind a word, "?" ends a sentence.
+            begins = "://" in head or text[query.end() : query.end() + 1].strip()
+        if not begins:
+            at = query.end()
+            continue
+        end = _query_end(text, query.start(), head)
         if end is None:
             stop = query.start()
             break
@@ -227,7 +236,7 @@ def message(value):
         # A password can hold anything, and the text can say it again anywhere.
         known = _BEGINNING_RE.match(value)
         known = known[0] if known and "@" not in known[0] else ""
-        return clean(known + _REDACTED, MESSAGE_MAX)
+        return clean(_redact(known) + _REDACTED, MESSAGE_MAX)
     if len(value) > _READ_MAX:
         # Without its last word: half a token no longer looks like one.
         value = value[:_READ_MAX]
@@ -268,7 +277,7 @@ def image_name(value):
         pieces = " ".join([*path, name + colon + _COMMIT_RE.sub("", tag)])
         if redact(pieces) == pieces:
             return value
-    if _names_a_user(value):
+    if "@" in _NO_USER_RE.sub("", value):
         return _REDACTED
     # One address, whatever it holds.
     return clean(message(re.split(r"[?#]", value, maxsplit=1)[0]), STRING_MAX)

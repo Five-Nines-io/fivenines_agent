@@ -11,6 +11,7 @@ from fivenines_agent.cluster.texts import config_message, image_name, message
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+REFRESH = "Failed to refresh the Token for request to h.example"
 
 
 @pytest.mark.parametrize(
@@ -177,6 +178,13 @@ def test_only_objects_come_out_of_a_list():
         (r"\"https://h.example/a?b=c\" x", r"\"https://h.example/a\" x"),
         (r'"https://h.example/a?b=c\" planted" x', '"https://h.example/a[REDACTED]'),
         ("is it there? no", "is it there? no"),
+        (f"(azure.BearerAuthorizer#WithAuthorization: {REFRESH}",) * 2,
+        (f"https://h.example/a azure.BearerAuthorizer#WithAuthorization: {REFRESH}",)
+        * 2,
+        (
+            "https://h.example/azure.BearerAuthorizer#planted: no",
+            "https://h.example/azure.BearerAuthorizer no",
+        ),
         # "?token=" goes with its query, unless its value is elsewhere.
         ("GET https://h.example/a?token=planted: 401", "GET https://h.example/a 401"),
         ("https://h.example/a?token= planted", "https://h.example/a[REDACTED]"),
@@ -307,6 +315,10 @@ FAILED_VOLUME = 'MountVolume.SetUp failed for volume "media" : '
         ('"bob:pla nted@h.example" is no image', ""),
         ("refused for bob:planted@h.example", ""),
         ("//planted@h.example/share", ""),
+        (
+            f'MountVolume.SetUp failed for volume "{COMMIT}" : u:planted@h/a',
+            'MountVolume.SetUp failed for volume "[REDACTED_BLOB]" : ',
+        ),
         ("planted@sha256:5000/x", ""),
     ],
 )
@@ -336,6 +348,9 @@ def test_the_name_of_an_account_goes_alone(text, left):
 
 
 LEAKS = [
+    "(https://files.example/resource?filter=(active)&sig=planted)",
+    '"https://files.example/x? sig=planted"',
+    '"https://files.example/Client#planted"',
     'Head "https://shop:planted@registry.example.com:5000/v2/a?sig=planted#b": dial tcp',
     "https://[2001:db8::1]:443/x?planted",
     "https://a:pla/nted@example.com/x",
@@ -738,6 +753,7 @@ def test_any_other_config_text_stays(text):
         ("shop:pla'n ted@reg.example/x", "[REDACTED]"),
         ("shop:planted@sha256:5000/x", "[REDACTED]"),
         ("planted@registry.example.com", "[REDACTED]"),
+        ("shop:planted words@registry.example.com", "[REDACTED]"),
         ("shop:pla?nted@reg.example/x", "[REDACTED]"),
         ("reg.example/x?sig=planted", "reg.example/x"),
         ("x#planted", "x"),
