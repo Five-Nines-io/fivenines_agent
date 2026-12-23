@@ -85,6 +85,7 @@ def install(request, tmp_path):
         assert not (tmp_path / "servers.all").exists()
         # An index and its packages, fetched in the same try, count once.
         steps = calls.read_text(encoding="utf-8").splitlines()
+        run.said = [line for line in done.stdout.splitlines() if " try " in line]
         return done.returncode, [step for step, _ in groupby(steps)]
 
     return run
@@ -92,6 +93,7 @@ def install(request, tmp_path):
 
 def test_a_good_first_server_is_the_only_one_asked(install):
     assert install("ok", "dead") == (0, ["download all 60", "install all unlimited"])
+    assert install.said == []
 
 
 @pytest.mark.parametrize("first", ["slow", "dead"])
@@ -99,6 +101,7 @@ def test_a_slow_first_server_is_left_for_the_others(install, first):
     code, steps = install(first, "ok")
     assert code == 0
     assert steps == ["download all 60", "download others 60", "install all unlimited"]
+    assert len(install.said) == 1 and "first try" in install.said[0]
 
 
 def test_a_slow_server_is_better_than_none(install):
@@ -110,6 +113,8 @@ def test_a_slow_server_is_better_than_none(install):
         ["install all unlimited"],
         ["download all unlimited", "install all unlimited"],
     )
+    # The log tells the tries apart, so a slow step says how it went.
+    assert len(install.said) == len(steps) - 2
 
 
 def test_a_machine_without_the_list_still_installs(install):

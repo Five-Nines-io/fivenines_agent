@@ -1065,6 +1065,45 @@ def test_which_run_a_newer_one_cancels(event, ref, draft, group, cancels):
     assert _value(lines["cancel-in-progress"][4:-3], said) is cancels
 
 
+@pytest.mark.parametrize(
+    "event, ref, writes",
+    [
+        ("push", "refs/heads/main", True),
+        ("schedule", "refs/heads/main", True),
+        ("workflow_dispatch", "refs/heads/main", True),
+        ("pull_request", "refs/pull/1/merge", False),
+        ("push", "refs/heads/feature/x", False),
+        ("workflow_dispatch", "refs/heads/ci-x", False),
+        ("push", "refs/tags/v1.23.0", False),
+    ],
+)
+def test_only_main_writes_the_shared_cache(event, ref, writes):
+    # A branch's layers would replace main's, unread, for every run after it.
+    rules = re.findall(r"WRITE_CACHE: *(.*)", _code(_workflow()))
+    assert len(rules) == 1
+    rule = re.fullmatch(r"\$\{\{ (.*) \}\}", rules[0])
+    said = {"github.event_name": event, "github.ref": ref}
+    assert _value(rule[1], said) is writes
+
+
+def test_every_build_leaves_the_shared_cache_to_main():
+    # One more build, in any workflow, writes a cache by this rule or not at
+    # all: no other line may name one.
+    cache = "format('type=registry,ref={0}/{1}:buildcache%s', "
+    cache += "env.REGISTRY, steps.image.outputs.name) || '' }}"
+    reads = "cache-from: ${{ env.COLD_BUILD != 'true' && " + cache % ""
+    writes = "cache-to: ${{ env.WRITE_CACHE == 'true' && " + cache % ",mode=max"
+    words = r"(?i)cache-(to|from)|buildcache|type=registry"
+    found = []
+    for workflow in sorted(RELEASE_WORKFLOW.parent.glob("*.y*ml")):
+        code = _code(workflow.read_text(encoding="utf-8"))
+        named = [line.strip() for line in code.splitlines() if re.search(words, line)]
+        assert set(named) <= {reads, writes}, workflow.name
+        found += named
+    builds = re.findall(r"(?m)^    +uses: docker/build-push-", _workflow())
+    assert found == [reads, writes] * len(builds) and builds
+
+
 def test_every_job_that_waits_for_none_says_when_it_runs():
     # One added without the rule would run on a draft, unseen. The jobs behind
     # them are skipped with them, unless a status function says otherwise.
