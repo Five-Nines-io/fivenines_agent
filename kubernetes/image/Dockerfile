@@ -1,7 +1,6 @@
 # The image of the Kubernetes agent: `python -m fivenines_agent.cluster` and
-# what that program loads, nothing else. Built from the repository's root:
-#
-#   docker build -f kubernetes/image/Dockerfile .
+# what that program loads, nothing else. ci/kubernetes-image.sh builds it, from
+# the repository's root, and ci/kubernetes_image.py checks it.
 #
 # Python 3.11 and not a later one: from 3.13 on, Python refuses the certificate
 # of a cluster whose authority was made without the extensions of RFC 5280
