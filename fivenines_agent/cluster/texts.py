@@ -59,12 +59,12 @@ _PHRASE_START_RE = re.compile(
     rf"(?<=:\s)(?={_KNOWN_PHRASES})|(?<=bearer\s)(?=token:\s+invalid\ status\ code\b)",
     re.IGNORECASE,
 )
-# What announces a secret: "password=", "password: ", "password :", "--password ",
-# with a word stuck before it or not, the setting
-# of an iSCSI session ("...password -v "), and a key of a JSON text whose value
-# is quoted too, those of a registry's credentials included: 'secret "x-token":
-# not found' names a secret and holds none. And the port, the escape or the
-# character an address was refused for, which can be a part of its password.
+# What announces a secret: "password=", "password: ", "password :" and
+# "--password ", with a word stuck before the dashes or not; the setting of an
+# iSCSI session ("...password -v "); and a key of a JSON text whose value is
+# quoted too, those of a registry's credentials included: 'secret "x-token": not
+# found' names a secret and holds none. And the port, the escape or the character
+# an address was refused for, which can be a part of its password.
 _ASSIGNED_RE = re.compile(
     rf"{_LABELLED}\s*(?:=|:\s++(?!{_KNOWN_PHRASES})|:(?=\\*[\"'])|(?<=\s):(?=\S))"
     rf"|(?<![\w.-])(?=-|[\w.]*--){_LABELLED}{_NEXT}"
@@ -85,12 +85,23 @@ _NO_USER_RE = re.compile(
 # A mail address that is a word of its own: an account, in a refusal. No label
 # ends one: "bob@h.example.password: x".
 _MAIL = rf"[\w.%+-]+@[\w-]+(?:\.[\w-]+)*\.(?![\w-]*(?i:{_LABEL}))[\w-]+"
-_MAIL_RE = re.compile(
-    rf"(?<!\S)(?:{_MAIL}|\"{_MAIL}\"|'{_MAIL}'|\({_MAIL}\)|<{_MAIL}>)(?=[.,;:]?(?!\S))"
+_WRAPPED = rf"'{_MAIL}'|\({_MAIL}\)|<{_MAIL}>"
+_WORD_ENDS = r"(?=[.,;:]?(?!\S))"
+_MAIL_RE = re.compile(rf"(?<!\S)(?:{_MAIL}|\"{_MAIL}\"|{_WRAPPED}){_WORD_ENDS}")
+_QUOTED_MAIL_RE = re.compile(rf"(?<!\S)\"{_MAIL}\"{_WORD_ENDS}")
+_WRAPPED_MAIL_RE = re.compile(rf"(?<!\S)(?:{_WRAPPED}){_WORD_ENDS}")
+# It is no account when it only ends what was opened before it, which can be an
+# address with a blank in its password: "bob:my password@h.example ". A quote
+# opens where a word begins, or stuck to what follows it, but in "can't". In
+# parentheses, only behind a ":" as in that address, "(user bob@h.example ...)"
+# being an account, or where they hold the name of an image.
+_QUOTES = (re.compile(r'(?<!\\)"'), re.compile(r'\\+"'))
+_OPEN_USER_RE = re.compile(
+    r"""(?:(?<![^\s(\[{=:,])\\*["'`]|(?:["`]|(?<![A-Za-z])'|'(?=[^\s"'`:]+:\S))(?=[^\s.,;:)\]}>]))"""
+    r"""[^'"`]*@|\((?:[^():]|:(?=\s))*:(?=\S)[^()]*@|repository name \([^()]*@"""
 )
 # "?" and "#", escaped or not: a query or a fragment begins there, before a blank
-# too. But not in
-# the name Azure's own programs give a call:
+# too. But not in the name Azure's own programs give a call:
 # "azure.BearerAuthorizer#WithAuthorization: ".
 _QUERY_RE = re.compile(r"[?#]|%(?:3F|23)", re.IGNORECASE)
 _CALL_RE = re.compile(r"""[\\"'(]*[\w.]+(?:Client|Authorizer)#[A-Z][A-Za-z]*:\s""")
@@ -177,7 +188,11 @@ _WARNING_REASONS = frozenset(
 
 def _names_a_user(text):
     """Whether an "@" of `text` can come after a user name or a password."""
-    return "@" in _NO_USER_RE.sub("", _MAIL_RE.sub("", text))
+    text = _NO_USER_RE.sub("", _QUOTED_MAIL_RE.sub('""', text))
+    if any("@" in "".join(quote.split(text)[1::2]) for quote in _QUOTES):
+        return True
+    text = _WRAPPED_MAIL_RE.sub("", text)
+    return "@" in _MAIL_RE.sub("", text) or bool(_OPEN_USER_RE.search(text))
 
 
 def _query_end(text, start, head):

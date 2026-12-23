@@ -347,6 +347,14 @@ def test_a_text_with_a_user_or_a_password_keeps_its_beginning_only(text, left):
         ),
         ("no role for app@shop.example, denied", "no role for [REDACTED], denied"),
         ("(app@shop.example) <a.b+c@h.example>.", "[REDACTED] [REDACTED]."),
+        ('user "app@shop.example", denied', "user [REDACTED], denied"),
+        (
+            'Error 403: "x" (user app@shop.example may not)',
+            'Error 403: "x" (user [REDACTED] may not)',
+        ),
+        ("(so: user app@shop.example may not)", "(so: user [REDACTED] may not)"),
+        ("can't find app@shop.example now", "can't find [REDACTED] now"),
+        (r"\"x\" for app@shop.example now", r"\"x\" for [REDACTED] now"),
         # No user comes before these.
         (
             f'image "reg/x@{DIGEST}" is gone',
@@ -364,6 +372,24 @@ LEAKS = [
     '"https://files.example/x? sig=planted"',
     '"https://files.example/Client#planted"',
     'Head "https://shop:planted@registry.example.com:5000/v2/a?sig=planted#b": dial tcp',
+    'Failed to apply default image tag "bob:planted two@h.example ": invalid',
+    'image "bob:planted two@h.example, x" bad',
+    'image "planted two@h.example ',
+    r"image \"bob:planted two@h.example \" bad",
+    r'image "x\"bob:planted two@h.example, x\"" bad',
+    "image 'bob:planted two@h.example ' bad",
+    "image `bob:planted two@h.example, x` bad",
+    "repository name (bob:planted two@h.example ) must be lowercase",
+    "x}`bob:planted two@h.example, x",
+    "https://h.example'bob:planted two@h.example, x",
+    r"image \"x 'y' bob:planted two@h.example \" bad",
+    "image \"x 'y' bob:planted two@h.example \" bad",
+    "image ' bob:planted two@h.example ' bad",
+    r"\"x \" bob:planted two@h.example now",
+    "(so: bob:planted two@h.example ) bad",
+    "repository name (planted two@h.example ) must be lowercase",
+    r"\"\"bob:planted two@h.example, x",
+    "http://h.example:80'bob:planted two@h.example, x",
     "https://[2001:db8::1]:443/x?planted",
     "https://a:pla/nted@example.com/x",
     "https://a:pla?nted@example.com/x",
@@ -613,7 +639,19 @@ def test_a_long_text_takes_no_time():
     "piece",
     ["a", "a b ", "a.-", "pass", "-pass", "token-", "x-token.", "token= "]
     + ["pass='a' ", 'pass="a" ', "secret -v ", "--password x ", "pass    "]
-    + ['"x?a" ', "(x?a=b) ", "x?a ", 'x"?', "://a ", "a-", "'x' y?a ", "%3F"],
+    + [
+        '"x?a" ',
+        "(x?a=b) ",
+        "x?a ",
+        'x"?',
+        "://a ",
+        "a-",
+        "'x' y?a ",
+        "%3F",
+        "'a",
+        "(a:b",
+        "a@b.c ",
+    ],
 )
 def test_what_a_text_costs_follows_its_length(piece):
     """A push can have 10,000 of them, and a read has 45 seconds. Four times
