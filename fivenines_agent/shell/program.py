@@ -58,6 +58,7 @@ class Program:
         self._clock = clock
         self._network = network
         self.wake = Wake()
+        self._leave_at = float("inf")
 
     def _agent_connected(self) -> bool:
         """Only the agent's account may open a session. The mode of the socket
@@ -118,6 +119,7 @@ class Program:
             running.run(messages, stopped)
         finally:
             self._link = running.link
+            self._leave_at = running.leave_at
 
     def _wait(self, link: Link, until: float, events: int | None = None) -> None:
         wants = {link.fileno(): link.events if events is None else events}
@@ -126,7 +128,7 @@ class Program:
 
     def _leave(self) -> None:
         """Our last words, for as long as the agent takes them."""
-        limit = self._clock() + LEAVE_LIMIT
+        limit = min(self._leave_at, self._clock() + LEAVE_LIMIT)
         while self._link and self._link.waits and self._clock() < limit:
             self._wait(self._link, limit, select.POLLOUT)
             self.wake.told_to_stop()  # it is what we do

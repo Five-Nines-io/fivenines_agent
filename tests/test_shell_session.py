@@ -747,6 +747,29 @@ def test_the_time_is_looked_at_before_what_arrives(arrives):
     assert (both.session.reason, both.session._ended_at) == (3, 3600.0)
 
 
+def test_the_last_output_comes_between_the_end_and_the_seal():
+    both = Both().start()
+    session = both.session
+    with pytest.raises(ValueError):
+        session.last_output(1.0, b"too early")
+    session.seal(1.0)  # nothing to seal yet
+    assert session.recording_hash == ""
+    session.end(2.0, 11)
+    session.store_message(2.0, both.store.stored())
+    assert not session.recording_whole and session.recording_hash == ""
+    session.last_output(2.1, b"what it held")
+    session.seal(2.2)
+    whole = session.recording_hash
+    session.seal(2.3)  # once
+    with pytest.raises(ValueError):
+        session.last_output(2.3, b"too late")
+    both.carry(2.3)
+    assert session.recording_hash == whole and both.store.ended == 11
+    verdict, text = both.store.verdict()[:2]
+    assert verdict == "whole" and b"what it held" in text
+    assert b"what it held" not in both.page.shown
+
+
 def test_the_last_chunk_is_the_only_last_one():
     both = Both().start()
     both.run(0.0, 6.0)

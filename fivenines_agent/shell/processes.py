@@ -9,6 +9,7 @@ import signal
 from collections.abc import Collection
 
 STOP_ROUNDS = 20
+TAKE_MOST = 256  # dead children, each time the loop looks
 
 
 def _table() -> dict[int, tuple[int, int]]:
@@ -66,13 +67,21 @@ def has_ended(pid: int) -> bool:
         return True
 
 
-def take_away_others(keep: Collection[int]) -> None:
+def take_away_others(keep: Collection[int]) -> bool:
     """The dead children that are not in `keep`: what a program in the terminal
     left behind becomes ours, and a dead one holds its number until then. One of
-    `keep` is there, else the kernel has nothing to look at and says so."""
+    `keep` is there, else the kernel has nothing to look at and says so.
+
+    True: there may be more. A program can make them as fast as they are taken away,
+    and the caller has limits to look at.
+    """
     look = os.WEXITED | os.WNOHANG | os.WNOWAIT
-    while (dead := os.waitid(os.P_ALL, 0, look)) and dead.si_pid not in keep:
+    for _ in range(TAKE_MOST):
+        dead = os.waitid(os.P_ALL, 0, look)
+        if not dead or dead.si_pid in keep:
+            return False
         os.waitpid(dead.si_pid, 0)
+    return True
 
 
 def _take_away(pids: Collection[int]) -> None:

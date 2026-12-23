@@ -153,6 +153,8 @@ class Terminal:
             except BlockingIOError:
                 break
             except OSError:  # EIO
+                more = b""
+            if not more:
                 self.over = True
                 break
             data += more

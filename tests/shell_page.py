@@ -132,6 +132,7 @@ class Both:
     def carry(self, now):
         """Everything both ways, until nobody has anything to say."""
         session, page, store = self.session, self.page, self.store
+        session.seal(now)  # as the program does, once nothing runs any more
         while session.to_page or session.to_store:
             messages = empty(session.to_page)
             asked = len(page.keepalives)

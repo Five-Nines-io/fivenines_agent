@@ -49,7 +49,7 @@ class Relayed:
     def __init__(self, session: Session, say: Callable[[str], None], now: float):
         self._session = session
         self._say = say
-        self._leave_at = self._words_until = NEVER
+        self.leave_at = self._words_until = NEVER  # `leave_at`: after a TERM
         # The request came on the first one, which is up then.
         self._machine = _Side(True, NEVER)
         self._recording = _Side(False, now)
@@ -66,7 +66,7 @@ class Relayed:
         until = NEVER if self._recording.done else session.store_until
         dials = [side.dial_at for side in self._sides.values()]
         words = NEVER if self._machine.done else self._words_until
-        return min(session.next_time(), until, self._leave_at, words, *dials)
+        return min(session.next_time(), until, self.leave_at, words, *dials)
 
     # --- what the agent says ----------------------------------------------------
 
@@ -155,7 +155,7 @@ class Relayed:
 
     def stop(self, now: float, reason: int) -> None:
         """A TERM: the session ends, and we leave soon, whatever is left."""
-        self._leave_at = min(self._leave_at, now + STOP_LIMIT)
+        self.leave_at = min(self.leave_at, now + STOP_LIMIT)
         if self._session.reason is None:
             self._session.end(now, reason)
 
@@ -181,7 +181,7 @@ class Relayed:
                 self._hang_up(RECORDING, "no_recording")
             elif now >= session.store_until:
                 self._hang_up(RECORDING, "too_late")
-        if now >= self._leave_at:
+        if now >= self.leave_at:
             self._hang_up(MACHINE, "stopping")
             self._hang_up(RECORDING, "stopping")
         for which, side in self._sides.items():

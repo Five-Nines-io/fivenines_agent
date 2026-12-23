@@ -190,6 +190,17 @@ def test_an_agent_that_does_not_read_is_left_after_10_seconds(fake, monkeypatch)
     assert not agent.program._link.waits
 
 
+def test_after_a_term_the_last_words_have_no_time_of_their_own(fake, monkeypatch):
+    monkeypatch.setattr(program, "LEAVE_LIMIT", 5.0)
+    agent = Agent(fake)
+    agent.program._link.say([bytes(60_000)] * 100)
+    agent.program._leave_at = agent.program._clock() + 0.05
+    agent.program._leave()
+    assert agent.program._link.waits
+    assert agent.program._clock() < agent.program._leave_at + 4.0
+    agent.here.close()
+
+
 def test_it_waits_and_does_not_turn_in_circles(fake, monkeypatch):
     turns = []
     waits = link.select.poll

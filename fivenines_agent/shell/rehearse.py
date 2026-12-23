@@ -116,5 +116,7 @@ def rehearse() -> None:
         session.output(0.0, piece)
     send(3, TYPED, b"exit\r")
     send(4, PAGE_CLOSE)
-    if session.reason != CLOSED_BY_PERSON or not session.to_store:
+    session.last_output(0.0, b"bye")
+    session.seal(0.0)
+    if session.reason != CLOSED_BY_PERSON or not session.recording_hash:
         raise RuntimeError("the rehearsal of a session did not end as it must")

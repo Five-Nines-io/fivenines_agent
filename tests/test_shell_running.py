@@ -7,6 +7,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -20,6 +21,7 @@ from fivenines_agent.shell import (
     processes,
     relayed,
     running,
+    session,
     terminal,
 )
 from fivenines_agent.shell.link import Link
@@ -224,6 +226,77 @@ def test_what_is_typed_into_a_stall_runs_when_it_ends(tmp_path, stalled):
     assert stalled.page.shown.count(b"1234567\r\n") == 200_000
     assert b"\r\n66" in stalled.page.shown
     assert stalled.store.verdict()[0] == "whole"
+
+
+def test_what_runs_is_seen_or_does_not_run(tmp_path, stalled):
+    """A page that acknowledges nothing hides nothing: its typing waits as well."""
+    proof = tmp_path / "ran"
+    stalled.type("typed", b"\x03")
+    stalled.type("typed", b"touch %s; exit\n" % str(proof).encode())
+    stalled.later(170.0)
+    for _ in range(3):
+        stalled.type("stay")
+        time.sleep(0.1)
+    assert not proof.exists()
+    stalled.type("close")
+    stalled.until(lambda: stalled.page.closed)
+    stalled.send(stalled.page.ack())
+    stalled.end()
+    assert stalled.store.verdict()[0] == "whole" and stalled.store.ended == 2
+    assert not proof.exists()
+
+
+@pytest.mark.parametrize("end", ["close", "term"])
+def test_what_the_terminal_still_holds_at_an_end_is_recorded(
+    tmp_path, agent, monkeypatch, end
+):
+    """What ran is in the recording, also when the page never got it."""
+    proof, read, hides = tmp_path / "ran", terminal.Terminal.read, [False]
+    monkeypatch.setattr(
+        terminal.Terminal, "read", lambda self: b"" if hides[0] else read(self)
+    )
+    agent.open()
+    hides[0] = True  # the loop does not come to it before the end
+    agent.type("typed", b"echo la''st; touch %s; sleep 1000\n" % str(proof).encode())
+    wait_for(proof.exists)
+    ends = running.end_all
+
+    def shows(spare):
+        hides[0] = False
+        return ends(spare)
+
+    monkeypatch.setattr(running, "end_all", shows)
+    if end == "close":
+        agent.type("close")
+    else:
+        agent.program.wake.stop()
+    agent.end()
+    assert (agent.program._leave_at < float("inf")) == (end == "term")
+    verdict, text = agent.store.verdict()[:2]
+    assert verdict == "whole" and b"last" not in agent.page.shown
+    assert b"last\\r\\n" in text
+
+
+def test_the_recording_is_sealed_once_nothing_runs(agent, monkeypatch):
+    """What a program shows until it is killed is in it."""
+    looks, seal = [], session.Session.seal
+    ends = running.end_all
+
+    def left(spare):
+        looks.append(ends(spare))
+        return looks[-1] or len(looks) < 4  # some of them take their time
+
+    def seals(self, now):
+        looks.append("sealed")
+        seal(self, now)
+
+    agent.open()
+    monkeypatch.setattr(running, "end_all", left)
+    monkeypatch.setattr(session.Session, "seal", seals)
+    agent.type("close")
+    agent.end()
+    assert looks.index("sealed") == len(looks) - 1 >= 4
+    assert agent.program._leave_at == float("inf")  # no TERM came
 
 
 def test_what_is_typed_into_a_stall_never_runs_after_180_seconds(tmp_path, stalled):
@@ -460,14 +533,45 @@ def test_an_error_of_ours_leaves_nothing(fake, agent, monkeypatch):
     nothing_is_left(fake)
 
 
+# Each time one process that nobody waits for.
+FLOOD = """
+import os
+while True:
+    if os.fork() == 0:
+        os.fork()
+        os._exit(0)
+    os.wait()
+"""
+
+
+def test_orphans_never_hold_the_loop(tmp_path, agent, monkeypatch):
+    """More dead children than are taken away: the loop still looks at its limits."""
+    monkeypatch.setattr(processes, "TAKE_MOST", 1)
+    script = tmp_path / "flood.py"
+    script.write_text(FLOOD)
+    taken, take = [], running.take_away_others
+    monkeypatch.setattr(
+        running, "take_away_others", lambda keep: taken.append(take(keep)) or taken[-1]
+    )
+    agent.open()
+    agent.type("typed", f"{sys.executable} {script}\n".encode())
+    wait_for(lambda: sum(taken) > 20)
+    agent.program.wake.stop()
+    agent.end()
+    assert agent.page.closed == 11 and agent.store.verdict()[0] == "whole"
+    assert not any("do not end" in line for line in agent.lines)
+
+
 def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
-    monkeypatch.setattr(running, "END_LIMIT", 0.2)
+    monkeypatch.setattr(running, "SEAL_LIMIT", 0.1)
+    monkeypatch.setattr(running, "END_LIMIT", 0.3)
     monkeypatch.setattr(running, "end_all", lambda spare: 2)
     agent.open()
     os_pid = next(x for x in agent.lines if "is process" in x).rsplit(" ", 1)[1]
     agent.type("close")
     agent.end()
     assert any("2 of its processes do not end" in x for x in agent.lines)
+    assert agent.store.verdict()[0] == "whole"  # it does not wait for them
     os.kill(int(os_pid), signal.SIGKILL)
     os.waitpid(int(os_pid), 0)
 

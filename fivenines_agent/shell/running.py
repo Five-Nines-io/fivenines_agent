@@ -27,6 +27,7 @@ WRITE_MOST = 4096
 LAST_READS = 4  # of 32,768 bytes: what a shell that exits leaves behind
 END_EVERY = 0.05
 END_LIMIT = 10.0  # for a process that the kernel holds
+SEAL_LIMIT = 2.0  # for the recording, which does not wait for that one
 
 WORDS = {
     1: "exit",
@@ -73,10 +74,16 @@ class Running:
         self._terminal: Terminal | None = None
         self._clean = False  # the terminal is closed and nothing is left of it
         self._clean_at = NEVER
-        self._clean_until = NEVER
+        self._clean_until = self._seal_until = NEVER
+        self._more_dead = False
 
     def _say(self, text: str) -> None:
         self._log(f"session {self._opened.session}: {text}")
+
+    @property
+    def leave_at(self) -> float:
+        """The latest, after a TERM."""
+        return self._relayed.leave_at
 
     def run(self, messages: list[bytes], stopped: bool) -> None:
         """`messages` came right behind the request, `stopped` is a TERM that
@@ -119,11 +126,11 @@ class Running:
             wants[self.link.fileno()] = self.link.events
         if self._terminal:
             events = select.POLLIN if self._session.reads_terminal else 0
-            events |= select.POLLOUT if self._session.to_terminal else 0
+            events |= select.POLLOUT if events and self._session.to_terminal else 0
             if events:  # without it the kernel would still say that it is over
                 wants[self._terminal.fileno()] = events
         until = min(self._relayed.next_time(), self._clean_at)
-        wait(until - self._clock(), wants)
+        wait(0 if self._more_dead else until - self._clock(), wants)
 
     # --- the agent ------------------------------------------------------------------
 
@@ -187,7 +194,7 @@ class Running:
 
     def _carry(self, now: float, terminal: Terminal) -> None:
         session = self._session
-        take_away_others({terminal.pid, *self._spare})
+        self._more_dead = take_away_others({terminal.pid, *self._spare})
         if terminal.over or has_ended(terminal.pid):
             for _ in range(LAST_READS):
                 data = terminal.read()
@@ -196,9 +203,9 @@ class Running:
             session.exited(now)
             return
         terminal.resize(session.size)
-        if session.to_terminal:
+        if session.to_terminal and session.reads_terminal:
             # The session was asked just before (`tick`): typing that is too late
-            # is gone.
+            # is gone. Nothing runs whose output would not be read.
             session.taken(now, terminal.write(bytes(session.to_terminal[:WRITE_MOST])))
         if session.reads_terminal and (data := terminal.read()):
             session.output(now, data)
@@ -208,20 +215,34 @@ class Running:
     def _end(self, now: float) -> None:
         """Nobody types any more, then nothing of it is left, then its place is
         another's. The recording can still be on its way."""
+        self._more_dead = False
         if self._clean_until == NEVER:
             self._clean_until = now + END_LIMIT
-            word = WORDS[self._session.reason or ERROR]
-            seal = self._session.recording_hash or "nothing was recorded"
-            self._say(f"ended: {word}. The recording's hash: {seal}")
+            self._seal_until = now + SEAL_LIMIT
         self._clean_at = now + END_EVERY
-        self._close_terminal()
         left = end_all(self._spare)
+        if self._seal_until != NEVER and (not left or now >= self._seal_until):
+            self._seal_until = NEVER
+            self._seal(now)
         if left and now < self._clean_until:
             return
         if left:
             self._say(f"{left} of its processes do not end")
         self._clean, self._clean_at = True, NEVER
         self._place.leave()
+
+    def _seal(self, now: float) -> None:
+        """What was shown until the last program ended is in the recording."""
+        session, terminal = self._session, self._terminal
+        for _ in range(LAST_READS if terminal else 0):
+            data = terminal.read() if terminal else b""
+            if data:
+                session.last_output(now, data)
+        self._close_terminal()
+        session.seal(now)
+        word = WORDS[session.reason or ERROR]
+        seal = session.recording_hash or "nothing was recorded"
+        self._say(f"ended: {word}. The recording's hash: {seal}")
 
     def _close_terminal(self) -> None:
         if self._terminal:

@@ -7,7 +7,11 @@ arrives, with the time of a clock that counts a suspended machine
 
 It calls `tick` right before it starts the terminal too, then asks
 `wants_terminal` again, which looks at no clock; and right before it gives
-`to_terminal` to the terminal: typing that is too late is gone then.
+`to_terminal` to the terminal: typing that is too late is gone then. It gives it
+only while `reads_terminal` says so: what runs is seen, or does not run.
+
+Once there is a `reason`, it ends what still runs, brings what the terminal held
+to `last_output`, then calls `seal`: only then is the recording whole.
 
 It leaves in `to_page` and `to_store` what the socket has not taken yet. An
 `ack` and a `stored` prove nothing, so what is still there counts by itself:
@@ -92,7 +96,7 @@ class Session:
         self.to_terminal = bytearray()
         self.size: tuple[int, int] = (80, 24)
         self.reason: int | None = None  # why it ended: the terminal is closed then
-        self.recording_hash = ""
+        self.recording_hash = ""  # once it is sealed
         self.page_over = False  # nothing more to say to the page: hang up
         self.store_over = False  # the server that stores broke the protocol
 
@@ -246,15 +250,29 @@ class Session:
     # --- the end ------------------------------------------------------------------
 
     def _finish(self, now: float, reason: int) -> None:
-        """The terminal is over: the recording ends, and no typing is left."""
+        """Nothing is typed any more. The recording waits for its last output."""
         self._say_size(now)  # the last one may still wait for room in the store
         self.reason, self._ended_at = reason, now
         self._sign_at = NEVER
         self.to_terminal.clear()
-        if self._text is not None:
-            self.recording_hash = self._text.end(now)
-            self._record(now)
-        self.to_store += self._storage.finish(reason)
+        if self._text is None:
+            self.to_store += self._storage.finish(reason)
+
+    def last_output(self, now: float, data: bytes) -> None:
+        """What the terminal still held at the end: the page has its `close`."""
+        check_output(data)
+        if self.reason is None or self._text is None or self.recording_hash:
+            raise ValueError("not the time of the last output")
+        self._text.output(now, data)
+        self._record(now)
+
+    def seal(self, now: float) -> None:
+        """Nobody can show anything more: the recording ends, once."""
+        if self.reason is None or self._text is None or self.recording_hash:
+            return
+        self.recording_hash = self._text.end(now)
+        self._record(now)
+        self.to_store += self._storage.finish(self.reason)
 
     def _close(self, now: float, reason: int) -> None:
         if self.reason is None:
@@ -372,7 +390,7 @@ class Session:
         if text and not self._chunk:
             self._chunk_since = now
         self._chunk += text
-        over = self.reason is not None
+        over = bool(self.recording_hash)
         while self._chunk and (
             over or len(self._chunk) >= BODY_MAX or now >= self._chunk_at
         ):

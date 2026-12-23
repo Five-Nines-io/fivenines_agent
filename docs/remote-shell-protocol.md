@@ -257,8 +257,8 @@ the zeros and their number.
   goes to the terminal, never the bytes. A U+FEFF at the start is kept (`ignoreBOM: true` in a browser).
 - **The page and the recording come from the same bytes, in the same order.** A recording that is `whole` (section 9)
   has all the bytes that the page got. It has more when the page did not get them all: what was sent and never
-  arrived, a window at most (section 8), and the output that waited when a `close` left at once. A character that is
-  cut where the page stops is a U+FFFD on the page, and whole in the recording if the terminal gave its end.
+  arrived, a window at most (section 8), the output that waited when a `close` left at once, and what the terminal
+  still held then. A character that is cut where the page stops is a U+FFFD on the page, and whole in the recording if the terminal gave its end.
 - **The machine puts one text of its own in the output**, once: the recording is almost full (`near_limit`, section 9).
   When a read cut a character, it waits for the end of that one, at most 3 more bytes. It can still cut a color or
   cursor sequence, or a character that follows bytes that are none: that one is lost, on the page as in the recording.
@@ -335,7 +335,11 @@ It brings the frames across a connection that drops. It knows nothing of what is
   than 1,114,112 bytes (this and the page's window) is a fault.
 - **After a drop, the machine says this number too, not the last one it read.** The page then sends again frames that
   the machine has already read: they are ignored, as above. Used twice, a line would run twice.
+- **The terminal gets typing only while its output is read**, which stops when the page's window or the store is full
+  (section 10). So nothing that a person types runs with an output that nobody would record.
 - **When the session ends, for any reason, the typing that still waits is thrown away**, never given to the terminal.
+  The machine then ends the programs, reads what the terminal still holds, and only then ends the recording. A program
+  that the kernel does not let go is waited for 2 seconds, no more.
 - **The page acknowledges output once the terminal has drawn it**, and at the latest when a message arrives 60
   seconds or more after that output, drawn or not.
 
@@ -431,7 +435,7 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
 - A chunk leaves at the latest 5 seconds after the first of its text.
 - **What a crash of the machine loses**: up to 5 seconds of text not sealed yet, and what was sealed and not stored,
   which is 180 seconds at most, and 1,048,576 bytes at most, plus what one read of the terminal makes (under 200,000
-  bytes). When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
+  bytes), and at the end what the terminal still held (one read more). When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
   still be stored. The text stored since the last signature, 5 minutes at most, can be read but is not proven.
   Once the session has ended, the machine goes on trying to store what is left for 600 seconds: a crash in that time
   can lose more than 180 seconds of it, within the same bytes.
