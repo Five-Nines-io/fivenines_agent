@@ -24,14 +24,15 @@ reason named.
 - `a || b` is one after the other. `u16`, `u32` and `u64` are unsigned, big-endian. Text is UTF-8.
 - **base64url** is without padding, and has one spelling only: a reader refuses `=`, any other
   character, and stray bits in the last character.
-- **A point** is a P-256 public key as 65 bytes, `04 || X || Y`. A reader refuses any other form, and a
-  point that is not on the curve.
+- **A point** is a P-256 public key as 65 bytes, `04 || X || Y`. A reader refuses a point that is not on the curve,
+  and any other form, even one its library takes, such as the 65 bytes that start with `06` or `07`: one key would
+  have two fingerprints.
 - **Strict JSON**: one object, valid UTF-8, no byte order mark, no `NaN` or `Infinity`. A writer writes an integer as
   one, and names a member once. **The machine, as a reader, refuses anything else**: `60.0`, `6e1` and `true` are not
   integers, and a member named twice, at any depth, is a fault. The page reads with the browser's `JSON.parse`, which
-  takes `60.0` for an integer and the last of two members; what it reads, the hello, was signed by the machine, which
-  writes neither. So a page may take or refuse these two in a hello. That is for the hello only: in a request, the
-  machine refuses both. The page decodes the bytes so that a wrong one, or a byte order mark, is refused (`new
+  takes `60.0` and `6e1` for integers and the last of two members; what it reads, the hello, was signed by the machine,
+  which writes none of these. So a page may take or refuse them in a hello. That is for the hello only: in a request,
+  the machine refuses them. The page decodes the bytes so that a wrong one, or a byte order mark, is refused (`new
   TextDecoder("utf-8", {fatal: true, ignoreBOM: true})`).
 - **The labels.** Everything signed or hashed starts with one, so that a signature made for one use never
   passes for another. Each ends with a zero byte, and none is the beginning of another:
@@ -205,8 +206,8 @@ are never used again.
 
 **The other words.** In place of the hello: `off`, `no_key`, `machine_changed`, `busy`, `error`. After a
 request: `timeout` (none came in 120 seconds), `account`, `busy`, `error`. A recording that cannot start is
-`close` 9, since the machine's first frame leaves before it. A page that does not
-know a word says "refused", with the word.
+`close` 9, since the machine's first frame leaves before it. A page that does not know a word says that the shell
+could not be opened, without the word: a refusal is not signed, and the servers between could have written it.
 
 ## 6. The keys of the session
 
@@ -251,13 +252,25 @@ the zeros and their number.
   first `stored` of the recording (section 10), 0 included. Typing that it reads before, even before that `alive`, is
   kept, and given to the terminal in order. **At 60 seconds after it accepted the request** and no terminal, the
   machine ends the session: `close` 9 without a `stored`, else 5. It looks at the time before it uses what arrives.
+- **The page shows bytes that are not UTF-8 as U+FFFD, exactly as the recording writes them** (section 9): one decoder
+  for the whole session, as the [WHATWG standard](https://encoding.spec.whatwg.org/#utf-8-decoder) says, and its text
+  goes to the terminal, never the bytes. A U+FEFF at the start is kept (`ignoreBOM: true` in a browser).
+- **The page and the recording come from the same bytes, in the same order.** A recording that is `whole` (section 9)
+  has all the bytes that the page got. It has more when the page did not get them all: what was sent and never
+  arrived, a window at most (section 8), and the output that waited when a `close` left at once. A character that is
+  cut where the page stops is a U+FFFD on the page, and whole in the recording if the terminal gave its end.
+- **The machine puts one text of its own in the output**, once: the recording is almost full (`near_limit`, section 9).
+  When a read cut a character, it waits for the end of that one, at most 3 more bytes. It can still cut a color or
+  cursor sequence, or a character that follows bytes that are none: that one is lost, on the page as in the recording.
 - **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
   limit. The page tells them apart.
 - **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
   comes, up or down: typing and `stay` show in the next, and the idle clock can stand still.
 - **`close` is the last frame of its direction.** Without one, the page says that the session was cut, not
   that it ended. When the shell exited (1), the output that waits for the window (section 8) leaves first, then the
-  `close`. For any other reason the `close` leaves at once, and what waits is thrown away.
+  `close`. For any other reason the `close` leaves at once, and what waits is thrown away. **The machine closes the
+  WebSocket, with 1000, once its `close` is acknowledged, or 180 seconds after it sealed it.** Closed before that, a
+  slow connection would lose the end of the output, and the page would say that the session was cut.
 - **The 180 seconds.** The machine ends the session 180 seconds after it **sent** the newest keepalive that was
   answered; before any answer, after it sent the first one. Sent means sealed, whether a connection was there
   or not. **It looks at the time before it uses a frame of the page**: at 180 seconds or later the frame is not used,
@@ -315,6 +328,14 @@ It brings the frames across a connection that drops. It knows nothing of what is
   an aim: a browser slows the timers of a hidden tab to one a second, then to one a minute. A late `ack` makes
   the other side wait. The page's never ends a session before those 180 seconds; the machine's can, when a frame of
   the page has waited its 60.
+- **The machine holds its `ack` while more than 1,048,576 bytes of typing wait for the terminal**, before it starts or
+  when the program there reads nothing. What counts is the bodies of the `typed` and the `answer` that the terminal
+  has not taken. The other kinds are used at once, never behind the typing. The `ack` says the newest frame that was
+  read the last time that no more than this waited. So the window stops the page, and no typing is lost. More
+  than 1,114,112 bytes (this and the page's window) is a fault.
+- **After a drop, the machine says this number too, not the last one it read.** The page then sends again frames that
+  the machine has already read: they are ignored, as above. Used twice, a line would run twice.
+- **When the session ends, for any reason, the typing that still waits is thrown away**, never given to the terminal.
 - **The page acknowledges output once the terminal has drawn it**, and at the latest when a message arrives 60
   seconds or more after that output, drawn or not.
 
@@ -340,13 +361,15 @@ millisecond from the start of the session, then subtracted, so that the errors d
 
 | Code | |
 |---|---|
-| `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD |
-| `r` | the new size, `COLUMNSxROWS` |
+| `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD, as in the page (section 7) |
+| `r` | the new size, `COLUMNSxROWS`, when it is not the one before |
 | `m` | a mark: `connection_lost`, `connection_back` or `near_limit` |
 | `s` | the lasting key's signature, 64 bytes, of `label \|\| SHA-256(every byte of the file before this line)`, the line feeds and the earlier `s` lines included |
 
 An `s` line comes every 5 minutes under the label `recording`, and **the last line of the file is one under
 the label `recording-end`**. Without the second label, a file cut right after a signature would look whole.
+**A file holds 1,000 `s` lines at most**, the last one included, since each costs its reader a check; one more is
+`changed`. The longest session, a day, makes 289 at most.
 
 A reader is given three things: the file, the session it asked for, and the machine's fingerprint **from elsewhere**
 than the file. Without the fingerprint it can still read, but the file alone does not say who made it. It answers:
@@ -354,8 +377,9 @@ than the file. Without the fingerprint it can still read, but the file alone doe
 - `whole`: every line is good, every signature is good, and the last line is the one that ends it.
 - `unchecked`: the same, but the reader was given no fingerprint. It shows the one of the first line, says that
   it was not checked, and **never says `whole`**.
-- `cut`: what is there is good, and the end is missing. The beginning of a good file, even an empty one, is
-  always `cut`. Without the fingerprint, the reader says here too that the signer was not checked.
+- `cut`: the end is missing, and only the first `proven_bytes` are proven. The beginning of a good file, even an
+  empty one, is always `cut`, and so is a well-formed text that nobody signed, with 0 bytes proven. Without the
+  fingerprint, the reader says here too that the signer was not checked.
 - `changed`: anything else.
 
 The first line is good when it is an object with `version` 3; `term`, with `cols` and `rows`, integers from 1 to
@@ -368,8 +392,9 @@ unknown code or a fourth value is `changed`, and so is anything after the last s
 Elsewhere, a last line without its line feed is a line cut short, and is not read. No input makes a reader fail: it
 always answers one of these words.
 
-**What is proven** is the file up to its last good signature, that line included, whatever the answer. Only the time
-written in that last line is covered by no signature. Without the fingerprint nothing is proven.
+**What is proven** is the file up to its last good signature, that line included, whatever the answer: its first
+`proven_bytes`, as the vectors call them. Only the time written in that last line is covered by no signature. Without
+the fingerprint nothing is proven, and `proven_bytes` is 0.
 
 ## 10. The sealed recording
 
@@ -405,13 +430,22 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   to somebody who sees the sizes and can put words on the screen.
 - A chunk leaves at the latest 5 seconds after the first of its text.
 - **What a crash of the machine loses**: up to 5 seconds of text not sealed yet, and what was sealed and not stored,
-  which is 180 seconds at most, and 1,048,576 bytes and one chunk at most (below). When only the root-side program is
-  killed, the same is lost, less the bytes already on their way, which can still be stored.
+  which is 180 seconds at most, and 1,048,576 bytes at most, plus what one read of the terminal makes (under 200,000
+  bytes). When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
+  still be stored. The text stored since the last signature, 5 minutes at most, can be read but is not proven.
+  Once the session has ended, the machine goes on trying to store what is left for 600 seconds: a crash in that time
+  can lose more than 180 seconds of it, within the same bytes.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says
   `stored` each time, not at the end.
 - **When 1,048,576 bytes or more wait for their `stored`, the machine stops reading the terminal**, until fewer do.
+  Text that is not sealed yet counts too. A resize that comes meanwhile is used at once, and written then, the last
+  one only. Each drop of the page's connection still adds its two marks, about 60 bytes for both, which the bound
+  above does not count. The machine opens a connection again at most once a second, and a byte waits 180 seconds at
+  most: they never make more than 20,000 bytes.
+- **The `recording end` leaves after the last byte**, and again on each later connection, after the server's first
+  `stored`. The server answers it with one more `stored`, then closes with 1000: nothing is left to do.
 - **A byte waits 180 seconds at most for its `stored`**, counted from when its chunk was sealed, whether a connection
   was there or not. At 180 the machine ends the session (`close` 9); it looks at the time before it uses a `stored`.
   A `stored` lower than the last one, or higher than what was sealed, ends the session the same way.
@@ -425,8 +459,10 @@ order and stops at the first fault. Its answer covers the file and the text in i
   does not open; a size that no chunk has; a kind, a text size or a padding that is not as above; something after the
   last chunk; a first line that does not name the session and the machine of the head, whether the reader was given
   the fingerprint or not; or a text that is `changed`.
-- `cut`: the beginning of a good file, and no more, even when all the text is there and only the last chunk is
-  missing. Or a last chunk whose text has no last signature.
+- `cut`: the end is missing, and only the first `proven_bytes` of the text are proven. The beginning of a good file is
+  `cut`, even when all the text is there and only the last chunk is missing, and so is a last chunk whose text has no
+  last signature. Sealing takes only the public key, so a text made up on the way, with no signature, is `cut` too,
+  with 0 bytes proven.
 - `whole`, or `unchecked` without the fingerprint: the last chunk is there, and so is the text to its end.
 
 Text read before a fault can be shown, with the answer. What is proven in it is as in section 9.

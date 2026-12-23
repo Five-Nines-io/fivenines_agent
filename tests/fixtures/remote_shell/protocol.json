@@ -109,6 +109,11 @@
    "name": "a point off the curve",
    "line": "p256:BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE= seb",
    "valid": false
+  },
+  {
+   "name": "a point in its hybrid form",
+   "line": "p256:B/mnQ8SFVW0TRGoJ+i97/GjEyaaECxlMVIg8psWhosWYU8dVif+4nbbljInQtrjEZ/C05hgr9pPIojD1vs9t67E= seb",
+   "valid": false
   }
  ],
  "authorized_keys": [
@@ -377,6 +382,16 @@
     "name": "a key off the curve",
     "why": "key",
     "message": "012d84924d3ebbe63355e927d4b967c0d379d197a0bad4a98d57e2473cae7ae07dac4b368b3a776ae5e289119e15d59f6059aa4e6ab637f5717617902ed73c80df7b2276223a312c2273657373696f6e223a2230623866336135322d366331642d346537612d396632302d356433633865316137623634222c226e6f6e6365223a22674b71614a554162765a6969436e5038374f5456626166364d6438386f624c5a5969385770387439443451222c226964656e74697479223a22424e754d7a583552426f5555466245355539484c414b676c4750453956704e784c6c675f7079336c6f70695464707a5458357157635866586c567335714e4158792d336c583644686c334f424e744b633238625565376b222c226f6e63655f6b6579223a22424141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414145222c226e616d65223a227765622d31222c226163636f756e7473223a5b7b226b6579223a227a3343465876614630737056335142544d7079333859523543696476735242673746616d766b694e786f38222c2275736572223a227368656c6c2d736562222c227375646f223a66616c73657d2c7b226b6579223a2243664249704a34483343694f584c594e6e645a785558567a4e6d59636861746a50386872344c6a49652d49222c2275736572223a227368656c6c2d616461222c227375646f223a747275657d5d2c226d61785f6d696e75746573223a36302c2269646c655f6d696e75746573223a31357d"
+   },
+   {
+    "name": "an identity in its hybrid form",
+    "why": "key",
+    "message": "0146964e647bd2503b4ca134e0ce3b55480cd7f9bb70bb9c17dbbb2e1eb42c152a71d83ff845e427a1f0b61c28d59b97260053b9913b542341134711c7a7876b3a7b2276223a312c2273657373696f6e223a2230623866336135322d366331642d346537612d396632302d356433633865316137623634222c226e6f6e6365223a22674b71614a554162765a6969436e5038374f5456626166364d6438386f624c5a5969385770387439443451222c226964656e74697479223a224239754d7a583552426f5555466245355539484c414b676c4750453956704e784c6c675f7079336c6f70695464707a5458357157635866586c567335714e4158792d336c583644686c334f424e744b633238625565376b222c226f6e63655f6b6579223a22424a6c534a4d5443514f76584a485163365f595a767163573952497043574754337877472d2d5659714658664d757735364561425650335577665273736867307636577836427162556433665a6c4f63766e5444662d59222c226e616d65223a227765622d31222c226163636f756e7473223a5b7b226b6579223a227a3343465876614630737056335142544d7079333859523543696476735242673746616d766b694e786f38222c2275736572223a227368656c6c2d736562222c227375646f223a66616c73657d2c7b226b6579223a2243664249704a34483343694f584c594e6e645a785558567a4e6d59636861746a50386872344c6a49652d49222c2275736572223a227368656c6c2d616461222c227375646f223a747275657d5d2c226d61785f6d696e75746573223a36302c2269646c655f6d696e75746573223a31357d"
+   },
+   {
+    "name": "a key in its hybrid form",
+    "why": "key",
+    "message": "01ad3dc88533b552eb42a27e4e17b9aec0785f2952ae8ebad2353c35b7a828939257269165ee75710303776b5fb312bb8952d52abe30203bf5a1d6926a4347502d7b2276223a312c2273657373696f6e223a2230623866336135322d366331642d346537612d396632302d356433633865316137623634222c226e6f6e6365223a22674b71614a554162765a6969436e5038374f5456626166364d6438386f624c5a5969385770387439443451222c226964656e74697479223a22424e754d7a583552426f5555466245355539484c414b676c4750453956704e784c6c675f7079336c6f70695464707a5458357157635866586c567335714e4158792d336c583644686c334f424e744b633238625565376b222c226f6e63655f6b6579223a2242706c534a4d5443514f76584a485163365f595a767163573952497043574754337877472d2d5659714658664d757735364561425650335577665273736867307636577836427162556433665a6c4f63766e5444662d59222c226e616d65223a227765622d31222c226163636f756e7473223a5b7b226b6579223a227a3343465876614630737056335142544d7079333859523543696476735242673746616d766b694e786f38222c2275736572223a227368656c6c2d736562222c227375646f223a66616c73657d2c7b226b6579223a2243664249704a34483343694f584c594e6e645a785558567a4e6d59636861746a50386872344c6a49652d49222c2275736572223a227368656c6c2d616461222c227375646f223a747275657d5d2c226d61785f6d696e75746573223a36302c2269646c655f6d696e75746573223a31357d"
    },
    {
     "name": "signed by another machine",
@@ -764,6 +779,11 @@
     "name": "a page key off the curve",
     "refusal": "request_page_key",
     "message": "0204f9a743c485556d13446a09fa2f7bfc68c4c9a6840b194c54883ca6c5a1a2c59853c75589ffb89db6e58c89d0b6b8c467f0b4e6182bf693c8a230f5becf6debb10025fdfe394d721de44bd3d4575cbe0c1b93863f4871cee2f5e41ddec1d3278c3c680500000000008b7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a22386458534156494e326f516c6e775f4b534e49675630334c6e6b4f6f614e746451477a6b61546a356c446f222c226f726967696e223a2268747470733a2f2f7368656c6c2e6578616d706c652e74657374222c2263726f73734f726967696e223a66616c73657d00483046022100fa08187ecf72af6f4a5eeebdafeb4945c676b6e01889ffb98049f67f2cef3161022100e65fcd237977c15bf956ec12d7c49c707b93c7464cf05aea72a821d12e82e70b01fc7b2276223a312c22616374696f6e223a227368656c6c2e6f70656e222c2273657373696f6e223a2230623866336135322d366331642d346537612d396632302d356433633865316137623634222c2268656c6c6f223a22685034515641743661485961315669422d6c68737351736d4e76714778416c57325f313547567751447a73222c226e6f6e6365223a22674b71614a554162765a6969436e5038374f5456626166364d6438386f624c5a5969385770387439443451222c226d616368696e65223a22456d4e47447850525a62634a4731425547674858536d6e38694a657950524f6f4865552d366d4834445459222c226f6e63655f6b6579223a22424a6c534a4d5443514f76584a485163365f595a767163573952497043574754337877472d2d5659714658664d757735364561425650335577665273736867307636577836427162556433665a6c4f63766e5444662d59222c22706167655f6b6579223a22424141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414145222c226e616d65223a227765622d31222c2275736572223a227368656c6c2d736562222c227375646f223a66616c73652c226d61785f6d696e75746573223a36307d"
+   },
+   {
+    "name": "a page key in its hybrid form",
+    "refusal": "request_page_key",
+    "message": "0204f9a743c485556d13446a09fa2f7bfc68c4c9a6840b194c54883ca6c5a1a2c59853c75589ffb89db6e58c89d0b6b8c467f0b4e6182bf693c8a230f5becf6debb10025fdfe394d721de44bd3d4575cbe0c1b93863f4871cee2f5e41ddec1d3278c3c680500000000008b7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2275457366615a43613336685777567248566a30675a4e77586a435332614c307771355150556a674a656530222c226f726967696e223a2268747470733a2f2f7368656c6c2e6578616d706c652e74657374222c2263726f73734f726967696e223a66616c73657d00463044022021a24c9c905e5185b68cf2683980d6e1bb08b266aa5a15baa7893b7015daae450220793ae0b823eb962777fec33c64ae5a4641a684c74ac521b39950cc8c8ea6f54d01fc7b2276223a312c22616374696f6e223a227368656c6c2e6f70656e222c2273657373696f6e223a2230623866336135322d366331642d346537612d396632302d356433633865316137623634222c2268656c6c6f223a22685034515641743661485961315669422d6c68737351736d4e76714778416c57325f313547567751447a73222c226e6f6e6365223a22674b71614a554162765a6969436e5038374f5456626166364d6438386f624c5a5969385770387439443451222c226d616368696e65223a22456d4e47447850525a62634a4731425547674858536d6e38694a657950524f6f4865552d366d4834445459222c226f6e63655f6b6579223a22424a6c534a4d5443514f76584a485163365f595a767163573952497043574754337877472d2d5659714658664d757735364561425650335577665273736867307636577836427162556433665a6c4f63766e5444662d59222c22706167655f6b6579223a2242364a585f65595247664f526e346f78397a7372434f6f392d6c335f7a53793768684c62746b6f646f3835494e49557469594f515a41614c6f49744652365759627473414b56784d6f42754a4d6c773636795338596355222c226e616d65223a227765622d31222c2275736572223a227368656c6c2d736562222c227375646f223a66616c73652c226d61785f6d696e75746573223a36307d"
    },
    {
     "name": "a page key in its short form",
@@ -4197,6 +4217,747 @@
    ]
   }
  ],
+ "typing": [
+  {
+   "name": "as it comes",
+   "steps": [
+    {
+     "event": "resize",
+     "n": 4,
+     "number": 1,
+     "then": "ack 1"
+    },
+    {
+     "event": "typed",
+     "n": 1,
+     "number": 2,
+     "then": "ack 2"
+    },
+    {
+     "event": "taken",
+     "n": 1,
+     "then": "ack 2"
+    },
+    {
+     "event": "answer",
+     "n": 9,
+     "number": 3,
+     "then": "ack 3"
+    },
+    {
+     "event": "alive",
+     "n": 4,
+     "number": 4,
+     "then": "ack 4"
+    }
+   ]
+  },
+  {
+   "name": "the ack is held, and every frame is still read",
+   "steps": [
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 1,
+     "then": "ack 1"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 2,
+     "then": "ack 2"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 3,
+     "then": "ack 3"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 4,
+     "then": "ack 4"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 5,
+     "then": "ack 5"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 6,
+     "then": "ack 6"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 7,
+     "then": "ack 7"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 8,
+     "then": "ack 8"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 9,
+     "then": "ack 9"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 10,
+     "then": "ack 10"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 11,
+     "then": "ack 11"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 12,
+     "then": "ack 12"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 13,
+     "then": "ack 13"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 14,
+     "then": "ack 14"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 15,
+     "then": "ack 15"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 16,
+     "then": "ack 16"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 17,
+     "then": "ack 17"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 18,
+     "then": "ack 18"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 19,
+     "then": "ack 19"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 20,
+     "then": "ack 20"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 21,
+     "then": "ack 21"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 22,
+     "then": "ack 22"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 23,
+     "then": "ack 23"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 24,
+     "then": "ack 24"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 25,
+     "then": "ack 25"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 26,
+     "then": "ack 26"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 27,
+     "then": "ack 27"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 28,
+     "then": "ack 28"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 29,
+     "then": "ack 29"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 30,
+     "then": "ack 30"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 31,
+     "then": "ack 31"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 32,
+     "then": "ack 32"
+    },
+    {
+     "event": "answer",
+     "n": 1,
+     "number": 33,
+     "then": "ack 32"
+    },
+    {
+     "event": "alive",
+     "n": 4,
+     "number": 34,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 100,
+     "number": 35,
+     "then": "ack 32"
+    },
+    {
+     "event": "taken",
+     "n": 100,
+     "then": "ack 32"
+    },
+    {
+     "event": "taken",
+     "n": 1,
+     "then": "ack 35"
+    },
+    {
+     "event": "typed",
+     "n": 1,
+     "number": 36,
+     "then": "ack 35"
+    },
+    {
+     "event": "taken",
+     "n": 32768,
+     "then": "ack 36"
+    }
+   ]
+  },
+  {
+   "name": "a drop while the ack is held: nothing is used twice",
+   "steps": [
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 1,
+     "then": "ack 1"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 2,
+     "then": "ack 2"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 3,
+     "then": "ack 3"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 4,
+     "then": "ack 4"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 5,
+     "then": "ack 5"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 6,
+     "then": "ack 6"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 7,
+     "then": "ack 7"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 8,
+     "then": "ack 8"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 9,
+     "then": "ack 9"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 10,
+     "then": "ack 10"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 11,
+     "then": "ack 11"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 12,
+     "then": "ack 12"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 13,
+     "then": "ack 13"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 14,
+     "then": "ack 14"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 15,
+     "then": "ack 15"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 16,
+     "then": "ack 16"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 17,
+     "then": "ack 17"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 18,
+     "then": "ack 18"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 19,
+     "then": "ack 19"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 20,
+     "then": "ack 20"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 21,
+     "then": "ack 21"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 22,
+     "then": "ack 22"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 23,
+     "then": "ack 23"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 24,
+     "then": "ack 24"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 25,
+     "then": "ack 25"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 26,
+     "then": "ack 26"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 27,
+     "then": "ack 27"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 28,
+     "then": "ack 28"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 29,
+     "then": "ack 29"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 30,
+     "then": "ack 30"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 31,
+     "then": "ack 31"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 32,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 6,
+     "number": 33,
+     "then": "ack 32"
+    },
+    {
+     "event": "stay",
+     "n": 0,
+     "number": 34,
+     "then": "ack 32"
+    },
+    {
+     "event": "drop",
+     "n": 0,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 6,
+     "number": 33,
+     "then": "ignores, ack 32"
+    },
+    {
+     "event": "stay",
+     "n": 0,
+     "number": 34,
+     "then": "ignores, ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 5,
+     "number": 35,
+     "then": "ack 32"
+    },
+    {
+     "event": "taken",
+     "n": 11,
+     "then": "ack 35"
+    },
+    {
+     "event": "drop",
+     "n": 0,
+     "then": "ack 35"
+    },
+    {
+     "event": "typed",
+     "n": 7,
+     "number": 36,
+     "then": "ack 35"
+    }
+   ]
+  },
+  {
+   "name": "more than the page's window over it",
+   "steps": [
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 1,
+     "then": "ack 1"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 2,
+     "then": "ack 2"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 3,
+     "then": "ack 3"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 4,
+     "then": "ack 4"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 5,
+     "then": "ack 5"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 6,
+     "then": "ack 6"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 7,
+     "then": "ack 7"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 8,
+     "then": "ack 8"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 9,
+     "then": "ack 9"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 10,
+     "then": "ack 10"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 11,
+     "then": "ack 11"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 12,
+     "then": "ack 12"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 13,
+     "then": "ack 13"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 14,
+     "then": "ack 14"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 15,
+     "then": "ack 15"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 16,
+     "then": "ack 16"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 17,
+     "then": "ack 17"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 18,
+     "then": "ack 18"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 19,
+     "then": "ack 19"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 20,
+     "then": "ack 20"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 21,
+     "then": "ack 21"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 22,
+     "then": "ack 22"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 23,
+     "then": "ack 23"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 24,
+     "then": "ack 24"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 25,
+     "then": "ack 25"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 26,
+     "then": "ack 26"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 27,
+     "then": "ack 27"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 28,
+     "then": "ack 28"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 29,
+     "then": "ack 29"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 30,
+     "then": "ack 30"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 31,
+     "then": "ack 31"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 32,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 33,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 32768,
+     "number": 34,
+     "then": "ack 32"
+    },
+    {
+     "event": "stay",
+     "n": 0,
+     "number": 35,
+     "then": "ack 32"
+    },
+    {
+     "event": "typed",
+     "n": 1,
+     "number": 36,
+     "then": "over"
+    }
+   ]
+  }
+ ],
  "kept": [
   {
    "name": "stored as it goes",
@@ -5384,6 +6145,14 @@
    "proven_bytes": 0
   },
   {
+   "name": "a machine in its hybrid form, and the reader has no key",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": null,
+   "text": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"B9uMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[0.100,\"s\",\"QiVdPA22nduRmBgvhfvCzoi89O79h3Rl7gZekrWaVXMQ-mQUbr0ZbnipHNwSe-HnkMLe7qckRDSiE_sg7Ps9nQ\"]\n",
+   "verdict": "changed",
+   "proven_bytes": 0
+  },
+  {
    "name": "a signature with the label of a hello",
    "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
    "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
@@ -5486,6 +6255,14 @@
    "text": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[1000000000.5,\"o\",\"x\"]\n[0.100,\"s\",\"inGc7uzs-PTAs1bsG1NflC0v5NLiHmZfF-3axxp2RGMBQ0q6JzON2Z6WLYS_7nN5rediVScHCYbcfZS1hnx0IQ\"]\n",
    "verdict": "changed",
    "proven_bytes": 0
+  },
+  {
+   "name": "a time over it by less than a float can say",
+   "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+   "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+   "text": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n[0.200,\"o\",\"$ \"]\n[1000000000.00000001,\"o\",\"x\"]\n[0.100,\"s\",\"gfJkD2XF1L_mbPacEpl3blDpYWQ0H_bhWVIfOy__nLEtJFSBMDoFGZBB5i30Ug9sWFRl0IkICkyHWF6WAN31Sw\"]\n",
+   "verdict": "whole",
+   "proven_bytes": 441
   },
   {
    "name": "a time of 1e999",
@@ -5622,6 +6399,41 @@
    "proven_bytes": 0
   }
  ],
+ "many_signatures": {
+  "about": "After `before` come `times` lines [0.000,\"s\",...] under the label recording, then, when `ended`, one under recording-end, each signed with the test key `identity`. Any good signature does: all have the same size.",
+  "cases": [
+   {
+    "name": "1,000 signatures, the last included",
+    "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+    "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+    "before": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n",
+    "times": 999,
+    "ended": true,
+    "verdict": "whole",
+    "proven_bytes": 101293
+   },
+   {
+    "name": "1,000 signatures, and no last one",
+    "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+    "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+    "before": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n",
+    "times": 1000,
+    "ended": false,
+    "verdict": "cut",
+    "proven_bytes": 101293
+   },
+   {
+    "name": "1,001 signatures, the last included",
+    "session": "0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64",
+    "machine": "EmNGDxPRZbcJG1BUGgHXSmn8iJeyPROoHeU-6mH4DTY",
+    "before": "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24,\"type\":\"xterm-256color\"},\"timestamp\":1798000000,\"fivenines\":{\"v\":1,\"session\":\"0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\",\"name\":\"web-1\",\"user\":\"shell-seb\",\"machine\":\"BNuMzX5RBoUUFbE5U9HLAKglGPE9VpNxLlg_py3lopiTdpzTX5qWcXfXlVs5qNAXy-3lX6Dhl3OBNtKc28bUe7k\"}}\n",
+    "times": 1000,
+    "ended": true,
+    "verdict": "changed",
+    "proven_bytes": 101293
+   }
+  ]
+ },
  "sealed": {
   "recipient": "04d907fe3302d19a20c63527f09e5e10d0d46a93e2e9ae61762e41715fd913d5e0ad468ede0daf031f1325c9f63869406748bb55b273706ab995828a4f04ddeadf",
   "info": "666976656e696e65732d7368656c6c2f7265636f7264696e672d6b657900464e5348454c4c315e18efcf6eee651a0b8f3a526c1d4e7a9f205d3c8e1a7b641263460f13d165b7091b50541a01d74a69fc8897b23d13a81de53eea61f80d36",

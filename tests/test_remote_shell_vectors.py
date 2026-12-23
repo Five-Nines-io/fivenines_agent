@@ -128,6 +128,14 @@ def test_the_windows():
             assert then == step["then"], case["name"]
 
 
+def test_what_waits_for_the_terminal():
+    for case in VECTORS["typing"]:
+        typing = reference.Typing()
+        for step in case["steps"]:
+            then = typing.step(step["event"], step["n"], step.get("number", 0))
+            assert then == step["then"], case["name"]
+
+
 def test_what_waits_to_be_stored():
     for case in VECTORS["kept"]:
         kept = reference.Kept()
@@ -144,7 +152,7 @@ def test_the_start_of_the_terminal():
 
 
 def test_nothing_happens_after_the_end():
-    for section in ("window", "kept", "start"):
+    for section in ("window", "typing", "kept", "start"):
         for case in VECTORS[section]:
             ends = ["over" in step["then"] for step in case["steps"]]
             assert True not in ends[:-1], case["name"]
@@ -189,6 +197,36 @@ def test_long_lines():
         assert (verdict, proven) == (case["verdict"], case["proven_bytes"])
         said.append(verdict)
     assert said == ["whole", "changed", "cut"] + ["changed"] * 3
+
+
+def test_many_signatures():
+    said = []
+    for case in VECTORS["many_signatures"]["cases"]:
+        header = json.loads(case["before"])
+        text = reference.Recording(reference.IDENTITY, header)
+        assert text.text.decode() == case["before"]
+        for _ in range(case["times"]):
+            text.sign(0)
+        if case["ended"]:
+            text.sign(0, reference.LABEL_RECORDING_END)
+        verdict, proven = reference.recording_verdict(text.text, *given(case))
+        assert (verdict, proven) == (case["verdict"], case["proven_bytes"])
+        said.append((verdict, len(text.text) - proven))
+    # The one too many is not proven, all the others are.
+    assert said == [("whole", 0), ("cut", 0), ("changed", 101)]
+
+
+def test_a_text_that_nobody_signed_proves_nothing():
+    lines = VECTORS["recording"][0]["text"].encode().splitlines(keepends=True)
+    given_ = given(VECTORS["recording"][0])
+    assert reference.recording_verdict(b"".join(lines[:3]), *given_) == ("cut", 0)
+
+
+def test_only_its_first_byte_is_wrong_in_a_hybrid_point():
+    for key in (reference.IDENTITY, reference.PASSKEY, reference.ONCE_KEY):
+        other = reference.hybrid(reference.point(key))
+        assert other[0] == 6 + other[64] % 2 and not reference.on_curve(other)
+        assert reference.on_curve(b"\4" + other[1:])
 
 
 def test_every_beginning_of_a_recording_is_a_cut_one():
