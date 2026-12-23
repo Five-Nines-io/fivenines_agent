@@ -9,10 +9,12 @@ import os
 import shutil
 import socket
 import ssl
+import struct
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +24,7 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
 from fivenines_agent import dns_resolver, remote_shell
 from fivenines_agent import remote_shell_relay as relay_module
+from fivenines_agent import remote_shell_session
 from fivenines_agent.remote_shell import (
     LineState,
     RemoteShell,
@@ -37,6 +40,7 @@ BYE = bytes.fromhex(VECTORS["bye, come back within 30 s"]["hex"])
 OPEN = bytes.fromhex(VECTORS["open"]["hex"])
 SID = fakes.RAILS["collect"]["config_ringing"]["remote_shell"]["open"][0]
 WATCHED = relay_module.WATCHED  # before `machine` puts its own paths there
+SHARE = relay_module.SHARE  # before `alone` lifts it
 
 
 class Dice:
@@ -49,6 +53,14 @@ class Dice:
         assert low == 0
         self.asked.append(high)
         return 0.01
+
+
+@pytest.fixture(autouse=True)
+def alone(monkeypatch):
+    """The thread's share of a processor counts the agent's work alone: here the
+    relay and the root side run on the same thread. The tests of the share put
+    it back."""
+    monkeypatch.setattr(relay_module, "SHARE", 1000)
 
 
 @pytest.fixture(scope="module")
@@ -67,7 +79,7 @@ def dice(monkeypatch):
 def lines(monkeypatch):
     """What is logged by both modules: (level, message)."""
     said = []
-    for module in (remote_shell, relay_module):
+    for module in (remote_shell, relay_module, remote_shell_session):
         monkeypatch.setattr(
             module, "log", lambda m, level="info": said.append((level, m))
         )
@@ -249,19 +261,24 @@ def test_a_bye_of_zero_again_and_again_keeps_the_pace(
 
 
 def test_what_the_line_does_not_know_is_ignored(certificate, trusted, dice):
-    """A type of tomorrow, text, an empty message, a bye of another size."""
+    """A type of tomorrow, text, an empty message, a bye or an open of another
+    size."""
+    unknown = (b"\x7fnew", "text", b"", BYE + b"x", b"\x31", OPEN[:-1], OPEN + b"x")
 
     async def chatty(link):
-        for message in (b"\x7fnew", "text", b"", BYE + b"x", b"\x31", OPEN):
+        for message in (*unknown, OPEN):
             await link.send(message)
         await link.close(1001)
 
     async def scenario(relay):
         relay.scripts = [chatty, fakes.hold]
+        opened = []
         async with Line(relay) as line:
+            line.worker.on_open = opened.append
             await eventually(lambda: len(relay.links) == 2)
             await eventually(lambda: line.shell.line.state == "up")
         assert dice.asked == [5]  # none of them was a bye
+        assert opened == [str(uuid.UUID(bytes=OPEN[1:]))]
 
     with_relay(certificate, scenario)
 
@@ -480,19 +497,20 @@ def test_late_configurations_never_hurry_a_refused_token(
     """The ticks of an outage are answered in a burst, each with the token the
     relay just refused."""
     monkeypatch.setattr(
-        relay_module, "_random", SimpleNamespace(uniform=lambda low, high: 0.3)
+        relay_module, "_random", SimpleNamespace(uniform=lambda low, high: 0.6)
     )
 
     async def scenario(relay):
         relay.statuses = [(401, [])] * 50
         async with Line(relay) as line:
             await eventually(lambda: line.shell.line.error == "http_401")
-            for _ in range(20):
+            burst = time.monotonic() + 0.2  # far less than the pace, on any machine
+            while time.monotonic() < burst:
                 line.configure(line.shell.settings)
                 await asyncio.sleep(0.01)
             assert len(relay.requests) == 1
             await eventually(lambda: len(relay.requests) == 2)  # one for them all
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.8)
             assert len(relay.requests) == 2
 
     with_relay(certificate, scenario)
@@ -759,10 +777,37 @@ def test_a_socket_counts_what_it_reads(read):
 
         theirs.sendall(bytes(300))
         assert take() == 100 and counted.budget is None  # not asked to count
-        counted.budget = 100
+        counted.count(100, 0)
         assert take() == 100 and counted.budget == 0
+        counted.handed(100)  # gives nothing back
         with pytest.raises(ConnectionAbortedError):
             take()
+
+
+@pytest.mark.parametrize("read", ["recv", "recv_into"])
+def test_one_read_brings_little(read):
+    """asyncio asks for 256 KB: the share is looked at more often than that."""
+    ours, theirs = socket.socketpair()
+    with theirs, relay_module.Socket(fileno=ours.detach()) as counted:
+        theirs.sendall(bytes(40_000))
+        theirs.shutdown(socket.SHUT_WR)
+        sizes = []
+        for _ in range(3):
+            if read == "recv":
+                sizes.append(len(counted.recv(256 * 1024)))
+            else:
+                sizes.append(counted.recv_into(bytearray(256 * 1024)))
+    assert sizes == [16_384, 16_384, 40_000 - 2 * 16_384]
+
+
+def test_what_is_handed_over_gives_back_and_never_more_than_the_budget():
+    with relay_module.Socket() as counted:
+        counted.count(1000, 4)
+        counted._spend(900)
+        counted.handed(100)
+        assert counted.budget == 500
+        counted.handed(1000)
+        assert counted.budget == 1000
 
 
 def test_the_line_is_read_through_a_socket_that_counts(certificate, trusted, dice):
@@ -805,15 +850,182 @@ def test_what_tls_sends_of_its_own_is_counted(
     with_relay(certificate, scenario)
 
 
+@pytest.fixture
+def clocks(monkeypatch):
+    """The two clocks Share reads, moved by hand, and its sleeps."""
+    clocks = SimpleNamespace(used=5.0, now=1000.0, slept=[])
+    fake = SimpleNamespace(
+        thread_time=lambda: clocks.used,
+        monotonic=lambda: clocks.now,
+        sleep=clocks.slept.append,
+    )
+    monkeypatch.setattr(relay_module, "time", fake)
+    monkeypatch.setattr(relay_module, "SHARE", SHARE)
+    return clocks
+
+
+def test_the_thread_sleeps_for_what_it_took_too_much(clocks):
+    share = relay_module.Share()
+    clocks.now += 3600  # an hour of rest is not kept, a burst is
+    clocks.used += 0.1
+    share.keep()
+    assert clocks.slept == []
+    clocks.used += 0.05
+    share.keep()
+    assert clocks.slept == [pytest.approx(0.2)]
+    clocks.now += 0.2  # once slept, it owes nothing
+    share.keep()
+    assert share.left == pytest.approx(0)
+
+
+def test_no_sleep_outlasts_the_patience_of_a_ping(clocks):
+    """A debt of any size is slept in parts: what came is read in between."""
+    share = relay_module.Share()
+    clocks.used += 50
+    share.keep()
+    share.keep()
+    assert clocks.slept == [relay_module.LONGEST_SLEEP] * 2
+    patience = (relay_module.PING_PATIENCE, remote_shell_session.PATIENCE)
+    assert relay_module.LONGEST_SLEEP * 5 <= min(patience)
+
+
+def test_a_new_thread_owes_nothing_for_the_one_before(clocks):
+    """Its clock starts again at 0, below what was seen last."""
+    share = relay_module.Share()
+    clocks.used += 0.1
+    share.keep()
+    clocks.used, clocks.now = 0.02, clocks.now + 60
+    share.keep()
+    assert share.left == pytest.approx(relay_module.SHARE_SAVED)
+    clocks.used += 0.15  # and from there on it is counted
+    share.keep()
+    assert clocks.slept == [pytest.approx(0.2)]
+
+
+def most_of_it(seconds):
+    """The most a thread may take in *seconds*: its share, what is kept for a
+    burst, and the last piece of work."""
+    return SHARE * seconds + relay_module.SHARE_SAVED + 0.05
+
+
+@pytest.mark.parametrize("read", ["recv", "recv_into"])
+def test_a_thread_takes_its_share_and_no_more(monkeypatch, read):
+    """Whatever the work is, with the real clocks, and in a second thread too."""
+    monkeypatch.setattr(relay_module, "SHARE", SHARE)
+    monkeypatch.setattr(relay_module, "_share", relay_module.Share())
+    took = []
+
+    def work():
+        ours, theirs = socket.socketpair()
+        with theirs, relay_module.Socket(fileno=ours.detach()) as counted:
+            since, used = time.monotonic(), time.thread_time()
+            while time.monotonic() - since < 1:
+                theirs.send(b"x")
+                getattr(counted, read)(1 if read == "recv" else bytearray(1))
+                until = time.thread_time() + 0.005
+                while time.thread_time() < until:
+                    pass
+            most = most_of_it(time.monotonic() - since)
+            took.append(time.thread_time() - used < most)
+
+    for _ in range(2):
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+    assert took == [True, True]
+
+
+def test_messages_in_small_pieces_take_no_more_than_the_share(
+    certificate, trusted, monkeypatch
+):
+    """Valid ones, eight bytes in each record of TLS: few messages, few bytes, and
+    much work."""
+    monkeypatch.setattr(relay_module, "SHARE", SHARE)
+    monkeypatch.setattr(relay_module, "_share", relay_module.Share())
+    took = []
+
+    async def in_pieces(link):
+        write = link.transport.write
+        while not link.transport.is_closing():
+            write(b"\x82\x7e" + struct.pack("!H", 6000))
+            for number in range(6000 // 8):
+                write(b"\x7f" * 8)
+                if number % 200 == 0:
+                    await asyncio.sleep(0)
+            while link.transport.get_write_buffer_size() > 1 << 18:
+                await asyncio.sleep(0.001)
+
+    async def agent(port):
+        link = await relay_module.dial(Settings("localhost", port, TOKEN), "/line")
+        since, used = time.monotonic(), time.thread_time()
+        messages = 0
+        with suppress(TimeoutError):
+            async with asyncio.timeout(1.5):
+                while True:
+                    await link.recv()
+                    messages += 1
+        most = most_of_it(time.monotonic() - since)
+        took.append((messages, time.thread_time() - used, most))
+        link.transport.abort()
+
+    async def scenario(relay):
+        relay.scripts = [in_pieces]
+        await asyncio.to_thread(asyncio.run, agent(relay.port))
+
+    with_relay(certificate, scenario)
+    ((messages, used, most),) = took
+    assert messages > 0 and used < most
+
+
 def test_the_limits():
     """As they ship: the tests above shorten them."""
-    assert relay_module.LINE_MAX_BYTES == 4 * 1024 * 1024
+    assert relay_module.LINE_MAX_BYTES == 1024 * 1024
     assert relay_module.UNSENT_MAX_BYTES == 1024 * 1024
+    assert relay_module.UNITS_PER_SECOND == 2000
+    assert (relay_module.UNIT, relay_module.AT_ONCE) == (2048, 0.1)
+    assert (SHARE, relay_module.SHARE_SAVED) == (0.25, 0.1)
+    assert relay_module.READ_AT_ONCE == 16384
     assert relay_module.CONNECT_TIMEOUT == 5
     assert relay_module.TLS_TIMEOUT == 10
     assert relay_module.UPGRADE_TIMEOUT == 10
     assert relay_module.ASK_TIMEOUT == 20
     assert remote_shell.KEYS_MAX_BYTES == 65536
+
+
+def test_pings_are_answered_no_faster_than_the_agent_reads(certificate, trusted, dice):
+    """On the line too, where nothing else would slow them."""
+    took = []
+
+    async def ping_flood(link):
+        since = time.monotonic()
+        for number in range(2000):
+            last = await link.ping()
+            if number % 50 == 0:
+                await asyncio.sleep(0)
+        await last
+        took.append(time.monotonic() - since)
+        await link.wait_closed()
+
+    async def scenario(relay):
+        relay.scripts = [ping_flood]
+        async with Line(relay) as line:
+            await eventually(lambda: took)
+            assert line.shell.line.state == "up"
+        # Less what goes at once, and the last piece: up to 341 pings.
+        assert took[0] > (2000 - 200 - 341) / 2000 - 0.05
+        assert len(relay.links) == 1
+
+    with_relay(certificate, scenario)
+
+
+def test_the_allowance_does_not_pile_up():
+    reading = relay_module.Reading()
+    turns = [reading.turn(1000.0) for _ in range(203)]
+    # A tenth of a second's worth at once after hours of silence, then in turn.
+    assert sum(turn <= 1000.0 for turn in turns) in (200, 201)
+    assert turns[-1] == pytest.approx(1000.001)
+    reading.took(1000)  # the last one's piece held 1001 messages
+    assert reading.turn(1000.0) == pytest.approx(1000.5015)
 
 
 def test_a_relay_that_pings_and_reads_nothing_is_dropped(
@@ -1246,6 +1458,22 @@ def test_the_root_side_is_asked_again_as_soon_as_a_file_changes(machine, monkeyp
     run(scenario())
 
 
+def test_sessions_that_cannot_be_counted_are_null(machine, monkeypatch):
+    """And the root side is still asked."""
+    monkeypatch.setattr(relay_module, "LOOK_EVERY", 0.01)
+    looks = []
+    monkeypatch.setattr(remote_shell, "session_ids", lambda: looks.append(1))
+
+    async def scenario():
+        shell = shell_for(None)
+        watch = asyncio.create_task(Worker(shell).watch_root_side())
+        await eventually(lambda: len(looks) > 3)
+        assert shell.sessions is None and not watch.done()
+        watch.cancel()
+
+    run(scenario())
+
+
 def test_what_is_watched():
     assert {path.removeprefix("/etc/fivenines_shell") for path in WATCHED} == {
         "",
@@ -1350,11 +1578,11 @@ def test_an_error_in_one_loop_never_ends_the_other(
 
 
 def test_what_asyncio_would_print_is_a_debug_line(monkeypatch, lines):
-    async def work(worker):
+    async def work(_worker, *_loops):
         asyncio.get_running_loop().call_exception_handler({"message": "Fatal error"})
 
     monkeypatch.setattr(Worker, "run", work)
-    relay_module.run(shell_for(None))
+    remote_shell_session.run(shell_for(None))
     assert lines == [("debug", "Remote shell: Fatal error")]
 
 
@@ -1375,12 +1603,13 @@ def test_from_the_configuration_to_the_line_and_the_report(
     monkeypatch.setattr(relay_module, "LOOK_EVERY", 0.01)
     asked = threading.Event()
     go_on = threading.Event()
+    questions = []
 
     async def slow(reader, writer):
         asked.set()
         while not go_on.is_set():
             await asyncio.sleep(0.01)
-        await fakes.reports(_root_answer())(reader, writer)
+        await fakes.reports(_root_answer(), questions)(reader, writer)
 
     async def scenario(relay):
         async with fakes.root_side(machine.socket, slow):
@@ -1391,7 +1620,7 @@ def test_from_the_configuration_to_the_line_and_the_report(
             section = {
                 "relay": f"wss://localhost:{relay.port}",
                 "token": TOKEN,
-                "open": [],
+                "open": [str(uuid.UUID(int=1))],
             }
             started = time.monotonic()
             for _ in range(100):
@@ -1409,6 +1638,8 @@ def test_from_the_configuration_to_the_line_and_the_report(
                 "line": {"state": "up", "for_s": 0, "error": None},
             }
             assert json.dumps(report)
+            # The session it names reached the root side too.
+            await eventually(lambda: b"\x80\x00\x00\x00\x10" in questions)
             shell.configure({})
             await eventually(lambda: shell.line.state == "off")
             thread = shell._thread

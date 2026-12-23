@@ -343,7 +343,9 @@ class Agent:
             # Told of each config as its answer is read, not at the next tick:
             # somebody may be waiting for a shell. Not among the workers
             # _cleanup stops: its one thread is a daemon that writes no file.
-            self.remote_shell = make_remote_shell(self.static_data["user_context"])
+            self.remote_shell = make_remote_shell(
+                self.static_data["user_context"], exit_event.is_set
+            )
             if self.remote_shell is not None:
                 self.synchronizer.on_config = self.remote_shell.configure
             self.synchronizer.start()
