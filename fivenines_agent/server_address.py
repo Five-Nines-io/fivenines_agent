@@ -411,8 +411,8 @@ _SETTINGS = ("API_URL", "API_CA_FILE")
 # whole. Not a longer name in quotes (`'API_URL:old'=x`), which is another one.
 _ENV_LINE = re.compile(
     r"""^[^\S\n]*(?:export[^\S\n]+)?
-    (?!(['"])(?!(?:API_URL|API_CA_FILE)\1)[^'"\n]*\1[^\S\n]*=)
-    ['"]?(API_URL|API_CA_FILE)['"]?(?=[\s=:]|\Z)""",
+    (?!(['"])(?!(?:API_URL|API_CA_FILE)\1)(?:(?!\1)[^\n])*\1[^\S\n]*=)
+    ['"]?(API_URL|API_CA_FILE)['"]?(?=[\s=:]|\Z)([^\S\n]*[=:])?""",
     re.MULTILINE | re.IGNORECASE | re.VERBOSE,
 )
 # The values of PYTHON_DOTENV_DISABLED for which python-dotenv reads no file.
@@ -451,6 +451,10 @@ def _settings_named(text):
     named = {}
     for statement in parse_stream(io.StringIO(text)):
         for line in _ENV_LINE.finditer(statement.original.string):
+            # Inside the value of another key, text can start with the name:
+            # only an assignment is one there.
+            if statement.value is not None and not line.group(3):
+                continue
             if _setting(line.group(2)):
                 named[_setting(line.group(2))] = False
         if _setting(statement.key or ""):

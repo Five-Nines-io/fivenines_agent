@@ -904,6 +904,8 @@ def load(own_environ, tmp_path):
         "'API_URL=mon.corp'",
         "export 'API_URL=mon.corp'",
         "'API_URL: mon.corp'",
+        "'API_URL mon.corp'",
+        "NOTE='Hints:\n  \"API_URL\" : mon.corp\nend'",
         '"API_URL=mon.corp"',
         "API_URL=mon.corp\n'API_CA_FILE=/x'",
         "API_URL=mon.corp\r\nAPI_CA_FILE: /x\r\n",
@@ -926,6 +928,12 @@ def test_a_setting_without_a_value_is_refused(load, content):
         "\ufeffAPI_URL.bak=old.corp",
         "#API_URL: old.corp",
         "'API_URL:backup'=old.corp",
+        # A quoted name ends at its own quote.
+        "'API_URL \"old\"'=retired",
+        "'API_URL: \"old\"'=retired",
+        # Text in the value of another key.
+        'NOTE="Hints:\nAPI_URL is optional\nend"',
+        "NOTE='API_URL\nAPI_URL\nAPI_CA_FILE'",
         '"API_URL:backup"=old.corp',
         "LOG_LEVEL: info\nDRY_RUN",
     ],
