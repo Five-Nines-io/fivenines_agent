@@ -79,11 +79,11 @@
       "name": "recording data",
       "route": "recording",
       "from": "machine",
-      "hex": "2000000000000000305b302e322c226f222c222420225d0a",
+      "hex": "200000000000000030a895a5dda6c7b6141dd908c976503d",
       "fields": {
         "type": 32,
         "offset": 48,
-        "payload": "5b302e322c226f222c222420225d0a"
+        "payload": "a895a5dda6c7b6141dd908c976503d"
       }
     },
     {
@@ -308,7 +308,7 @@
         "hello",
         "request"
       ],
-      "hex": "2000000000000000005b302e322c226f222c222420225d0a",
+      "hex": "200000000000000000a895a5dda6c7b6141dd908c976503d",
       "close": 1008
     },
     {
@@ -319,7 +319,7 @@
       "after": [
         "stored nothing yet"
       ],
-      "hex": "2000000000000000055b302e322c226f222c222420225d0a",
+      "hex": "200000000000000005a895a5dda6c7b6141dd908c976503d",
       "close": 1008
     },
     {
