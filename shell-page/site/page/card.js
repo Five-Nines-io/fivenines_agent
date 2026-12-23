@@ -11,9 +11,9 @@ export const submitButton = (label, { iconName = null } = {}) => h('button', { c
 export const facts = (rows) => h('dl', { class: 'facts' }, rows.map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value))))
 
 // A field with its line below: a hint, or what is wrong, which takes its place.
-export const field = ({ name, label, value = '', most, hint = '', plain = false }) => {
+export const field = ({ name, label, value = '', most, hint = '', plain = false, placeholder = null }) => {
   const line = h('small', { id: `${name}-line`, role: 'status' }, hint)
-  const input = h('input', { name, value, maxlength: most, 'aria-label': label, 'aria-describedby': line.id, autocomplete: 'off', ...(plain && { autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' }) })
+  const input = h('input', { name, value, maxlength: most, placeholder, 'aria-label': label, 'aria-describedby': line.id, autocomplete: 'off', ...(plain && { autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' }) })
   const say = (text, wrong) => {
     line.textContent = text
     line.classList.toggle('wrong', wrong)
@@ -36,21 +36,27 @@ export const form = (act, ...children) => {
   return element
 }
 
+// What is said beside the rest, with its icon. `tone`: warn, danger or info.
+export const banner = (tone, iconName, title, text, { action = null, ...attributes } = {}) =>
+  h('div', { class: `banner ${tone}`, ...attributes }, icon(iconName, 16), h('div', {}, h('b', {}, title), text && h('span', {}, text)), action)
+
 // One card in the middle of the page, and the line saying what this site is.
-export const showCard = (t, { eyebrow, title, lead, body = [], foot = [], broad = false }) => {
+export const showCard = (t, { eyebrow = null, title, lead = null, body = [], foot = [], size = '' }) => {
   const heading = h('h1', { tabindex: -1 }, title)
+  const below = lead && h('p', {}, lead)
   const replaces = document.querySelector('main') !== null
   document.body.replaceChildren(
     h('main', { class: 'site' },
-      h('div', { class: broad ? 'card broad' : 'card' },
+      h('div', { class: `card ${size}` },
         h('img', { class: 'logo', src: '/logo.svg', alt: 'Fivenines' }),
         h('div', { class: 'heading' },
-          h('span', { class: 'eyebrow' }, eyebrow),
+          eyebrow && h('span', { class: 'eyebrow' }, eyebrow),
           heading,
-          h('p', {}, lead)),
+          below),
         body instanceof Node ? body : h('div', { class: 'body' }, body),
         foot.map((line) => h('p', { class: 'foot' }, line))),
       h('p', { class: 'about' }, t.separate, ' ', h('a', { href: SOURCE }, t.readSource))))
   // The next card of a visit: whoever cannot see it change is brought to its title.
   if (replaces) heading.focus()
+  return { heading, below }
 }

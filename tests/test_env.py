@@ -108,6 +108,21 @@ def test_get_user_context_unknown_group(mock_grp):
     assert all(isinstance(g, str) for g in result["groups"])
 
 
+@linux_user_context_only
+def test_a_group_without_a_name_hides_no_other():
+    names = {4242: KeyError("no group"), 999: type("G", (), {"gr_name": "docker"})()}
+
+    def getgrgid(gid):
+        if isinstance(names.get(gid), KeyError):
+            raise names[gid]
+        return names[999]
+
+    with patch("fivenines_agent.env.os.getgroups", return_value=[4242, 999]), patch(
+        "fivenines_agent.env.grp.getgrgid", side_effect=getgrgid
+    ):
+        assert get_user_context("/opt/fivenines")["groups"] == ["4242", "docker"]
+
+
 # ----- T1: OS helpers, OS-aware config_dir, Windows user context -----
 
 

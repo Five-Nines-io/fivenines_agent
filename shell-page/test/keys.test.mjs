@@ -363,7 +363,7 @@ for (const engine of ENGINES) {
       await waitTitle(page, 'Your key is ready')
       const allow = `sudo /opt/fivenines/fivenines_agent shell allow '${line(STRANGER, 'marc')}'`
       const install = `--shell-key '${line(STRANGER, 'marc')}'`
-      const seen = async () => [await command(page), await page.locator('.warning b').count(), await page.locator('.note').isVisible(), await page.textContent('#sudo-line'), await page.textContent('.answer div span')]
+      const seen = async () => [await command(page), await page.locator('.banner b').count(), await page.locator('.note').isVisible(), await page.textContent('#sudo-line'), await page.textContent('.answer div span')]
       const NOW = 'Off, it is an ordinary account: it can look around, not change the system.'
       const SUDO = 'It can then do everything root can, with every key you have on that machine.'
       const YES = 'The fingerprint of your key. Say yes only if it is this one:'
