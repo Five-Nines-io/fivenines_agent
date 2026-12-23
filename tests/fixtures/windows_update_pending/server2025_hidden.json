@@ -55,10 +55,12 @@
             "title": "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)",
             "categories": [
               {
+                "id": "e0789628-ce08-4437-be74-2495b842f43b",
                 "name": "Definition Updates",
                 "type": "UpdateClassification"
               },
               {
+                "id": "8c3fcc84-7410-4a95-8b89-a166a0190486",
                 "name": "Microsoft Defender Antivirus",
                 "type": "Product"
               }

@@ -41,8 +41,16 @@ DEFENDER = {
     "title": "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 "
     "(Version 4.18.26110.10) - Current Channel (Broad)",
     "categories": [
-        {"name": "Definition Updates", "type": "UpdateClassification"},
-        {"name": "Microsoft Defender Antivirus", "type": "Product"},
+        {
+            "id": "e0789628-ce08-4437-be74-2495b842f43b",
+            "name": "Definition Updates",
+            "type": "UpdateClassification",
+        },
+        {
+            "id": "8c3fcc84-7410-4a95-8b89-a166a0190486",
+            "name": "Microsoft Defender Antivirus",
+            "type": "Product",
+        },
     ],
     "cut": False,
     "msrc_severity": None,
@@ -247,7 +255,15 @@ def _update(**properties):
         ),
         "KBArticleIDs": Collection(["5143584", "KB5143580"]),
         "Categories": Collection(
-            [Object({"Name": "Security Updates", "Type": "UpdateClassification"})]
+            [
+                Object(
+                    {
+                        "CategoryID": "0fa1201d-4330-4fa8-8ae9-b877473b6441",
+                        "Name": "Security Updates",
+                        "Type": "UpdateClassification",
+                    }
+                )
+            ]
         ),
         "Title": "t",
         "MsrcSeverity": "Important",
@@ -286,7 +302,10 @@ def test_update_record_fields_and_cuts():
     categories = helper.update_record(
         _update(
             Categories=Collection(
-                [Object({"Name": str(n), "Type": "Product"}) for n in range(9)]
+                [
+                    Object({"CategoryID": None, "Name": str(n), "Type": "Product"})
+                    for n in range(9)
+                ]
             )
         )
     )
@@ -321,9 +340,55 @@ def test_update_record_unreadable_fields():
     assert row["deadline"] is None and row["max_download_bytes"] is None
     common.check_update(row)
     one_name = helper.update_record(
-        _update(Categories=Collection([Object({"Name": "n", "Type": error})]))
+        _update(
+            Categories=Collection(
+                [Object({"CategoryID": None, "Name": "n", "Type": error})]
+            )
+        )
     )
-    assert one_name["categories"] == [{"name": "n", "type": None}]
+    assert one_name["categories"] == [{"id": None, "name": "n", "type": None}]
+
+
+@pytest.mark.parametrize(
+    "category_id, shipped",
+    [
+        ("0FA1201D-4330-4FA8-8AE9-B877473B6441", True),
+        ("{0fa1201d-4330-4fa8-8ae9-b877473b6441}", True),
+        (FakeComError(-2147352567), False),
+        ("Security Updates", False),
+        ("", False),
+        (None, False),
+        (7, False),
+    ],
+)
+def test_update_record_category_id(category_id, shipped):
+    """The id is what tells a category (Microsoft documents the name as
+    localized): read lowercased, null when unread or not a GUID, which
+    leaves the name, the type and `cut` as they are."""
+    row = helper.update_record(
+        _update(
+            Categories=Collection(
+                [
+                    Object(
+                        {
+                            "CategoryID": category_id,
+                            "Name": "Security Updates",
+                            "Type": "UpdateClassification",
+                        }
+                    )
+                ]
+            )
+        )
+    )
+    assert row["categories"] == [
+        {
+            "id": "0fa1201d-4330-4fa8-8ae9-b877473b6441" if shipped else None,
+            "name": "Security Updates",
+            "type": "UpdateClassification",
+        }
+    ]
+    assert row["cut"] is False
+    common.check_update(row)
 
 
 class Stamp:

@@ -597,7 +597,11 @@ def _pending_row(row, now):
         "kb": list(row["kb"]),
         "title": _scrub(row["title"]),
         "categories": [
-            {"name": _scrub(c["name"], SHORT_MAX), "type": _scrub(c["type"], SHORT_MAX)}
+            {
+                "id": c["id"],
+                "name": _scrub(c["name"], SHORT_MAX),
+                "type": _scrub(c["type"], SHORT_MAX),
+            }
             for c in row["categories"]
         ],
         "cut": row["cut"],

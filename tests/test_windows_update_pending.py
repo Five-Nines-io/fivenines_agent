@@ -30,7 +30,13 @@ def _row(**fields):
         "revision": 200,
         "kb": ["KB4052623"],
         "title": "Update for Microsoft Defender Antivirus antimalware platform",
-        "categories": [{"name": "Definition Updates", "type": "UpdateClassification"}],
+        "categories": [
+            {
+                "id": "e0789628-ce08-4437-be74-2495b842f43b",
+                "name": "Definition Updates",
+                "type": "UpdateClassification",
+            }
+        ],
         "cut": False,
         "msrc_severity": None,
         "type": "software",

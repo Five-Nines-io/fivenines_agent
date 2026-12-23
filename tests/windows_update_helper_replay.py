@@ -109,7 +109,8 @@ class RecordedUpdate:
         if name == "Categories":
             categories = value(record["Categories"])
             return Collection(
-                Object({"Name": c["Name"], "Type": c["Type"]}) for c in categories
+                Object({name: c[name] for name in ("CategoryID", "Name", "Type")})
+                for c in categories
             )
         if name == "KBArticleIDs":
             return Collection(value(record["KBArticleIDs"]))

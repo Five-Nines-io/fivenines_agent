@@ -76,13 +76,23 @@ def test_trust_refusal():
 # --- The schema -----------------------------------------------------------------
 
 
+# The classification's id, as the category probe recorded it.
+SECURITY_UPDATES = "0fa1201d-4330-4fa8-8ae9-b877473b6441"
+
+
 def update(**changes):
     row = {
         "update_id": "e4f5eb5c-650d-416a-ba4b-dcb9d640bcf7",
         "revision": 200,
         "kb": ["KB4052623"],
         "title": "Update for Microsoft Defender Antivirus antimalware platform",
-        "categories": [{"name": "Definition Updates", "type": "UpdateClassification"}],
+        "categories": [
+            {
+                "id": "e0789628-ce08-4437-be74-2495b842f43b",
+                "name": "Definition Updates",
+                "type": "UpdateClassification",
+            }
+        ],
         "cut": False,
         "msrc_severity": None,
         "type": "software",
@@ -166,6 +176,14 @@ def test_a_valid_snapshot_passes():
             categories=[],
         )
     )
+    common.check_update(
+        update(
+            categories=[
+                {"id": SECURITY_UPDATES, "name": None, "type": None},
+                {"id": None, "name": "Security Updates", "type": None},
+            ]
+        )
+    )
     common.check_check(
         check(
             outcome="error",
@@ -195,10 +213,16 @@ BAD_UPDATES = [
     update(title=""),
     update(title="x" * 257),
     update(categories={}),
-    update(categories=[{"name": "a"}] * 9),
+    update(categories=[{"id": None, "name": "a", "type": None}] * 9),
     update(categories=["a"]),
-    update(categories=[{"name": "x" * 65, "type": None}]),
-    update(categories=[{"name": None, "type": 5}]),
+    update(categories=[{"name": "Security Updates", "type": None}]),
+    update(categories=[{"id": "Security Updates", "name": None, "type": None}]),
+    update(categories=[{"id": SECURITY_UPDATES.upper(), "name": None, "type": None}]),
+    update(categories=[{"id": "{%s}" % SECURITY_UPDATES, "name": None, "type": None}]),
+    update(categories=[{"id": 5, "name": None, "type": None}]),
+    update(categories=[{"id": "", "name": None, "type": None}]),
+    update(categories=[{"id": None, "name": "x" * 65, "type": None}]),
+    update(categories=[{"id": None, "name": None, "type": 5}]),
     update(downloaded="yes"),
     update(cut=None),
     update(msrc_severity=3),

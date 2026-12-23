@@ -111,6 +111,8 @@ REBOOT_BEHAVIORS = {
     1: "always_requires_reboot",
     2: "can_request_reboot",
 }
+# The id tells a category: Microsoft documents the name as localized.
+CATEGORY_PROPERTIES = ("CategoryID", "Name", "Type")
 # The reader takes KB and 1 to 10 digits (windows_update_common._KB).
 _KB = re.compile(r"(?:KB)?([0-9]{1,10})", re.IGNORECASE)
 
@@ -304,7 +306,7 @@ def update_record(update):
             cut = True
     raw_categories = _read(
         lambda: [
-            (_read(lambda c=c: c.get("Name")), _read(lambda c=c: c.get("Type")))
+            tuple(_read(lambda c=c, p=p: c.get(p)) for p in CATEGORY_PROPERTIES)
             for c in update.get("Categories").items(common.MAX_CATEGORIES + 1)
         ]
     )
@@ -316,10 +318,11 @@ def update_record(update):
         raw_categories = raw_categories[: common.MAX_CATEGORIES]
     categories = [
         {
+            "id": common._guid(category_id),
             "name": common.clean_text(name, common.SHORT_MAX),
             "type": common.clean_text(kind, common.SHORT_MAX),
         }
-        for name, kind in raw_categories
+        for category_id, name, kind in raw_categories
     ]
     return {
         "update_id": update_id,

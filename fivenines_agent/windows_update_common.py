@@ -216,6 +216,7 @@ UPDATE_KEYS = (
     "deadline",
     "max_download_bytes",
 )
+CATEGORY_KEYS = ("id", "name", "type")
 CHECK_KEYS = (
     "run_id",
     "checked_at",
@@ -277,8 +278,12 @@ def check_update(update):
     )
     for category in categories:
         _expect(
-            isinstance(category, dict) and tuple(category) == ("name", "type"),
+            isinstance(category, dict) and tuple(category) == CATEGORY_KEYS,
             "category",
+        )
+        _expect(
+            category["id"] is None or _guid(category["id"]) == category["id"],
+            "category id",
         )
         _expect(_string(category["name"], SHORT_MAX), "category name")
         _expect(_string(category["type"], SHORT_MAX), "category type")
