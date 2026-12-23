@@ -1,7 +1,6 @@
 """What the pod's environment says. Read once, at start."""
 
 import os
-import re
 import ssl
 from typing import NamedTuple
 
@@ -9,7 +8,6 @@ import certifi
 
 from fivenines_agent.env import api_url
 from fivenines_agent.server_address import (
-    SettingError,
     add_authorities,
     check_settings,
     parse_address,
@@ -73,11 +71,7 @@ def from_env():
 def _server():
     """(API_URL as scheme://host:port, the authorities its certificate is
     checked against), as the Linux agent reads API_URL and API_CA_FILE."""
-    try:
-        url = str(parse_address(api_url()))
-    except SettingError as e:
-        # It quotes the value, where a token can stand behind a `/` or a `?`.
-        raise ValueError(re.sub(r"(?s)'.*' ", "", str(e))) from None
+    url = str(parse_address(api_url()))
     check_settings()
     tls = ssl.create_default_context(cafile=certifi.where())
     add_authorities(tls)

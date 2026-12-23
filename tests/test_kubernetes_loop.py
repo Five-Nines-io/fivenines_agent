@@ -13,6 +13,7 @@ import gzip
 import ipaddress
 import json
 import os
+import re
 import runpy
 import signal
 import socket
@@ -1535,6 +1536,16 @@ def test_an_address(environ, given, url):
     assert settings.from_env().url == url
 
 
+# The refused addresses that hold a scheme, a host and a port and nothing else:
+# the only ones the message quotes.
+SHOWN = (
+    "http://example.test",
+    "http://192.0.2.1",
+    "http://localhost.example.test",
+    "https://example.test:0",
+)
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -1560,7 +1571,8 @@ def test_an_address(environ, given, url):
 )
 def test_an_address_that_is_not_a_servers(environ, url):
     environ["API_URL"] = url
-    why = "^API_URL [a-z][^']*; expected host"
+    shown = f"'{url}' " if url in SHOWN else ""
+    why = f"^API_URL {re.escape(shown)}[a-z][^']*; expected host"
     with pytest.raises(ValueError, match=why) as raised:
         settings.from_env()
     assert "planted" not in str(raised.value)
