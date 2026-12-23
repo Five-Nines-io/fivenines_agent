@@ -78,13 +78,14 @@ const listen = (server) => new Promise((done) => server.listen(0, '127.0.0.1', (
 export const startHost = async () => {
   const rules = readRules(readFileSync(join(DIST, '_headers'), 'utf8'))
   const requests = []
-  const app = { asked: [], answer: () => null }
-  const site = createTlsServer(certificate(), (request, response) => {
+  const app = { asked: [], answer: () => null, wait: null }
+  const site = createTlsServer(certificate(), async (request, response) => {
     const { pathname } = new URL(request.url, `https://${NAME}`)
     if (request.headers.host === OPEN) return response.writeHead(200, { 'content-type': TYPES['.html'] }).end('<!doctype html><title>Open</title>')
     if (request.headers.host === APP) {
       const asked = new URL(request.url, `https://${APP}`)
       app.asked.push(asked)
+      await app.wait
       const location = app.answer(asked)
       return response.writeHead(location ? 302 : 200, { 'content-type': TYPES['.html'], ...(location && { location }) }).end('<!doctype html><title>App</title>')
     }

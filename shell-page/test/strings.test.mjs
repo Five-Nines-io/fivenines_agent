@@ -34,6 +34,10 @@ test('the three languages say the same things', () => {
   assert.deepEqual(shape(de), shape(en))
 })
 
+test('in French, no line begins with a punctuation mark', () => {
+  assert.equal(/ [:;?!\u00bb]|\u00ab /.exec(readFileSync(join(ROOT, 'site/page/strings/fr.js'), 'utf8')), null)
+})
+
 test('the first language the page speaks, else English', () => {
   assert.equal(stringsFor(['fr-CA', 'en']), fr)
   assert.equal(stringsFor(['nl', 'de-AT']), de)

@@ -11,6 +11,9 @@ const DEVICE_MOST = 60 // the app's
 const card = (t, { title, lead }, rest) => showCard(t, { eyebrow: t.key.eyebrow, title, lead, ...rest })
 const end = (t, words, label, href) => card(t, words, { body: [linkButton(label, href, { primary: true })] })
 
+// To the app, for good: until the tab is there, no button works a second time.
+const leave = (address) => { location.replace(address); return new Promise(() => {}) }
+
 const expired = (t) => end(t, t.key.expired, t.back, HOME)
 const unusable = (t, href, act) => {
   const button = linkButton(t.tryAgain, href, { primary: true })
@@ -38,7 +41,7 @@ const create = (t, link) => {
         return isClosed(error) ? undefined : unusable(t, KEYS, () => create(t, { ...link, ...typed }))
       }
       keepKey({ ...made, ...typed })
-      location.replace(keyCreated({ state, ...made, ...typed }))
+      return leave(keyCreated({ state, ...made, ...typed }))
     },
     facts([[words.person, email], [words.organization, organization]]),
     label.element,
@@ -60,7 +63,7 @@ const rename = (t, { code, credential, state }) => {
       const next = { ...kept, label: label.input.value.trim() }
       if (!isLabel(next.label)) { label.fault(words.invalid); return label.input.focus() }
       keepKey(next)
-      location.replace(keyCreated({ state, ...next }))
+      return leave(keyCreated({ state, ...next }))
     }, label.element, h('p', { class: 'note' }, words.why), submitButton(words.act))
   })
   label.input.focus()

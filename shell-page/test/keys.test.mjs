@@ -137,12 +137,34 @@ for (const engine of ENGINES) {
       }
     })
 
+    test('while the tab leaves for the app, a second press makes no second passkey', async () => {
+      const page = await open('new', NEW)
+      browser.host.app.wait = new Promise((resolve) => setTimeout(resolve, 1500)) // the tab leaves that slowly
+      try {
+        browser.host.app.answer = ({ searchParams }) => link('saved', { credential: searchParams.get('credential') })
+        await page.evaluate(() => {
+          const press = () => document.querySelector('form').requestSubmit()
+          press()
+          setInterval(press, 100)
+        })
+        await waitTitle(page, 'Your key is ready')
+      } finally { browser.host.app.wait = null }
+      assert.equal(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('test:passkeys'))).length), 1)
+      await page.context().close()
+    })
+
     test('a name that is taken is asked again, for the same passkey', async () => {
       const page = await open('new', NEW)
       const first = await makeKey(page, ({ credential }) => ['refused', { credential, code: 'label_taken', state: 'state-2', locale: 'en' }])
       await waitTitle(page, 'Choose another name')
       assert.deepEqual([await page.inputValue('[name=label]'), await page.textContent('#label-line')], ['marc', 'Somebody else in your organization has this name.'])
+      // The app refuses the shape of the next one, which this page would not have sent.
+      await page.goto(link('refused', { credential: first.credential, code: 'label_invalid', state: 'state-2', locale: 'en' }))
+      await page.waitForFunction(() => document.querySelector('#label-line').textContent.startsWith('A small letter first'))
       browser.host.app.answer = ({ searchParams }) => link('saved', { credential: searchParams.get('credential') })
+      await page.fill('[name=label]', '9')
+      await page.click('[type=submit]')
+      assert.match(await page.textContent('#label-line'), /^A small letter first/)
       await page.fill('[name=label]', 'marc-d')
       await page.click('[type=submit]')
       assert.deepEqual(await asked(page, 2), { ...first, state: 'state-2', label: 'marc-d' })
