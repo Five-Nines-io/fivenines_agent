@@ -152,7 +152,7 @@ class Container:
 
     def stop(self):
         """Its exit status, once asked to stop."""
-        _docker("stop", "--time=20", self.name)
+        _docker("stop", "-t", "20", self.name)
         return int(self._inspect("{{.State.ExitCode}}"))
 
     def log(self):
