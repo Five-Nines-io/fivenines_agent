@@ -100,7 +100,8 @@ _IMAGE_RE = re.compile(
     r"(@sha(256|512):[0-9a-f]{64,128})?"
 )
 # A commit's id, as a tag: it reads as a token, and says which version runs.
-_COMMIT_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}([0-9a-f]{24})?(?![0-9A-Za-z])")
+_COMMIT = r"[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9A-Za-z])"
+_COMMIT_RE = re.compile(rf"(?<![0-9A-Za-z]){_COMMIT}")
 
 # What the kubelet says of a container it cannot configure, when it names an
 # object and not what the container holds: another of its texts quotes the path
@@ -130,9 +131,11 @@ _TOKEN_RE = re.compile(
     # Slack too; "xapp-controller" names an image, and "xapp-2026-12-23" a
     # version, with a commit's id behind it or not.
     r"|xapp-[0-9]-[0-9A-Z]+-[0-9]+-[0-9A-Za-z]{20,}"
-    r"|npm_[0-9A-Za-z]{30,}|pypi-AgE[\w-]{30,}"
+    # npm (36 characters) and Hugging Face (34): never as long as a commit's id.
+    rf"|(?:npm|hf)_(?!{_COMMIT})[0-9A-Za-z]{{30,}}"
+    r"|pypi-AgE[\w-]{30,}"
     r"|[rs]k_(?:live|test)_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z+/=]{20,}"  # Stripe
-    r"|sk-(?:ant|proj|svcacct|admin|or)-[\w-]{30,}|hf_[0-9A-Za-z]{30,}"  # Models
+    r"|sk-(?:ant|proj|svcacct|admin|or)-[\w-]{30,}"  # Models
     r"|hv[bsr]\.[\w-]{20,}"  # Vault
     r"|do[opr]_v1_[0-9a-f]{40,}"  # DigitalOcean
     r"|shp(?:at|ca|pa|ss)_[0-9A-Fa-f]{32,}"  # Shopify

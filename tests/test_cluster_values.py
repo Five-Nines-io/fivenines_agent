@@ -478,10 +478,12 @@ TOKENS = [
     f"xoxo-123456-234567-345678-{COMMIT[:20]}",
     f"xapp-1-A0{RUN[:11].upper()}-1234567890123-{'0a1b2c3d' * 8}",
     f"npm_{RUN[:36]}",
+    f"npm_{COMMIT[:36]}",
     f"pypi-AgEIcHlwaS5vcmc{RUN}",
     f"sk_live_{RUN[:24]}",
     f"sk-proj-{RUN[:36]}",
     f"hf_{RUN[:34]}",
+    f"hf_{COMMIT[:34]}",
     f"hvs.{RUN[:24]}",
     f"dop_v1_{'0a1b2c3d' * 8}",
     f"shpat_{'0a1b2c3d' * 4}",
@@ -525,6 +527,10 @@ def test_a_token_that_says_what_it_is_goes(token):
         f"reg.example/shop/api:xapp-2026-12-23-{COMMIT}",
         f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}",
         f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}{COMMIT[:24]}",
+        f"reg.example/shop/api:npm_{COMMIT}",
+        f"reg.example/shop/api:npm_{COMMIT}_amd64",
+        f"reg.example/shop/api:npm_{COMMIT}{COMMIT[:24]}",
+        f"reg.example/shop/api:hf_{COMMIT}",
     ],
 )
 def test_the_name_of_an_image_is_no_token(image):
