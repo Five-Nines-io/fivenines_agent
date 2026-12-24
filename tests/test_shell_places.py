@@ -12,7 +12,6 @@ if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
 from fivenines_agent.shell import places as module
-from fivenines_agent.shell import processes
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.places import Places
 
@@ -105,288 +104,115 @@ def test_two_sessions_never_count_at_the_same_time(run, monkeypatch):
     assert every.take(3, 1, KEY)
 
 
-def test_others_come_and_go_while_what_a_killed_one_left_is_ended(run):
-    said = []
+def killed(run, number, audit, more=""):
+    os.makedirs(f"{run}/places", mode=0o700, exist_ok=True)
+    with open(f"{run}/places/{number}", "w", encoding="ascii") as f:
+        f.write(f"pid 1\nkey {KEY}\naudit {audit}\n{more}")
 
-    def slow(audits, limit):
-        # Another program, meanwhile: this place is not free, the next one is.
-        said.extend(audits)
-        assert places(run).take(1, 2, KEY) is None
-        there = places(run).take(2, 3, KEY)
-        there.leave()
-        return audits
 
-    every = Places(run, run, os.getuid(), slow)
-    os.close(every.take(2, 1, KEY)._fd)
-    with open(f"{run}/places/1", "a", encoding="ascii") as f:
-        f.write("audit 4000000001\n")
-    every.sweep(5.0)
-    assert said == [4_000_000_001] and text(run, 1) == ""
+def test_a_place_that_a_killed_session_left(run):
+    """It stays taken until the cleaner frees it, whoever looks and whatever it says."""
+    every = places(run)
+    killed(run, 1, 77)
+    open_one = every.take(3, 1, KEY)
+    open_one.add(audit=78)
+    assert every.count() == (2, 1, 0) and every.left() == {1: {77}}
+    every.say_late(1)
+    every.say_late(1)
+    assert every.count() == (2, 1, 1) and every.left() == {1: {77}}
+    assert text(run, 1) == f"pid 1\nkey {KEY}\naudit 77\nlate 1\n"
+    assert not every.has_room(2) and every.take(2, 1, KEY) is None
+    assert every.free(1) and text(run, 1) == ""
+    assert every.has_room(2) and "audit 78" in text(run, 2)
+    # One of which something still runs, though its program ended by itself.
+    open_one.leave(clean=False)
+    assert every.left() == {2: {78}}
 
 
 def test_one_that_only_looks_takes_no_place(run):
-    """Another session that counts, at the moment at which what a killed one left
-    is looked for, or at which this one counts."""
-    ended = []
-    every = Places(
-        run,
-        run,
-        os.getuid(),
-        lambda audits, _: [one for one in audits if not ended.append(one)],
-    )
-    place = every.take(3, 1, KEY)
-    place.leave()
+    """The opening that counts and the cleaner that reads, at the same moment."""
+    every = places(run)
+    killed(run, 1, 77)
     looks = os.open(f"{run}/places/1", os.O_RDWR)
     module.fcntl.flock(looks, module.fcntl.LOCK_SH)
-    assert every.has_room(1) and not ended
+    assert every.left() == {1: {77}} and every.count() == (1, 1, 0)
+    assert every.free(1) and every.has_room(1)
+    os.close(looks)
 
-    module.fcntl.flock(looks, module.fcntl.LOCK_UN)
+
+@pytest.mark.parametrize("who", ["the session", "the cleaner", "the next one"])
+def test_a_place_that_cannot_be_emptied(run, monkeypatch, who):
+    """A line in the log, no descriptor is kept, and the others go on."""
+    real, lines = os.ftruncate, []
+
+    def ftruncate(fd, size):
+        if os.readlink(f"/proc/self/fd/{fd}").endswith("/places/1"):
+            raise OSError(5, "Input/output error")
+        real(fd, size)
+
+    every = Places(run, run, os.getuid(), lines.append)
     place = every.take(3, 1, KEY)
     place.add(audit=77)
-    place.leave(clean=False)
-    module.fcntl.flock(looks, module.fcntl.LOCK_SH)
-    gone = threading.Timer(0.05, module.fcntl.flock, (looks, module.fcntl.LOCK_UN))
-    gone.start()
-    every.sweep(5.0)
-    gone.join()
-    assert ended == [77] and text(run, 1) == ""
-
-    # One that stays has the time of the sweep, no more.
-    with open(f"{run}/places/1", "a", encoding="ascii") as f:
-        f.write("audit 78\n")
-    module.fcntl.flock(looks, module.fcntl.LOCK_SH)
-    began = time.monotonic()
-    every.sweep(0.2)
-    assert 0.2 <= time.monotonic() - began < 1.0 and ended == [77]
-    os.close(looks)
-    assert every.has_room(1) and ended == [77, 78]
-
-
-@pytest.fixture
-def nobody():
-    """The number of a process that ended."""
-    with subprocess.Popen(["true"]) as child:
-        pass
-    return child.pid
+    monkeypatch.setattr(module.os, "ftruncate", ftruncate)
+    before = len(os.listdir("/proc/self/fd"))
+    if who == "the session":
+        place.leave()
+        assert every.left() == {1: {77}}
+    elif who == "the cleaner":
+        place.leave(clean=False)
+        assert not every.free(1) and every.left() == {1: {77}}
+    else:
+        os.close(place._fd)  # killed at its hello
+        with open(f"{run}/places/1", "w") as f:
+            f.write("pid 1\n")
+        every.take(3, 2, KEY).leave()
+    assert len(os.listdir("/proc/self/fd")) == before - 1
+    assert len(lines) == 1 and "stays taken: [Errno 5] Input/output error" in lines[0]
+    other = every.take(3, 5, KEY)
+    assert text(run, 2) == f"pid 5\nkey {KEY}\n"
+    other.leave()
 
 
-class Slow:
-    """What is left needs `needs` seconds to end, of all that try."""
+def test_one_cleaner_works_and_one_waits(run):
+    """The one that waits lets go of its turn before it reads: one that is killed after
+    that has a cleaner of its own."""
+    every, others = places(run), []
+    first = every.turn()
+    waits = threading.Thread(target=lambda: others.append(every.turn()))
+    waits.start()
+    next_ = f"{run}/places/next"
 
-    def __init__(self, needs):
-        self.needs, self.asked, self.at_work = needs, [], threading.Event()
+    def is_held():
+        with open(next_) as f:
+            return not module._lock(f.fileno())
 
-    def __call__(self, audits, limit):
-        self.asked += audits
-        self.at_work.set()
-        limit = max(limit, 0.0)
-        time.sleep(min(limit, self.needs))
-        self.needs -= min(limit, self.needs)
-        return [] if self.needs else audits
-
-
-def killed(run, number, pid):
-    os.makedirs(f"{run}/places", mode=0o700, exist_ok=True)
-    with open(f"{run}/places/{number}", "w", encoding="ascii") as f:
-        f.write(f"pid {pid}\nkey {KEY}\naudit {number}\n")
-
-
-def test_one_that_has_no_time_left_hands_it_on(run, nobody):
-    """A person's hello ends what a killed session left, and its time is over first:
-    `reap`, which has more, waits for it and goes on."""
-    ends = Slow(0.6)
-    killed(run, 1, nobody)
-    every = Places(run, run, os.getuid(), ends)
-    hello = threading.Thread(target=every.sweep, args=(0.3,))
-    hello.start()
-    assert ends.at_work.wait(5)
-    every.sweep(10.0)
-    hello.join()
-    assert ends.asked == [1, 1] and text(run, 1) == ""
+    until = time.monotonic() + 10
+    while not is_held() and time.monotonic() < until:
+        time.sleep(0.01)
+    before = len(os.listdir("/proc/self/fd"))
+    assert every.turn() is None and not others
+    assert len(os.listdir("/proc/self/fd")) == before
+    os.close(first)
+    waits.join(10)
+    assert others and not is_held()
+    assert every.left() == {} and every.has_room(1)  # these files are no places
+    os.close(others[0])
 
 
-def test_one_that_another_ended_is_not_ended_again(run, nobody):
-    ends = Slow(0.3)
-    killed(run, 1, nobody)
-    every = Places(run, run, os.getuid(), ends)
-    other = threading.Thread(target=every.sweep, args=(10.0,))
-    other.start()
-    assert ends.at_work.wait(5)
-    every.sweep(10.0)
-    assert ends.asked == [1] and text(run, 1) == ""  # when it is back, not later
-    other.join()
-
-
-@pytest.mark.parametrize("moment", [0.01, 0.05])
-def test_one_that_was_locked_for_a_moment_has_its_turn(
-    run, nobody, monkeypatch, moment
-):
-    """What is left of the other needs all the time: they are ended together, once."""
-    clock, asked = [0.0], []
-    for number in (1, 2):
-        killed(run, number, nobody)
-    held = [os.open(f"{run}/places/1", os.O_RDWR)]
-    module.fcntl.flock(held[0], module.fcntl.LOCK_EX)
-
-    def sleep(seconds):
-        clock[0] += seconds
-        if held and clock[0] >= moment:
-            os.close(held.pop())
-
-    def ends(audits, limit):
-        asked.append((set(audits), limit > 9.9))
-        clock[0] += limit
-        return audits & {1}
-
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(module.time, "sleep", sleep)
-    Places(run, run, os.getuid(), ends).sweep(10.0)
-    assert asked == [({1, 2}, True)] and clock[0] == 10.0
-    assert text(run, 1) == "" and "audit 2" in text(run, 2)
-
-
-@pytest.mark.parametrize("many, moment", [(20_000, 0.01), (15_000, 60.0)])
-def test_two_that_are_empty_on_a_machine_with_many_processes(
-    run, nobody, monkeypatch, many, moment
-):
-    """At 20 microseconds for each process, three looks take more than half of what
-    an opening has. With `moment` at 60 the first is locked for the whole of it."""
-    clock = [0.0]
-    for number in (1, 2):
-        killed(run, number, nobody)
-    held = [os.open(f"{run}/places/1", os.O_RDWR)]
-    module.fcntl.flock(held[0], module.fcntl.LOCK_EX)
-
-    def sleep(seconds):
-        clock[0] += seconds
-        if held and clock[0] >= moment:
-            os.close(held.pop())
-
-    def session_of(pid):
-        clock[0] += 0.00002
-
-    monkeypatch.setattr(processes, "_numbers", lambda: set(range(100, 100 + many)))
-    monkeypatch.setattr(processes, "_session_of", session_of)
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(module.time, "sleep", sleep)
-
-    def ends(audits, limit):
-        for audit, _, clean in processes.end_audit_sessions(audits, limit):
-            if clean:
-                yield audit
-
-    assert Places(run, run, os.getuid(), ends).has_room(2)
-    assert text(run, 2) == "" and bool(held) == bool(text(run, 1)) == (moment == 60.0)
-    if held:  # nobody is told that there is room in that one
-        assert not Places(run, run, os.getuid(), ends).has_room(1)
-        os.close(held.pop())
-
-
-def test_two_cleanups_do_not_wait_for_each_other(run, nobody, monkeypatch):
-    """At the same moment, each finds one that the other has: both let go of theirs."""
-    for number in (1, 2):
-        killed(run, number, nobody)
-    ends, meet, first = Slow(0.0), threading.Barrier(2), threading.local()
-    lock_killed = Places._lock_killed
-
-    def both(self, directory, ours):
-        if not hasattr(first, "is_over"):
-            first.is_over = True
-            fd = os.open(str(meet.wait(5) + 1), os.O_RDWR, dir_fd=directory)
-            module.fcntl.flock(fd, module.fcntl.LOCK_EX)
-            ours[fd] = {0}
-            meet.wait(5)
-            waits = lock_killed(self, directory, {})
-            meet.wait(5)
-            return waits
-        return lock_killed(self, directory, ours)
-
-    monkeypatch.setattr(Places, "_lock_killed", both)
-    began, every = time.monotonic(), Places(run, run, os.getuid(), ends)
-    two = [threading.Thread(target=every.sweep, args=(40.0,)) for _ in range(2)]
-    for one in two:
-        one.start()
-    for one in two:
-        one.join()
-    assert time.monotonic() - began < 10.0 and set(ends.asked) == {1, 2}
-    assert text(run, 1) == text(run, 2) == ""
-
-
-@pytest.mark.parametrize("pid", ["runs", "cannot be read", "is not said"])
-def test_an_open_session_is_not_waited_for(run, nobody, monkeypatch, pid):
-    def unreadable(_):
-        raise PermissionError(13, "not yours")
-
-    if pid == "cannot be read":
-        monkeypatch.setattr(module, "started_at", unreadable)
-    killed(run, 1, os.getpid() if pid == "runs" else nobody)
-    if pid == "is not said":
-        with open(f"{run}/places/1", "w", encoding="ascii") as f:
-            f.write("audit 1\n")
-    killed(run, 2, nobody)
-    ends = Slow(0.0)
-    held = os.open(f"{run}/places/1", os.O_RDWR)
-    module.fcntl.flock(held, module.fcntl.LOCK_EX)
-    began = time.monotonic()
-    Places(run, run, os.getuid(), ends).sweep(10.0)
-    assert time.monotonic() - began < 1.0
-    assert ends.asked == [2] and "audit 1" in text(run, 1)
-    os.close(held)
-
-
-def test_one_that_another_ended_before_we_had_it_is_free(run, nobody, monkeypatch):
-    """Its number was read, and it is empty at the lock: not kept while we look."""
-    killed(run, 1, nobody)
-    killed(run, 2, nobody)
-    real, taken = module._lock, []
-
-    def lock(fd, *how):
-        if os.readlink(f"/proc/self/fd/{fd}") == f"{run}/places/2":
-            os.ftruncate(fd, 0)
-        return real(fd, *how)
-
-    def ends(audits, limit):
-        assert audits == {1}
-        taken.append(places(run).take(2, 3, KEY))
-        return audits
-
-    monkeypatch.setattr(module, "_lock", lock)
-    Places(run, run, os.getuid(), ends).sweep(10.0)
-    assert taken[0] and text(run, 1) == "" and text(run, 2) == f"pid 3\nkey {KEY}\n"
-    taken[0].leave()
-
-
-def test_a_line_that_was_not_written_whole(run, nobody, monkeypatch):
+def test_a_line_that_was_not_written_whole(run, monkeypatch):
     """What is there of it can be the number of somebody else's session."""
-    ended = []
-    every = Places(
-        run,
-        run,
-        os.getuid(),
-        lambda audits, _: [one for one in audits if not ended.append(one)],
-    )
-    place, real = every.take(3, nobody, KEY), os.write
+    every = places(run)
+    place, real = every.take(3, 1, KEY), os.write
     monkeypatch.setattr(os, "write", lambda fd, data: real(fd, data[:-3]))
     with pytest.raises(OSError, match="could not be written whole"):
         place.add(audit=12345)
     assert text(run, 1).endswith("\naudit 123")
     os.close(place._fd)  # killed
-    every.sweep(5.0)
-    assert not ended and every.has_room(1)
-
-    # The same for the process: nobody waits for a place whose owner is not known.
-    with open(f"{run}/places/1", "w", encoding="ascii") as f:
-        f.write(f"audit 7\npid {nobody}")
-    held = os.open(f"{run}/places/1", os.O_RDWR)
-    module.fcntl.flock(held, module.fcntl.LOCK_EX)
-    looks = os.open(f"{run}/places/1", os.O_RDWR)
-    assert not module._is_passing(looks)
-    os.close(looks)
-    os.close(held)
+    assert every.left() == {} and every.has_room(1)
 
 
 @pytest.mark.parametrize("fails", ["write", "flock"])
-def test_a_place_that_cannot_be_taken_is_not_held(run, nobody, monkeypatch, fails):
+def test_a_place_that_cannot_be_taken_is_not_held(run, monkeypatch, fails):
     """The disk is full, or the lock cannot be had: the place is the next one's."""
     every, before = Places(run, run, os.getuid()), set(os.listdir("/proc/self/fd"))
 
@@ -401,59 +227,11 @@ def test_a_place_that_cannot_be_taken_is_not_held(run, nobody, monkeypatch, fail
     with monkeypatch.context() as patch:
         patch.setattr(where, fails, full)
         with pytest.raises(OSError, match="No space left"):
-            every.take(1, nobody, KEY)
+            every.take(1, 1, KEY)
     assert set(os.listdir("/proc/self/fd")) == before
-    place = every.take(1, nobody, KEY)
+    place = every.take(1, 1, KEY)
     assert place is not None
     place.leave(clean=True)
-
-
-def test_two_hellos_at_the_same_moment(run, nobody, monkeypatch):
-    """Neither waits longer than one alone, whatever the number of places."""
-    monkeypatch.setattr(module, "OPEN_LIMIT", 1.5)
-    for number in range(1, 11):
-        killed(run, number, nobody)
-    ends, took = Slow(3600.0), []
-
-    def hello():
-        began = time.monotonic()
-        assert not Places(run, run, os.getuid(), ends).has_room(10)
-        took.append(time.monotonic() - began)
-
-    both = [threading.Thread(target=hello) for _ in range(2)]
-    for one in both:
-        one.start()
-    for one in both:
-        one.join()
-    assert len(took) == 2 and max(took) < 2.9
-    assert set(ends.asked) == set(range(1, 11))
-
-
-def test_one_that_cannot_be_ended_costs_the_others_nothing(run, monkeypatch):
-    """A process that the kernel holds: the person waits a moment, whatever their
-    number, and what can be freed is, wherever it stands in the directory."""
-    assert module.OPEN_LIMIT == 2.0 and module.REAP_LIMIT == 10.0
-    monkeypatch.setattr(module, "OPEN_LIMIT", 0.6)
-    good, asked = 4_000_000_000, []
-
-    def ends(audits, limit):
-        asked.extend(audits)
-        yield good
-        places(run).take(10, 2, KEY).leave()  # it is free at once, not at the end
-        time.sleep(limit)
-
-    every = Places(run, run, os.getuid(), ends)
-    for free in range(1, 11):
-        for number in range(1, 11):
-            with open(f"{run}/places/{number}", "w", encoding="ascii") as f:
-                f.write(f"pid 1\naudit {good + (number != free) * number}\n")
-        began = time.monotonic()
-        assert every.has_room(10) and (place := every.take(10, 1, KEY))
-        assert 0.4 < time.monotonic() - began < 3.0
-        assert len(asked) == 10 and text(run, free) == f"pid 1\nkey {KEY}\n"
-        assert all(text(run, n) for n in range(1, 11))
-        place.leave()
-        asked.clear()
 
 
 def test_what_is_no_place_is_not_looked_at(run):

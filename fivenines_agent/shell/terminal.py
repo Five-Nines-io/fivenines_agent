@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from fivenines_agent.shell import kernel
 from fivenines_agent.shell.files import Unusable, read_file
-from fivenines_agent.shell.settings import Machine
+from fivenines_agent.shell.machine import Machine
 
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LANG = re.compile(r"""LANG=(["']?)([A-Za-z0-9_.@-]{1,64})\1""")

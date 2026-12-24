@@ -29,7 +29,8 @@ import uuid
 
 from fivenines_agent.shell import local
 from fivenines_agent.shell.forms import write_key_line
-from fivenines_agent.shell.settings import Machine, write_identity
+from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.settings import write_identity
 from tests import remote_shell_reference as reference
 from tests.shell_agent import Agent, wait_for
 from tests.shell_machine import RECORDING_KEY, connected, start
@@ -38,7 +39,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 LAUNCHER = "/opt/fivenines/fivenines_agent"
 SETTINGS = pathlib.Path("/etc/fivenines_shell")
 RUN = pathlib.Path("/run/fivenines-shell")
-UNITS = ("fivenines-shell.socket", "fivenines-shell@.service")
+UNITS = (
+    "fivenines-shell.socket",
+    "fivenines-shell@.service",
+    "fivenines-shell-reap@.service",
+)
 ACCOUNT = "shell-seb"
 SUDO = pathlib.Path("/etc/sudoers.d/shell-seb")
 WAY_BACK = RUN / "sessions" / f"{reference.SESSION}.sock"
@@ -142,6 +147,21 @@ def instances():
     return [line.split()[0] for line in listed.splitlines() if line.strip()]
 
 
+def in_time(right, limit=60):
+    """What the cleaner does is done a moment after the unit of a session is gone."""
+    try:
+        wait_for(right, limit)
+    except TimeoutError:
+        return False
+    return True
+
+
+def place_is_free(what):
+    place = RUN / "places/1"
+    right = in_time(lambda: place.read_text() == "")
+    check(f"{what}: its place is free", right, place.read_text())
+
+
 def leaves_nothing(what):
     try:
         wait_for(lambda: not instances(), 15)
@@ -150,7 +170,8 @@ def leaves_nothing(what):
     check(f"{what}: no unit is left", not instances(), instances())
     mine = said("pgrep", "-u", ACCOUNT)
     check(f"{what}: no process of the account is left", not mine, mine)
-    check(f"{what}: no way back is left", not list(WAY_BACK.parent.iterdir()))
+    right = in_time(lambda: not list(WAY_BACK.parent.iterdir()))
+    check(f"{what}: no way back is left", right)
 
 
 # --- the tests --------------------------------------------------------------------------
@@ -335,8 +356,8 @@ def a_program_that_is_killed():
     os.kill(int(show("MainPID", unit)), signal.SIGKILL)
     agent.end()
     wait_for(lambda: not instances(), 30)
-    check("no way back is left of it", not WAY_BACK.exists())
-    check("nor what its place said", (RUN / "places/1").read_text() == "")
+    check("no way back is left of it", in_time(lambda: not WAY_BACK.exists()))
+    place_is_free("after a kill")
     after = said("pgrep", "-fa", "sleep 100[01]")
     check(
         "systemd ends the rest", not after and not said("pgrep", "-u", ACCOUNT), after
@@ -438,6 +459,47 @@ def machines_go_on(what):
         said("pkill", "-KILL", "-fx", f"sleep {CONTAINER}")
 
 
+def a_cleaner_that_cannot_start():
+    print("=== the unit of the cleaner is not there", flush=True)
+    unit = pathlib.Path("/etc/systemd/system") / UNITS[2]
+    text = unit.read_text()
+    unit.unlink()
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    try:
+        for _ in range(2):  # both places
+            agent = Agent(connect())
+            agent.send(agent.request({"sudo": True}, uuid.uuid4().bytes))
+            agent.type("resize", struct.pack(">HH", 80, 24))
+            agent.until(lambda: agent.page.shown[-2:] == b"$ ")
+            main = show("MainPID", instances()[0])
+            os.kill(int(main), signal.SIGKILL)
+            agent.end()
+            wait_for(lambda: not instances(), 30)
+        word = _word_of_a_hello()
+        check("no place, and it says so", word == "not_cleaned", word)
+    finally:
+        write(unit, text)
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+    began = time.monotonic()
+    words = [_word_of_a_hello()]
+    while words[-1] == "cleaning" and time.monotonic() < began + 60:
+        time.sleep(1)
+        words.append(_word_of_a_hello())
+    check("with it, an opening has the places back", words[-1] is None, words)
+    wait_for(lambda: not instances(), 30)
+
+
+def _word_of_a_hello():
+    """What comes in place of a hello, None when that one comes."""
+    late = Agent(connect())
+    late.here.settimeout(100)
+    late.send(start(uuid.uuid4().bytes), connected())
+    try:
+        return late.answer()
+    finally:
+        late.here.close()
+
+
 def a_virtual_machine():
     print("=== a virtual machine that was started in the session", flush=True)
     off = SETTINGS / "off"
@@ -458,8 +520,7 @@ def a_virtual_machine():
             off.unlink(missing_ok=True)
         leaves_nothing(f"after {what}")
         machines_go_on(f"after {what}")
-        place = (RUN / "places/1").read_text()
-        check(f"after {what}: its place is free", place == "", place)
+        place_is_free(f"after {what}")
 
 
 BESIDE, IN_UNITS = "5001", ("5002", "5003", "5004")
@@ -521,10 +582,9 @@ def units_of_the_account():
                 os.kill(main, signal.SIGKILL)
             agent.end()
             wait_for(lambda: not instances(), 30)
+            place_is_free(f"after {what}")
             left = [number for number in IN_UNITS if _sleeps(number)]
             check(f"after {what}: nothing of the session is left", not left, left)
-            place = (RUN / "places/1").read_text()
-            check(f"after {what}: its place is free", place == "", place)
             state = said("ps", "-o", "stat=", "-p", beside)
             check(f"after {what}: the login beside it goes on", state[:1] == "S", state)
     finally:
@@ -919,6 +979,7 @@ def main():
         the_agent_starts_again,
         the_ends_from_root,
         a_program_that_is_killed,
+        a_cleaner_that_cannot_start,
         a_virtual_machine,
         a_package,
         a_package_that_says_much,

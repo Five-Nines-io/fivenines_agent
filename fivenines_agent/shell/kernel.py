@@ -3,12 +3,16 @@
 import ctypes
 import errno
 import os
+import signal
+import time
 from collections.abc import Callable
 
 PR_SET_CHILD_SUBREAPER = 36
 CLONE_NEWNET = 0x40000000
 PIDFD_SEND_SIGNAL, PIDFD_OPEN = 424, 434  # on every processor
 PTRACE_SEIZE = 0x4206  # Linux 3.4
+TRACE_LIMIT = 2.0  # for a process of ours that holds another one
+KILL_LIMIT = 0.2
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
@@ -17,6 +21,22 @@ def _check(name: str, answer: int) -> None:
     if answer:
         number = ctypes.get_errno()
         raise OSError(number, f"{name}: {os.strerror(number)}")
+
+
+def wait_for(child: int, limit: float) -> int | None:
+    """What a child of ours answers at its end. None when it has none in time: it is
+    killed then. One that the kernel holds is not waited for any longer."""
+    for seconds in (limit, KILL_LIMIT):
+        until = time.monotonic() + seconds
+        while True:
+            ended, status = os.waitpid(child, os.WNOHANG)
+            if ended:
+                return os.waitstatus_to_exitcode(status) if seconds == limit else None
+            if time.monotonic() >= until:
+                break
+            time.sleep(0.001)
+        os.kill(child, signal.SIGKILL)
+    return None
 
 
 def keep_descendants() -> None:
@@ -57,7 +77,7 @@ def _trace(pid: int) -> None:
 
 def _signal_traced(pid: int, number: int, is_one: Callable[[int], bool]) -> None:
     """A process of ours holds it, asks and signals. When that one ends the kernel
-    lets go, and who is held notices nothing."""
+    lets go, and who is held notices nothing. It has `TRACE_LIMIT` for that."""
     helper = os.fork()
     if helper == 0:
         answer = errno.EIO
@@ -72,10 +92,10 @@ def _signal_traced(pid: int, number: int, is_one: Callable[[int], bool]) -> None
             answer = error.errno or answer
         finally:
             os._exit(answer)
-    answer = os.waitstatus_to_exitcode(os.waitpid(helper, 0)[1])
-    if answer:
+    status = wait_for(helper, TRACE_LIMIT)
+    if status != 0:
         text = "it could not be held to be signalled"
-        raise OSError(answer if answer > 0 else errno.EIO, text)
+        raise OSError(status if status and status > 0 else errno.EIO, text)
 
 
 def signal_one(pid: int, number: int, is_one: Callable[[int], bool]) -> bool:

@@ -204,8 +204,11 @@ signature counter is ignored too: a synced passkey sends 0, and the nonce alread
 for one hello only. **A hello takes one request**: whatever the answer, its nonce and its `once_key`
 are never used again.
 
-**The other words.** In place of the hello: `off`, `no_key`, `machine_changed`, `busy`, `error`. After a
-request: `timeout` (none came in 120 seconds), `account`, `busy`, `error`. A recording that cannot start is
+**The other words.** In place of the hello: `off`, `no_key`, `machine_changed`, `busy`, `cleaning`,
+`not_cleaned`, `error`. After a request: `timeout` (none came in 120 seconds), `account`, `busy`, `cleaning`,
+`not_cleaned`, `error`. `busy`: every place is a session that is open. The other two: a session that was killed
+left a place, and the machine ends what still runs of it. `cleaning`: another try in a few seconds can pass.
+`not_cleaned`: it lasts for more than a minute, or it could not be started. A recording that cannot start is
 `close` 9, since the machine's first frame leaves before it. A page that does not know a word says that the shell
 could not be opened, without the word: a refusal is not signed, and the servers between could have written it.
 

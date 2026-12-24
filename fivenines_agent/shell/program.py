@@ -14,27 +14,15 @@ import sys
 import time
 from collections.abc import Callable
 
-from fivenines_agent.shell import kernel, local, wayback
-from fivenines_agent.shell.files import Unusable
+from fivenines_agent.shell import kernel, local
 from fivenines_agent.shell.link import Link, Wake, wait
-from fivenines_agent.shell.opening import Accepted, Opening, places_of
-from fivenines_agent.shell.places import REAP_LIMIT
+from fivenines_agent.shell.machine import Machine, log
+from fivenines_agent.shell.opening import Accepted, Opening
 from fivenines_agent.shell.rehearse import refuse_imports, rehearse
 from fivenines_agent.shell.running import Running
-from fivenines_agent.shell.settings import Machine
 
 CONNECTION = 3
 LEAVE_LIMIT = 10.0  # for the agent to take our last words
-
-
-def log(text: str) -> None:
-    """One line of the system log. Whatever `text` holds, it stays one line."""
-    safe = "".join(c if c.isprintable() else " " for c in text)
-    line = safe.encode("ascii", "backslashreplace")[:2000]
-    try:
-        os.write(2, b"fivenines-shell: " + line + b"\n")
-    except OSError:
-        pass  # a full disk ends no session
 
 
 def now() -> float:
@@ -168,28 +156,10 @@ def serve(
     return 0
 
 
-def reap(machine: Machine, say: Callable[[str], None] = log) -> int:
-    """systemd runs it after each session, whatever ended it: a session that ended
-    by itself left nothing."""
-    if os.geteuid() != machine.root:
-        say("this runs as root, started by fivenines-shell@.service")
-        return 1
-    os.chdir("/")
-    try:
-        places_of(machine, say).sweep(REAP_LIMIT)
-        wayback.sweep(machine)
-    except (OSError, KeyError, Unusable) as error:
-        say(f"what a session left cannot be looked for: {error}")
-        return 1
-    return 0
-
-
 def main(arguments: list[str]) -> int:
     """What follows `shell` on the command line. systemd adds the name of the
     instance, which says nothing."""
     if len(arguments) <= 2 and arguments[:1] == ["session"]:
         return serve(CONNECTION, Machine())
-    if len(arguments) <= 2 and arguments[:1] == ["reap"]:
-        return reap(Machine())
     sys.stderr.write("usage: fivenines_agent shell session\n")
     return 2

@@ -4,9 +4,10 @@ has it. It is how `remove` finds a session that is still being opened.
 `remove` can be one version older or newer than a session, so this cannot
 change: the directory, a number as a name, the lock (flock), and `pid`, `key`,
 `user`, `audit`, one a line, a line that is not known being ignored. A place
-whose lock is free is nobody's, whatever it says. One that says something then
-is that of a session that was killed, or that something of still runs: whoever
-finds it ends what it left, before the place is another's.
+whose lock is free is no session's any more. When it says a number of the audit
+then, something of that session may still run: the place stays taken until the
+cleaner (`cleaner.py`), which alone empties it, finds nothing of it any more. It
+says `late` there when it is at that for long.
 """
 
 import errno
@@ -14,18 +15,15 @@ import fcntl
 import os
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
+from typing import NamedTuple
 
 from fivenines_agent.shell.files import Unusable, open_directory
-from fivenines_agent.shell.processes import started_at
 
 WAIT_TRIES, WAIT_EACH = 100, 0.01
-# For all that killed sessions left. A person waits for the first; `reap` has the
-# second, less than TimeoutStopSec (20 s).
-OPEN_LIMIT, REAP_LIMIT = 2.0, 10.0
 # A line without its end was not written whole: its number can be another's.
 AUDIT = re.compile(rb"^audit ([0-9]{1,10})\n", re.MULTILINE)
-PID = re.compile(rb"^pid ([0-9]{1,10})\n", re.MULTILINE)
+LATE = re.compile(rb"^late 1\n", re.MULTILINE)
 
 
 def _lock(fd: int, how: int = fcntl.LOCK_EX) -> bool:
@@ -42,24 +40,29 @@ def _is_free(fd: int) -> bool:
     return _lock(fd, fcntl.LOCK_SH)
 
 
-def _is_passing(fd: int) -> bool:
-    """Whether nobody has this place, or one that lets go of it soon: one that only
-    looks, or one that ends what was left there, since the session's own process is no
-    more. A number that was given to a new process reads as a session that is open, and
-    so does one that cannot be read: that is the safe side, nobody waits for it."""
-    if _is_free(fd):
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        return True
-    pid = PID.search(os.pread(fd, 4096, 0))
+def _empty(fd: int, say: Callable[[str], None]) -> bool:
+    """One that cannot be emptied stays taken, and costs the others nothing."""
     try:
-        return pid is not None and started_at(int(pid[1])) is None
-    except OSError:
+        os.ftruncate(fd, 0)
+    except OSError as error:
+        say(f"a session's place cannot be emptied, and stays taken: {error}")
         return False
+    return True
+
+
+class Count(NamedTuple):
+    """The places that are taken, those of them that a killed session left, and those
+    of these that the cleaner says it is at for long."""
+
+    taken: int
+    left: int
+    late: int
 
 
 class Place:
-    def __init__(self, fd: int) -> None:
+    def __init__(self, fd: int, say: Callable[[str], None]) -> None:
         self._fd = fd
+        self._say = say
 
     def add(self, **said: str | int) -> None:
         """Lines `name value`, in one write."""
@@ -69,9 +72,9 @@ class Place:
 
     def leave(self, clean: bool = True) -> None:
         """Not `clean`: something of it still runs, and what the place says stays for
-        the next that looks (`sweep`), as after a kill."""
+        the cleaner, as after a kill."""
         if clean:
-            os.ftruncate(self._fd, 0)
+            _empty(self._fd, self._say)
         os.close(self._fd)
 
 
@@ -81,13 +84,10 @@ class Places:
         run: str,
         top: str = "/",
         owner: int = 0,
-        ends: Callable[[set[int], float], Iterable[int]] = lambda audits, limit: audits,
+        say: Callable[[str], None] = lambda text: None,
     ) -> None:
-        """`run` is there already: systemd made it for the socket. `ends` is called
-        with the audit's numbers of the sessions that were killed and the seconds that
-        it has, and gives each one of which nothing is left: its place is not free
-        before."""
-        self._ends = ends
+        """`run` is there already: systemd made it for the socket."""
+        self._say = say
         self._path = os.path.join(run, "places")
         above = open_directory(run, top, owner)
         if above is None:
@@ -127,92 +127,112 @@ class Places:
                 finally:
                     os.close(fd)
 
-    def _held(self, directory: int) -> set[int]:
-        """The numbers of those that are taken. The others are empty after it."""
-        held = set()
+    def _taken(self, directory: int) -> dict[int, bytes]:
+        """Each one that is taken, by its number: what it says when a killed session
+        left it, and nothing when its session is open."""
+        taken = {}
         for number, fd in self._files(directory):
-            # One that says a number of the audit was not free after `sweep`.
-            if not _is_free(fd) or AUDIT.search(os.read(fd, 4096)):
-                held.add(number)
-            else:
-                os.ftruncate(fd, 0)
-        return held
+            if not _is_free(fd):
+                taken[number] = b""
+            elif AUDIT.search(said := os.pread(fd, 4096, 0)):
+                taken[number] = said
+        return taken
 
-    def _left(self, directory: int) -> Iterator[tuple[int, int, list[bytes]]]:
-        """The places that say a number of the audit, and what they say: of sessions
-        that are open, and of those that were killed."""
-        for number, fd in self._files(directory):
-            if numbers := AUDIT.findall(os.pread(fd, 4096, 0)):
-                yield number, fd, numbers
-
-    def sweep(self, limit: float) -> None:
-        """Ends what is left of the sessions that were killed. It can take seconds:
-        each place is kept by its own lock meanwhile, and the directory is free. All
-        are ended together, and each is free as soon as nothing of it is left: one that
-        cannot be ended never keeps another. For one that another program is at, it
-        waits before that: a quarter of the time, or all of it with nothing else to
-        do. Then it is left to that program."""
-        began = time.monotonic()
+    def _look(self) -> dict[int, bytes]:
         directory = self._directory()
-        ours: dict[int, set[int]] = {}
         try:
-            while self._lock_killed(directory, ours) and (
-                time.monotonic() < began + (limit / 4 if ours else limit)
-            ):
-                while ours:  # or two that wait would each keep what the other needs
-                    os.close(ours.popitem()[0])
-                time.sleep(WAIT_EACH)
-            audits = set().union(*ours.values())
-            limit -= time.monotonic() - began
-            for audit in self._ends(audits, limit) if audits else ():
-                for fd, numbers in ours.items():
-                    if numbers == {audit}:
-                        os.ftruncate(fd, 0)
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                    numbers.discard(audit)
-        finally:
-            for fd in (directory, *ours):
-                os.close(fd)
-
-    def _lock_killed(self, directory: int, ours: dict[int, set[int]]) -> bool:
-        """Those of the sessions that were killed, and what they say, into `ours`.
-        Whether another program is at one more."""
-        waits = False
-        for _, fd, _ in self._left(directory):
-            if not _lock(fd):
-                waits |= _is_passing(fd)
-            elif said := AUDIT.findall(os.pread(fd, 4096, 0)):  # not free since
-                ours[os.dup(fd)] = {int(audit) for audit in said}
-        return waits
-
-    def has_room(self, most: int) -> bool:
-        self.sweep(OPEN_LIMIT)
-        directory = self._open()
-        try:
-            return len(self._held(directory)) < most
+            return self._taken(directory)
         finally:
             os.close(directory)
+
+    def count(self) -> Count:
+        said = self._look().values()
+        late = sum(LATE.search(one) is not None for one in said)
+        return Count(len(said), sum(map(bool, said)), late)
+
+    def has_room(self, most: int) -> bool:
+        return self.count().taken < most
+
+    def left(self) -> dict[int, set[int]]:
+        """The places that killed sessions left, and their numbers in the audit."""
+        return {
+            number: {int(audit) for audit in AUDIT.findall(said)}
+            for number, said in self._look().items()
+            if said
+        }
+
+    def _of(self, number: int, does: Callable[[int], bool]) -> bool:
+        """For the cleaner alone: a place that says a number of the audit is nobody
+        else's to change, and nobody takes it before it is empty."""
+        directory = self._directory()
+        try:
+            return any(does(fd) for one, fd in self._files(directory) if one == number)
+        finally:
+            os.close(directory)
+
+    def free(self, number: int) -> bool:
+        """Nothing is left of that session. Whether the place is free now."""
+        return self._of(number, lambda fd: _empty(fd, self._say))
+
+    def say_late(self, number: int) -> None:
+        """For those that are told no meanwhile."""
+
+        def says(fd: int) -> bool:
+            size = os.fstat(fd).st_size
+            return bool(
+                LATE.search(os.pread(fd, 4096, 0)) or os.pwrite(fd, b"late 1\n", size)
+            )
+
+        self._of(number, says)
+
+    def turn(self) -> int | None:
+        """One cleaner works, and holds what this returns until it ends. A second one
+        waits for it here, and a third has nothing to do, None: the one that waits
+        reads the places after it. So it must let go of its own turn to wait before it
+        reads anything."""
+        directory = self._directory()
+        fds = []
+        try:
+            for name in ("work", "next"):
+                flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+                fds.append(os.open(name, flags, 0o600, dir_fd=directory))
+            work, after = fds
+            if not _lock(work):
+                if not _lock(after):
+                    return None
+                fcntl.flock(work, fcntl.LOCK_EX)
+            fds.remove(work)
+            return work
+        finally:
+            for fd in (directory, *fds):
+                os.close(fd)
 
     def take(self, most: int, pid: int, key: str) -> Place | None:
         """A place with these two lines written in it, None when all are taken.
-        Whoever takes one reads `authorized_keys` only after. `has_room` was asked
-        before, so the person does not wait a second time."""
+        Whoever takes one reads `authorized_keys` only after."""
         directory = self._open()
         try:
-            held = self._held(directory)
-            if len(held) >= most:
+            taken = self._taken(directory)
+            if len(taken) >= most:
                 return None
-            number = next(n for n in range(1, most + 1) if n not in held)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            flags |= os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-            fd = os.open(str(number), flags, 0o600, dir_fd=directory)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-                place = Place(fd)
-                place.add(pid=pid, key=key)
-            except BaseException:
-                os.close(fd)  # or it stays taken
-                raise
-            return place
+            free = (n for n in range(1, most + 1) if n not in taken)
+            places = (self._take(directory, n, pid, key) for n in free)
+            return next((place for place in places if place), None)
         finally:
             os.close(directory)
+
+    def _take(self, directory: int, number: int, pid: int, key: str) -> Place | None:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        fd = os.open(str(number), flags, 0o600, dir_fd=directory)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if not _empty(fd, self._say):  # what one left that was killed at its hello
+                os.close(fd)
+                return None
+            place = Place(fd, self._say)
+            place.add(pid=pid, key=key)
+        except BaseException:
+            os.close(fd)  # or it stays taken
+            raise
+        return place

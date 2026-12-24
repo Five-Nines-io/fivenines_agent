@@ -11,6 +11,7 @@ from fivenines_agent.shell import local
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import Fault, fingerprint
 from fivenines_agent.shell.link import Link, Wake, wait
+from fivenines_agent.shell.machine import Machine
 from fivenines_agent.shell.opening import Accepted, why_stopped
 from fivenines_agent.shell.packages import TICKS, Named, Process, holders, ticks
 from fivenines_agent.shell.processes import (
@@ -23,7 +24,7 @@ from fivenines_agent.shell.processes import (
 )
 from fivenines_agent.shell.relayed import Relayed
 from fivenines_agent.shell.session import ERROR, NEVER, Session
-from fivenines_agent.shell.settings import Machine, why_not
+from fivenines_agent.shell.settings import why_not
 from fivenines_agent.shell.terminal import Terminal, start_shell
 
 FIRST_LINES = (
@@ -287,7 +288,7 @@ class Running:
         the request was accepted some time ago.
 
         Its number is written in the place, for the one that looks after a kill
-        (`places_of`): what could not be found again then is never started.
+        (`cleaner.py`): what could not be found again then is never started.
 
         The size of its terminal is the page's last one, as the recording says it."""
         if why := why_not(self._machine, self._opened.account.user):

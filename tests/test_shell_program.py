@@ -15,7 +15,15 @@ if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
 from fivenines_agent import __main__ as entry
-from fivenines_agent.shell import kernel, link, local, opening, program, rehearse
+from fivenines_agent.shell import (
+    cleaner,
+    kernel,
+    link,
+    local,
+    opening,
+    program,
+    rehearse,
+)
 from tests import remote_shell_reference as reference
 from tests.shell_machine import FakeMachine, connected, request_for, start
 
@@ -355,9 +363,7 @@ def test_the_command_line(monkeypatch, capsys):
     )
     assert program.main(["session"]) == program.main(["session", "0-12-0"]) == 0
     assert calls[0][0] == 3 and calls[0][1].top == "/" and calls[0][1].root == 0
-    monkeypatch.setattr(program, "reap", lambda machine: machine.root + 7)
-    assert program.main(["reap"]) == program.main(["reap", "0-12-0"]) == 7
-    for wrong in ([], ["x"], ["session", "a", "b"], ["reap", "a", "b"]):
+    for wrong in ([], ["x"], ["session", "a", "b"], ["reap"]):
         assert program.main(wrong) == 2
         assert "usage" in capsys.readouterr().err
     assert len(calls) == 2
@@ -372,6 +378,11 @@ def test_the_agent_starts_it_before_anything_else(monkeypatch):
     assert ended.value.code == 1 and os.environ == entry.SHELL_ENVIRONMENT
     # Nothing of the caller, and an OpenSSL that reads no settings of a stranger.
     assert os.environ["OPENSSL_CONF"] == "/dev/null"
+    monkeypatch.setattr(cleaner, "main", lambda arguments: arguments)
+    monkeypatch.setattr(sys, "argv", ["agent", "shell", "reap", "0-12-0"])
+    with pytest.raises(SystemExit) as ended:
+        entry.start()
+    assert ended.value.code == ["reap", "0-12-0"]
 
 
 # --- in a fresh interpreter -------------------------------------------------------------

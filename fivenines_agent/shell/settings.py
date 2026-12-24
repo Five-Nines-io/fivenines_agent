@@ -4,17 +4,12 @@ Nothing here comes from the network, and the server can name none of it.
 """
 
 import base64
-import os
-import pwd
 import re
-import socket
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from fivenines_agent.shell.files import Unusable, lines, read_file, read_mark
+from fivenines_agent.shell.files import Unusable, lines, read_file
 from fivenines_agent.shell.forms import (
     CURVE,
     NAME,
@@ -24,6 +19,7 @@ from fivenines_agent.shell.forms import (
     read_key_line,
 )
 from fivenines_agent.shell.handshake import MAX_MINUTES, Account
+from fivenines_agent.shell.machine import Machine
 from fivenines_agent.shell.webauthn import Site
 
 # The public key that recordings are sealed to when root's config names none,
@@ -37,58 +33,6 @@ SHADOW_MAX = 16_777_216  # a machine can have many accounts
 SESSIONS_MOST = 10  # what the relay takes from one machine
 DOMAIN = re.compile(r"[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+")
 NUMBER = re.compile(r"[1-9][0-9]{0,4}")
-
-
-@dataclass(frozen=True)
-class Machine:
-    """Where things are. The caller says it: a test gives its own directory, and
-    no variable of the environment changes any of it."""
-
-    top: str = "/"
-    root: int = 0
-    settings: str = "/etc/fivenines_shell"
-    run: str = "/run/fivenines-shell"
-    machine_id: str = "/etc/machine-id"
-    product_uuid: str = "/sys/class/dmi/id/product_uuid"
-    shadow: str = "/etc/shadow"
-    languages: tuple[str, ...] = ("/etc/locale.conf", "/etc/default/locale")
-    locks: str = "/proc/locks"
-    package_locks: tuple[str, ...] = (
-        "/var/lib/dpkg/lock-frontend",
-        "/var/lib/dpkg/lock",
-        "/var/lib/rpm/.rpm.lock",
-        "/usr/lib/sysimage/rpm/.rpm.lock",
-    )
-    agent: str = "fivenines"
-    user: Callable[[str], pwd.struct_passwd] = pwd.getpwnam
-    host_name: Callable[[], str] = socket.gethostname
-    date: Callable[[], float] = time.time
-
-    def file(self, name: str) -> str:
-        return os.path.join(self.settings, name)
-
-    def read(self, name: str, private: bool = False) -> bytes | None:
-        return read_file(self.file(name), self.top, self.root, private)
-
-    def is_off(self) -> bool:
-        """The mark that `off` leaves, whatever it is made of. One that cannot be
-        looked at is not "on"."""
-        path = self.file("off")
-        try:
-            os.lstat(path)
-        except FileNotFoundError:
-            return False
-        except OSError as error:
-            raise Unusable(f"{path} cannot be read ({error.strerror})") from None
-        return True
-
-    def marks(self) -> dict[str, str]:
-        """What tells this machine from a copy of it."""
-        found = {
-            "machine_id": read_mark(self.machine_id),
-            "product_uuid": read_mark(self.product_uuid),
-        }
-        return {name: value for name, value in found.items() if value is not None}
 
 
 @dataclass(frozen=True)

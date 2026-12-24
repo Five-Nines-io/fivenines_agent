@@ -2,13 +2,15 @@
 
 import os
 import sys
+import threading
+import time
 
 import pytest
 
 if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
-from fivenines_agent.shell import local, opening
+from fivenines_agent.shell import cleaner, local, opening
 from fivenines_agent.shell.forms import fingerprint
 from fivenines_agent.shell.opening import Opening, why_stopped
 from fivenines_agent.shell.places import Places
@@ -245,6 +247,133 @@ def test_the_last_place_taken_since_the_hello(fake):
     assert first.opening.accepted
     second.refused(second.send(requests[1]), "busy")
     assert first.opening.accepted.place
+
+
+# --- a place that a killed session left -------------------------------------------------
+
+
+def killed(fake, late=False):
+    """All that the opening sees of it. What of it still runs is the cleaner's."""
+    every = Places(fake.machine.run, fake.top, os.getuid())
+    place = every.take(10, 1, "K" * 43)
+    place.add(audit=4_000_000_001, **({"late": 1} if late else {}))
+    place.leave(clean=False)
+    return every
+
+
+@pytest.fixture
+def ask(monkeypatch):
+    """What systemd answers, and what the cleaner does meanwhile."""
+    monkeypatch.setattr(opening, "ROOM_LIMIT", 0.3)
+
+    class Asks:
+        answer, does, limits = True, staticmethod(lambda: None), []
+
+        def __call__(self, limit):
+            self.limits.append(limit)
+            self.does()
+            return self.answer
+
+    Asks.limits = []
+    asks = Asks()
+    monkeypatch.setattr(cleaner, "ask", asks)
+    return asks
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_one_who_has_room_opens_whatever_becomes_of_the_cleaner(fake, ask, answer):
+    """It is asked for all the same: nobody else may, when the end of the killed one
+    could not. That it cannot be started is a line for root."""
+    killed(fake)
+    ask.answer = answer
+    agent = Agent(fake)
+    began = time.monotonic()
+    agent.hello()
+    assert time.monotonic() - began < 0.3  # nothing to wait for
+    assert ask.limits == [0.3]
+    said = [line for line in agent.lines if "no cleaner could be started" in line]
+    assert len(said) == (not answer)
+
+
+def test_nothing_is_asked_when_every_place_is_open(fake, ask):
+    fake.write("etc/shell/config", fake.config(max_sessions=1))
+    place = Places(fake.machine.run, fake.top, os.getuid()).take(1, 1, "K" * 43)
+    place.add(audit=4_000_000_001)
+    agent = Agent(fake)
+    agent.send(start())
+    line = agent.refused(agent.send(connected()), "busy")
+    assert "1 sessions are open already" in line and ask.limits == []
+    place.leave()
+
+
+def test_a_place_that_is_free_in_time(fake, ask):
+    fake.write("etc/shell/config", fake.config(max_sessions=1))
+    every = killed(fake)
+    # The cleaner needs a moment more than systemd's answer.
+    timer = threading.Timer(0.1, every.free, (1,))
+    ask.does = timer.start
+    Agent(fake).hello()
+    timer.join()
+
+
+@pytest.mark.parametrize(
+    "answer, late, word",
+    [
+        (True, (False,), "cleaning"),
+        (True, (True, False), "cleaning"),
+        (True, (True,), "not_cleaned"),
+        (True, (True, True), "not_cleaned"),
+        (False, (False,), "not_cleaned"),
+    ],
+    ids=[
+        *("at work", "at work, one for long", "for long", "all for long"),
+        "it cannot be started",
+    ],
+)
+def test_no_place_until_what_was_left_has_ended(fake, ask, answer, late, word):
+    fake.write("etc/shell/config", fake.config(max_sessions=len(late)))
+    for one in late:
+        every = killed(fake, one)
+    before = every.left()
+    ask.answer = answer
+    agent = Agent(fake)
+    agent.send(start())
+    began = time.monotonic()
+    line = agent.refused(agent.send(connected()), word)
+    assert 0.3 <= time.monotonic() - began < 5
+    assert f"left {len(late)} of the {len(late)} places taken" in line
+    assert every.left() == before  # an opening ends nothing
+
+
+def test_nobody_cleans_when_the_places_cannot_be_opened(fake, ask):
+    """The cleaner leaves at once then, so the word is not `cleaning`."""
+    fake.write("etc/shell/config", fake.config(max_sessions=1))
+    killed(fake)
+    places = fake.path("run/places")
+    os.rename(places, places + ".away")
+    fake.write("run/places", "a file")
+    agent = Agent(fake)
+    agent.send(start())
+    agent.refused(agent.send(connected()), "error")
+    assert ask.limits == []
+
+
+def test_a_systemd_that_takes_all_of_the_time(fake, ask):
+    """One look more after it, and no time beside its own."""
+    fake.write("etc/shell/config", fake.config(max_sessions=1))
+    every = killed(fake)
+    ask.answer = False
+    ask.does = lambda: time.sleep(0.3) or every.free(1)
+    Agent(fake).hello()
+
+
+def test_the_last_place_left_by_a_killed_one_since_the_hello(fake, ask):
+    fake.write("etc/shell/config", fake.config(max_sessions=1))
+    agent = Agent(fake)
+    request = request_for(agent.hello())
+    killed(fake)
+    agent.refused(agent.send(request), "cleaning")
+    assert ask.limits == []
 
 
 @pytest.mark.parametrize(

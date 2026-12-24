@@ -44,6 +44,10 @@ def shell(arguments):
     not for a program that is root."""
     os.environ.clear()
     os.environ.update(SHELL_ENVIRONMENT)
+    if arguments[:1] == ["reap"]:  # it loads no cryptography
+        from fivenines_agent.shell import cleaner
+
+        return cleaner.main(arguments)
     from fivenines_agent.shell import program
 
     return program.main(arguments)

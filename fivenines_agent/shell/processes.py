@@ -13,22 +13,21 @@ programs put there ends with it.
 import os
 import re
 import signal
-import time
-from collections.abc import Callable, Collection, Iterator
-from typing import NamedTuple, TypeVar
+from collections.abc import Callable, Collection
+from typing import Any, Generic, NamedTuple, TypeVar
 
 from fivenines_agent.shell.kernel import signal_one
 
 STOP_ROUNDS = 20
 CATCH_ROUNDS = 200
-LATE_MOST = 20
 QUIET_LOOKS = 3
 PARENT_ROUNDS = 5
 TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
 T = TypeVar("T")
-# What one look found on the way up, by number and start: whose it is, and its parent.
-Known = dict[tuple[int, bytes], tuple[int | None, bytes]]
+# What one look found on the way up, by number and start: its session, whether it ends
+# with it, and its parent.
+Known = dict[tuple[int, bytes], tuple[Any, bool, bytes]]
 # What /proc says of one that ended. Any other error says nothing of it.
 GONE = (FileNotFoundError, ProcessLookupError)
 # In systemd's own hierarchy: the one that it names, or on newer machines the only one.
@@ -318,128 +317,150 @@ def accounts_of(pid: int) -> list[int]:
     return [int(number) for row in rows for number in row[1:]]
 
 
-def end_audit_sessions(
-    numbers: set[int], limit: float
-) -> Iterator[tuple[int, int, bool]]:
-    """For the sessions whose program was killed: nothing is below it any more. What
-    is under one of another unit stays with it here too, for as long as that one runs:
-    once it ended, nothing says who started whom."""
+def killed_session(pid: int, known: Known, numbers: Collection[int]) -> int | None:
+    """Which of these sessions it is of, by their numbers in the audit: their program
+    was killed, and nothing is below it any more. What is under one of another unit
+    stays with it here too, for as long as that one runs: once it ended, nothing says
+    who started whom."""
+    number = _session_of(pid)
+    if number not in numbers or not ends_with_sessions(pid):
+        return None
+    way: dict[tuple[int, bytes], bytes] = {}
+    ends = True
+    try:
+        while (one := (pid, (said := _fields(pid))[19])) not in known:
+            way[one] = said[1]
+            if _session_of(pid := int(said[1])) != number:
+                break
+            if not ends_with_sessions(pid):
+                ends = False
+                break
+        else:
+            ends = known[one][1]
+    except GONE:
+        pass
+    known.update({one: (number, ends, parent) for one, parent in way.items()})
+    return number if ends else None
 
-    def whose(pid: int, known: Known) -> int | None:
-        number = _session_of(pid)
-        if number not in numbers or not ends_with_sessions(pid):
-            return None
-        way: dict[tuple[int, bytes], bytes] = {}
-        answer: int | None = number
+
+def _moved(known: Known) -> set[Any]:
+    """The sessions of which something was left to another unit's program, and may be
+    nobody's now. When one on the way up ends, those that it started have another
+    parent at once, and those are here too: so one that is gone itself says nothing.
+    What such a one started after the list was made, and left, is in no list: a look
+    is a moment, which is why more than one has to find nothing."""
+    moved = set()
+    for (pid, start), (session, ends, parent) in known.items():
         try:
-            while (one := (pid, (said := _fields(pid))[19])) not in known:
-                way[one] = said[1]
-                if _session_of(pid := int(said[1])) != number:
-                    break
-                if not ends_with_sessions(pid):
-                    answer = None
-                    break
-            else:
-                answer = known[one][0]
-        except GONE:
-            pass
-        known.update({one: (answer, parent) for one, parent in way.items()})
-        return answer
-
-    return end_those(whose, numbers, limit)
-
-
-def _still_there(known: Known) -> bool:
-    """Whether what stays with another unit's program still does. When one on the way
-    up ends, those that it started have another parent at once, and those are here too:
-    so one that is gone itself says nothing."""
-    for (pid, start), (answer, parent) in known.items():
-        try:
-            if answer is None and (said := _fields(pid))[19] == start:
+            if (
+                not ends
+                and session not in moved
+                and (said := _fields(pid))[19] == start
+            ):
                 if said[1] != parent:
-                    return False
+                    moved.add(session)
         except GONE:
             pass
         except OSError:
-            return False
-    return True
+            moved.add(session)
+    return moved
 
 
-def end_those(
-    whose: Callable[[int, Known], T | None], each: Collection[T], limit: float
-) -> Iterator[tuple[T, int, bool]]:
-    """Those that are not below us, of each one that `whose` names: as soon as nothing
-    is left of one, how many were found and True, and at the end False for the others.
-    One look at the processes is for all of them: what is known of one counts for that
-    one alone, and a process that could not be asked counts for all.
+class Ending(Generic[T]):
+    """Those that are not below us, of each one that `whose` names, look after look
+    until nothing of it is left. One look at the processes is for all of them: what is
+    known of one counts for that one alone, and a process that could not be asked
+    counts for all.
 
     `whose` raises an OSError for one that it cannot ask. One that only starts another
     and ends, again and again, has often ended when it is asked, but the kernel lists
     one of such a chain each time. So a look counts only when all that are new since
     the look before could be asked: those are few, and asked at once. More than one
-    look, because the numbers start again from 1 one day. On a machine where no look
-    counts it is not known, and that is said. A dead one is not left: only its parent,
-    who may be anybody, can take it away.
+    look, because the numbers start again from 1 one day. A dead one is not left: only
+    its parent, who may be anybody, can take it away.
 
-    The first look goes to the end of the list however little time there is, or on a
-    slow machine the last ones would never be asked. But to hold one and signal it can
-    take milliseconds: nobody is told twice, and after a fifth of the time a look tells
-    no more than `LATE_MOST` of each, so that it leaves time for those that count."""
-    seen: dict[T, set[tuple[int, int]]] = {one: set() for one in each}
-    quiet = dict.fromkeys(seen, 0)  # looks in a row that found nothing of it
-    signals = dict.fromkeys(seen, 0)
-    others: set[int] = set()
-    until = time.monotonic() + limit
-    looks = 0
-    while quiet and (not looks or time.monotonic() < until):
-        looks += 1
-        share = min(until, time.monotonic() + limit / (QUIET_LOOKS + 2))
+    There is no clock here: a look goes to the end of the list."""
+
+    def __init__(self, whose: Callable[[int, Known, Collection[T]], T | None]) -> None:
+        self._whose = whose
+        self._quiet: dict[T, int] = {}  # looks in a row that found nothing of it
+        self._others: set[int] = set()
+        self._told: set[tuple[int, int]] = set()
+        self._waited = 0
+        self.many: dict[T, int] = {}  # how many were told
+        self.still = False  # whatever is left was told, and nothing of it ends
+
+    def _tell(self, one: T, pid: int, start: int) -> None:
+        def is_one(pid: int) -> bool:
+            """Asked again, and nothing of this look is believed."""
+            return self._whose(pid, {}, self._quiet) == one
+
+        if signal_one(pid, signal.SIGKILL, is_one):
+            self._told.add((pid, start))
+            self.many[one] += 1
+        self.still = False
+
+    def look(self, each: Collection[T]) -> set[T]:
+        """Those of `each` of which nothing is left, for sure.
+
+        SIGNAL AT ONCE IS A RULE: whoever is found is told before the next one is
+        asked, never after the whole list. A chain of programs that start one another
+        and end is only there for a moment: told at once, five of five were ended,
+        told after the look one of four.
+
+        One exception, for two looks in a row at most: when a place is nearly free,
+        what is found of the others waits, since to hold one and signal it can take
+        long, and they can be very many."""
+        if set(each) - self._quiet.keys():
+            self._others.clear()  # one of a session that was open until now
+        quiet = self._quiet = {one: self._quiet.get(one, 0) for one in each}
+        self.many = {one: self.many.get(one, 0) for one in quiet}
+        near = {one for one, looks in quiet.items() if looks}
+        if self._waited == QUIET_LOOKS - 1:
+            near.clear()
+        self.still, waits = True, False
+        counts, runs = True, set()
+        known: Known = {}
         try:
             there = _numbers() - {os.getpid()}  # never this program itself
         except OSError:
-            quiet = dict.fromkeys(quiet, 0)  # that was no look
-            time.sleep(0.01)
-            continue
-        counts, runs = True, set()
-        known: Known = {}
-        others &= there
-        for pid in sorted(there, key=others.__contains__):  # the new ones first
-            if looks > 1 and time.monotonic() >= until:
-                counts = False  # that was not a whole one
-                break
-            new, one = pid not in others, None
+            there, counts = set(), False  # that was no look
+        self._others &= there
+        self._told = {one for one in self._told if one[0] in there}
+        # The new ones first, and of those the one that started the others.
+        for pid in sorted(there, key=lambda pid: (pid in self._others, pid)):
+            new, one = pid not in self._others, None
             try:
-                one = whose(pid, known)
-                if one is None or one not in quiet:
-                    others.add(pid)
+                one = self._whose(pid, known, quiet)
+                if one is None:
+                    self._others.add(pid)
                     continue
                 start = started_at(pid)
                 if new or start is not None:
                     runs.add(one)  # what it started can be newer than this look
                 if start is None:
-                    others.add(pid)
-                elif (pid, start) in seen[one]:
-                    pass  # it was told: the kernel still holds it
-                elif time.monotonic() < share or signals[one] < LATE_MOST:
-                    signals[one] += 1
-                    # Asked again, and nothing of this look is believed.
-                    if signal_one(pid, signal.SIGKILL, lambda p: whose(p, {}) == one):
-                        seen[one].add((pid, start))
+                    self._others.add(pid)
+                    self.still &= not new
+                elif (pid, start) in self._told:
+                    pass  # the kernel still holds it
+                elif near - {one}:
+                    waits = True
+                else:
+                    self._tell(one, pid, start)
             except OSError as error:
                 if one is not None:
                     runs.add(one)
                 elif new or not isinstance(error, GONE):
                     counts = False  # the others are looked at all the same
         if counts and quiet.keys() - runs:
-            counts = _still_there(known)
-        for one in list(quiet):
+            if moved := _moved(known):
+                runs |= moved
+                self.still = False
+        for one in quiet:
             quiet[one] = quiet[one] + 1 if counts and one not in runs else 0
-            if quiet[one] == QUIET_LOOKS:
-                del quiet[one]
-                yield one, len(seen[one]), True
-        time.sleep(0.01)
-    for one in quiet:
-        yield one, len(seen[one]), False
+        self._waited = self._waited + 1 if waits else 0
+        self.still &= counts and not waits and not any(quiet.values())
+        return {one for one, looks in quiet.items() if looks >= QUIET_LOOKS}
 
 
 def end_all(spare: Collection[int]) -> int:

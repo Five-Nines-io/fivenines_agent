@@ -13,13 +13,13 @@ import re
 import time
 from typing import NamedTuple
 
+from fivenines_agent.shell.machine import Machine
 from fivenines_agent.shell.processes import (
     GONE,
     accounts_of,
     below,
     started_at,
 )
-from fivenines_agent.shell.settings import Machine
 
 # `1: POSIX  ADVISORY  WRITE 1234 fe:01:131097 0 EOF`. One that still waits for
 # its lock has "->" after the number, and counts for nothing.

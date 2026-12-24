@@ -14,13 +14,12 @@ CollectMode=inactive-or-failed
 # The link of the live release. This line never changes: a rollback can leave
 # this file above an older program.
 ExecStart=/opt/fivenines/fivenines_agent shell session %i
-# What a session leaves when its program is killed. It names the link too: the
-# release that the session ran from can be gone by then. This word
-# and `session` come in the same first release. "-": when an update is taken back
-# to a release before that one, its program answers that it does not know the
-# word, which is no failure of the session. What the session left is written down
-# still, and the next program that knows the word ends it.
-ExecStopPost=-/opt/fivenines/fivenines_agent shell reap %i
+# It only asks systemd to start the cleaner, which ends what a session left whose
+# program was killed (fivenines-shell-reap@.service). When systemd's own socket and
+# the bus are both dead, the end of the unit is held 20 s, the cleaner is not started,
+# the journal says only that the last step timed out, and the place comes back at the
+# next opening. "-": a cleaner that cannot be started is no failure of the session.
+ExecStopPost=-/bin/systemctl start --no-block fivenines-shell-reap@%i.service
 WorkingDirectory=/
 # The library reads its settings, when it is loaded, at a path nobody owns.
 Environment=OPENSSL_CONF=/dev/null

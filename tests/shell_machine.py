@@ -7,7 +7,8 @@ import time
 
 from fivenines_agent.shell import local
 from fivenines_agent.shell.forms import write_key_line
-from fivenines_agent.shell.settings import Machine, write_identity
+from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.settings import write_identity
 from tests import remote_shell_reference as reference
 
 RECORDING_KEY = write_key_line(reference.point(reference.RECIPIENT), "x").split()[0]

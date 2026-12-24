@@ -1,17 +1,18 @@
 """From the agent's `start` to a request that is accepted, or to why it is not.
 
-Like `Session`, it opens no connection and waits for nothing: messages come in
-with the time, and what to send is in `to_agent`. It reads root's files, at the
+Like `Session`, it opens no connection and waits for nothing but a place, 2 seconds
+at most: messages come in with the time, and what to send is in `to_agent`. It reads root's files, at the
 moment the protocol says, and writes in the system log what root can act on.
 """
 
 import os
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from fivenines_agent.shell import local
+from fivenines_agent.shell import cleaner, local
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import Fault, fingerprint
 from fivenines_agent.shell.handshake import (
@@ -20,10 +21,9 @@ from fivenines_agent.shell.handshake import (
     cut_request,
     refusal,
 )
-from fivenines_agent.shell.places import Place, Places
-from fivenines_agent.shell.processes import end_audit_sessions
+from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.places import Count, Place, Places
 from fivenines_agent.shell.settings import (
-    Machine,
     Settings,
     read_identity,
     read_people,
@@ -37,6 +37,7 @@ NEVER = float("inf")
 FIRST_LIMIT = 10.0  # for the agent's first message
 DIAL_LIMIT = 120.0  # for the connection to the relay
 REQUEST_LIMIT = 120.0  # for the person, from the hello
+ROOM_LIMIT, ROOM_EVERY = 2.0, 0.05  # for a place that a killed session left
 
 SHELL_OFF, KEY_REMOVED, MACHINE_STOPPING = 7, 8, 11
 
@@ -89,24 +90,6 @@ def why_stopped(machine: Machine, key: str) -> int:
     if key not in {fingerprint(one.point) for one in people}:
         return KEY_REMOVED
     return MACHINE_STOPPING
-
-
-def places_of(machine: Machine, say: Callable[[str], None]) -> Places:
-    """They end what a session left whose program was killed. systemd ends its unit,
-    not a program that sudo moved to another one."""
-
-    def ends(audits: set[int], limit: float) -> Iterator[int]:
-        for audit, many, clean in end_audit_sessions(audits, limit):
-            if clean:
-                say(f"a session left {many} of its processes: ended")
-                yield audit
-            else:
-                say(
-                    "a session's processes are not all known to have ended "
-                    f"({many} were told to): the next cleanup looks again"
-                )
-
-    return Places(machine.run, machine.top, machine.root, ends)
 
 
 class Opening:
@@ -248,9 +231,8 @@ class Opening:
                 f"{changed} is not the one the machine's key was made with: this "
                 "machine is a copy (`fivenines_agent shell on` makes a key of its own)",
             )
-        places = places_of(machine, self._log)
-        if not places.has_room(settings.max_sessions):
-            raise Stop("busy", self._busy(settings))
+        places = Places(machine.run, machine.top, machine.root, self._log)
+        self._find_room(places, settings.max_sessions)
         offer = Offer(
             identity,
             self._session,
@@ -265,9 +247,34 @@ class Opening:
     def _off(self) -> Stop:
         return Stop("off", f"root turned the shell off ({self._machine.file('off')})")
 
+    def _find_room(self, places: Places, most: int) -> None:
+        """Nothing is ended here: a place that a killed session left is the cleaner's,
+        and systemd is asked for one each time. With room there is nothing to wait
+        for, and whatever becomes of the cleaner, the session opens."""
+        until = time.monotonic() + ROOM_LIMIT
+        count, asked = places.count(), True
+        if count.left:
+            asked = cleaner.ask(ROOM_LIMIT)
+            if not asked:
+                self._log("what a killed session left: no cleaner could be started")
+            count = places.count()
+        while count.left and count.taken >= most and time.monotonic() < until:
+            time.sleep(ROOM_EVERY)
+            count = places.count()
+        if count.taken >= most:
+            raise self._full(count, asked)
+
     @staticmethod
-    def _busy(settings: Settings) -> str:
-        return f"{settings.max_sessions} sessions are open already (max_sessions)"
+    def _full(count: Count, asked: bool = True) -> Stop:
+        """`cleaning` when it is worth to try again in a few seconds."""
+        if not count.left:
+            why = f"{count.taken} sessions are open already (max_sessions)"
+            return Stop("busy", why)
+        why = f"killed sessions left {count.left} of the {count.taken} places taken"
+        if asked and count.late < count.left:
+            return Stop("cleaning", f"{why}, and they are being ended")
+        look = "systemctl status 'fivenines-shell-reap@*'"
+        return Stop("not_cleaned", f"{why}, and they do not end (`{look}`)")
 
     # --- the request ------------------------------------------------------------
 
@@ -284,7 +291,7 @@ class Opening:
         try:
             place = ready.places.take(ready.settings.max_sessions, os.getpid(), key)
             if place is None:
-                raise Stop("busy", self._busy(ready.settings))
+                raise self._full(ready.places.count())
             opened = self._accept(ready.offer, message)
             place.add(user=opened.account.user)
             way_back = WayBack(self._machine, self._session)

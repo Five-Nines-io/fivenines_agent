@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from fivenines_agent.shell.files import Unusable, open_directory
-from fivenines_agent.shell.settings import Machine
+from fivenines_agent.shell.machine import Machine
 
 WAIT_TRIES, WAIT_EACH = 100, 0.01
 

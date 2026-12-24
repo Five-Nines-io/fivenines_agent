@@ -602,6 +602,26 @@ def test_orphans_never_hold_the_loop(tmp_path, agent, monkeypatch):
     assert not any("do not end" in line for line in agent.lines)
 
 
+@pytest.mark.parametrize("fails", ["the disk", "nothing"])
+def test_a_place_that_cannot_be_emptied(fake, agent, monkeypatch, fails):
+    """The recording leaves all the same, and the page has its end."""
+    real = os.ftruncate
+
+    def ftruncate(fd, size):
+        if fails == "the disk" and "/places/" in os.readlink(f"/proc/self/fd/{fd}"):
+            raise OSError(5, "Input/output error")
+        return real(fd, size)
+
+    agent.open()
+    monkeypatch.setattr(places.os, "ftruncate", ftruncate)
+    agent.type("typed", b"echo last words; exit\n")
+    agent.end()
+    assert agent.page.closed == 1 and agent.store.verdict()[0] == "whole"
+    said = [line for line in agent.lines if "cannot be emptied" in line]
+    assert len(said) == (fails == "the disk")
+    assert has_room(fake) == (not said)
+
+
 def test_the_dead_after_the_end(fake, agent):
     """A virtual machine goes on, and ends while the recording is on its way: whoever
     waits for its number must see it go."""
@@ -619,7 +639,6 @@ def test_the_dead_after_the_end(fake, agent):
 
 def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     """Its place is not another's yet, and says how to find it."""
-    there = [True]
     monkeypatch.setattr(running, "SEAL_LIMIT", 0.1)
     monkeypatch.setattr(running, "END_LIMIT", 0.3)
     monkeypatch.setattr(running, "end_all", lambda spare: 2)
@@ -631,16 +650,8 @@ def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     assert agent.store.verdict()[0] == "whole"  # it does not wait for them
     os.kill(int(os_pid), signal.SIGKILL)
     os.waitpid(int(os_pid), 0)
-    asked = []
-
-    def ends(audits, _):
-        asked.extend(audits)
-        return [] if there else audits
-
-    every = Places(fake.machine.run, fake.top, os.getuid(), ends)
-    assert not every.has_room(1) and not every.has_room(1)
-    there.clear()
-    assert every.has_room(1) and set(asked) == {AUDIT}
+    every = Places(fake.machine.run, fake.top, os.getuid())
+    assert every.left() == {1: {AUDIT}} and not every.has_room(1)
 
 
 def test_a_process_that_can_never_be_read(fake, agent, monkeypatch):
