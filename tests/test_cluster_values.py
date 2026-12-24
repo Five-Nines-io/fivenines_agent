@@ -298,6 +298,9 @@ REAL = {
     + 'Unknown desc = couldn\'t read secret "db-password": Error making API request',
     "kubernetes-sigs/aws-fsx-csi-driver#243": VOLUME
     + 'Internal desc = Could not mount "fs-0a1.fsx.eu-west-1.amazonaws.com@tcp:/a1"',
+    # "BEGIN" between dashes, and no PEM block.
+    "sustainable-computing-io/kepler#790": "libbpf: prog 'kepler_trace': -- BEGIN "
+    "PROG LOAD LOG --",
 }
 
 
@@ -708,11 +711,43 @@ def test_a_long_text_loses_the_word_it_was_cut_in():
     assert message(text) == "[REDACTED]"
 
 
+BLOCK = "-----BEGIN %s-----\n" + (RUN + RUN[:24] + "\n") * 2 + "planted7Zq\n-----END"
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\\n", "\\\\n", " ", ""])
+@pytest.mark.parametrize(
+    "kind", ["PRIVATE KEY", "RSA PRIVATE KEY", "CERTIFICATE", "PGP MESSAGE"]
+)
+def test_all_that_follows_the_start_of_a_pem_block_goes(kind, line_break):
+    block = (BLOCK % kind).replace("\n", line_break)
+    for before in ("cannot read ", "cannot: '", "a " * 120, "a " * 200):
+        left = f"{before}-----BEGIN[REDACTED]"
+        assert message(before + block + " planted") == left[:300].strip()
+        # Without its end, its body, or the end of its first line.
+        for length in (len(block) // 2, len("-----BEGIN") + 6):
+            assert message(before + block[:length] + " planted") == left[:300].strip()
+    # Cut at what is read of a text: in its first line, then in its last one.
+    for before, blocks in ((f"ghp_{RUN * 49} ", 1), (f"ghp_{RUN * 47} ", 3)):
+        text = before + block * blocks
+        assert len(before) < texts._READ_MAX < len(text)
+        assert message(text) == "[REDACTED] -----BEGIN[REDACTED]"
+
+
+def test_a_pem_block_goes_wherever_it_stands():
+    block = BLOCK % "PRIVATE KEY"
+    assert config_message(f'secret "{block}" not found') is None
+    assert message(f'secret "{block}" not found, bob@h.example') == "[REDACTED]"
+    assert image_name(f"reg.example/{block}") == "reg.example/-----BEGIN[REDACTED]"
+    # Without a blank, it reads as the name of an image.
+    image = "reg.example/a:-----BEGINPRIVATEKEY-----planted7Zq"
+    assert image_name(image) == "reg.example/a:-----BEGIN[REDACTED]"
+
+
 def test_a_long_text_takes_no_time():
     """What runs before a text is cut reads it whole, whatever it repeats, and
     costs what its length does: both lengths are past the cut."""
     any_piece = *string.printable, '\\"', "a@", "a.", "a ", '"a', "@a.", "args: ["
-    pieces = "/", ".", "a://", "://,", "a@", "password=", "options:(", " '", '"'
+    pieces = "/", ".", "a://", "://,", "a@", "password=", "options:(", " '", '"', "-"
 
     def read(length):
         for piece in any_piece:
@@ -744,6 +779,9 @@ def test_a_long_text_takes_no_time():
     + ["a", "a b ", "a.-", "pass", "-pass", "token-", "x-token.", "token= "]
     + ["pass='a' ", 'pass="a" ', "secret -v ", "--password x ", "pass    "]
     + [
+        "-",
+        "-----",
+        "-----BEGI ",
         '"x?a" ',
         "(x?a=b) ",
         "x?a ",

@@ -208,7 +208,8 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
   holds them to null. Before it cuts them, the agent removes tokens, and keeps nothing of what follows these, to the end of the
   text: a `?` or a `#`, which begin the query of a URL, but in a few forms that say where it ends (`Get "https://...?...": `);
-  and `password=` or the like, but for a few phrases of errors it knows (`token: unexpected status`). Of a text with an `@` it
+  `password=` or the like, but for a few phrases of errors it knows (`token: unexpected status`); and the start of a PEM block,
+  whatever its kind (`-----BEGIN`). Of a text with an `@` it
   keeps only a beginning it knows (`Failed to pull image`), since a password can stand before it; a mail address does the same,
   and only the `@` of a digest and of a Lustre server's network do not. A token is a long run without a break, or what a known
   service's prefix begins: a name, a path or a tag made of words joined by `-`, `_`, `.` or `/` stays, behind such a prefix too

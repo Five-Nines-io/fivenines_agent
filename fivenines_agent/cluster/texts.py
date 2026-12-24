@@ -59,19 +59,23 @@ _PHRASE_START_RE = re.compile(
     rf"(?<=:\s)(?={_KNOWN_PHRASES})|(?<=bearer\s)(?=token:\s+invalid\ status\ code\b)",
     re.IGNORECASE,
 )
+# How a PEM block starts, whatever its kind: a key, a certificate, a message.
+_PEM = "-----BEGIN"
 # What announces a secret: "password=", "password: ", "password :" and
 # "--password ", with a word stuck before the dashes or not; the setting of an
 # iSCSI session ("...password -v "); and a key of a JSON text whose value is
 # quoted too, those of a registry's credentials included: 'secret "x-token": not
 # found' names a secret and holds none. And the port, the escape or the character
-# an address was refused for, which can be a part of its password.
+# an address was refused for, which can be a part of its password. And the start
+# of a PEM block.
 _ASSIGNED_RE = re.compile(
     rf"{_LABELLED}\s*(?:=|:\s++(?!{_KNOWN_PHRASES})|:(?=\\*[\"'])|(?<=\s):(?=\S))"
     rf"|(?<![\w.-])(?=-|[\w.]*--){_LABELLED}{_NEXT}"
     rf"""|{_LABELLED}{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
     rf"|(?:{_LABELLED}|\"(?:auth|identitytoken|registrytoken))"
     r"\\*\"\s*:\s*(?=\\*\")"
-    r"|invalid (?:port|URL escape|character) (?=\\*\")",
+    r"|invalid (?:port|URL escape|character) (?=\\*\")"
+    rf"|{_PEM}",
     re.IGNORECASE,
 )
 
@@ -246,7 +250,9 @@ def message(value):
     if "@" in _NO_USER_RE.sub("", value):
         # A password can hold anything, and the text can say it again anywhere.
         known = _BEGINNING_RE.match(value)
-        known = known[0] if known and "@" not in known[0] else ""
+        known = known[0] if known else ""
+        if "@" in known or _PEM in known:
+            known = ""
         return clean(_redact(known) + _REDACTED, MESSAGE_MAX)
     if len(value) > _READ_MAX:
         # Without its last word: half a token no longer looks like one.
@@ -290,9 +296,9 @@ def image_name(value):
         rest[1::2] = map(redact, rest[1::2])
         pieces = [*map(redact, path), redact(name + colon + first) + "".join(rest)]
         cleaned = "/".join(pieces) + at + digest
-        if "=" not in cleaned:
+        if "=" not in cleaned and _PEM not in value:
             return clean(cleaned, STRING_MAX)
-        # "password:x/y": what follows such a word goes, to the end.
+        # "password:x/y", or a PEM block: what follows goes, to the end.
     if "@" in _NO_USER_RE.sub("", value):
         return _REDACTED
     # One address, whatever it holds.
