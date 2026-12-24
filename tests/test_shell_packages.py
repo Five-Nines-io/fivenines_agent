@@ -213,6 +213,29 @@ def test_a_table_that_does_not_end(fake, lock, monkeypatch):
         open(lock + ".go", "w").close()
 
 
+def test_so_many_processes_that_reading_them_takes_all_the_time(
+    fake, lock, monkeypatch
+):
+    """The files of the session's own are looked at all the same: the table can be too
+    long as well on such a machine, and name nobody."""
+    real = packages.below
+
+    def below():
+        time.sleep(packages.SURE_LIMIT + 0.1)
+        return real()
+
+    monkeypatch.setattr(packages, "below", below)
+    monkeypatch.setattr(packages, "_in_table", lambda *_: set())
+    with worker(lock) as child:
+        held, missed = packages.holders(fake.machine, sure=True)
+        assert [pid for pid, _ in held] == [child.pid]
+        assert missed.errno == errno.ETIMEDOUT
+        # And that has an end of its own.
+        monkeypatch.setattr(packages, "FILES_LIMIT", 0.0, raising=False)
+        assert not packages.holders(fake.machine, sure=True).held
+        open(lock + ".go", "w").close()
+
+
 def test_a_process_with_very_many_files(fake, lock, monkeypatch):
     """The person can start one that is root's (`su`) with all that it has open."""
     monkeypatch.setattr(packages, "SURE_LIMIT", 0.0)

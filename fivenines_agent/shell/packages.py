@@ -35,6 +35,7 @@ TABLES_MOST = 10
 # lock for each page that it gives. What does not fit was not seen.
 TABLE_LIMIT = 0.25  # one reading
 LOOK_LIMIT, SURE_LIMIT = 0.5, 2.0  # after that nothing more is begun
+FILES_LIMIT = 1.0  # but the files, after a first look at very many processes
 TICKS = os.sysconf("SC_CLK_TCK")  # a second, where /proc says when one began
 
 MOUNT = re.compile(rb"^mnt_id:\s*(\d+)$", re.MULTILINE)
@@ -250,6 +251,7 @@ def holders(
         ours, whole = below()
         if not whole:
             failed.append(OSError(errno.EIO, "not every process can be read"))
+        files_until = max(until, time.monotonic() + FILES_LIMIT)
         for pid in seen.keys() - ours.keys():
             if whole:
                 known[pid] = now  # not ours, or it ended
@@ -258,7 +260,7 @@ def holders(
                 unplaced[pid] = seen[pid]
         first = ours.keys() & seen.keys()
         for pid in [*first, *(ours.keys() - first if every else ())]:
-            if pid not in first and _late(until, failed):
+            if pid not in first and _late(files_until, failed):
                 break
             path, then, certain = seen.get(pid, (None, now, True))
             unplaced.pop(pid, None)
@@ -271,7 +273,7 @@ def holders(
             if not path and (not every or not _is_for(pid, True, machine, failed)):
                 continue
             try:
-                if not path and (lock := _in_files(pid, places, until, failed)):
+                if not path and (lock := _in_files(pid, places, files_until, failed)):
                     path = lock[0] if _is_for(pid, lock[1], machine, failed) else None
             except GONE:
                 continue  # it ended meanwhile
