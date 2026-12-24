@@ -118,6 +118,7 @@ class Running:
         self._holds: dict[Process, str] = {}  # who is waited for, and its lock
         # All that were seen with a lock, and until when each counts without it.
         self._seen: dict[Process, tuple[str, float]] = {}
+        self._at_work: set[Process] = set()  # who holds the idle clock
         self._unplaced: Named = {}  # had it, and can be of this session
         self._unsure = False  # the last look for it failed
         self._unsure_until = NEVER
@@ -171,7 +172,10 @@ class Running:
         self._seen = {one: said for one, said in self._seen.items() if now < said[1]}
         for one, path in held.items():
             self._seen[one] = path, now + AFTER_LOCK
-        self._session.hold_idle(now, bool(held))
+        # When the look was not whole, who was at work is, for as long as it runs.
+        last = self._at_work if self._unsure else ()
+        self._at_work = held.keys() | {one for one in last if _may_run(one)}
+        self._session.hold_idle(now, bool(self._at_work))
         return True
 
     def _look(self, stopped: bool) -> None:

@@ -609,8 +609,32 @@ def test_one_that_refuses_a_signal(monkeypatch):
         (5, signal.SIGSTOP),
         (7, signal.SIGSTOP),
         (5, signal.SIGKILL),
+        (5, signal.SIGCONT),
         (7, signal.SIGCONT),
     }
+
+
+def test_one_that_refuses_to_be_killed_goes_on(monkeypatch):
+    """A security module can let root stop a program, and not kill it."""
+    one, got = processes.Seen(1, 1, 1, True), []
+
+    def kills(pid, number):
+        if (pid, number) == (6, signal.SIGKILL):
+            raise PermissionError(1, "Operation not permitted")
+        got.append((pid, number))
+
+    below = processes.Below({5: one, 6: one}, {}, set(), True)
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    monkeypatch.setattr(processes, "_below", lambda spare: below)
+    monkeypatch.setattr(processes, "started_at", lambda _: 1)
+    monkeypatch.setattr(processes.os, "kill", kills)
+    assert processes.end_all(()) == 2
+    assert [number for pid, number in got if pid == 6] == [
+        signal.SIGSTOP,
+        signal.SIGCONT,
+    ]
+    assert (5, signal.SIGKILL) in got
 
 
 def test_very_many_are_asked_once_each(monkeypatch):
@@ -921,7 +945,8 @@ def test_no_group_is_signalled_while_one_cannot_be_read(monkeypatch):
         assert processes.end_all(()) > 0
         stopped = {pid for pid, number in signals if number == signal.SIGSTOP}
         killed = {pid for pid, number in signals if number == signal.SIGKILL}
-        assert stopped == killed and len(signals) == 2 * len(killed)
+        woken = {pid for pid, number in signals if number == signal.SIGCONT}
+        assert stopped == killed == woken and len(signals) == 3 * len(killed)
         return killed
 
     cannot.add(52)

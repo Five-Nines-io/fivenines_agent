@@ -1114,6 +1114,29 @@ def test_the_idle_clock_stands_still_meanwhile(agent, lock, monkeypatch):
     assert held[0] is False
 
 
+def test_the_idle_clock_while_no_look_is_whole(agent, lock, monkeypatch):
+    """The last one that was seen holds it for as long as it runs, and no longer: a
+    page that somebody left open ends."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    monkeypatch.setattr(running, "AFTER_LOCK", 0.0)
+    held, holds = [], Session.hold_idle
+
+    def hold(self, now, is_held):
+        held.append(is_held)
+        holds(self, now, is_held)
+
+    monkeypatch.setattr(Session, "hold_idle", hold)
+    pid = works(agent, lock)
+    wait_for(lambda: held[-1:] == [True])
+    monkeypatch.setattr(running, "holders", lambda *_: FAILED)
+    held.clear()
+    wait_for(lambda: len(held) > 20)
+    assert all(held) and is_alive(pid)
+    open(lock + ".go", "w").close()
+    wait_for(lambda: held[-1:] == [False])
+    assert not is_alive(pid)
+
+
 def test_a_table_that_cannot_be_read_for_a_moment(fake, agent, lock, monkeypatch):
     """One has ended, and whether another goes on is not known: it may."""
     works(agent, lock)

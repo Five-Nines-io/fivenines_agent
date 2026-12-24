@@ -216,6 +216,7 @@ def session(world):
     here._relayed = types.SimpleNamespace(all_at_once=False)
     here._clock = lambda: 0.0
     here._holds, here._seen, here._unplaced = {}, {}, {}
+    here._at_work = set()
     here._unsure = here._finished = False
     here._unsure_until = here._finish_until = running.NEVER
     here._clean_at = running.NEVER
