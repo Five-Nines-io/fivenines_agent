@@ -43,7 +43,8 @@ class ExporterServer:
         family = socket.AF_INET6 if ":" in address else socket.AF_INET
         self.socket = socket.create_server((address, 0), family=family, backlog=500)
         self.port = self.socket.getsockname()[1]
-        threading.Thread(target=self._accept, daemon=True).start()
+        self.accepting = threading.Thread(target=self._accept, daemon=True)
+        self.accepting.start()
 
     def __enter__(self):
         return self
@@ -54,6 +55,8 @@ class ExporterServer:
         with suppress(OSError):
             socket.create_connection((self.address, self.port), 1).close()
         self.socket.close()
+        # Its accept() keeps the port open until it returns.
+        self.accepting.join(5)
 
     def _accept(self):
         while True:
