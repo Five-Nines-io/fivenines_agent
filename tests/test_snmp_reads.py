@@ -710,7 +710,7 @@ class TestRunReadCmd:
         with patch.object(snmp, "_run_snmp_cmd", return_value=("", None)) as cmd:
             _run_read_cmd("snmpget", ["a"], 10, time.monotonic() + 4)
         (cmd_name, args, timeout), kwargs = cmd.call_args
-        assert 3 < timeout <= 4
+        assert 3 < timeout <= 4 + 1e-6  # (now + 4) - now is rounded
         assert kwargs["on_timeout"]["type"] == "deadline"
 
     def test_the_clipped_kill_is_a_deadline_error(self):

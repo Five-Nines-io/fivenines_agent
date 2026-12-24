@@ -210,7 +210,7 @@ def test_reader_timeout_is_bounded_by_the_budget(monkeypatch):
 
     monkeypatch.setattr(apt_state.subprocess, "run", run)
     apt_state._Reader(budget=5).run(["x"])
-    assert seen["timeout"] <= 5
+    assert seen["timeout"] <= 5 + 1e-6  # (now + 5) - now is rounded
 
 
 def test_reader_refuses_past_its_deadline():
