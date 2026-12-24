@@ -548,6 +548,8 @@ def runs(monkeypatch, numbers):
     """`numbers` says who is there, each time it is asked. None of them is dead."""
     monkeypatch.setattr(processes, "_numbers", lambda: set(numbers()))
     monkeypatch.setattr(processes, "started_at", lambda pid: 1)
+    # None of them has the number of these tests: a look leaves that one out.
+    monkeypatch.setattr(processes.os, "getpid", lambda: 0)
 
 
 def test_the_number_of_the_audit(tmp_path):
@@ -758,6 +760,109 @@ def test_what_one_look_found_is_not_believed_by_the_next(monkeypatch):
     assert end_audit(AUDIT, 20.0) == (1, True) and signals == [9]
 
 
+@pytest.mark.parametrize("asked", [8, 9], ids=["the one above", "the one below"])
+@pytest.mark.parametrize("ends", [7, 8])
+def test_one_that_ends_while_the_last_look_is_made(monkeypatch, ends, asked):
+    """7 is in another unit, 8 is below it, 9 below that one. What a look found first
+    is what it says of the other too, but not when it ended meanwhile."""
+    parents, signals, last, other = {7: 1, 8: 7, 9: 8}, [], [], 17 - asked
+    tree(monkeypatch, parents, {7})
+    fields, session_of = processes._fields, processes._session_of
+
+    def there():
+        last.append(0)
+        return parents
+
+    def then(pid):
+        # After the first of the two was asked, which asks those above it, and before
+        # the other is.
+        last[-1] += pid == other
+        if last[-1] == asked - 7 and len(last) == processes.QUIET_LOOKS:
+            if ends in parents and pid == other:
+                del parents[ends]
+                parents[ends + 1] = 1
+        return session_of(pid)
+
+    runs(monkeypatch, there)
+    order = [7, asked, other]
+    monkeypatch.setattr(processes, "sorted", lambda some, key: order, raising=False)
+    monkeypatch.setattr(processes, "_fields", fields)
+    monkeypatch.setattr(processes, "_session_of", then)
+    monkeypatch.setattr(
+        processes, "signal_one", lambda pid, *_: signals.append(pid) or parents.pop(pid)
+    )
+    many, clean = end_audit(AUDIT, 20.0)
+    left = {7: [8, 9], 8: [9]}[ends]
+    assert (many, clean, sorted(signals)) == (len(left), True, left)
+
+
+@pytest.mark.parametrize("where", ["its own unit", "a login below it"])
+def test_a_program_at_work_in_another_unit_costs_no_look(monkeypatch, where):
+    """7 is in another unit, and starts and ends others all the time, as `dnf` does.
+    That says nothing of those that stay: a place of which nothing is left is free, and
+    not taken for as long as 7 works."""
+    parents, looks, elsewhere = {7: 1, 8: 7}, [], {7}
+    tree(monkeypatch, parents, elsewhere)
+
+    def there():
+        looks.append(100 + len(looks))
+        assert len(looks) < 9, "the place is taken for as long as 7 works"
+        parents[looks[-1]] = 8
+        if where == "its own unit":
+            elsewhere.add(looks[-1])
+        return parents
+
+    still_there = processes._still_there
+
+    def at_the_end(known):
+        del parents[looks[-1]]  # it was there when the look asked it
+        return still_there(known)
+
+    runs(monkeypatch, there)
+    monkeypatch.setattr(processes, "_still_there", at_the_end)
+    assert end_audit(AUDIT, 20.0) == (0, True) and len(looks) == processes.QUIET_LOOKS
+
+
+def test_one_that_leaves_its_child_behind_costs_one_look(monkeypatch):
+    """A login below another unit's program starts one that starts one, and ends: the
+    last has no parent that says whose it is. It is ended, and the place of another
+    session, of which nothing is left, is free one look later, not after all of it."""
+    parents, looks, signals, free = {7: 1, 8: 7}, [], [], {}
+    tree(monkeypatch, parents, {7})
+    runs(monkeypatch, lambda: looks.append(1) or parents)
+    still_there = processes._still_there
+
+    def at_the_end(known):
+        if len(looks) == 2:
+            del parents[9]
+            parents[10] = 1
+        return still_there(known)
+
+    parents.update({9: 8, 10: 9})
+    monkeypatch.setattr(processes, "_still_there", at_the_end)
+    monkeypatch.setattr(
+        processes, "signal_one", lambda pid, *_: signals.append(pid) or parents.pop(pid)
+    )
+    for one, many, clean in processes.end_audit_sessions({AUDIT, AUDIT + 1}, 20.0):
+        free[one] = (many, clean, len(looks))
+    assert signals == [10] and free == {AUDIT + 1: (0, True, 5), AUDIT: (1, True, 6)}
+
+
+def test_one_that_cannot_be_asked_again_may_have_moved(monkeypatch):
+    known = {(8, b"1"): (None, b"7"), (9, b"1"): (AUDIT, b"8")}
+    tree(monkeypatch, {8: 7})
+    assert processes._still_there(known)
+    tree(monkeypatch, {8: 1})
+    assert not processes._still_there(known)
+    assert processes._still_there({(8, b"2"): (None, b"7")})  # that one ended
+
+    def full(_):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(processes, "_fields", full)
+    assert not processes._still_there(known)
+
+
 def test_who_started_it_is_asked_again_before_the_signal(monkeypatch):
     """Root puts 8 in another unit after 9, below it, was looked at."""
     elsewhere = set()
@@ -808,8 +913,45 @@ def test_one_session_does_not_spend_the_signals_of_another(monkeypatch):
 
     monkeypatch.setattr(processes, "signal_one", signal_one)
     answers = list(processes.end_audit_sessions({AUDIT, AUDIT + 1}, 2.0))
-    assert signals == [*range(100, 767), 800]
-    assert sorted(answers) == [(AUDIT, 667, False), (AUDIT + 1, 1, False)]
+    assert signals == [*range(100, 234), 800, *range(234, 766)]
+    assert sorted(answers) == [(AUDIT, 666, False), (AUDIT + 1, 1, False)]
+
+
+@pytest.mark.parametrize("step", [-1, 1], ids=["the oldest first", "the newest first"])
+def test_one_that_the_kernel_holds_is_told_once(monkeypatch, step):
+    """1,500 of a killed session, each started by the one before, that do not end, and
+    nine places of which nothing is left."""
+    parents, signals = {pid: pid + step for pid in range(100, 1600)}, []
+    parents[99 if step < 0 else 1600] = 1
+    clock = tree(monkeypatch, parents, (), 0.00002)
+
+    def signal_one(pid, _, is_one):
+        clock[0] += 0.003
+        signals.append(pid)
+        return is_one(pid)
+
+    monkeypatch.setattr(processes, "signal_one", signal_one)
+    ended = {}
+    for one, _, clean in processes.end_audit_sessions({*range(AUDIT, AUDIT + 10)}, 2.0):
+        ended[one] = clean and clock[0]
+    assert not ended.pop(AUDIT) and all(0 < when < 2.0 for when in ended.values())
+    assert len(ended) == 9 and len(signals) == len(set(signals))
+
+
+def test_a_new_one_with_the_number_of_one_that_was_told(monkeypatch):
+    parents, looks, signals = {5: 1}, [], []
+    tree(monkeypatch, parents)
+
+    def there():
+        looks.append(1)
+        if len(looks) == 5:
+            parents.clear()
+        return parents
+
+    runs(monkeypatch, there)
+    monkeypatch.setattr(processes, "started_at", lambda pid: 1 + len(looks) // 3)
+    monkeypatch.setattr(processes, "signal_one", lambda *a: signals.append(a[0]) or 1)
+    assert end_audit(AUDIT, 20.0) == (2, True) and signals == [5, 5]
 
 
 @pytest.mark.parametrize("limit, most", [(1.0, 334), (0.0, 20), (-1.0, 20)])
@@ -818,7 +960,6 @@ def test_a_look_ends_when_the_time_does(monkeypatch, limit, most):
     place have their time too."""
     clock, signals = [0.0], []
     monkeypatch.setattr(processes.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(processes, "started_at", lambda pid: 1)
 
     def signal_one(pid, *_):
         signals.append(pid)
@@ -826,7 +967,7 @@ def test_a_look_ends_when_the_time_does(monkeypatch, limit, most):
         return len(signals) % 2  # one that cannot be held takes as long
 
     monkeypatch.setattr(processes, "signal_one", signal_one)
-    monkeypatch.setattr(processes, "_numbers", lambda: set(range(5, 1006)))
+    runs(monkeypatch, lambda: range(5, 1006))
     assert end_those(lambda pid: True, limit) == (most // 2, False)
     assert len(signals) == most
 
@@ -835,9 +976,8 @@ def test_a_look_ends_when_the_time_does(monkeypatch, limit, most):
 def test_a_place_without_any_time_has_one_whole_look(monkeypatch, limit):
     signals = []
     audits(monkeypatch, {999: AUDIT})
-    monkeypatch.setattr(processes, "started_at", lambda pid: 1)
+    runs(monkeypatch, lambda: range(5, 1000))
     monkeypatch.setattr(processes, "signal_one", lambda *a: signals.append(a[0]) or 1)
-    monkeypatch.setattr(processes, "_numbers", lambda: set(range(5, 1000)))
     assert end_audit(AUDIT, limit) == (1, False)
     assert signals == [999]
 
@@ -854,7 +994,7 @@ def test_a_look_that_was_cut_is_not_one_that_found_nobody(monkeypatch):
     """The last look that was missing: all those before it counted."""
     clock, asked, looks = [0.0], [], processes.QUIET_LOOKS
     monkeypatch.setattr(processes.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(processes, "_numbers", lambda: set(range(5, 105)))
+    runs(monkeypatch, lambda: range(5, 105))
 
     def is_one(pid):
         asked.append(pid)
@@ -1185,7 +1325,7 @@ def test_many_places_cost_one_look(fake, monkeypatch, limit):
 
     monkeypatch.setattr(processes, "_session_of", session_of)
     monkeypatch.setattr(processes.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(processes, "_numbers", lambda: set(range(5, 20_005)))
+    runs(monkeypatch, lambda: range(5, 20_005))
     opening.places_of(fake.machine, lines.append).sweep(limit)
     assert lines == ["a session left 0 of its processes: ended"] * 10
     assert 1.1 < clock[0] < 1.3

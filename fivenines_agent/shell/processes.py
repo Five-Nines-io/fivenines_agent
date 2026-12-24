@@ -27,8 +27,8 @@ PARENT_ROUNDS = 5
 TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
 T = TypeVar("T")
-# What one look found on the way up, by number and start: whose it is.
-Known = dict[tuple[int, bytes], int | None]
+# What one look found on the way up, by number and start: whose it is, and its parent.
+Known = dict[tuple[int, bytes], tuple[int | None, bytes]]
 # What /proc says of one that ended. Any other error says nothing of it.
 GONE = (FileNotFoundError, ProcessLookupError)
 # In systemd's own hierarchy: the one that it names, or on newer machines the only one.
@@ -329,24 +329,40 @@ def end_audit_sessions(
         number = _session_of(pid)
         if number not in numbers or not ends_with_sessions(pid):
             return None
-        way: list[tuple[int, bytes]] = []
+        way: dict[tuple[int, bytes], bytes] = {}
         answer: int | None = number
         try:
             while (one := (pid, (said := _fields(pid))[19])) not in known:
-                way.append(one)
+                way[one] = said[1]
                 if _session_of(pid := int(said[1])) != number:
                     break
                 if not ends_with_sessions(pid):
                     answer = None
                     break
             else:
-                answer = known[one]
+                answer = known[one][0]
         except GONE:
             pass
-        known.update(dict.fromkeys(way, answer))
+        known.update({one: (answer, parent) for one, parent in way.items()})
         return answer
 
     return end_those(whose, numbers, limit)
+
+
+def _still_there(known: Known) -> bool:
+    """Whether what stays with another unit's program still does. When one on the way
+    up ends, those that it started have another parent at once, and those are here too:
+    so one that is gone itself says nothing."""
+    for (pid, start), (answer, parent) in known.items():
+        try:
+            if answer is None and (said := _fields(pid))[19] == start:
+                if said[1] != parent:
+                    return False
+        except GONE:
+            pass
+        except OSError:
+            return False
+    return True
 
 
 def end_those(
@@ -367,8 +383,9 @@ def end_those(
 
     The first look goes to the end of the list however little time there is, or on a
     slow machine the last ones would never be asked. But to hold one and signal it can
-    take milliseconds: after the time, no more than `LATE_MOST` of each."""
-    seen: dict[T, set[int]] = {one: set() for one in each}
+    take milliseconds: nobody is told twice, and after a fifth of the time a look tells
+    no more than `LATE_MOST` of each, so that it leaves time for those that count."""
+    seen: dict[T, set[tuple[int, int]]] = {one: set() for one in each}
     quiet = dict.fromkeys(seen, 0)  # looks in a row that found nothing of it
     signals = dict.fromkeys(seen, 0)
     others: set[int] = set()
@@ -376,6 +393,7 @@ def end_those(
     looks = 0
     while quiet and (not looks or time.monotonic() < until):
         looks += 1
+        share = min(until, time.monotonic() + limit / (QUIET_LOOKS + 2))
         try:
             there = _numbers() - {os.getpid()}  # never this program itself
         except OSError:
@@ -386,8 +404,7 @@ def end_those(
         known: Known = {}
         others &= there
         for pid in sorted(there, key=others.__contains__):  # the new ones first
-            late = time.monotonic() >= until
-            if late and looks > 1:
+            if looks > 1 and time.monotonic() >= until:
                 counts = False  # that was not a whole one
                 break
             new, one = pid not in others, None
@@ -396,21 +413,25 @@ def end_those(
                 if one is None or one not in quiet:
                     others.add(pid)
                     continue
-                ended = started_at(pid) is None
-                if new or not ended:
+                start = started_at(pid)
+                if new or start is not None:
                     runs.add(one)  # what it started can be newer than this look
-                if ended:
+                if start is None:
                     others.add(pid)
-                elif not late or signals[one] < LATE_MOST:
+                elif (pid, start) in seen[one]:
+                    pass  # it was told: the kernel still holds it
+                elif time.monotonic() < share or signals[one] < LATE_MOST:
                     signals[one] += 1
                     # Asked again, and nothing of this look is believed.
                     if signal_one(pid, signal.SIGKILL, lambda p: whose(p, {}) == one):
-                        seen[one].add(pid)
+                        seen[one].add((pid, start))
             except OSError as error:
                 if one is not None:
                     runs.add(one)
                 elif new or not isinstance(error, GONE):
                     counts = False  # the others are looked at all the same
+        if counts and quiet.keys() - runs:
+            counts = _still_there(known)
         for one in list(quiet):
             quiet[one] = quiet[one] + 1 if counts and one not in runs else 0
             if quiet[one] == QUIET_LOOKS:

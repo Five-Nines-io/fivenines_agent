@@ -148,28 +148,22 @@ class Places:
     def sweep(self, limit: float) -> None:
         """Ends what is left of the sessions that were killed. It can take seconds:
         each place is kept by its own lock meanwhile, and the directory is free. All
-        have the same time, and each is free as soon as nothing of it is left: one that
-        cannot be ended never keeps another. One that another program is ending has half
-        of the time kept for it: that one may have had less than it needs."""
-        until = time.monotonic() + limit
+        are ended together, and each is free as soon as nothing of it is left: one that
+        cannot be ended never keeps another. For one that another program is at, it
+        waits before that: a quarter of the time, or all of it with nothing else to
+        do. Then it is left to that program."""
+        began = time.monotonic()
         directory = self._directory()
+        ours: dict[int, set[int]] = {}
         try:
-            while self._end_killed(directory, until) and time.monotonic() < until:
+            while self._lock_killed(directory, ours) and (
+                time.monotonic() < began + (limit / 4 if ours else limit)
+            ):
+                while ours:  # or two that wait would each keep what the other needs
+                    os.close(ours.popitem()[0])
                 time.sleep(WAIT_EACH)
-        finally:
-            os.close(directory)
-
-    def _end_killed(self, directory: int, until: float) -> bool:
-        """Whether another program is at one of them."""
-        waits, ours = False, {}
-        try:
-            for _, fd, _ in self._left(directory):
-                if not _lock(fd):
-                    waits |= _is_passing(fd)
-                elif said := AUDIT.findall(os.pread(fd, 4096, 0)):  # not free since
-                    ours[os.dup(fd)] = {int(audit) for audit in said}
             audits = set().union(*ours.values())
-            limit = (until - time.monotonic()) / (2 if waits else 1)
+            limit -= time.monotonic() - began
             for audit in self._ends(audits, limit) if audits else ():
                 for fd, numbers in ours.items():
                     if numbers == {audit}:
@@ -177,8 +171,18 @@ class Places:
                         fcntl.flock(fd, fcntl.LOCK_UN)
                     numbers.discard(audit)
         finally:
-            for fd in ours:
+            for fd in (directory, *ours):
                 os.close(fd)
+
+    def _lock_killed(self, directory: int, ours: dict[int, set[int]]) -> bool:
+        """Those of the sessions that were killed, and what they say, into `ours`.
+        Whether another program is at one more."""
+        waits = False
+        for _, fd, _ in self._left(directory):
+            if not _lock(fd):
+                waits |= _is_passing(fd)
+            elif said := AUDIT.findall(os.pread(fd, 4096, 0)):  # not free since
+                ours[os.dup(fd)] = {int(audit) for audit in said}
         return waits
 
     def has_room(self, most: int) -> bool:

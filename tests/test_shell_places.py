@@ -12,6 +12,7 @@ if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
 from fivenines_agent.shell import places as module
+from fivenines_agent.shell import processes
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.places import Places
 
@@ -216,25 +217,99 @@ def test_one_that_another_ended_is_not_ended_again(run, nobody):
     other.join()
 
 
-def test_one_that_was_locked_for_a_moment_has_its_turn(run, nobody, monkeypatch):
-    """What is left of the other takes all the time that it is given."""
+@pytest.mark.parametrize("moment", [0.01, 0.05])
+def test_one_that_was_locked_for_a_moment_has_its_turn(
+    run, nobody, monkeypatch, moment
+):
+    """What is left of the other needs all the time: they are ended together, once."""
     clock, asked = [0.0], []
     for number in (1, 2):
         killed(run, number, nobody)
     held = [os.open(f"{run}/places/1", os.O_RDWR)]
     module.fcntl.flock(held[0], module.fcntl.LOCK_EX)
 
-    def ends(audits, limit):
-        asked.append((set(audits), limit))
-        clock[0] += limit
-        if held:
+    def sleep(seconds):
+        clock[0] += seconds
+        if held and clock[0] >= moment:
             os.close(held.pop())
+
+    def ends(audits, limit):
+        asked.append((set(audits), limit > 9.9))
+        clock[0] += limit
         return audits & {1}
 
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module.time, "sleep", sleep)
     Places(run, run, os.getuid(), ends).sweep(10.0)
-    assert asked == [({2}, 5.0), ({1, 2}, 5.0)]
+    assert asked == [({1, 2}, True)] and clock[0] == 10.0
     assert text(run, 1) == "" and "audit 2" in text(run, 2)
+
+
+@pytest.mark.parametrize("many, moment", [(20_000, 0.01), (15_000, 60.0)])
+def test_two_that_are_empty_on_a_machine_with_many_processes(
+    run, nobody, monkeypatch, many, moment
+):
+    """At 20 microseconds for each process, three looks take more than half of what
+    an opening has. With `moment` at 60 the first is locked for the whole of it."""
+    clock = [0.0]
+    for number in (1, 2):
+        killed(run, number, nobody)
+    held = [os.open(f"{run}/places/1", os.O_RDWR)]
+    module.fcntl.flock(held[0], module.fcntl.LOCK_EX)
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if held and clock[0] >= moment:
+            os.close(held.pop())
+
+    def session_of(pid):
+        clock[0] += 0.00002
+
+    monkeypatch.setattr(processes, "_numbers", lambda: set(range(100, 100 + many)))
+    monkeypatch.setattr(processes, "_session_of", session_of)
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module.time, "sleep", sleep)
+
+    def ends(audits, limit):
+        for audit, _, clean in processes.end_audit_sessions(audits, limit):
+            if clean:
+                yield audit
+
+    assert Places(run, run, os.getuid(), ends).has_room(2)
+    assert text(run, 2) == "" and bool(held) == bool(text(run, 1)) == (moment == 60.0)
+    if held:  # nobody is told that there is room in that one
+        assert not Places(run, run, os.getuid(), ends).has_room(1)
+        os.close(held.pop())
+
+
+def test_two_cleanups_do_not_wait_for_each_other(run, nobody, monkeypatch):
+    """At the same moment, each finds one that the other has: both let go of theirs."""
+    for number in (1, 2):
+        killed(run, number, nobody)
+    ends, meet, first = Slow(0.0), threading.Barrier(2), threading.local()
+    lock_killed = Places._lock_killed
+
+    def both(self, directory, ours):
+        if not hasattr(first, "is_over"):
+            first.is_over = True
+            fd = os.open(str(meet.wait(5) + 1), os.O_RDWR, dir_fd=directory)
+            module.fcntl.flock(fd, module.fcntl.LOCK_EX)
+            ours[fd] = {0}
+            meet.wait(5)
+            waits = lock_killed(self, directory, {})
+            meet.wait(5)
+            return waits
+        return lock_killed(self, directory, ours)
+
+    monkeypatch.setattr(Places, "_lock_killed", both)
+    began, every = time.monotonic(), Places(run, run, os.getuid(), ends)
+    two = [threading.Thread(target=every.sweep, args=(40.0,)) for _ in range(2)]
+    for one in two:
+        one.start()
+    for one in two:
+        one.join()
+    assert time.monotonic() - began < 10.0 and set(ends.asked) == {1, 2}
+    assert text(run, 1) == text(run, 2) == ""
 
 
 @pytest.mark.parametrize("pid", ["runs", "cannot be read", "is not said"])
