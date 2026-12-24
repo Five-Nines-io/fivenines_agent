@@ -616,7 +616,9 @@ TOKENS = [
     f"hvs.{RUN[:24]}",
     f"dop_v1_{'0a1b2c3d' * 8}",
     f"shpat_{'0a1b2c3d' * 4}",
+    f"whsec_{RUN[:9]}/{RUN[9:20]}+{RUN[20:30]}=",
     f"glsa_{RUN[:32]}_0a1b2c3d",
+    f"glc_{RUN[:9]}/{RUN[9:40]}",
     f"AIza{RUN[:35]}",
     f"ya29.{RUN[:30]}",
     "AKIA" + "0A1B2C3D" * 2,
@@ -628,10 +630,10 @@ TOKENS = [
 def test_a_token_that_says_what_it_is_goes(token):
     for around in ("token %s expired", "refused (%s)", "reg/x:%s", "got '%s'"):
         found = message(around % token)
-        assert token[4:16] not in found and "REDACTED" in found
+        assert token[4:12] not in found and "REDACTED" in found
         assert found.startswith(around.partition("%s")[0])
-    assert token[4:16] not in image_name(f"reg.example/shop/app:{token}")
-    assert token[4:16] not in image_name(f"reg.example/{token}/app:1")
+    assert token[4:12] not in image_name(f"reg.example/shop/app:{token}")
+    assert token[4:12] not in image_name(f"reg.example/{token}/app:1")
 
 
 def test_what_only_looks_like_words_is_a_token():
@@ -666,6 +668,11 @@ def test_what_only_looks_like_words_is_a_token():
         f"reg.example/shop/api:hvs.release-of-the-shop-2026-12-23-{COMMIT}",
         "reg.example/hf_transformers_text_generation_inference:3",
         "reg.example/npm_proxy_cache_of_the_whole_company_x86:1",
+        # Two images of one workload, and of a prefix whose tokens can hold a "/".
+        "reg.example/whsec_router/production/api:1",
+        "reg.example/whsec_router/production/worker:1",
+        "reg.example/glsa_reports/production/europe_west/shop/api:1",
+        "reg.example/glc_reports/production/europe_west/shop/api:1",
         "reg.example/team/gho_st-writer:release-2026-12-23-build-1234567",
         "ghcr.io/example/xapp:1",
         "reg.example/xapp-controller:1",

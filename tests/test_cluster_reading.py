@@ -720,6 +720,35 @@ def test_a_clock_that_was_late_once_leaves_no_date_behind(kubernetes, monkeypatc
     assert since(reader) == ago(seconds=-3)
 
 
+@pytest.mark.parametrize("waits", ["CrashLoopBackOff", "ImagePullBackOff"])
+def test_no_problem_begins_after_its_section_was_read(kubernetes, monkeypatch, waits):
+    """The clock of its node is 3 seconds ahead, and the owners take longer."""
+    clock = [NOW]
+    monkeypatch.setattr(reading, "_now", lambda: clock[0])
+    state = k.status_of(ready=False, restarts=9, state=k.waiting(waits))
+    status = {"conditions": k.unready(ago(seconds=-3)), "containerStatuses": [state]}
+    owner = {"ownerReferences": k.owned_by("ReplicaSet", "checkout-7d9")}
+    kubernetes.lists["pods"] = [k.pod(metadata=owner, status=status)]
+    kubernetes.lists["replicasets"] = [k.replicaset("checkout-7d9", "checkout")]
+    answered = kubernetes.respond
+
+    def slow(path, query):
+        if path in (reading.PATHS["replicasets"], reading.PATHS["jobs"]):
+            clock[0] += 5
+        return answered(path, query)
+
+    monkeypatch.setattr(kubernetes, "respond", slow)
+    reader = reader_of(kubernetes)
+    found = read(kubernetes, reader)
+    section, (row,) = found["pods"], found["pods"]["items"]
+    assert found["jobs"]["read_at"] == ago(seconds=-10)
+    assert row["owner"]["name"] == "checkout"
+    assert row["problem"]["since"] == section["read_at"] == ago(0)
+    # As its node dates it, once the clock is there.
+    row = read(kubernetes, reader)["pods"]["items"][0]
+    assert row["problem"]["since"] == ago(seconds=-3)
+
+
 # Warnings
 
 

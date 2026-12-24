@@ -21,7 +21,7 @@ from tests.test_cluster_rows import checked
 
 def row_of(item, loops=()):
     row = pods.pod(item, NOW, dict(loops))
-    pods.hold(row, NOW)
+    pods.hold(row, ago(0))
     if isinstance(row["owner"], pods.Via):
         row["owner"] = {**row["owner"]._asdict(), "name": None}
     return checked("pod", row)

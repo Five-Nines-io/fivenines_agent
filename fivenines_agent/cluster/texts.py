@@ -163,11 +163,12 @@ _TOKEN_RE = re.compile(
     r")"
 )
 
-# A name made of words is no token, whatever it begins with. A random token is
-# made so about once in a million at most, but for two kinds: Slack's old ones,
-# whose last part can be ten digits, and GitLab's for incoming mail, made
-# without a capital.
-_WORDS_RE = re.compile(r"(?!xox|glimt-)(?:(?:[a-z]++[0-9]*+|[0-9]++)(?:[-_.]|\Z))+")
+# A name made of words is no token, whatever it begins with; nor is a path of
+# such names, since some tokens can hold a "/". A random token is made so about
+# once in a million at most, but for two kinds: Slack's old ones, whose last
+# part can be ten digits, and GitLab's for incoming mail, made without a
+# capital.
+_WORDS_RE = re.compile(r"(?!xox|glimt-)(?:(?:[a-z]++[0-9]*+|[0-9]++)(?:[-_./]|\Z))+")
 
 PULL_FAILED = "Failed to pull image "
 # How a text begins that says what failed, when the rest of it cannot be shown.

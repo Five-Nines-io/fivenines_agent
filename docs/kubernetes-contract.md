@@ -211,7 +211,7 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
   and `password=` or the like, but for a few phrases of errors it knows (`token: unexpected status`). Of a text with an `@` it
   keeps only a beginning it knows (`Failed to pull image`), since a password can stand before it; a mail address does the same,
   and only the `@` of a digest and of a Lustre server's network do not. A token is a long run without a break, or what a known
-  service's prefix begins: a name or a tag made of words joined by `-` or `_` stays, behind such a prefix too
+  service's prefix begins: a name, a path or a tag made of words joined by `-`, `_`, `.` or `/` stays, behind such a prefix too
   (a word is small letters, digits, or the first then the second).
 - `images` are cleaned the same way: a workload can be created with a URL as its image, password included. A commit's id
   (40 or 64 hexadecimal digits) in a tag stays, though it looks like a long token: it says which version runs. Behind what
@@ -337,7 +337,7 @@ the kubelet quotes a `subPathExpr` with its environment variables expanded.
   and when no container is to blame (a dead node).
 - `reason`: Kubernetes' word, that of the waiting container or of the condition; null when there is none.
 - `since`: when the pod stopped being ready; for `unplaced`, when `PodScheduled` changed; for `oom`, when the container was
-  killed; for `stuck_deleting`, `deleting_since`. Null when unknown; the time of the reading when a node's clock says later, but
+  killed; for `stuck_deleting`, `deleting_since`. Null when unknown; the section's `read_at` when a node's clock says later, but
   never before the pod's `created_at`.
 - `exit_code`: that of the last end. `memory_limit_bytes`: the limit of the container that was killed.
 

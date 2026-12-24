@@ -147,12 +147,13 @@ def pod(item, now, loops):
     return row
 
 
-def hold(row, now):
+def hold(row, read_at):
     """Hold the date of the row's problem to what can be: a node's clock can be
-    ahead of this one, and nothing began in the future, nor before its pod."""
+    ahead of this one, and nothing began after the pods were read, at `read_at`,
+    nor before its pod."""
     problem = row["problem"]
     if problem and problem["since"]:
-        since = min(problem["since"], values.moment(now))
+        since = min(problem["since"], read_at)
         problem["since"] = max(since, row["created_at"] or since)
 
 
