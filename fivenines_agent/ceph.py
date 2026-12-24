@@ -42,7 +42,7 @@ from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cache import TTLCache
 from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir
-from fivenines_agent.logs import redact
+from fivenines_agent.logs import redact_excerpt
 from fivenines_agent.subprocess_utils import get_clean_env
 
 
@@ -439,9 +439,14 @@ def _run_ceph(base, cmd, name):
         # redact input is prefix-bounded: only 500 chars ship, and running
         # the redaction regexes over an arbitrarily large stderr (ceph can
         # dump whole blobs) is avoidable CPU on the collection loop.
+        # The hint _poll_cluster puts before the error of a cluster read through
+        # the installer's copy takes its room from the message.
+        room, copy = ERROR_MESSAGE_MAX, os.path.join(config_dir(), PVE_CONF_NAME)
+        if copy in base:
+            room = max(0, room - len(PVE_CONF_HINT.format(copy) + ": "))
         return None, {
             "type": _classify_error(stderr),
-            "message": redact(stderr[:2000])[:ERROR_MESSAGE_MAX],
+            "message": redact_excerpt(stderr[:2000], room),
         }
 
     try:

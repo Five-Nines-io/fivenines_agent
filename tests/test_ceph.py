@@ -1457,3 +1457,14 @@ def test_poll_pve_hint_keeps_the_message_cap(clock, pve_node):
     message = result["collection"]["error"]["message"]
     assert len(message) == ceph.ERROR_MESSAGE_MAX == 500
     assert message.startswith(ceph.PVE_CONF_HINT.format(pve_node) + ": eee")
+
+
+def test_poll_pve_hint_takes_its_room_from_the_message(clock, pve_node):
+    stderr = 'DB_PASS="' + "ab cd " * 70 + '" the rest'
+    hint = ceph.PVE_CONF_HINT.format(pve_node) + ": "
+    assert len(hint) + len(stderr) > ceph.ERROR_MESSAGE_MAX > len(stderr)
+    proc = _FakeProc(1, "", stderr)
+    with patch.object(ceph.subprocess, "run", lambda *a, **k: proc):
+        result = ceph._poll_cluster({"name": "ceph"})
+    message = result["collection"]["error"]["message"]
+    assert message == hint + "DB_PASS=[REDACTED]"

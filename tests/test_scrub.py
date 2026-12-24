@@ -15,7 +15,9 @@ def test_scrub_str():
 
 
 def test_scrub_message_bounds_before_redacting():
-    with patch.object(scrub, "redact", side_effect=lambda text: text) as redact:
+    with patch.object(
+        scrub, "redact_excerpt", side_effect=lambda text, limit: text
+    ) as redact:
         out = scrub.scrub_message("m" * 100_000)
     assert len(redact.call_args[0][0]) == scrub.ERROR_PRE_REDACT_MAX_LEN
     assert len(out) == scrub.ERROR_MAX_LEN
@@ -61,3 +63,11 @@ def test_caps_are_pinned():
     # regexes are a CPU sink on hostile text; the wire caps bound the payload.
     assert (scrub.FIELD_MAX_LEN, scrub.ERROR_MAX_LEN) == (500, 500)
     assert scrub.ERROR_PRE_REDACT_MAX_LEN == 2000
+
+
+def test_an_excerpt_ends_at_its_own_length():
+    line = 'DB_PASS="' + "ab cd " * 100 + '" the rest'
+    assert scrub.log_safe(line, 30) == "DB_PASS=[REDACTED]"
+    assert scrub.log_safe(line) == scrub.scrub_message(line) == "DB_PASS=[REDACTED]"
+    assert scrub.log_safe("one two three", 7) == "one two"
+    assert scrub.log_safe("one two three", spans=[(4, 7)]) == "one [REDACTED] three"
