@@ -1088,17 +1088,23 @@ cut_at_restarted() {
     # before it runs, it would start all the same afterwards.
     running_version > /dev/null
 }
+# The service restarted, and its agent there: the stub returns before the agent
+# runs, which systemd does not.
+restart_and_wait() {
+    "$SBX/bin/systemctl" restart fivenines-agent.service
+    running_version > /dev/null
+}
 reopened() {
     grep -q 'opened again, once' "$SBX/last.log" && grep -qx 'reopened=1' "$STATE/journal"
 }
 cut_at_restarted 1.45.13
 resumed_late
-"$SBX/bin/systemctl" restart fivenines-agent.service
+restart_and_wait
 run_updater
 check "resumed after the window, the agent just started: opened again, installed" "live_is 1.45.13 && reopened && [ \"\$(status_of last_result)\" = installed ]"
 cut_at_restarted 1.45.14
 rebooted
-"$SBX/bin/systemctl" restart fivenines-agent.service
+restart_and_wait
 run_updater
 check "a reboot in the window: opened again, installed" "live_is 1.45.14 && reopened && [ \"\$(status_of last_result)\" = installed ]"
 # Cut in its second window too, then rebooted again: there is no third one.
@@ -1108,7 +1114,7 @@ rebooted
 run_updater
 check "the second window is noted before it is waited for" "live_is 1.45.15 && grep -q '^phase=restarted' '$STATE/journal' && grep -qx 'reopened=1' '$STATE/journal'"
 rebooted
-"$SBX/bin/systemctl" restart fivenines-agent.service
+restart_and_wait
 WINDOW_START=$(date +%s)
 run_updater
 WINDOW_TOOK=$(($(date +%s) - WINDOW_START))
