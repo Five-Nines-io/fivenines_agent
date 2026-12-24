@@ -66,3 +66,5 @@ glpat-kubernetes-c0ntroller-xy
 postgres://app:%s@db:5432
 postgres://postgres:postgres@postgres
 postgres://[REDACTED]:[REDACTED]@postgres
+postgres://app:ab%3Acd7@db:5432
+postgres://app:[REDACTED]@db:5432
