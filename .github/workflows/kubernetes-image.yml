@@ -100,6 +100,10 @@ jobs:
       - name: Publish twice, then pull
         run: |
           sh ci/kubernetes-image.sh registry 5000
+          # Something else under that name: a version is only published once the
+          # registry lists the others.
+          tar -cf - --files-from /dev/null | docker import - "$NAME:other"
+          docker push "$NAME:other"
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
           python3 ci/kubernetes_image.py publish "$NAME" "$version" image/amd64.tar image/arm64.tar | tee first
           # A release job that runs again finds its own bytes.

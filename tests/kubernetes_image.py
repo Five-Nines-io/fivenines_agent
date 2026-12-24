@@ -343,6 +343,7 @@ def run(start, directory, version, largest=False):
                 assert time.monotonic() - begin < 10, "it was slow to stop"
                 _is_right(stub, version)
                 secret = base64.b64decode(stub.cluster.secret["secret"]).decode()
+                assert stub.secrets() == [secret], "it kept another secret"
                 log = agent.log()
                 for hidden in (KEY, kubernetes_api.TOKEN, secret, "Traceback"):
                     assert hidden and hidden not in log

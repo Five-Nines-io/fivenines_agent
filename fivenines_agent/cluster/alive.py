@@ -2,13 +2,16 @@
 python -m fivenines_agent.cluster.alive
 
 The loop touches a file (Loop._touch); this command fails once that file is
-too old. It runs in the pod for as long as the pod lives, so it imports nothing
-of the agent: loading the loop takes ten times as long.
+too old, or as far in the future, which only a clock that was set back explains:
+the next touch puts both right. It runs in the pod for as long as the pod
+lives, so it imports nothing of the agent: loading the loop takes ten times as
+long.
 """
 
 import os
 import sys
 import time
+
 
 # The longest the loop goes without touching its file: a turn in which every
 # call takes all of its time (119 seconds), then a wait. A test works it out
@@ -22,6 +25,8 @@ def why_not(path, now):
         age = now - os.stat(path).st_mtime
     except OSError as e:
         return f"{path} cannot be read ({type(e).__name__})"
+    if age < -LIMIT:
+        return f"{path} was last touched {-age:.0f} seconds from now: the clock moved"
     if age > LIMIT:
         return f"{path} was last touched {age:.0f} seconds ago, {LIMIT} at most"
     return None

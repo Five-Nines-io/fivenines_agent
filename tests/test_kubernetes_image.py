@@ -12,6 +12,7 @@ import json
 import os
 import re
 import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -358,6 +359,11 @@ if args[0] == "inspect":
     if not name.exists():
         sys.exit("reading manifest 1.2.3 in it: manifest unknown")
     sys.stdout.buffer.write(name.read_bytes())
+elif args[0] == "list-tags":
+    tags = [each.name.partition(":")[2] for each in here.glob(name.name + ":*")]
+    if not tags:
+        sys.exit("fetching tags list: name unknown")
+    print(json.dumps({{"Repository": "it", "Tags": tags}}))
 else:
     layout = pathlib.Path(args[1].removeprefix("oci:"))
     (entry,) = json.loads((layout / "index.json").read_text())["manifests"]
@@ -365,6 +371,7 @@ else:
     for each in json.loads(index)["manifests"]:
         image = (layout / "blobs" / each["digest"].replace(":", "/")).read_bytes()
         if not (here / "lose").exists() or each["platform"]["architecture"] != "arm64":
+            image += b" " * (here / "alter").exists()
             (here / f"{{repository}}@{{each['digest']}}").write_bytes(image)
     name.write_bytes(index)
     if (here / "slow").exists():
@@ -376,6 +383,7 @@ else:
 def registry(tmp_path, monkeypatch):
     directory = tmp_path / "registry"
     directory.mkdir()
+    (directory / "it:0.0.1").write_text("another version")
     skopeo = tmp_path / "bin/skopeo"
     skopeo.parent.mkdir()
     skopeo.write_text(SKOPEO.format(python=sys.executable))
@@ -385,6 +393,33 @@ def registry(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(images, "PAUSE", 0)
     return directory
+
+
+@pytest.fixture
+def tags(tmp_path, monkeypatch):
+    """Makes the repository: tags without the workflow, then tags with it."""
+
+    def make(*without, image=()):
+        repo = tmp_path / "repo"
+        shutil.rmtree(repo, ignore_errors=True)
+        (repo / images.WORKFLOW).parent.mkdir(parents=True)
+
+        def git(*args):
+            who = ["-c", "user.name=it", "-c", "user.email=it@example.org"]
+            subprocess.run(["git", *who, "-C", str(repo), *args], check=True)
+
+        git("init", "-q")
+        for names in (without, image):
+            git("add", ".")
+            git("commit", "-q", "--allow-empty", "-m", "it")
+            for name in names:
+                git("tag", name)
+            (repo / images.WORKFLOW).write_text("")
+
+    for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+        monkeypatch.setenv(name, os.devnull)
+    monkeypatch.setattr(images, "REPO", tmp_path / "repo")
+    return make
 
 
 NAME = "example.org/us/it"
@@ -458,24 +493,83 @@ def test_a_wrong_answer_does_not_replace_a_published_version(
     assert (registry / "it:1.2.3").read_bytes() == before
 
 
+SAID = ["requested access to the resource is denied", "manifest unknown", "HTTP 502"]
+
+
+@posix
+@pytest.mark.parametrize("said", SAID)
+@pytest.mark.parametrize("changes", [{}, {"Cmd": ["other"]}])
+def test_a_version_that_cannot_be_read_is_not_taken_for_absent(
+    tmp_path, registry, tags, capsys, said, changes
+):
+    tags("v1.2.1", image=["v1.2.2", "v1.2.3"])
+    assert _publish(tmp_path) == 0
+    before = (registry / "it:1.2.3").read_bytes()
+    # The list has it.
+    (registry / "fail-inspect").write_text(f"{said}|4")
+    assert _publish(tmp_path, **changes) == 1
+    assert "it:1.2.3 is there, and cannot be read" in capsys.readouterr().out
+    # Not even a list.
+    for what in ("inspect", "list-tags"):
+        (registry / f"fail-{what}").write_text(f"{said}|4")
+    assert _publish(tmp_path, **changes) == 1
+    out = capsys.readouterr().out
+    assert f"can be read ({said})" in out
+    assert "the failed jobs of v1.2.2 again" in out and "NEVER_PUBLISHED" in out
+    assert len(_calls(registry, "copy")) == 1
+    assert (registry / "it:1.2.3").read_bytes() == before
+
+
 @posix
 @pytest.mark.parametrize(
-    "said, times, status",
+    "without, image, never, status",
     [
-        ("requested access to the resource is denied", 4, 0),  # no such package yet
-        ("reading manifest: name unknown", 4, 0),
-        # Once is enough to know nothing: the job is run again.
-        ("received unexpected HTTP status: 502", 1, 1),
-        ("received unexpected HTTP status: 502", 4, 1),
+        (["v1.2.2"], ["v1.2.3"], (), 0),
+        # The first one failed, others came out: it can still be run again.
+        (["v1.2.2"], ["v1.2.3", "v1.2.4", "v1.10.0"], (), 0),
+        (["v1.2.1"], ["v1.2.2", "v1.2.3"], (), 1),
+        # It could not work, and this version repairs it.
+        (["v1.2.1"], ["v1.2.2", "v1.2.3"], ("1.2.2",), 0),
+        (["v1.2.0"], ["v1.2.1", "v1.2.2", "v1.2.3"], ("1.2.2",), 1),
+        # Not a version of the agent.
+        (["v1.2.2"], ["v1.2.1-rc1", "v.1.2.1", "other", "v1.2.3"], (), 0),
     ],
 )
-def test_a_registry_that_does_not_say_is_not_written_to(
-    tmp_path, registry, capsys, said, times, status
+def test_the_first_version_makes_the_package(
+    tmp_path, registry, tags, monkeypatch, without, image, never, status
 ):
-    (registry / "fail-inspect").write_text(f"{said}|{times}")
+    (registry / "it:0.0.1").unlink()
+    tags(*without, image=image)
+    monkeypatch.setattr(images, "NEVER_PUBLISHED", never)
     assert _publish(tmp_path) == status
     assert len(_calls(registry, "copy")) == 1 - status
-    assert ("cannot tell whether" in capsys.readouterr().out) == bool(status)
+
+
+@posix
+def test_a_copy_without_the_tags_proves_nothing(tmp_path, registry, tags, capsys):
+    (registry / "it:0.0.1").unlink()
+    for others in ((), ("v1.2.4", "v2.0.0")):
+        tags(*others, image=["v1.2.3"])
+        assert _publish(tmp_path) == 1
+        assert "no older version's tag in this copy" in capsys.readouterr().out
+    shutil.rmtree(images.REPO / ".git")
+    assert _publish(tmp_path) == 1
+    assert "git tag failed: " in capsys.readouterr().out
+    assert _calls(registry, "copy") == []
+
+
+@posix
+def test_versions_are_compared_as_numbers(tags):
+    tags("v1.8.0", image=["v1.9.0", "v1.10.0", "v1.11.0"])
+    assert images._elders("1.10.0") == ["1.9.0"]
+    assert images._elders("1.9.0") == []
+    assert images._elders("1.11.0") == ["1.9.0", "1.10.0"]
+
+
+def test_no_version_is_said_to_have_published_nothing():
+    # Until a first publication fails for a reason of its own.
+    assert images.NEVER_PUBLISHED == ()
+    assert (ROOT / images.WORKFLOW).is_file()
 
 
 @posix
@@ -495,13 +589,17 @@ def test_an_index_without_one_of_its_images_fails_the_job(tmp_path, registry, ca
     assert len(_calls(registry, "copy")) == 2
 
 
-def test_a_denial_among_other_failures_says_nothing(monkeypatch):
-    answers = [(1, b"", said) for said in ("denied", "denied", "denied", "HTTP 502")]
-    monkeypatch.setattr(images, "PAUSE", 0)
-    monkeypatch.setattr(images, "_skopeo", lambda *_args: answers.pop())
-    with pytest.raises(images.Refused, match="cannot tell whether"):
-        images.published("it")
-    assert not answers
+@posix
+def test_an_image_that_is_not_the_one_asked_for_fails_the_job(
+    tmp_path, registry, capsys
+):
+    (registry / "alter").write_text("")
+    # After the push, then before one: the index alone is right.
+    for _ in range(2):
+        assert _publish(tmp_path) == 1
+        said = capsys.readouterr().out
+        assert re.search(r"it answers sha256:\w+ when asked for sha256:", said)
+    assert len(_calls(registry, "copy")) == 1
 
 
 @posix
@@ -534,7 +632,8 @@ def test_a_registry_of_this_machine_has_no_certificate(tmp_path, registry):
     paths = [_archive(tmp_path / a, a, "1.2.3") for a in ("amd64", "arm64")]
     assert images.main("publish", "localhost:5000/it", "1.2.3", *paths) == 0
     assert "--dest-tls-verify=false" in _calls(registry, "copy")[0]
-    assert all("--tls-verify=false" in line for line in _calls(registry, "inspect"))
+    asked = _calls(registry, "inspect") + _calls(registry, "list-tags")
+    assert len(asked) == 8 and all("--tls-verify=false" in line for line in asked)
 
 
 # The script that downloads
@@ -608,9 +707,21 @@ def test_a_registry_that_is_down_is_tried_again_then_replaced(tmp_path):
     assert status == 0
     assert calls[1].startswith("pull -q mirror.gcr.io/moby/buildkit:")
     assert "--driver-opt image=mirror.gcr.io/moby/buildkit:" in calls[2]
+
+
+@posix
+def test_the_registry_of_the_rehearsal_starts_from_the_mirror(tmp_path):
+    curl = tmp_path / "curl"
+    curl.write_text('#!/bin/sh\necho "curl $*" >> "$LOG"\n')
+    curl.chmod(0o755)
+    status, _out, calls = _shell(tmp_path, "registry", "5000", DOWN="pull -q registry:")
+    assert status == 0
+    _first, pull, run, ready = calls
     # An official image is under library/ there.
-    _status, _out, calls = _shell(tmp_path, "registry", "5000", DOWN="pull")
-    assert calls[-1].startswith("pull -q mirror.gcr.io/library/registry:")
+    mirrored = pull.removeprefix("pull -q ")
+    assert mirrored.startswith("mirror.gcr.io/library/registry:")
+    assert run.startswith("run -d --pull=never ") and run.endswith(f" {mirrored}")
+    assert ready.startswith("curl ") and ready.endswith("127.0.0.1:5000/v2/")
 
 
 @posix
@@ -653,6 +764,10 @@ def test_only_a_release_tag_publishes_the_image():
     """A pull request, a branch or a fork reaches neither the registry nor a
     token that can write to it."""
     text = _workflow("kubernetes-image-publish.yml")
+    # Every tag, or nothing says which version is the first.
+    assert (
+        "persist-credentials: false\n" in text and "          fetch-depth: 0\n" in text
+    )
     name = re.search(r"(?m)^  IMAGE: (ghcr\.io/\S+)$", text)[1]
     # In one place: another name is a change of one line.
     everywhere = [
@@ -711,6 +826,8 @@ def test_the_workflow_that_builds_the_image_cannot_publish_it():
     assert re.findall(r"\bNAME: (\S+)", text) == ["localhost:5000/rehearsal"]
     published = re.findall(r"kubernetes_image\.py publish (\S+)", text)
     assert published == ['"$NAME"'] * 2
+    # The registry has a list of versions by then, as the real one.
+    assert 0 < text.find('docker push "$NAME:other"\n') < text.find("image.py publish")
     # Docker takes the layers of the platform it is told, no other's.
     pull = 'docker pull --platform "linux/$arch" "$NAME@$digest"'
     assert f"for arch in amd64 arm64; do\n            {pull}\n" in text
@@ -832,6 +949,12 @@ def test_the_probe_fails_once_the_file_is_too_old(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(alive.time, "time", lambda: 1001.0 + alive.LIMIT)
     assert alive.main() == 1
     assert "150 seconds ago, 149 at most" in capsys.readouterr().err
+    # A clock that was set back: the file is of a time to come.
+    monkeypatch.setattr(alive.time, "time", lambda: 1000.0 - alive.LIMIT)
+    assert alive.main() == 0
+    monkeypatch.setattr(alive.time, "time", lambda: 999.0 - alive.LIMIT)
+    assert alive.main() == 1
+    assert "150 seconds from now: the clock moved" in capsys.readouterr().err
 
 
 def test_the_probe_looks_where_the_loop_writes(environ, monkeypatch):
