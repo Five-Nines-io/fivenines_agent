@@ -995,7 +995,7 @@ rebooted
 fill_disk
 RUN_LOG=$(mktemp)
 run_updater
-check "nor the reboot in that window: judged all the same" "live_is 1.53.2 && no_way_back && last_is 1.53.6 failed disk_space && grep -q 'could not write the journal: 1.53.6 is judged all the same' '$RUN_LOG'"
+check "nor the one after a second reboot: judged all the same" "live_is 1.53.2 && no_way_back && last_is 1.53.6 rolled_back crash_loop && grep -q 'could not write the journal: 1.53.6 is judged all the same' '$RUN_LOG' && grep -q 'opened again' '$RUN_LOG'"
 rm -rf "$SBX/filler"
 rm -f "$RUN_LOG" "$INST/updater/backoff"
 RUN_LOG="$SBX/last.log"

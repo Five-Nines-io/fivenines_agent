@@ -1458,8 +1458,8 @@ else
     rebooted
     fill_disk
     run_updater
-    check "nor the reboot in that window: judged all the same" \
-        "back_on_1701 && last_is 1.75.0 failed disk_space && grep -q 'could not write the journal: 1.75.0 is judged all the same' '$RUN_LOG'"
+    check "nor the one after a second reboot: judged all the same" \
+        "back_on_1701 && last_is 1.75.0 failed disk_space && grep -q 'could not write the journal: 1.75.0 is judged all the same' '$RUN_LOG' && grep -q 'opened again' '$RUN_LOG'"
     empty_disk
 
     run_updater --update-now 1.71.0
