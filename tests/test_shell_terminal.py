@@ -50,6 +50,7 @@ def test_the_calls_of_the_kernel(monkeypatch):
     libc = Libc()
     monkeypatch.setattr(kernel, "_libc", libc)
     kernel.keep_descendants()
+    kernel.keep_memory()
     network = kernel.leave_network()
     assert os.path.samestat(os.fstat(network), os.stat("/proc/self/ns/net"))
     assert not os.get_inheritable(network)
@@ -57,6 +58,7 @@ def test_the_calls_of_the_kernel(monkeypatch):
     os.close(network)
     assert libc.calls == [
         ("prctl", 36, 1, 0, 0, 0),
+        ("prctl", 4, 0, 0, 0, 0),
         ("unshare", 0x40000000),
         ("setns", network, 0x40000000),
     ]
@@ -65,7 +67,7 @@ def test_the_calls_of_the_kernel(monkeypatch):
 def test_a_call_that_the_kernel_refuses(monkeypatch):
     monkeypatch.setattr(kernel, "_libc", Libc(-1))
     before = set(os.listdir("/proc/self/fd"))
-    for call in (kernel.keep_descendants, kernel.leave_network):
+    for call in (kernel.keep_descendants, kernel.keep_memory, kernel.leave_network):
         with pytest.raises(PermissionError):
             call()
     with pytest.raises(PermissionError, match="setns: Operation not permitted"):
