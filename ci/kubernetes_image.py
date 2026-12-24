@@ -13,14 +13,16 @@
 
 A version is published once: the very same bytes again are fine, so a job that
 stopped half-way can run again, and any others are refused. A version is absent
-when the registry's list does not name it and the registry, asked for it, says
-that it knows no such thing; never because of another error (publish).
+when the registry's list does not name it and the registry, asked for it over
+HTTP, answers 404 and MANIFEST_UNKNOWN; never because of anything else. What a
+program writes about its failure decides nothing here: it is only repeated.
 
 Standard library only: the release publishes with the runner's own Python.
 """
 
 import ast
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -31,6 +33,7 @@ import tempfile
 import time
 import tomllib
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlencode, urlsplit
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -265,7 +268,8 @@ def components(path):
 
 
 class Refused(Exception):
-    """The version was not pushed. The text says why."""
+    """The version was not pushed, or a step of it failed. The text says why, is
+    never empty, and holds no part of our account."""
 
 
 class Unproven(Refused):
@@ -275,53 +279,78 @@ class Unproven(Refused):
 TRIES, PAUSE = 4, 15
 # A tag that is no version (_versions).
 MARKER = "not-a-version"
-# How skopeo ends when a package is there and has no such tag. Not the same words
-# in the page of a proxy, which it quotes after a status and a comma.
-_UNKNOWN = re.compile(r': manifest unknown"?$')
+# Seconds for each wait on the registry, and the most bytes of an answer: an
+# index of ours has less than 2 KB.
+TIMEOUT, BODY_MAX = 30, 4 * 1024 * 1024
+# A registry can say that a tag is unknown when it is there with another type.
+MANIFESTS = ", ".join(
+    (
+        INDEX,
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    )
+)
+
+
+def _again(once, *args):
+    """What once(*args) returns, tried again as long as it raises Refused."""
+    for left in reversed(range(TRIES)):
+        try:
+            return once(*args)
+        except Refused as e:
+            print(e, file=sys.stderr)
+            if not left:
+                raise
+        time.sleep(PAUSE)
 
 
 def _skopeo(*args):
-    """(exit status, stdout, stderr)."""
+    """What it answers, once it ends well."""
     done = subprocess.run(
         ["skopeo", "--command-timeout", "10m", *args], capture_output=True, check=False
     )
-    return done.returncode, done.stdout, done.stderr.decode("utf-8", "replace").strip()
+    if done.returncode:
+        said = done.stderr.decode("utf-8", "replace").strip() or "without a word"
+        raise Refused(f"skopeo {args[0]} ended with {done.returncode}, {said}")
+    return done.stdout
 
 
-def _ask(*args, holds=b"", ends=None):
-    """(stdout, None), or (None, what skopeo said last): tried again until it
-    answers, with `holds` in the answer, or fails with what `ends` matches."""
-    for left in reversed(range(TRIES)):
-        status, out, said = _skopeo(*args)
-        if status == 0 and holds in out:
-            return out, None
-        if status == 0:  # a warning is no reason
-            said = f"{holds.decode()} is not in the answer"
-        print(f"skopeo {args[0]}: {said}", file=sys.stderr)
-        if ends and ends.search(said):
-            break
-        if left:
-            time.sleep(PAUSE)
-    return None, said
+def _is_here(name):
+    """A registry of this machine has no certificate."""
+    return name.startswith("localhost:")
 
 
 def _plain(name, option):
-    """A registry of this machine has no certificate."""
-    return [f"--{option}=false"] * name.startswith("localhost:")
+    return [f"--{option}=false"] * _is_here(name)
 
 
 def _push(name, tag, directory):
-    status, _out, said = _skopeo(
-        "copy",
-        "--all",
-        "--preserve-digests",
-        f"--retry-times={TRIES - 1}",
-        *_plain(name, "dest-tls-verify"),
-        f"oci:{directory}",
-        f"docker://{name}:{tag}",
-    )
-    if status:
-        raise Refused(f"the push of {name}:{tag} failed: {said}")
+    try:
+        _skopeo(
+            "copy",
+            "--all",
+            "--preserve-digests",
+            f"--retry-times={TRIES - 1}",
+            *_plain(name, "dest-tls-verify"),
+            f"oci:{directory}",
+            f"docker://{name}:{tag}",
+        )
+    except Refused as e:
+        raise Refused(f"the push of {name}:{tag} failed: {e}") from None
+
+
+def _tags(name, *wanted):
+    """The registry's list, which has to name what is `wanted`."""
+    answer = _skopeo("list-tags", *_plain(name, "tls-verify"), f"docker://{name}")
+    try:
+        tags = json.loads(answer)["Tags"] or []
+    except (ValueError, LookupError, TypeError):
+        raise Refused("skopeo list-tags did not answer with a list") from None
+    for tag in wanted:
+        if tag not in tags:
+            raise Refused(f"the list does not name {tag}")
+    return tags
 
 
 def _versions(name):
@@ -331,45 +360,138 @@ def _versions(name):
     that is out of order. A push tells them apart: of the marker, the same few
     bytes each time under a tag of its own, so it makes the package or changes
     nothing. The list that comes next has to name it."""
-    ask = ["list-tags", *_plain(name, "tls-verify"), f"docker://{name}"]
-    listed, _said = _ask(*ask)
-    if listed is None:
+    try:
+        return _again(_tags, name)
+    except Refused:
         with tempfile.TemporaryDirectory() as directory:
             _marker(Path(directory))
             _push(name, MARKER, directory)
-        listed, said = _ask(*ask, holds=f'"{MARKER}"'.encode("ascii"))
-        if listed is None:
-            raise Refused(f"the versions of {name} cannot be listed: {said}")
-    return json.loads(listed)["Tags"] or ()
+    try:
+        return _again(_tags, name, MARKER)
+    except Refused as e:
+        raise Refused(f"the versions of {name} cannot be listed: {e}") from None
+
+
+# What a tag holds, asked of the registry itself
+
+
+def _get(url, **headers):
+    """(status, headers, whole body). A redirection is an answer like any other:
+    to follow it could give our account to another host."""
+    try:
+        parts = urlsplit(url)
+        kind = http.client.HTTPSConnection
+        if parts.scheme == "http":
+            kind = http.client.HTTPConnection
+        connection = kind(parts.netloc, timeout=TIMEOUT)
+        try:
+            path = parts.path + (f"?{parts.query}" if parts.query else "")
+            connection.request("GET", path, headers=headers)
+            answer = connection.getresponse()
+            body = answer.read(BODY_MAX + 1)
+        finally:
+            connection.close()
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        # Its text can quote a header, so our account.
+        raise Refused(f"the registry gave no answer: {type(e).__name__}") from None
+    # http.client says nothing of a body that ends before its length.
+    if answer.length or len(body) > BODY_MAX:
+        raise Refused(f"the registry answered {answer.status}, not whole or too long")
+    return answer.status, answer.headers, body
+
+
+def _json(status, body):
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError):
+        raise Refused(f"the registry answered {status}, and no JSON") from None
+
+
+def _account(host):
+    """The one the job logged in with, which skopeo pushes with too."""
+    try:
+        config = json.loads((Path.home() / ".docker/config.json").read_bytes())
+        return config["auths"][host]["auth"]
+    except (OSError, ValueError, LookupError, TypeError):
+        raise Refused(f"docker is not logged in to {host}") from None
+
+
+def _token(name, challenge):
+    """What our account is worth to read `name`. It goes to the registry's own
+    host, over TLS, or nowhere."""
+    host, _, path = name.partition("/")
+    kind, _, rest = challenge.partition(" ")
+    said = dict(re.findall(r'(\w+)="([^"]*)"', rest))
+    realm = said.get("realm", "")
+    if kind.lower() != "bearer" or not realm.startswith(f"https://{host}/"):
+        raise Refused("the registry wants our account sent elsewhere")
+    query = {"service": said.get("service", host), "scope": f"repository:{path}:pull"}
+    status, _headers, body = _get(
+        f"{realm}?{urlencode(query)}", Authorization=f"Basic {_account(host)}"
+    )
+    match status, _json(status, body):
+        case 200, {"token": token}:
+            return token
+    raise Refused(f"the registry gave no token: {status}")
+
+
+def _read(name, tag):
+    """The digest behind NAME:TAG; None when the registry says that it has no
+    such tag, in the one way it has to say it."""
+    host, _, path = name.partition("/")
+    scheme = "http" if _is_here(name) else "https"
+    url = f"{scheme}://{host}/v2/{path}/manifests/{tag}"
+    status, headers, body = _get(url, Accept=MANIFESTS)
+    if status == 401:
+        token = _token(name, headers.get("WWW-Authenticate", ""))
+        status, _headers, body = _get(
+            url, Accept=MANIFESTS, Authorization=f"Bearer {token}"
+        )
+    match status, _json(status, body):
+        case 200, {"schemaVersion": 2}:
+            return "sha256:" + hashlib.sha256(body).hexdigest()
+        case 404, {"errors": [{"code": "MANIFEST_UNKNOWN"}]}:
+            return None
+    raise Refused(f"the registry answered {status}, which says nothing of {tag}")
+
+
+def _read_listed(name, tag):
+    digest = _read(name, tag)
+    if digest is None:
+        raise Refused(f"the registry answered that it has no {tag}")
+    return digest
 
 
 def _digest(name, tag, listed=True):
     """The digest behind NAME:TAG. None when the list does not name it either,
     and the registry says that it has no such tag."""
-    ask = ["inspect", "--raw", *_plain(name, "tls-verify"), f"docker://{name}:{tag}"]
-    raw, said = _ask(*ask, holds=b"{", ends=None if listed else _UNKNOWN)
-    if raw is None:
-        if not listed and _UNKNOWN.search(said):
-            return None
+    try:
+        return _again(_read_listed if listed else _read, name, tag)
+    except Refused as e:
         there = "is" if listed else "may be"
-        raise Refused(f"{name}:{tag} {there} there, and cannot be read: {said}")
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
+        raise Refused(f"{name}:{tag} {there} there, and cannot be read: {e}") from None
 
 
-def _unreadable(name, digest, *options):
-    """Why the whole of NAME@DIGEST cannot be downloaded, None when it can.
-    skopeo compares each manifest, configuration and layer with its digest."""
-    with tempfile.TemporaryDirectory() as directory:
-        _out, said = _ask(
-            "copy",
-            "--all",
-            "--preserve-digests",
-            *_plain(name, "src-tls-verify"),
-            *options,
-            f"docker://{name}@{digest}",
-            f"dir:{directory}/image",
-        )
-    return said
+def _download(name, digest, *options):
+    """The whole of NAME@DIGEST, thrown away: skopeo compares each manifest,
+    configuration and layer with its digest."""
+
+    def once():
+        with tempfile.TemporaryDirectory() as directory:
+            _skopeo(
+                "copy",
+                "--all",
+                "--preserve-digests",
+                *_plain(name, "src-tls-verify"),
+                *options,
+                f"docker://{name}@{digest}",
+                f"dir:{directory}/image",
+            )
+
+    try:
+        _again(once)
+    except Refused as e:
+        raise Refused(f"{name}@{digest} cannot be downloaded whole: {e}") from None
 
 
 def _write(directory, blobs, kind):
@@ -443,28 +565,35 @@ def publish(name, wanted, *paths):
             raise Refused(f"{archive.path} is version {archive.version}, not {wanted}")
     with tempfile.TemporaryDirectory() as directory:
         digest = layout(archives, Path(directory))
+        done = {"digest": digest, **{it.arch: it.entry["digest"] for it in archives}}
         there = _digest(name, wanted, listed=wanted in _versions(name))
-        if there not in (None, digest):
-            raise Refused(f"{name}:{wanted} is already published, as {there}")
-        if there is None or _unreadable(name, digest):
+        if there == digest:
             try:
-                _push(name, wanted, directory)
-                if (now := _digest(name, wanted)) != digest:
-                    raise Refused(
-                        f"{name}:{wanted} is {now} after the push of {digest}"
-                    )
-                if said := _unreadable(name, digest):
-                    raise Refused(f"{name}:{wanted} cannot be downloaded whole: {said}")
-            except Refused as e:
-                raise Unproven(e) from None
-    return {"digest": digest, **{it.arch: it.entry["digest"] for it in archives}}
+                _download(name, digest)
+                return done
+            except Refused:
+                pass  # said already; the registry gets the same bytes again
+        elif there is None:
+            print(f"The registry answered that it has no {wanted}", file=sys.stderr)
+        else:
+            raise Refused(f"{name}:{wanted} is already published, as {there}")
+        try:
+            _push(name, wanted, directory)
+            if (now := _digest(name, wanted)) != digest:
+                raise Refused(f"{name}:{wanted} is {now} after the push of {digest}")
+            _download(name, digest)
+        except Refused as e:
+            raise Unproven(e) from None
+    return done
 
 
 def public(name, digest):
-    if said := _unreadable(name, digest, "--src-no-creds"):
+    try:
+        _download(name, digest, "--src-no-creds")
+    except Refused as e:
         print(
-            f"::error::{name} is published, and nobody can download it without an "
-            f"account ({said}). A new package is private: make it public in its "
+            f"::error::It is published, and nobody can download it without an "
+            f"account: {e}. A new package is private: make it public in its "
             'settings on GitHub, once, then "Re-run failed jobs".'
         )
         return 1

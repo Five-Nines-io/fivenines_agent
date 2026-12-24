@@ -5,19 +5,25 @@ the one that publishes it, the workflows that run both, and the liveness probe.
 GitHub alone builds the image; tests/kubernetes_image.py starts it there.
 """
 
+import base64
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
 import os
 import re
 import runpy
+import ssl
 import stat
 import subprocess
 import sys
 import tarfile
 import textwrap
+import threading
+import time
 import tomllib
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -26,7 +32,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from fivenines_agent import cli
 from fivenines_agent.cluster import alive, loop, settings
-from tests import kubernetes_image, test_kubernetes_loop
+from tests import kubernetes_api, kubernetes_image, test_kubernetes_loop
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -339,7 +345,8 @@ def test_a_list_of_components_names_those_that_matter(tmp_path, capsys):
 
 SKOPEO = """#!{python}
 # A registry in a directory: a file for each tag, and one for each blob. What is
-# in fail-WHAT is said that many times instead of doing WHAT.
+# in fail-WHAT is said that many times instead of doing WHAT; with "killed", it
+# says nothing.
 import hashlib, json, os, pathlib, sys
 here = pathlib.Path(os.environ["REGISTRY"])
 args = [arg for arg in sys.argv[1:] if not arg.startswith("--") and arg != "10m"]
@@ -353,6 +360,8 @@ if fail.exists():
         fail.write_text(f"{{said}}|{{int(times) - 1}}")
     else:
         fail.unlink()
+    if said == "killed":
+        os.kill(os.getpid(), 9)
     sys.exit(said)
 def blob(digest):
     return here / digest.replace(":", "-")
@@ -365,13 +374,10 @@ def read(digest):
     return data
 def tag_of(reference):
     return here / reference.rpartition("/")[2]
-if what == "inspect":
-    if not tag_of(args[1]).exists():
-        sys.exit("reading manifest 1.2.3 in it: manifest unknown")
-    if not tag_of(args[1]).read_bytes():
-        sys.stderr.write("a warning: manifest unknown")
-    sys.stdout.buffer.write(tag_of(args[1]).read_bytes())
-elif what == "list-tags":
+if what == "list-tags":
+    if (here / "garbled").exists():
+        print((here / "garbled").read_text())
+        sys.exit()
     tags = [each.name.partition(":")[2] for each in here.glob("it:*")]
     if not tags:
         sys.exit("fetching tags list: name unknown")
@@ -399,8 +405,6 @@ else:
     top = read(entry["digest"])
     tag_of(args[2]).write_bytes(top)
     if "manifests" in json.loads(top):
-        if (here / "slow").exists():
-            (here / "slow").rename(here / "fail-inspect")
         damage = here / "damage"
         if damage.exists():
             part, how = damage.read_text().split()
@@ -412,8 +416,111 @@ else:
 """
 
 
+TAGS = "/v2/us/it/manifests/"
+ACCOUNT = base64.b64encode(b"us:example-password").decode("ascii")
+TOKEN = "example-token"
+UNKNOWN = {"code": "MANIFEST_UNKNOWN", "message": "manifest unknown"}
+ABSENT = json.dumps({"errors": [UNKNOWN]}).encode("ascii")
+
+
+class _Answers(http.server.BaseHTTPRequestHandler):
+    """The same registry, asked for what is behind a tag. As ghcr.io does, it
+    wants a token first, which it gives for an account."""
+
+    def do_GET(self):
+        it = self.server.registry
+        path, _, query = self.path.partition("?")
+        given = self.headers["Authorization"]
+        if path == "/token":
+            it.exchanges.append((given, dict(urllib.parse.parse_qsl(query))))
+            return self._say(*it.token)
+        it.reads.append((path, given))
+        challenge = f'Bearer realm="{it.realm}",service="us",scope="any"'
+        if it.scheme == "https" and given != f"Bearer {TOKEN}":
+            return self._say(401, b"", {"WWW-Authenticate": challenge})
+        if it.instead:
+            answer = it.instead.pop(0)
+            if isinstance(answer, tuple):
+                self._say(*answer)
+            elif answer:
+                answer.wait(20)
+            return None  # and closes
+        tag = it.path / f"it:{path.removeprefix(TAGS)}"
+        known = "application/vnd.oci.image.index.v1+json" in self.headers["Accept"]
+        if known and tag.exists() and not it.late:
+            return self._say(200, tag.read_bytes())
+        it.late -= it.late > 0 and tag.exists()
+        return self._say(404, ABSENT)
+
+    def _say(self, status, body, headers=(), more=0):
+        """`more` bytes are announced and never come."""
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body) + more))
+        for name, value in dict(headers).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+class Registry:
+    """A context manager."""
+
+    def __init__(self, path, certificate=None):
+        self.path = path
+        self.reads = []  # (path, Authorization) of each request for a tag
+        self.exchanges = []  # (Authorization, query) of each one for a token
+        self.instead = []  # what it answers first to who has a token
+        self.late = 0  # times it does not know a tag that is there
+        self.token = 200, json.dumps({"token": TOKEN}).encode("ascii")
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Answers)
+        self.server.registry = self
+        self.server.handle_error = lambda *_args: None  # a client that left
+        self.scheme, host = "http", "localhost"
+        if certificate:
+            self.scheme, host = "https", "127.0.0.1"
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certificate)
+            self.server.socket = context.wrap_socket(
+                self.server.socket, server_side=True, do_handshake_on_connect=False
+            )
+        self.host = f"{host}:{self.server.server_port}"
+        self.name = f"{self.host}/us/it"
+        self.realm = f"{self.scheme}://{self.host}/token"
+
+    def __truediv__(self, name):
+        return self.path / name
+
+    def __enter__(self):
+        self._thread = threading.Thread(target=self.server.serve_forever, args=(0.01,))
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.server.shutdown()
+        self._thread.join()
+        self.server.server_close()
+
+    def asked(self):
+        """The tags it was asked for with a token."""
+        return [
+            path.removeprefix(TAGS)
+            for path, given in self.reads
+            if given == f"Bearer {TOKEN}"
+        ]
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("certificate")
+    kubernetes_api.certificates(directory)
+    return directory
+
+
 @pytest.fixture
-def registry(tmp_path, monkeypatch):
+def registry(tmp_path, monkeypatch, certificate):
     directory = tmp_path / "registry"
     directory.mkdir()
     (directory / "it:0.0.1").write_text("another version")
@@ -423,20 +530,26 @@ def registry(tmp_path, monkeypatch):
     skopeo.chmod(0o755)
     monkeypatch.setenv("PATH", f"{skopeo.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("REGISTRY", str(directory))
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate / "ca.crt"))
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(images, "PAUSE", 0)
-    return directory
+    with Registry(directory, certificate / "server.pem") as registry:
+        _log_in(tmp_path, {registry.host: {"auth": ACCOUNT}})
+        yield registry
 
 
-NAME = "example.org/us/it"
+def _log_in(home, auths):
+    (home / ".docker").mkdir(exist_ok=True)
+    (home / ".docker/config.json").write_text(json.dumps({"auths": auths}))
 
 
-def _publish(tmp_path, version="1.2.3", **changes):
+def _publish(registry, version="1.2.3", **changes):
     paths = [
-        _archive(tmp_path / f"{arch}.tar", arch, "1.2.3", **changes)
+        _archive(registry.path.parent / f"{arch}.tar", arch, "1.2.3", **changes)
         for arch in ("arm64", "amd64")
     ]
-    return images.main("publish", NAME, version, *paths)
+    return images.main("publish", registry.name, version, *paths)
 
 
 def _calls(registry, what):
@@ -455,7 +568,7 @@ def test_both_architectures_are_published_as_one(
     tmp_path, registry, monkeypatch, capsys
 ):
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     raw = (registry / "it:1.2.3").read_bytes()
     index = json.loads(raw)
     assert [each["platform"]["architecture"] for each in index["manifests"]] == [
@@ -473,133 +586,235 @@ def test_both_architectures_are_published_as_one(
     }
     (copy,) = _calls(registry, "copy")
     assert "--all --preserve-digests" in copy and "tls-verify" not in copy
-    assert copy.endswith(f"docker://{NAME}:1.2.3")
+    assert copy.endswith(f"docker://{registry.name}:1.2.3")
 
 
 @posix
-def test_a_job_that_runs_again_finds_its_own_bytes(tmp_path, registry):
-    assert _publish(tmp_path) == _publish(tmp_path) == 0
+def test_a_job_that_runs_again_finds_its_own_bytes(registry):
+    assert _publish(registry) == _publish(registry) == 0
     assert _pushed(registry) == ["1.2.3"]
 
 
 @posix
 def test_a_published_version_is_never_replaced(tmp_path, registry, capsys):
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     before = (registry / "it:1.2.3").read_bytes()
-    assert _publish(tmp_path, Cmd=["other"]) == 1
+    assert _publish(registry, Cmd=["other"]) == 1
     said = capsys.readouterr().out
     assert "::error::This version was not pushed: " in said
     assert "is already published" in said and '"Re-run failed jobs"' in said
     assert (registry / "it:1.2.3").read_bytes() == before
 
 
-SAID = [
-    "requested access to the resource is denied",
-    "reading manifest 1.2.3 in it: manifest unknown",
-    "HTTP 502",
-]
+def _errors(*errors):
+    return json.dumps({"errors": errors}).encode("ascii")
+
+
+BAD_GATEWAY = 502, ABSENT
+DENIED = 403, _errors({"code": "DENIED"})
 
 
 @posix
-@pytest.mark.parametrize("said", SAID)
+@pytest.mark.parametrize("said", [DENIED, (404, ABSENT), BAD_GATEWAY])
 @pytest.mark.parametrize("changes", [{}, {"Cmd": ["other"]}])
-def test_an_error_does_not_replace_a_published_version(
-    tmp_path, registry, capsys, said, changes
-):
+def test_an_error_does_not_replace_a_published_version(registry, capsys, said, changes):
     (registry / "it:0.0.1").unlink()  # it is the first one, and the only one
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     before = (registry / "it:1.2.3").read_bytes()
-    wrong = "is there, and cannot be read" if not changes else "is already published"
-    for what, times, reason in (
+    wrong = "is already published" if changes else None
+    unread = "is there, and cannot be read"
+    for lists, reads, reason in (
         # Nothing can be read, and what is pushed is taken.
-        (("list-tags", "inspect"), 99, "us/it cannot be listed: "),
+        (99, 99, "us/it cannot be listed: "),
         # The list alone comes back, right after the push of the marker.
-        (("list-tags", "inspect"), 4, "is there, and cannot be read"),
-        (("list-tags",), 4, wrong if changes else None),
-        (("inspect",), 4, "is there, and cannot be read"),
-        (("inspect",), 3, wrong if changes else None),
+        (4, 4, unread),
+        (4, 0, wrong),
+        (0, 4, unread),
+        (0, 3, wrong),
     ):
-        for each in what:
-            (registry / f"fail-{each}").write_text(f"{said}|{times}")
-        assert _publish(tmp_path, **changes) == bool(reason)
+        if lists:
+            (registry / "fail-list-tags").write_text(f"HTTP 502|{lists}")
+        registry.instead = [said] * reads
+        assert _publish(registry, **changes) == bool(reason)
         assert (reason or "digest=sha256:") in capsys.readouterr().out
-        for each in what:
-            (registry / f"fail-{each}").unlink(missing_ok=True)
+        (registry / "fail-list-tags").unlink(missing_ok=True)
         assert (registry / "it:1.2.3").read_bytes() == before
     assert _pushed(registry).count("1.2.3") == 1
 
 
 @posix
-@pytest.mark.parametrize("said", [None, SAID[0], "HTTP 502"])
+@pytest.mark.parametrize("said", [None, DENIED, BAD_GATEWAY])
 @pytest.mark.parametrize("changes", [{}, {"Cmd": ["other"]}])
 def test_a_list_that_forgets_a_version_does_not_replace_it(
-    tmp_path, registry, capsys, said, changes
+    registry, capsys, said, changes
 ):
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     before = (registry / "it:1.2.3").read_bytes()
     (registry / "stale").write_text("")
-    if said:  # not at the first try
-        (registry / "fail-inspect").write_text(f"{said}|3")
+    registry.instead = [said] * 3 if said else []  # not at the first try
     capsys.readouterr()
-    assert _publish(tmp_path, **changes) == bool(changes)
+    assert _publish(registry, **changes) == bool(changes)
     expected = "is already published, as sha256:" if changes else "digest=sha256:"
     assert expected in capsys.readouterr().out
     assert _pushed(registry) == ["1.2.3"]
     assert (registry / "it:1.2.3").read_bytes() == before
 
 
+PAGE = b"<html>manifest unknown, MANIFEST_UNKNOWN</html>"
+# None: it closes without a word.
+SAYS_NOTHING = {
+    "a gateway quotes it": BAD_GATEWAY,
+    "another status quotes it": (400, ABSENT),
+    "a page": (404, PAGE),
+    "no body": (404, b""),
+    "another error": (404, _errors({**UNKNOWN, "code": "NAME_UNKNOWN"})),
+    "two errors": (404, _errors(UNKNOWN, {"code": "DENIED"})),
+    "no error": (404, _errors()),
+    "not a list": (404, json.dumps({"errors": UNKNOWN}).encode("ascii")),
+    "nested too deep": (404, b"[" * 200_000),
+    "cut": (404, ABSENT, {}, 9),
+    "too long": (404, ABSENT + b" " * (4 * 1024 * 1024)),
+    "refused": DENIED,
+    "refused with a token": (401, ABSENT),
+    "an empty manifest": (200, b""),
+    "a page as a manifest": (200, PAGE),
+    "the error as a manifest": (200, ABSENT),
+    "closed": None,
+}
+
+
+def _is_not_pushed(registry, capsys, tries=4):
+    """An unlisted version, of which nothing proves that it is absent."""
+    assert _publish(registry) == 1
+    said = capsys.readouterr()
+    assert "::error::This version was not pushed: " in said.out
+    reason = said.out.partition("it:1.2.3 may be there, and cannot be read: ")[2]
+    assert reason
+    assert [path for path, _given in registry.reads].count(TAGS + "1.2.3") >= tries
+    assert _pushed(registry) == []
+    everything = said.out + said.err
+    for secret in (ACCOUNT, "example-password", TOKEN):
+        assert secret not in everything
+    return reason
+
+
+@posix
+@pytest.mark.parametrize("what", SAYS_NOTHING)
+def test_a_version_out_of_the_list_that_cannot_be_read_is_not_pushed(
+    registry, capsys, what
+):
+    registry.instead = [SAYS_NOTHING[what]] * 4
+    _is_not_pushed(registry, capsys)
+    assert registry.asked() == ["1.2.3"] * 4
+    # Once it says so, and nothing else, the version is absent.
+    registry.instead = [(404, ABSENT)]
+    assert _publish(registry) == 0
+    assert _pushed(registry) == ["1.2.3"]
+
+
+@posix
+def test_a_redirection_is_not_followed(tmp_path, registry, certificate, capsys):
+    """The other host, which says "absent", must see neither the token nor us."""
+    (tmp_path / "other").mkdir()
+    with Registry(tmp_path / "other", certificate / "server.pem") as other:
+        there = {"Location": f"https://{other.name}/manifests/1.2.3"}
+        registry.instead = [(307, ABSENT, there)] * 4
+        assert "the registry answered 307" in _is_not_pushed(registry, capsys)
+        assert other.reads == other.exchanges == []
+
+
+@posix
+def test_the_account_goes_to_the_registry_alone(
+    tmp_path, registry, certificate, capsys
+):
+    (tmp_path / "other").mkdir()
+    with Registry(tmp_path / "other", certificate / "server.pem") as other:
+        for realm in (
+            other.realm,
+            f"http://{registry.host}/token",
+            f"https://{registry.host}@{other.host}/token",
+            f"https://{registry.host}.example.org/token",
+            "",
+        ):
+            registry.realm = realm
+            assert "sent elsewhere" in _is_not_pushed(registry, capsys)
+        assert other.reads == other.exchanges == registry.exchanges == []
+    registry.realm = f"https://{registry.host}/token"
+    assert _publish(registry) == 0
+    query = {"service": "us", "scope": "repository:us/it:pull"}
+    assert registry.exchanges == [(f"Basic {ACCOUNT}", query)] * 2
+
+
 @posix
 @pytest.mark.parametrize(
-    "said",
+    "token",
     [
-        "requested access to the resource is denied",
-        "context deadline exceeded",
-        "received unexpected HTTP status: 503",
-        "reading manifest 1.2.3 in it: name unknown",
-        "reading manifest 1.2.3 in it: StatusCode: 502, manifest unknown",
-        "reading manifest 1.2.3 in it: manifest unknown, or so",
-        "",
+        (403, json.dumps({"token": TOKEN}).encode("ascii")),
+        (200, b'{"token": null}'),
+        (200, PAGE),
+        (200, json.dumps({"token": f"{TOKEN}\r\nother"}).encode("ascii")),
     ],
 )
-def test_a_version_out_of_the_list_that_cannot_be_read_is_not_pushed(
-    tmp_path, registry, capsys, said
-):
-    """The version is not there; nothing proves it."""
-    if said:
-        (registry / "fail-inspect").write_text(f"{said}|4")
-    else:
-        (registry / "it:1.2.3").write_text("")
-        (registry / "stale").write_text("")
-    assert _publish(tmp_path) == 1
-    out = capsys.readouterr().out
-    assert "This version was not pushed: " in out
-    assert "it:1.2.3 may be there, and cannot be read: " in out
-    assert len(_calls(registry, "inspect")) == 4
-    assert _pushed(registry) == []
+def test_without_a_token_nothing_is_known(registry, capsys, token):
+    registry.token = token
+    _is_not_pushed(registry, capsys)
+    assert registry.asked() == []
 
 
 @posix
-def test_a_version_that_is_absent_is_pushed_at_once(tmp_path, registry, monkeypatch):
+def test_without_an_account_nothing_is_known(tmp_path, registry, capsys):
+    for auths in ({}, {registry.host: {}}, None):
+        _log_in(tmp_path, auths)
+        assert "docker is not logged in" in _is_not_pushed(registry, capsys)
+    (tmp_path / ".docker/config.json").unlink()
+    assert "docker is not logged in" in _is_not_pushed(registry, capsys)
+    assert registry.exchanges == []
+
+
+@posix
+def test_a_registry_that_does_not_answer_is_not_waited_for(
+    registry, monkeypatch, capsys
+):
+    monkeypatch.setattr(images, "TIMEOUT", 0.2)
+    end = threading.Event()
+    registry.instead = [end] * 4
+    assert "gave no answer: TimeoutError" in _is_not_pushed(registry, capsys)
+    end.set()
+
+
+@posix
+def test_the_registry_is_known_by_its_certificate(registry, monkeypatch, capsys):
+    monkeypatch.delenv("SSL_CERT_FILE")
+    assert "SSLCertVerificationError" in _is_not_pushed(registry, capsys, tries=0)
+    assert registry.reads == []
+
+
+@posix
+def test_a_version_that_is_absent_is_pushed_at_once(registry, monkeypatch, capsys):
     waits = []
     monkeypatch.setattr(images.time, "sleep", waits.append)
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     assert waits == [] and _pushed(registry) == ["1.2.3"]
     # Asked before the push, and after.
-    assert len(_calls(registry, "inspect")) == 2
+    assert registry.asked() == ["1.2.3"] * 2
+    # What the rehearsal looks for.
+    said = capsys.readouterr().err
+    assert said == "The registry answered that it has no 1.2.3\n"
 
 
 @posix
 def test_the_first_version_finds_no_package(tmp_path, registry):
     (registry / "it:0.0.1").unlink()
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     assert _pushed(registry) == [images.MARKER, "1.2.3"]
     # The list that the marker made does not name it: it is asked for all the same.
     calls = (registry / "calls").read_text().splitlines()
     done = [line.partition(" ")[0] for line in calls]
-    assert done == ["list-tags"] * 4 + ["copy", "list-tags", "inspect"] + ["copy", "inspect", "pull"]  # fmt: skip
+    assert done == ["list-tags"] * 4 + ["copy", "list-tags"] + ["copy", "pull"]
+    assert registry.asked() == ["1.2.3"] * 2
     # Whatever came of it, the next one needs nothing of the kind.
     (registry / "it:1.2.3").unlink()
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     assert _pushed(registry) == [images.MARKER, "1.2.3", "1.2.3"]
 
 
@@ -610,19 +825,29 @@ def test_a_list_that_does_not_name_the_marker_proves_nothing(
 ):
     (registry / "fail-list-tags").write_text("HTTP 502|4")
     (registry / "late").write_text("." * late)
-    assert _publish(tmp_path) == status
+    assert _publish(registry) == status
     assert _pushed(registry) == [images.MARKER, "1.2.3"][: 2 - status]
-    said = '"not-a-version" is not in the answer' in capsys.readouterr().out
+    said = "the list does not name not-a-version" in capsys.readouterr().out
     assert said == bool(status)
+
+
+@posix
+@pytest.mark.parametrize("answer", ["", "[]", '{"Tag": []}', "null"])
+def test_a_list_that_is_none_proves_nothing(registry, capsys, answer):
+    (registry / "garbled").write_text(answer)
+    assert _publish(registry) == 1
+    said = capsys.readouterr().out
+    assert "us/it cannot be listed: skopeo list-tags did not answer with a" in said
+    assert _pushed(registry) == [images.MARKER] and registry.reads == []
 
 
 @posix
 def test_the_marker_that_is_refused_ends_it(tmp_path, registry, capsys):
     (registry / "fail-list-tags").write_text("denied|4")
     (registry / "fail-copy").write_text("denied")
-    assert _publish(tmp_path) == 1
+    assert _publish(registry) == 1
     said = capsys.readouterr().out
-    assert "the push of example.org/us/it:not-a-version failed: denied" in said
+    assert "us/it:not-a-version failed: skopeo copy ended with 1, denied" in said
     assert "This version was not pushed: " in said
     assert _pushed(registry) == [images.MARKER]
 
@@ -646,9 +871,34 @@ def test_the_marker_is_no_version_and_always_the_same(tmp_path):
 
 
 @posix
-def test_a_registry_slow_to_show_what_it_got_is_asked_again(tmp_path, registry):
-    (registry / "slow").write_text("reading manifest 1.2.3 in it: manifest unknown|3")
-    assert _publish(tmp_path) == 0
+@pytest.mark.parametrize("late, status", [(3, 0), (4, 1)])
+def test_a_registry_slow_to_show_what_it_got_is_asked_again(
+    registry, capsys, late, status
+):
+    registry.late = late
+    assert _publish(registry) == status
+    said = "it:1.2.3 is there, and cannot be read: the registry answered that it has no"
+    assert (said in capsys.readouterr().out) == bool(status)
+
+
+@posix
+def test_a_download_that_dies_without_a_word_is_no_download(registry, capsys):
+    """Killed four times, it says nothing: that is not a success."""
+    dead = "cannot be downloaded whole: skopeo copy ended with -9, without a word"
+    for pushes in (1, 2):
+        (registry / "fail-pull").write_text("killed|8")
+        assert _publish(registry) == 1
+        said = capsys.readouterr().out
+        assert dead in said and "may be published, and was not proven whole" in said
+        assert len(_pushed(registry)) == pushes
+        (registry / "fail-pull").unlink(missing_ok=True)
+    assert _publish(registry) == 0
+    digest = re.search("digest=(.*)", capsys.readouterr().out)[1]
+    (registry / "fail-pull").write_text("killed|4")
+    assert images.main("public", registry.name, digest) == 1
+    said = capsys.readouterr().out
+    assert dead in said and "Anybody can" not in said
+    assert images.main("public", registry.name, digest) == 0
 
 
 @posix
@@ -660,32 +910,36 @@ def test_a_version_that_cannot_be_downloaded_whole_fails_the_job(
     (registry / "damage").write_text(f"{part} {how}")
     # Right after the push, then when the job runs again.
     for pushes in (1, 2):
-        assert _publish(tmp_path) == 1
+        assert _publish(registry) == 1
         said = capsys.readouterr().out
         reason = "blob unknown" if how == "lost" else "Digest did not match"
         assert "::error::This version may be published, and was not" in said
-        assert f"it:1.2.3 cannot be downloaded whole: {reason}" in said
+        assert re.search(f"us/it@.* cannot be downloaded whole: .*{reason}", said)
         assert '"Re-run failed jobs" tries again' in said
         assert len(_pushed(registry)) == pushes
     # Once the registry keeps what it gets, the same bytes are pushed again.
     (registry / "damage").unlink()
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     assert len(_pushed(registry)) == 3
     pulls = _calls(registry, "pull")
     assert all(" --all --preserve-digests " in line for line in pulls)
     digest = hashlib.sha256((registry / "it:1.2.3").read_bytes()).hexdigest()
-    assert all(f" docker://{NAME}@sha256:{digest} dir:" in line for line in pulls)
+    assert all(
+        f" docker://{registry.name}@sha256:{digest} dir:" in line for line in pulls
+    )
 
 
 @posix
 def test_an_image_only_we_can_download_fails_the_job(tmp_path, registry, capsys):
-    assert _publish(tmp_path) == 0
+    assert _publish(registry) == 0
     digest = "sha256:" + hashlib.sha256((registry / "it:1.2.3").read_bytes()).hexdigest()  # fmt: skip
-    assert images.main("public", NAME, digest) == 0
-    assert capsys.readouterr().out.endswith(f"Anybody can download {NAME}@{digest}\n")
+    assert images.main("public", registry.name, digest) == 0
+    assert capsys.readouterr().out.endswith(
+        f"Anybody can download {registry.name}@{digest}\n"
+    )
     (registry / "private").write_text("")
-    assert _publish(tmp_path) == 0  # this one has an account
-    assert images.main("public", NAME, digest) == 1
+    assert _publish(registry) == 0  # this one has an account
+    assert images.main("public", registry.name, digest) == 1
     said = capsys.readouterr().out
     assert "access to the resource is denied" in said
     assert 'make it public in its settings on GitHub, once, then "Re-run' in said
@@ -696,37 +950,39 @@ def test_a_push_that_fails_or_lies_fails_the_job(
     tmp_path, registry, monkeypatch, capsys
 ):
     (registry / "fail-copy").write_text("no room")
-    assert _publish(tmp_path) == 1
+    assert _publish(registry) == 1
     said = capsys.readouterr().out
     # The registry may have taken it all before it failed.
     assert "::error::This version may be published, and was not proven whole: " in said
-    assert "the push of example.org/us/it:1.2.3 failed: no room" in said
+    assert "us/it:1.2.3 failed: skopeo copy ended with 1, no room" in said
     # Whoever reads this needs to know which of GitHub's two buttons works.
     assert '"Re-run failed jobs" tries again; "Re-run all jobs" cannot' in said
     monkeypatch.setattr(
         images, "_digest", lambda *_args, listed=True: "another" if listed else None
     )
-    assert _publish(tmp_path) == 1
+    assert _publish(registry) == 1
     assert "is another after the push of sha256:" in capsys.readouterr().out
 
 
 @posix
 def test_only_the_two_images_of_that_version(tmp_path, registry, capsys):
-    assert _publish(tmp_path, version="1.2.4") == 1
+    assert _publish(registry, version="1.2.4") == 1
     assert "is version 1.2.3, not 1.2.4" in capsys.readouterr().out
     one = _archive(tmp_path / "it.tar", "amd64", "1.2.3")
-    assert images.main("publish", NAME, "1.2.3", one, one) == 1
+    assert images.main("publish", registry.name, "1.2.3", one, one) == 1
     assert "one image for each of amd64 and arm64" in capsys.readouterr().out
     assert _calls(registry, "copy") == []
 
 
 @posix
 def test_a_registry_of_this_machine_has_no_certificate(tmp_path, registry):
-    paths = [_archive(tmp_path / a, a, "1.2.3") for a in ("amd64", "arm64")]
-    assert images.main("publish", "localhost:5000/it", "1.2.3", *paths) == 0
+    (tmp_path / ".docker/config.json").unlink()  # nor an account
+    with Registry(registry.path) as here:
+        assert here.name.startswith("localhost:")
+        assert _publish(here) == 0
+        assert here.reads == [(TAGS + "1.2.3", None)] * 2
     assert "--dest-tls-verify=false" in _calls(registry, "copy")[0]
-    for what in ("inspect", "list-tags"):
-        assert " --tls-verify=false " in _calls(registry, what)[0]
+    assert " --tls-verify=false " in _calls(registry, "list-tags")[0]
     assert " --src-tls-verify=false " in _calls(registry, "pull")[0]
 
 
@@ -864,8 +1120,75 @@ def test_a_container_nobody_can_look_at_is_removed(
     with pytest.raises(subprocess.TimeoutExpired):
         kubernetes_image.Container("it", {}, {})
     calls = log.read_text().splitlines()
-    assert calls[-1] == f"rm -f {kubernetes_image.Container.name}"
+    name = re.search(r" --name=(\S+)", "\n".join(calls))[1]
+    assert calls[-1] == f"rm -f {name}"
     assert calls[-2].startswith(fails)
+
+
+CONTAINERS = """#!/bin/sh
+# Docker, for the names of its containers: a file for each, in $NAMES.
+case "$1" in
+  run)
+    for each; do case "$each" in --name=*) name=${each#--name=} ;; esac; done
+    [ ! -e "$NAMES/$name" ] || { echo "the name is already in use" >&2; exit 125; }
+    [ ! -e "$NAMES/full" ] || exit 125
+    echo "$name" > "$NAMES/$name" ;;
+  rm) rm -f "$NAMES/$3" ;;
+esac
+"""
+
+
+@posix
+def test_only_its_own_container_is_removed(tmp_path, monkeypatch):
+    docker, names = tmp_path / "bin/docker", tmp_path / "names"
+    for directory in (docker.parent, names):
+        directory.mkdir()
+    docker.write_text(CONTAINERS)
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{docker.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("NAMES", str(names))
+    # Somebody else's, under the name this one once had for all.
+    (names / "kubernetes-image-test").write_text("")
+    first = kubernetes_image.Container("it", {}, {})
+    second = kubernetes_image.Container("it", {}, {})
+    there = {"kubernetes-image-test", first.name, second.name}
+    assert {each.name for each in names.iterdir()} == there and len(there) == 3
+    (names / "full").write_text("")
+    with pytest.raises(subprocess.CalledProcessError):
+        kubernetes_image.Container("it", {}, {})
+    second.remove()
+    left = {each.name for each in names.iterdir()} - {"full"}
+    assert left == there - {second.name}
+
+
+@posix
+def test_a_probe_that_takes_too_long_is_killed(tmp_path, monkeypatch):
+    mounts = [tmp_path / name for name in ("account", "key", "secret")]
+    pid = tmp_path / "pid"
+    command = ["sh", "-c", f"echo $$ > {pid}; exec sleep 60"]
+    agent = kubernetes_image.Process(command, {}, dict(enumerate(mounts)))
+    try:
+        while not pid.exists() or not pid.read_text():
+            time.sleep(0.01)
+        assert int(pid.read_text()) == agent.agent.pid
+        monkeypatch.setattr(kubernetes_image, "PROBE_LIMIT", 1)
+        with pytest.raises(subprocess.TimeoutExpired):
+            agent.probe()
+        probe = int(pid.read_text())
+        assert probe != agent.agent.pid
+        with pytest.raises(ProcessLookupError):
+            os.kill(probe, 0)
+        assert agent.running()
+    finally:
+        agent.remove()
+
+
+def test_an_empty_log_hides_nothing():
+    said = f"Kubernetes agent 1.2.3 on node {kubernetes_image.NODE}, for us"
+    kubernetes_image._hides(said, "1.2.3", "a secret")
+    for log in ("", f"{said} a secret", f"{said} Traceback"):
+        with pytest.raises(AssertionError):
+            kubernetes_image._hides(log, "1.2.3", "a secret")
 
 
 # The workflows
@@ -943,9 +1266,8 @@ def test_the_workflow_that_builds_the_image_cannot_publish_it():
     assert re.findall(r"\bNAME: (\S+)", text) == ["localhost:5000/rehearsal"]
     published = re.findall(r"kubernetes_image\.py publish (\S+)", text)
     assert published == ['"$NAME"'] * 3
-    # The first time, what says that the version is absent is skopeo's own.
-    assert """grep '^skopeo inspect: .*: manifest unknown"$' said\n""" in text
-    assert "grep -c '^skopeo inspect: ' said | grep -x 1\n" in text
+    # The first time, a real registry says that the version is absent.
+    assert 'grep -x "The registry answered that it has no $version" said\n' in text
     # The third time it has to refuse.
     damaged = text.split("- name: Damage a layer")[1]
     assert re.search(r"if python3 .* publish .*; then\n.*\n +exit 1\n +fi\n", damaged)

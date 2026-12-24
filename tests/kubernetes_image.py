@@ -16,6 +16,7 @@ import base64
 import contextlib
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,7 @@ NODE = "shop-1"
 PATIENCE = 90
 MEMORY = 256 * 1024 * 1024
 PROGRAM = "fivenines_agent.cluster"
+PROBE_LIMIT = 20  # seconds
 
 
 # {address: name} of 500 nodes, each at its own address of this machine. The
@@ -156,9 +158,9 @@ class Container:
     """The image, as a pod with a strict security context runs it. Nothing says
     which user it runs as: that is the image's to say."""
 
-    name = "kubernetes-image-test"
-
     def __init__(self, image, environ, mounts):
+        # Its own: remove() must not find a container of somebody else's.
+        self.name = f"kubernetes-image-test-{secrets.token_hex(8)}"
         options = ["--read-only", "--cap-drop=ALL", "--network=host"]
         options += ["--security-opt=no-new-privileges"]
         options += [f"--memory={MEMORY}", f"--memory-swap={MEMORY}"]
@@ -231,19 +233,18 @@ class Process:
         self.out = open(self.directory / "log", "w+", encoding="utf-8")
         self.agent = self._start(PROGRAM)
 
-    def _start(self, program, **environ):
-        return subprocess.Popen(
-            [*self.command, program],
-            env={**self.environ, **environ},
-            stdout=self.out,
-            stderr=subprocess.STDOUT,
-        )
+    def _start(self, program, start=subprocess.Popen, **options):
+        options = {"env": self.environ, **options}
+        options.update(stdout=self.out, stderr=subprocess.STDOUT)
+        return start([*self.command, program], **options)
 
     def running(self):
         return self.agent.poll() is None
 
     def probe(self, **environ):
-        return self._start(f"{PROGRAM}.alive", **environ).wait(20)
+        # Killed, and waited for, when it takes longer.
+        options = {"env": {**self.environ, **environ}, "timeout": PROBE_LIMIT}
+        return self._start(f"{PROGRAM}.alive", subprocess.run, **options).returncode
 
     def stop(self):
         self.agent.terminate()
@@ -331,6 +332,13 @@ def _is_right(stub, version):
         _same(f"what the {name} use", known, uses.items())
 
 
+def _hides(log, version, *secret):
+    """An empty log would hide everything."""
+    assert f"Kubernetes agent {version} on node {NODE}" in log, "its log is lost"
+    for hidden in (*secret, "Traceback"):
+        assert hidden and hidden not in log
+
+
 def run(start, directory, version, largest=False):
     """Start the agent with start(environ, mounts) and look at all of it; its
     figures."""
@@ -351,9 +359,7 @@ def run(start, directory, version, largest=False):
                 _is_right(stub, version)
                 secret = base64.b64decode(stub.cluster.secret["secret"]).decode()
                 assert stub.secrets() == [secret], "it kept another secret"
-                log = agent.log()
-                for hidden in (KEY, kubernetes_api.TOKEN, secret, "Traceback"):
-                    assert hidden and hidden not in log
+                _hides(agent.log(), version, KEY, kubernetes_api.TOKEN, secret)
             except BaseException:
                 print(agent.log(), file=sys.stderr)
                 raise
