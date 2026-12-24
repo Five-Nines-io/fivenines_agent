@@ -486,7 +486,8 @@ def test_run_exits_non_zero_when_stdout_fails_during_the_crash(
     agent.synchronizer.stop.assert_called_once_with()
     # Joined under the shared shutdown bound (#284), never without one.
     (timeout,) = agent.synchronizer.join.call_args.args
-    assert 0 < timeout <= agent_module.shutdown.JOIN_TIMEOUT
+    # (1e-6: (now + timeout) - now is rounded.)
+    assert 0 < timeout <= agent_module.shutdown.JOIN_TIMEOUT + 1e-6
     agent.queue.put.assert_called_with(None)
 
 

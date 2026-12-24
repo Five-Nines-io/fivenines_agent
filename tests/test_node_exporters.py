@@ -40,6 +40,7 @@ from fivenines_agent.synchronizer import QueuedPayload
 from tests.exporter_server import ExporterServer, certificate, ok
 from tests.test_agent_update_wiring import make_agent, run_one_tick
 from tests.test_check_scheduler import idle
+from tests.test_uptime_checks import whole_seconds
 
 CONTRACT = json.loads(
     (
@@ -153,7 +154,7 @@ def test_the_contract_is_replayed(name, exporters, cert, monkeypatch):
     pages = CONTRACT["scenarios"][name]
     with ExporterServer(None, None if once else cert[0]) as server:
         target = {**target, "port": server.port, "host": "web-02.lan"}
-        now = time.monotonic()
+        now = whole_seconds()
         for at, page in enumerate((pages.get("before_page"), pages["page"])):
             if page is not None:
                 server.answer = ok(CONTRACT["pages"][page].encode())
@@ -227,7 +228,7 @@ def test_what_is_not_scraped(exporters, answers, monkeypatch):
         entry("slow", host="10.0.0.3"),
         entry("over", host="10.0.0.4"),
     ]
-    now = time.monotonic()
+    now = whole_seconds()
     exporters.begin(entries, COMMON, now, 60)
     exporters.begin(entries, COMMON, now + 60, 60)
     held.set()
