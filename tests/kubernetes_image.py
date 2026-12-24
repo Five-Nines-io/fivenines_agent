@@ -23,6 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from fivenines_agent.cluster import kubelet
 from tests import kubernetes_api, kubernetes_objects, kubernetes_stub
 from tests.test_cluster_reading import one_of_each
 
@@ -35,23 +36,51 @@ MEMORY = 256 * 1024 * 1024
 PROGRAM = "fivenines_agent.cluster"
 
 
+# {address: name} of 500 nodes, each at its own address of this machine.
+NODES = {
+    f"127.0.{n // 250}.{n % 250 + 1}": f"node-{n}" if n else NODE for n in range(500)
+}
+
+
 class _WithSecret(kubernetes_api._Handler):
     """The API server of a cluster where the agent's Secret can be written."""
 
     def do_PATCH(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         api = self.server.api
-        api.secret.update(body["data"])
         assert self.path == "/api/v1/namespaces/fivenines/secrets/fivenines-agent"
-        api.answers[self.path] = [(200, {"kind": "Secret", "data": api.secret})]
+        # Nobody else writes it here: a version that is given is the last one.
+        given = body.get("metadata", {}).get("resourceVersion", str(api.version))
+        assert given == str(api.version)
+        api.secret.update(body["data"])
+        api.version += 1
+        metadata = {"name": "fivenines-agent", "resourceVersion": str(api.version)}
+        secret = {"kind": "Secret", "metadata": metadata, "data": api.secret}
+        api.answers[self.path] = [(200, secret)]
         self.do_GET()
+
+
+def _of_its_node(handler):
+    """What the kubelet of the node at the address that was asked says: the
+    agent refuses one that names another node, or none."""
+    summary = handler.server.api.summary
+    node = NODES[handler.connection.getsockname()[0]]
+    body = json.dumps({**summary, "node": {**summary["node"], "nodeName": node}})
+    handler.send_response(200)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body.encode("ascii"))
 
 
 def _fill(cluster):
     """500 nodes, 110 pods in the answer of each, and 10,000 pods."""
     k = kubernetes_objects
-    names = [NODE, *(f"node-{n}" for n in range(1, 500))]
-    cluster.lists["nodes"] = [k.node(name, **cluster.kubelet) for name in names]
+    names = list(NODES.values())
+    cluster.lists["nodes"].clear()
+    for address, name in NODES.items():
+        its = cluster.kubelet
+        its["status"]["addresses"][0]["address"] = address
+        cluster.lists["nodes"].append(k.node(name, **its))
     cluster.lists["pods"] = [
         k.pod(
             f"checkout-{n}",
@@ -64,9 +93,8 @@ def _fill(cluster):
         k.replicaset(f"set-{n}", f"checkout-{n}") for n in range(1000)
     ]
     cluster.lists["deployments"] = [k.deployment(f"checkout-{n}") for n in range(1000)]
-    # One server is the kubelet of every node: it does not say which it is.
     stats = [k.pod_stats(f"checkout-{n}", k.used(12, 2**26)) for n in range(110)]
-    cluster.summary = k.summary(*stats, nodeName=None)
+    cluster.summary = k.summary(*stats)
 
 
 @contextlib.contextmanager
@@ -76,7 +104,7 @@ def world(directory, largest=False):
     parts = {name: directory / name for name in ("api", "account", "key", "secret")}
     for part in parts.values():
         part.mkdir()
-    kubernetes_api.certificates(parts["api"])
+    kubernetes_api.certificates(parts["api"], *NODES)
     for name in ("ca.crt", "token"):
         shutil.copy(parts["api"] / name, parts["account"])
     (parts["account"] / "namespace").write_text("fivenines")
@@ -89,13 +117,14 @@ def world(directory, largest=False):
             file.chmod(0o644)
     with (
         kubernetes_stub.KubernetesStub(key=KEY) as stub,
-        kubernetes_api.KubernetesApi(parts["api"]) as cluster,
+        kubernetes_api.KubernetesApi(parts["api"], "0.0.0.0") as cluster,
     ):
-        cluster.secret = {"secret": ""}
+        cluster.secret, cluster.version = {"secret": ""}, 1
         cluster._server.RequestHandlerClass = _WithSecret
         one_of_each(cluster)
         cluster.lists["nodes"] = [kubernetes_objects.node(**cluster.kubelet)]
         cluster.summary = kubernetes_objects.summary()
+        cluster.fail(kubelet.PATH, _of_its_node)
         if largest:
             _fill(cluster)
         stub.cluster = cluster
@@ -170,7 +199,7 @@ class Container:
         assert status["NoNewPrivs"].strip() == "1"
         group = Path(f"/sys/fs/cgroup/system.slice/docker-{self.id}.scope")
         peak = int((group / "memory.peak").read_text()) / 1024 / 1024
-        return f"{_memory(status)}, {peak:.0f} MiB with its files"
+        return f"{_memory(status)}, {peak:.0f} MiB counted against its limit"
 
 
 class Process:
@@ -260,6 +289,14 @@ def _is_right(stub, version):
         rows = {name: len(body[name]["items"]) for name in WHOLE}
         assert rows == {name: len(stub.cluster.lists[name]) for name in WHOLE}, rows
         assert body["nodes"]["items"][0]["usage"]["cpu_millis"] == 412
+    # A read that is cut goes on at the next one: two reach every kubelet.
+    measured = {
+        row["name"]
+        for body in (first, second)
+        for row in body["nodes"]["items"]
+        if (row["usage"] or {}).get("cpu_millis") == 412
+    }
+    assert len(measured) == len(stub.cluster.lists["nodes"]), len(measured)
     assert first["agent"]["run_id"] == second["agent"]["run_id"]
 
 

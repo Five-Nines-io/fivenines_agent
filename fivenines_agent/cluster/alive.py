@@ -11,9 +11,9 @@ import sys
 import time
 
 # The longest the loop goes without touching its file: a turn in which every
-# call takes all of its time (107 seconds), then a wait. A test works it out
+# call takes all of its time (119 seconds), then a wait. A test works it out
 # from the loop's own numbers, and fails when they move.
-LIMIT = 137
+LIMIT = 149
 
 
 def why_not(path, now):

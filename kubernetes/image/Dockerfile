@@ -28,7 +28,6 @@ COPY fivenines_agent/agent_update.py \
      fivenines_agent/journal_policy.py \
      fivenines_agent/logs.py \
      fivenines_agent/machine_identity.py \
-     fivenines_agent/payload_json.py \
      fivenines_agent/scrub.py \
      fivenines_agent/server_address.py \
      fivenines_agent/shutdown.py \

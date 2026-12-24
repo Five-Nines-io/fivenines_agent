@@ -773,7 +773,9 @@ def test_the_workflows_pin_their_actions():
 
 def test_the_limit_of_the_probe_is_that_of_the_loop(world):
     """The longest turn there can be: a copy, whose secret is not kept yet, and
-    where every call takes all of its time."""
+    where every call takes all of its time, enrolls, finds another secret in
+    the place of its new one, is told that it is refused, and goes back to its
+    own."""
     clock, touched = world.clock, []
 
     def slow(call, seconds, _what):
@@ -786,6 +788,13 @@ def test_the_limit_of_the_probe_is_that_of_the_loop(world):
     world.api.sync()
     world.stub.add_cluster(OTHER, uid=world.reading["cluster"]["uid"])
     world.stub.answer("enroll", "200_enrolled", times=1)  # accepted meanwhile
+
+    def another():
+        if world.calls and world.calls[-1][1] == "enroll" and not world.found:
+            world.found = True
+            world.api.put("another-secret-of-a-second-pod-0000000000")
+
+    world.found, world.api.before = False, another
     world.start(bounded=slow)
     world.loop._secret, world.loop._unsaved, world.loop._copy = OTHER, True, True
     world.loop._uid = world.reading["cluster"]["uid"]
@@ -797,7 +806,7 @@ def test_the_limit_of_the_probe_is_that_of_the_loop(world):
     by_hand = (
         loop.READING_SECONDS
         + loop.READING_GRACE
-        + 3 * (loop.PATCH_SECONDS + loop.CALL_GRACE)
+        + 4 * (loop.PATCH_SECONDS + loop.CALL_GRACE)
         + 2 * (loop.CALL_SECONDS_MIN + loop.CALL_GRACE)
     )
     assert longest == by_hand
@@ -815,7 +824,7 @@ def test_the_probe_fails_once_the_file_is_too_old(tmp_path, monkeypatch, capsys)
     assert alive.main() == 0
     monkeypatch.setattr(alive.time, "time", lambda: 1001.0 + alive.LIMIT)
     assert alive.main() == 1
-    assert "138 seconds ago, 137 at most" in capsys.readouterr().err
+    assert "150 seconds ago, 149 at most" in capsys.readouterr().err
 
 
 def test_the_probe_looks_where_the_loop_writes(environ, monkeypatch):

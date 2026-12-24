@@ -29,8 +29,8 @@ def uid(name):
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
 
 
-def certificates(directory, address="127.0.0.1"):
-    """A CA and a server certificate for `address`, in `directory`."""
+def certificates(directory, *addresses):
+    """A CA and a server certificate for `addresses`, in `directory`."""
     ca_key, key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example-ca")])
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example-api")])
@@ -58,14 +58,16 @@ def certificates(directory, address="127.0.0.1"):
             x509.BasicConstraints(ca=True, path_length=None),
         )
     )
-    address = x509.IPAddress(ipaddress.ip_address(address))
+    names = [
+        x509.IPAddress(ipaddress.ip_address(it)) for it in addresses or ["127.0.0.1"]
+    ]
     (directory / "server.pem").write_bytes(
         key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         )
-        + certificate(name, key.public_key(), x509.SubjectAlternativeName([address]))
+        + certificate(name, key.public_key(), x509.SubjectAlternativeName(names))
     )
     (directory / "token").write_text(TOKEN + "\n", encoding="ascii")
 
@@ -81,14 +83,14 @@ class KubernetesApi:
     requests  (method, path, {query}, {headers}) of each request, in order
     """
 
-    def __init__(self, directory):
+    def __init__(self, directory, address="127.0.0.1"):
         self.directory = directory
         self.lists = {name: [] for name in PATHS}
         self.answers = {}
         self.summary = {"node": {"nodeName": "shop-1"}}
         self.forever = set()
         self.requests = []
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._server = ThreadingHTTPServer((address, 0), _Handler)
         self._server.daemon_threads = True
         self._server.api = self
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
