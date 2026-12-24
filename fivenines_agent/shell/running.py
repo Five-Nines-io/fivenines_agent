@@ -251,6 +251,9 @@ class Running:
             self._carry(now, self._terminal)
         if session.reason is not None and not self._clean:
             self._end(now)
+        elif self._clean:
+            # What goes on in another unit can end while the recording is on its way.
+            self._more_dead = take_away_others(self._spare)
 
     def _start(self, now: float) -> None:
         session, account = self._session, self._opened.account

@@ -445,7 +445,8 @@ def stand_in(monkeypatch, places):
     monkeypatch.setattr(processes, "ends_with_sessions", ends)
 
 
-MACHINE = "a_virtual_machine"
+MACHINE = f"a_virtual_machine_{os.getpid()}"
+PROGRAM = f"a_program_{os.getpid()}"
 
 
 @pytest.fixture
@@ -476,15 +477,15 @@ def test_a_virtual_machine_goes_on(scopes, monkeypatch, stays):
     monkeypatch.setattr(
         processes, "_signal", lambda *a: (signals.append(a[0]), real(*a))
     )
-    code = f"(exec -a a_program sleep 60) & {stays % MACHINE} & wait"
+    code = f"(exec -a {PROGRAM} sleep 60) & {stays % MACHINE} & wait"
     child = subprocess.Popen(["bash", "-c", code], start_new_session=True)
     child.returncode = 0
-    wait_for(lambda: of_name(MACHINE) and of_name("a_program"))
+    wait_for(lambda: of_name(MACHINE) and of_name(PROGRAM))
     [machine] = of_name(MACHINE)
-    assert machine not in processes.below()[0]
+    assert machine in processes.below()[0]  # it can be a package manager
     try:
         wait_for(lambda: processes.end_all(spare) == 0)
-        assert not of_name("a_program") and not is_alive(child.pid)
+        assert not of_name(PROGRAM) and not is_alive(child.pid)
         assert state(machine) == b"S"
         assert not {machine, -machine, -child.pid} & set(signals)
         assert processes.children() == spare | {machine}
@@ -496,32 +497,40 @@ def test_a_virtual_machine_goes_on(scopes, monkeypatch, stays):
     assert processes.children() == spare
 
 
-def test_each_one_by_its_own_unit(monkeypatch):
-    """And a dead one by its parent, who alone can take it away."""
+def test_who_goes_on_and_who_ends(monkeypatch):
+    """What is under one of another unit stays with it, a login of `su -` too. A dead
+    one goes with its parent, who alone can take it away."""
     me = os.getpid()
     table = {
         1: (0, 1, True),
         me: (1, 50, True),
-        51: (me, 51, True),  # in a unit of its own
-        52: (51, 51, True),  # which started this one in ours
-        53: (51, 53, False),
-        54: (52, 54, False),
-        55: (me, 55, False),
-        56: (me, 56, True),  # it ended since
+        51: (me, 51, True),
+        52: (me, 52, True),  # in a unit of its own
+        53: (52, 53, True),  # which started this one, in a login
+        54: (53, 53, True),
+        55: (52, 55, False),
+        56: (51, 56, False),
+        57: (me, 57, False),
+        58: (me, 58, True),  # it ended since
+        59: (58, 59, True),
     }
     seen = {pid: processes.Seen(*two, 1, runs) for pid, (*two, runs) in table.items()}
     monkeypatch.setattr(processes, "_table", lambda: (seen, True))
-    places = {51: False, 53: False, 54: False, 55: False}
-    places[56] = ProcessLookupError(3, "No such process")
+    places = {52: False, 55: False, 56: False, 57: False}
+    places[58] = ProcessLookupError(3, "No such process")
     stand_in(monkeypatch, places)
     ours, others, groups, whole = processes._below(())
-    assert ours.keys() == {52, 54, 55, 56} and others.keys() == {51, 53}
-    assert groups == {54, 55, 56} and whole
-    assert processes.below() == ({52: 1, 56: 1}, True)
-    # One that cannot be asked is left alone, and it is not all.
-    places[52] = OSError(24, "Too many open files")
+    assert ours.keys() == {51, 56, 57, 58, 59}
+    assert others.keys() == {52, 53, 54, 55}
+    assert groups == {51, 56, 57, 58, 59} and whole
+    # Who can be a package manager: every one that runs.
+    assert processes.below() == (dict.fromkeys((51, 52, 53, 54, 58, 59), 1), True)
+    # One that cannot be asked is left alone, and it is not all. What is under it is
+    # asked for itself.
+    places[58] = OSError(24, "Too many open files")
     ours, others, groups, whole = processes._below(())
-    assert ours.keys() == {55, 56} and others.keys() == {51, 52, 53, 54} and not whole
+    assert ours.keys() == {51, 56, 57, 59} and not whole
+    assert others.keys() == {52, 53, 54, 55, 58}
 
 
 def test_one_that_leaves_while_we_look_goes_on(monkeypatch):

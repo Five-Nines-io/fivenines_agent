@@ -611,7 +611,9 @@ def test_a_dead_one_counts_once(monkeypatch):
 
 
 def test_a_chain_outside_ends_for_sure(monkeypatch, tmp_path):
-    """A real one: none of it is our child, and each lives for a moment."""
+    """A real one: none of it is our child, and each lives for a moment. A test before
+    this one can have made us keep them: the dead would stay, with their name."""
+    kernel._libc.prctl(kernel.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
     name = f"rs-{uuid.uuid4().hex[:12]}"  # a comm has 15 characters
     text = (
         "import os, time\n"

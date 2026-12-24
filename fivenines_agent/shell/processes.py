@@ -3,9 +3,11 @@
 The program is a "subreaper" (kernel.py), so whatever a shell started stays
 below it in the tree, even a program that went to the background by itself.
 
-But what root has put in another unit of the machine is not the session's any more: a
-virtual machine (`qm start` asks systemd for a scope), a container, `systemd-run`. It
-takes root to leave a unit, and the end of a session is no end for those.
+But what root has put in another unit of the machine is not the session's any more, nor
+what that one starts: a virtual machine (`qm start` asks systemd for a scope), a
+container, `systemd-run`. The end of a session is no end for those. A person without
+sudo puts nothing there, because their account has expired since it was made: systemd
+starts no manager of their own for it. That falls with an account that root opens.
 """
 
 import os
@@ -128,17 +130,15 @@ def children() -> set[int]:
     return {pid for pid, one in _table()[0].items() if one.parent == me}
 
 
-def _under(table: dict[int, Seen], spare: Collection[int]) -> set[int]:
+def _under(table: dict[int, Seen], spare: Collection[int]) -> list[int]:
+    """Each one after its parent."""
     under: dict[int, list[int]] = {}
     for pid, one in table.items():
         under.setdefault(one.parent, []).append(pid)
-    below: set[int] = set()
-    look = [os.getpid()]
-    while look:
-        more = [pid for pid in under.get(look.pop(), []) if pid not in spare]
-        below.update(more)
-        look += more
-    return below
+    found = [os.getpid()]
+    for above in found:  # it grows meanwhile
+        found += [pid for pid in under.get(above, []) if pid not in spare]
+    return found[1:]
 
 
 class Below(NamedTuple):
@@ -149,19 +149,21 @@ class Below(NamedTuple):
 
 
 def _below(spare: Collection[int]) -> Below:
-    """The processes under this one. `spare` and what is under them are left out. Each
-    is asked for its own unit, whatever its parent's is."""
+    """The processes under this one. `spare` and what is under them are left out. What
+    is under one of another unit stays with it, wherever a login has put it (`su -`)."""
     table, whole = _table()
     ours: dict[int, Seen] = {}
     others: dict[int, Seen] = {}
-    dead = []
+    dead, away = [], set()
     for pid in _under(table, spare):
-        one, stays = table[pid], False
+        one = table[pid]
+        stays = one.parent in away
         if not one.runs:
             dead.append(pid)
             continue
         try:
-            stays = not ends_with_sessions(pid)
+            stays = stays or not ends_with_sessions(pid)
+            away |= {pid} if stays else set()
         except GONE:
             pass
         except OSError:
@@ -178,10 +180,11 @@ def _below(spare: Collection[int]) -> Below:
 
 
 def below() -> tuple[dict[int, int], bool]:
-    """Every process of this session that runs, but this one: its number, and when it
-    began. And whether that is all."""
-    found = _below(())
-    return {pid: one.began for pid, one in found.ours.items() if one.runs}, found.whole
+    """Every process under this one that runs, in whatever unit: its number, and when
+    it began. And whether that is all."""
+    table, whole = _table()
+    found = {pid: table[pid] for pid in _under(table, ())}
+    return {pid: one.began for pid, one in found.items() if one.runs}, whole
 
 
 def _signal(pid: int, number: int) -> None:
@@ -284,7 +287,8 @@ def accounts_of(pid: int) -> list[int]:
 
 
 def end_audit_session(number: int, limit: float) -> tuple[int, bool]:
-    """For a session whose program was killed: nothing is below it any more."""
+    """For a session whose program was killed: nothing is below it any more, so nothing
+    says who started whom. A login that was made below another unit ends too."""
     return end_those(
         lambda pid: _session_of(pid) == number and ends_with_sessions(pid), limit
     )

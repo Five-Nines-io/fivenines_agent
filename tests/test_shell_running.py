@@ -600,6 +600,21 @@ def test_orphans_never_hold_the_loop(tmp_path, agent, monkeypatch):
     assert not any("do not end" in line for line in agent.lines)
 
 
+def test_the_dead_after_the_end(fake, agent):
+    """A virtual machine goes on, and ends while the recording is on its way: whoever
+    waits for its number must see it go."""
+    agent.stores = False
+    agent.open()
+    agent.type("close")
+    agent.until(lambda: agent.store.ended == 2)
+    wait_for(lambda: Places(fake.machine.run, fake.top, os.getuid()).has_room(1))
+    child = subprocess.Popen(["sleep", "60"])
+    child.returncode = 0
+    os.kill(child.pid, signal.SIGKILL)
+    wait_for(lambda: not os.path.exists(f"/proc/{child.pid}"))
+    assert not agent.gone
+
+
 def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     """Its place is not another's yet, and says how to find it."""
     there = [True]

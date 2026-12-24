@@ -23,6 +23,7 @@ import socket
 import struct
 import subprocess
 import sys
+import traceback
 import uuid
 
 from fivenines_agent.shell import local
@@ -460,6 +461,61 @@ def a_virtual_machine():
         check(f"after {what}: its place is free", place == "", place)
 
 
+def a_login_below_another_unit():
+    """What root has put elsewhere keeps what it starts, a login of its own too."""
+    print("=== a login that a program of another unit makes", flush=True)
+    script = "/var/tmp/start_login"
+    text = '#!/bin/sh\nsu - nobody -s /bin/sh -c "sleep 4001"\necho "it ended: $?"\n'
+    write(pathlib.Path(script), text, 0o755)
+    agent = session()
+    unit = "fivenines-test-4001"
+    away = f"systemd-run --scope --unit={unit} setsid {script}"
+    runs(agent, f"(sudo -n {away} > /dev/null 2>&1 &)")
+    try:
+        wait_for(lambda: _sleeps(4001))
+        print(f"    it is in {_place_of(4001).splitlines()[-1]}", flush=True)
+        agent.type("close")
+        agent.end()
+        leaves_nothing("after a close")
+        check("the login goes on", _sleeps(4001))
+        above = said("pgrep", "-fx", f"/bin/sh {script}")
+        check("and who made it", above)
+    finally:
+        said("systemctl", "kill", "-s", "KILL", f"{unit}.scope")
+        said("pkill", "-KILL", "-fx", "sleep 4001")
+
+
+def a_machine_that_stops_later():
+    """The session is over, and its recording is still on its way."""
+    print("=== a virtual machine stops after the end", flush=True)
+    write(pathlib.Path("/var/tmp/start_machine"), START_MACHINE, 0o755)
+    number = MACHINES[0]
+    agent = session()
+    main = show("MainPID", instances()[0])
+    runs(agent, f"sudo -n /var/tmp/start_machine {number}")
+    wait_for(lambda: _sleeps(number))
+    agent.stores = False
+    agent.type("close")
+    agent.until(lambda: agent.page.closed == 2)
+    wait_for(lambda: (RUN / "places/1").read_text() == "", 30)
+    machine = _sleeps(number)
+    above = said("ps", "-o", "ppid=", "-p", machine)
+    check("it is below the program", above == main, (above, main))
+    said("systemctl", "kill", "-s", "KILL", f"fivenines-test-{number}.scope")
+    try:
+        wait_for(lambda: not said("ps", "-o", "stat=", "-p", machine))
+    except TimeoutError:
+        pass
+    left = said("ps", "-o", "stat=", "-p", machine)
+    check("nothing is left of its number", not left, left)
+    check("the program is still there", show("MainPID", instances()[0]) == main)
+    agent.stores = True
+    agent.send(agent.store.stored())
+    agent.lose(local.RECORDING, 1000)
+    agent.end()
+    leaves_nothing("after the recording left")
+
+
 PACKAGE = "fivenines-shell-test"
 SLOW = """#!/bin/sh
 # It stops what it started, and waits until it is gone.
@@ -470,6 +526,11 @@ kill $daemon
 while kill -0 $daemon 2> /dev/null; do sleep 0.1; done
 echo the slow one is done
 """
+WITH_SUDO = "sudo -n {install}"
+IN_ANOTHER_UNIT = {
+    "systemd-run": "sudo -n systemd-run --scope --quiet dpkg -i {file}",
+    "tmux": "sudo -n -i tmux new '{install}'",
+}
 
 
 def a_package():
@@ -488,7 +549,32 @@ def a_package_under_a_terminal_of_sudo():
         write(SUDO, rule, 0o440)
 
 
-def apt_goes_on(pipe):
+def a_package_in_another_unit():
+    """A tmux of today gives each of its windows a unit, where root's own manager can
+    be asked for one."""
+    if not shutil.which("tmux"):
+        needs = ("tmux", "dbus-user-session")
+        subprocess.run(["apt-get", "install", "-y", "-qq", *needs], check=True)
+    for what, how in IN_ANOTHER_UNIT.items():
+        print(f"=== the same, with {what}", flush=True)
+        apt_goes_on("", how)
+
+
+def _of_the_postinst():
+    [pid] = said("pgrep", "-fx", "sleep 8").split()
+    return pathlib.Path(f"/proc/{pid}/cgroup").read_text().splitlines()[-1]
+
+
+def _is_away(where, how):
+    if how != IN_ANOTHER_UNIT["tmux"]:
+        return "/run-" in where
+    if "libsystemd" in said("ldd", shutil.which("tmux")):
+        return "/tmux-spawn-" in where
+    print("    SKIP: the tmux of this system makes no units", flush=True)
+    return True
+
+
+def apt_goes_on(pipe, how=WITH_SUDO):
     tree = pathlib.Path("/root/fivenines-shell-test")
     shutil.rmtree(tree, ignore_errors=True)
     (tree / "DEBIAN").mkdir(parents=True)
@@ -505,13 +591,18 @@ def apt_goes_on(pipe):
     agent = session()
     unit, terminal = instances()[0], runs(agent, "tty")
     # The machine may be at its own updates.
-    apt = "sudo -n apt-get -o DPkg::Lock::Timeout=60 install -y"
-    line = f"{apt} /var/tmp/{PACKAGE}.deb{pipe}"
+    file = f"/var/tmp/{PACKAGE}.deb"
+    install = f"apt-get -o DPkg::Lock::Timeout=60 install -y {file}"
+    line = how.format(install=install, file=file) + pipe
     agent.type("typed", line.encode() + b"\n")
     try:
         wait_for(begun.exists, 90)
         agent.here.settimeout(120)  # nothing is said while apt works
-        if not pipe:
+        if how != WITH_SUDO:
+            where = _of_the_postinst()
+            print(f"    it is in {where}", flush=True)
+            check("which is a unit of its own", _is_away(where, how), where)
+        elif not pipe:
             # It dies with the sudo that holds its other side.
             its = "/dev/" + said("ps", "-o", "tty=", "-C", "apt-get").split()[0]
             check("apt has a terminal of sudo", its.startswith("/dev/pts/"), its)
@@ -521,7 +612,8 @@ def apt_goes_on(pipe):
         check("the page is told", agent.page.closed == 2, agent.page.closed)
         verdict, text = agent.store.verdict()[:2]
         done = verdict == "whole" and b"the slow one is done" in text
-        check("the recording has what apt said after the close", done, text[-500:])
+        if how != IN_ANOTHER_UNIT["tmux"]:  # which shows what it wants
+            check("the recording has what was said after the close", done, text[-500:])
         leaves_nothing("after a package")
         status = said("dpkg-query", "-W", "-f", "${Status}", PACKAGE)
         check("it is installed whole", status == "install ok installed", status)
@@ -607,6 +699,9 @@ def main():
         a_virtual_machine,
         a_package,
         a_package_under_a_terminal_of_sudo,
+        a_package_in_another_unit,
+        a_login_below_another_unit,
+        a_machine_that_stops_later,
         a_burst,
         more_than_the_places,
     )
@@ -618,6 +713,7 @@ def main():
         try:
             test()
         except Exception as error:
+            traceback.print_exc()
             check(f"{test.__name__} ran to its end", False, repr(error))
     if failed:
         print(said("journalctl", "-u", "fivenines-shell*", "--no-pager", "-n", "80"))

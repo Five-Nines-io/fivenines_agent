@@ -151,7 +151,9 @@ def ticks() -> float:
 def holders(
     machine: Machine, sure: bool = False, unplaced: Named | None = None
 ) -> Look:
-    """The processes of this session that had one, at any moment of this look.
+    """The processes of this session that had one, at any moment of this look. One in
+    another unit counts as well: a tmux gives each of its windows a unit, and the end
+    takes the terminal away from all that is in it.
 
     All of it takes time, and they go on meanwhile. So the kernel's table is read
     before anything else, and again at the end. One that is in it counts, even when it
