@@ -4126,6 +4126,55 @@ prepare() {
     prepare_binary_name
 }
 
+# The records state_write makes (tests/test_updater_state.py keeps the list
+# whole): what a killed run left of one is named .<record>.XXXXXX.
+STATE_RECORDS="backoff committed disk_tries failed high_water journal last min_version min_version_checked min_version_ignored min_version_refresh min_version_tried policy retry_seen status updater_version"
+
+# The state directory holds what this script alone wrote. Called under the
+# lock, before anything in it is read.
+clean_state_dir() {
+    if [ "$USER_MODE" != "1" ]; then
+        set_aside_foreign_state || return 1
+    fi
+    # A write cut before its rename (state_write); no other run writes now.
+    for csd_name in $STATE_RECORDS; do
+        for csd_tmp in "${STATE_DIR}/.${csd_name}."??????; do
+            if [ -f "$csd_tmp" ] && [ ! -L "$csd_tmp" ]; then
+                rm -f "$csd_tmp"
+            fi
+        done
+    done
+}
+
+# What is not root's alone in the state directory (another owner, group or
+# others may write it, a link, a file with a second name, neither a file nor
+# a directory): a restored backup, a chown -R.
+foreign_state() {
+    find "$STATE_DIR" -mindepth 1 -maxdepth 1 \( ! -user 0 -o -type l -o -perm -020 -o -perm -002 \
+        -o \( -type f ! -links 1 \) -o ! \( -type f -o -type d -o -type l \) \) "$@" 2> /dev/null
+}
+
+# Moved unread into a directory of root's own, and said: each record then
+# reads as on a host where nothing ran yet, and the next run finds nothing to
+# say. The local veto is not here (UPDATER_CONF), and the oldest accepted
+# version is read again from the live release (seed_min_version).
+set_aside_foreign_state() {
+    if ! sfs_names=$(foreign_state -print); then
+        print_error "Could not check who owns the records in ${STATE_DIR}."
+        return 1
+    fi
+    if [ -z "$sfs_names" ]; then
+        return 0
+    fi
+    if ! sfs_dir=$(mktemp -d "${STATE_DIR}/set-aside.XXXXXXXX") \
+        || ! foreign_state -exec mv -f {} "${sfs_dir}/" \; \
+        || ! sfs_left=$(foreign_state -print) || [ -n "$sfs_left" ]; then
+        print_error "Records in ${STATE_DIR} are not root's alone and could not be set aside: refusing to act on them."
+        return 1
+    fi
+    log "not root's alone in ${STATE_DIR}, set aside unread in ${sfs_dir##*/}: $(printf '%s' "$sfs_names" | sed 's|.*/||' | tr '\n' ' ' | tr -c '[:alnum:]._ -' '?' | cut -c1-300)"
+}
+
 # The lock the installers share (setup_lock_script): a manual update and an
 # automatic one never overlap. --lock-held: an installer that holds it runs
 # this script itself, which is checked, not believed.
@@ -4653,6 +4702,7 @@ updater_main() {
     fi
     trap release_lock EXIT
     trap 'exit 1' INT TERM HUP
+    clean_state_dir || return 1
     mr=0
     seed_min_version || log "could not record the oldest accepted version in ${STATE_DIR}"
     if [ "$MODE" = "install" ]; then
