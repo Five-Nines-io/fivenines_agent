@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+import io
 import os
 import re
 import signal
@@ -67,12 +68,31 @@ def test_nobody(fake):
     assert held(fake.machine) == {}
 
 
-@pytest.mark.parametrize("call", ["lockf", "flock"])
-def test_a_child_that_holds_it(fake, lock, call):
-    with worker(lock, call=call) as child:
+def test_a_child_that_holds_it(fake, lock):
+    with worker(lock) as child:
         assert held(fake.machine) == {child.pid: lock}
         open(lock + ".go", "w").close()
     assert held(fake.machine) == {}
+
+
+def test_a_lock_that_whoever_can_read_can_take(fake, lock):
+    """`flock` does not ask that the file be open to write."""
+    with worker(lock, "r", "flock"):
+        assert held(fake.machine) == held(fake.machine, sure=True) == {}
+        open(lock + ".go", "w").close()
+
+
+def test_a_program_that_only_acts_as_root(fake, lock, monkeypatch):
+    """`su` and `sudo` do, before they know who asks."""
+    person, root = os.getuid() + 1, os.getuid()
+    with worker(lock) as child:
+        for numbers in ([person, root, root, root], [root] * 4):
+            monkeypatch.setattr(
+                packages, "accounts_of", lambda _: numbers
+            )  # noqa: B023
+            both = {child.pid: lock} if numbers[0] == root else {}
+            assert held(fake.machine) == held(fake.machine, sure=True) == both
+        open(lock + ".go", "w").close()
 
 
 @pytest.mark.parametrize("sure", [False, True])
@@ -87,20 +107,14 @@ def test_two_that_hold_two_locks(fake, lock, sure):
             open(path + ".go", "w").close()
 
 
-@pytest.mark.parametrize("call", ["lockf", "flock"])
-def test_one_that_is_missing_from_the_table(fake, lock, tmp_path, call):
+def test_one_that_is_missing_from_the_table(fake, lock, tmp_path):
     """The kernel gives it a page at a time, while other locks come and go."""
     fake.write("etc/locks", "")
     object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
     readers = [worker(lock, "r", "flock"), worker(lock + ".other")]
-    if call == "flock":
-        open(lock + ".go", "w").close()
-        readers[0].wait(20)
-        os.unlink(lock + ".go")
-    with worker(lock, call=call) as child:
+    with worker(lock) as child:
         assert held(fake.machine) == {}
-        both = {child.pid: lock} | ({} if call == "flock" else {readers[0].pid: lock})
-        assert held(fake.machine, sure=True) == both
+        assert held(fake.machine, sure=True) == {child.pid: lock}
         for path in (lock, lock + ".other"):
             open(path + ".go", "w").close()
     for one in readers:  # only root can look at one that is about to end
@@ -298,20 +312,73 @@ def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
         open(lock + ".go", "w").close()
 
 
-def test_a_lock_of_another_file_with_the_same_number(fake, lock, tmp_path):
-    """The table cannot tell it from ours, so it counts. One that waits for its lock
-    does not, nor does one that is not of this session."""
+def table(fake, *rows):
+    """`rows` are who has a lock, and the disk and number of its file."""
+    object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
+    lines = [
+        f"{n}: {kind} {pid} {os.major(disk):02x}:{os.minor(disk):02x}:{number} 0 EOF\n"
+        for n, (kind, pid, disk, number) in enumerate(rows, 1)
+    ]
+    fake.write("etc/locks", "".join(lines))
+
+
+WRITES, WAITS = "POSIX  ADVISORY  WRITE", "-> POSIX  ADVISORY  WRITE"
+
+
+def test_who_is_named_for_a_lock(fake, lock, tmp_path):
+    """Even when it has let go since. One that waits for its lock does not count, nor
+    does one that is not of this session."""
     with worker(str(tmp_path / "other")) as child:
-        number = os.stat(lock).st_ino
-        rows = [
-            f"1: POSIX  ADVISORY  WRITE {pid} fe:01:{number} 0 EOF\n"
-            for pid in (child.pid, 1, 2**22 + 1)
-        ]
-        waits = f"2: -> POSIX  ADVISORY  WRITE {child.pid} fe:01:{number} 0 EOF\n"
-        object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
-        fake.write("etc/locks", "".join(rows))
+        found = os.stat(lock)
+        this = found.st_dev, found.st_ino
+        others = [(WRITES, pid, *this) for pid in (1, 2**22 + 1)]
+        table(fake, (WRITES, child.pid, *this), *others)
         assert held(fake.machine) == {child.pid: lock}
-        fake.write("etc/locks", "".join(rows[1:]) + waits)
+        table(fake, *others, (WAITS, child.pid, *this))
+        assert held(fake.machine) == held(fake.machine, sure=True) == {}
+        open(str(tmp_path / "other.go"), "w").close()
+
+
+def mounts(monkeypatch, id_says=b"mnt_id:\t7\n", row=b"7 1 0:44 / / - btrfs x\n"):
+    """As a system says where a file is; `row` is None when it does not answer."""
+
+    def opens(path, *how, **more):
+        if str(path).startswith("/proc/self/fdinfo/"):
+            return io.BytesIO(b"pos:\t0\n" + id_says)
+        if path == "/proc/self/mountinfo":
+            if row is None:
+                raise PermissionError(13, "Permission denied")
+            assert how == ("rb",)  # the name of a mount can be no text
+            return io.BytesIO(b"6 1 0:43 / /home/x/\xff - fuse x\n" + row)
+        return open(path, *how, **more)
+
+    monkeypatch.setattr(packages, "open", opens, raising=False)
+
+
+@pytest.mark.parametrize(
+    "says, counts",
+    [
+        ({}, True),  # the table and the mounts say 0:44, and `stat` another number
+        ({"row": b"7 1 0:45 / / - btrfs x\n"}, False),
+        ({"id_says": b""}, True),  # an old kernel: it can be
+        ({"row": b""}, True),
+        ({"row": None}, True),
+    ],
+)
+def test_a_disk_that_has_two_numbers(fake, lock, tmp_path, monkeypatch, says, counts):
+    with worker(str(tmp_path / "other")) as child:
+        table(fake, (WRITES, child.pid, os.makedev(0, 44), os.stat(lock).st_ino))
+        mounts(monkeypatch, **says)
+        assert held(fake.machine) == ({child.pid: lock} if counts else {})
+        monkeypatch.undo()
+        open(str(tmp_path / "other.go"), "w").close()
+
+
+def test_a_file_with_the_same_number_on_another_disk(fake, lock, tmp_path):
+    """Anybody can make one, in a directory of their own that is in memory."""
+    with worker(str(tmp_path / "other")) as child:
+        found = os.stat(lock)
+        table(fake, (WRITES, child.pid, found.st_dev + 1, found.st_ino))
         assert held(fake.machine) == held(fake.machine, sure=True) == {}
         open(str(tmp_path / "other.go"), "w").close()
 

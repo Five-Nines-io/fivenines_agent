@@ -2,7 +2,9 @@
 
 Ended in the middle of its work, a package manager leaves the machine half
 configured. It is told by its lock and never by its name, which the person
-chooses: to write to the file of the lock takes root.
+chooses. A lock of `fcntl` to write needs the file open to write, and that takes root
+for these files. One of `flock` does not, and nobody else counts: dpkg, apt and rpm
+take the first kind.
 """
 
 import errno
@@ -22,10 +24,10 @@ from fivenines_agent.shell.settings import Machine
 # `1: POSIX  ADVISORY  WRITE 1234 fe:01:131097 0 EOF`. One that still waits for
 # its lock has "->" after the number, and counts for nothing.
 HELD = re.compile(
-    rb"\d+: (?:POSIX|FLOCK) +\S+ +WRITE +([0-9]+) [0-9a-f]+:[0-9a-f]+:([0-9]+) .*"
+    rb"\d+: POSIX +\S+ +WRITE +([0-9]+) ([0-9a-f]+):([0-9a-f]+):([0-9]+) .*"
 )
 # What Linux 4.1 and later say of a file that a process has open.
-LOCKED = re.compile(r"^lock:\s*\d+: (?:POSIX|FLOCK) +\S+ +WRITE ", re.MULTILINE)
+LOCKED = re.compile(r"^lock:\s*\d+: POSIX +\S+ +WRITE ", re.MULTILINE)
 PAGE = 65_536  # more than the kernel gives at once
 SURE = 3  # readings of the table in a row, which count as one
 TABLES_MOST = 10
@@ -35,7 +37,10 @@ TABLE_LIMIT = 0.25  # one reading
 LOOK_LIMIT, SURE_LIMIT = 0.5, 2.0  # after that nothing more is begun
 TICKS = os.sysconf("SC_CLK_TCK")  # a second, where /proc says when one began
 
+MOUNT = re.compile(rb"^mnt_id:\s*(\d+)$", re.MULTILINE)
+
 Process = tuple[int, int]  # its number, and when it began
+Row = tuple[int, int, int]  # who has a lock, and the disk and number of its file
 Files = list[tuple[str, os.stat_result]]
 # By its number: the lock, and when the table named it (in ticks since the boot). Who
 # began before that is the one that was named; who began later has its number since.
@@ -69,20 +74,53 @@ def _late(until: float, failed: list[OSError]) -> bool:
     return late
 
 
-def _in_table(machine: Machine, failed: list[OSError]) -> set[tuple[int, int]]:
-    """Who has a lock to write, and the number of its file."""
+def _row(found: re.Match[bytes]) -> Row:
+    disk = os.makedev(int(found[2], 16), int(found[3], 16))
+    return int(found[1]), disk, int(found[4])
+
+
+def _in_table(machine: Machine, failed: list[OSError]) -> set[Row]:
+    """Who has a lock to write, and on what."""
     until, found, rest = time.monotonic() + TABLE_LIMIT, set(), b""
     try:
         with open(machine.locks, "rb", buffering=0) as f:
             while data := f.read(PAGE):
                 *lines, rest = (rest + data).split(b"\n")
                 rows = map(HELD.fullmatch, lines)
-                found |= {(int(row[1]), int(row[2])) for row in rows if row}
+                found |= {_row(row) for row in rows if row}
                 if _late(until, failed):
                     break
     except OSError as error:
         failed.append(error)  # the files of each process can still tell
     return found
+
+
+def _is_on(path: str, disk: int) -> bool:
+    """Whether the table can mean this file with that disk. On btrfs, `stat` gives the
+    number of a part of the disk, and the table the one that the mounts have. An old
+    kernel does not say which mount it is: then it can be. The names of the mounts are
+    no text: people choose them."""
+    try:
+        there = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        try:
+            with open(f"/proc/self/fdinfo/{there}", "rb") as f:
+                mount = MOUNT.search(f.read())
+        finally:
+            os.close(there)
+        with open("/proc/self/mountinfo", "rb") as f:
+            rows = [line.split(b" ", 3) for line in f]
+    except OSError:
+        return True
+    disks = [row[2] for row in rows if mount and row[0] == mount[1]]
+    return not disks or disks[0] == b"%d:%d" % (os.major(disk), os.minor(disk))
+
+
+def _lock_of(disk: int, number: int, files: Files) -> str | None:
+    """Anybody can get a file with a certain number, on a disk of their own."""
+    for path, found in files:
+        if found.st_ino == number and (found.st_dev == disk or _is_on(path, disk)):
+            return path
+    return None
 
 
 def _in_files(
@@ -132,10 +170,11 @@ def _began_after(pid: int, then: float, failed: list[OSError]) -> bool:
 
 
 def _is_for(pid: int, machine: Machine, failed: list[OSError]) -> bool:
-    """Whether root is one of its accounts: nobody else can write to the file of a
-    lock. When that cannot be read, it can be one."""
+    """Whether root runs it: nobody else can write to the file of a lock. A program
+    that only acts as root, as `su` does while it asks for a password, does not count.
+    When that cannot be read, it can be one."""
     try:
-        return machine.root in accounts_of(pid)
+        return accounts_of(pid)[:1] == [machine.root]
     except GONE:
         return False  # it ended
     except OSError as error:
@@ -157,12 +196,10 @@ def holders(
 
     All of it takes time, and they go on meanwhile. So the kernel's table is read
     before anything else, and again at the end. One that is in it counts, even when it
-    has let go since: dnf writes its history then. (The table names a file by its
-    number, which one of another disk can have too. Such a one is waited for as well.)
-    Who it is, is read after the table and in one read with whose it is; one that
-    began later is another, with the same number. And the last table names nobody
-    that was not looked at. When the number of a lock's file cannot be read, each lock
-    of the table can be that one.
+    has let go since: dnf writes its history then. Who it is, is read after the table
+    and in one read with whose it is; one that began later is another, with the same
+    number. And the last table names nobody that was not looked at. When the number of
+    a lock's file cannot be read, each lock of the table can be that one.
 
     The kernel gives its table a page at a time, and one that is held is missing from
     it when another goes away at that moment. To be `sure`, it is read `SURE` times in
@@ -181,18 +218,17 @@ def holders(
     until = time.monotonic() + (SURE_LIMIT if sure else LOOK_LIMIT)
     failed: list[OSError] = []
     held: dict[Process, str] = {}
-    rows: dict[tuple[int, int], float] = {}  # and the time before its last table
+    rows: dict[Row, float] = {}  # and the time before its last table
     known: dict[int, float] = {}  # who was looked at, and the same
     for tables in range(TABLES_MOST):
         for _ in range(SURE if sure else 1):
             now = ticks()
             rows.update(dict.fromkeys(_in_table(machine, failed), now))
         files, unknown = _files(machine, failed)
-        paths = {found.st_ino: path for path, found in files}
         seen = unplaced | {
             pid: (path, then)
-            for (pid, number), then in rows.items()
-            if (path := paths.get(number, unknown))
+            for (pid, disk, number), then in rows.items()
+            if (path := _lock_of(disk, number, files) or unknown)
             and (pid not in known or _began_after(pid, known[pid], failed))
         }
         every = sure and not tables and bool(files)

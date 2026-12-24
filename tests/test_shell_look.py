@@ -27,6 +27,7 @@ from fivenines_agent.shell import packages, processes, running
 ME, SUDO, APT, DPKG, OTHER = 100, 140, 102, 103, 50
 LOCKS = {"/lib/lock-frontend": 11, "/lib/lock": 12}
 FRONT, LOCK = LOCKS
+DISK = os.makedev(0xFE, 1)
 LIMIT = 1.0
 ONCE, ALWAYS = 1, 1 << 30
 LOOK = 3  # as often as one look asks, in the test that has it
@@ -192,7 +193,7 @@ class World:
                 raise FileNotFoundError(2, "No such file or directory", path)
         else:
             path = self._file(path)
-        return types.SimpleNamespace(st_ino=LOCKS[path], st_dev=1)
+        return types.SimpleNamespace(st_ino=LOCKS[path], st_dev=DISK)
 
     def clock_gettime(self, _):
         return (100 + self.reads) / os.sysconf("SC_CLK_TCK")

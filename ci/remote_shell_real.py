@@ -23,6 +23,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 import traceback
 import uuid
 
@@ -560,6 +561,38 @@ def a_package_in_another_unit():
         apt_goes_on("", how)
 
 
+def a_package_on_btrfs():
+    """`stat` and the kernel's table have two numbers for such a disk. And there is a
+    mount whose name is no text."""
+    print("=== the same, on btrfs", flush=True)
+    if not shutil.which("mkfs.btrfs"):
+        subprocess.run(["apt-get", "install", "-y", "-qq", "btrfs-progs"], check=True)
+    image, disk, odd = "/var/tmp/disk", "/var/tmp/btrfs", b"/var/tmp/\xff"
+    dpkg = pathlib.Path("/var/lib/dpkg")
+    for path in (disk, odd):
+        os.makedirs(path, exist_ok=True)
+    try:
+        for command in (
+            ["truncate", "-s", "1G", image],
+            ["mkfs.btrfs", "-q", "-f", image],
+            ["mount", "-o", "loop", image, disk],
+            ["btrfs", "subvolume", "create", f"{disk}/dpkg"],
+            ["cp", "-a", f"{dpkg}/.", f"{disk}/dpkg"],
+            ["mount", "--bind", f"{disk}/dpkg", str(dpkg)],
+            ["mount", "-t", "tmpfs", "tmpfs", odd],
+        ):
+            subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+        known = said("findmnt", "-no", "MAJ:MIN", str(dpkg)).split()[-1]
+        found = (dpkg / "lock-frontend").stat().st_dev
+        two = f"{os.major(found)}:{os.minor(found)}", known
+        check("it has two numbers", two[0] != two[1], two)
+        apt_goes_on(" 2>&1 | tee /var/tmp/said")
+    finally:
+        for path in (odd, str(dpkg), disk):
+            subprocess.run(["umount", "-l", path])
+        os.unlink(image)
+
+
 def _of_the_postinst():
     [pid] = said("pgrep", "-fx", "sleep 8").split()
     return pathlib.Path(f"/proc/{pid}/cgroup").read_text().splitlines()[-1]
@@ -621,6 +654,82 @@ def apt_goes_on(pipe, how=WITH_SUDO):
         check("the log says who was waited for", "it may finish" in log, log)
     finally:
         said("dpkg", "--purge", "--force-all", PACKAGE)
+
+
+# argv: "read" or "number", the file of a lock, and a program that is setuid.
+NOBODY_S_LOCK = """
+import fcntl, os, sys
+how, path, *program = sys.argv[1:]
+if how == "read":
+    f = open(path)
+    fcntl.flock(f, fcntl.LOCK_EX)
+else:
+    wanted, mine, number = os.stat(path).st_ino, "/dev/shm/mine", 0
+    while number < wanted:
+        os.close(os.open(mine, os.O_CREAT | os.O_WRONLY))
+        number = os.stat(mine).st_ino
+        if number < wanted:
+            os.unlink(mine)
+    if number > wanted:
+        sys.exit("it is past that number")
+    f = open(mine, "w")
+    fcntl.lockf(f, fcntl.LOCK_EX)
+os.set_inheritable(f.fileno(), True)
+print("it is locked", flush=True)
+os.execvp(program[0], program)
+"""
+
+
+def a_lock_of_no_package_manager():
+    """Of a person without sudo, handed to a program that acts as root and waits."""
+    print("=== a lock of somebody without sudo", flush=True)
+    path = next(p for p in Machine().package_locks if os.path.exists(p))
+    readable = os.stat(path).st_mode & 0o004
+    script = pathlib.Path("/var/tmp/nobody_s_lock.py")
+    write(script, NOBODY_S_LOCK)
+    programs = ["su"]
+    if "sudo-rs" not in said("sudo", "--version"):  # it asks nobody without a rule
+        programs.append("sudo -k id")
+    rule = SUDO.read_text()
+    SUDO.unlink()
+    try:
+        for how in ("read", "number") if readable else ("number",):
+            for program in programs:
+                # A new one counts its files from the first number.
+                said("mount", "-t", "tmpfs", "tmpfs", "/dev/shm")
+                try:
+                    _is_not_waited_for(f"{how} {path} {program}", program.split()[0])
+                finally:
+                    said("umount", "-l", "/dev/shm")
+    finally:
+        write(SUDO, rule, 0o440)
+
+
+def _is_not_waited_for(what, name):
+    print(f"--- {what}", flush=True)
+    agent = session()
+    unit = instances()[0]
+    python = shutil.which("python3") or sys.executable
+    agent.type("typed", f"{python} /var/tmp/nobody_s_lock.py {what}\n".encode())
+    wait_for(lambda: said("pgrep", "-x", name), 300)
+    pid = said("pgrep", "-x", name)
+    accounts = said("grep", "Uid", f"/proc/{pid}/status")
+    rows = [r for r in said("cat", "/proc/locks").split("\n") if f" {pid} " in r]
+    print(f"    {accounts}; {rows}", flush=True)
+    check("it acts as root, and has its lock", rows and "\t0" in accounts, rows)
+    time.sleep(3)  # it asks for a password
+    agent.here.settimeout(15)
+    agent.type("close")
+    try:
+        agent.end()
+        check("the end takes seconds", True)
+    except TimeoutError:
+        check("the end takes seconds", False)
+        said("systemctl", "kill", "-s", "TERM", unit)
+        agent.end()
+    leaves_nothing("after it")
+    log = said("journalctl", "-u", unit, "--no-pager", "-o", "cat")
+    check("nobody was waited for", "it may finish" not in log, log)
 
 
 def a_burst():
@@ -700,6 +809,8 @@ def main():
         a_package,
         a_package_under_a_terminal_of_sudo,
         a_package_in_another_unit,
+        a_package_on_btrfs,
+        a_lock_of_no_package_manager,
         a_login_below_another_unit,
         a_machine_that_stops_later,
         a_burst,
