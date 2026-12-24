@@ -630,7 +630,11 @@ def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     os.kill(int(os_pid), signal.SIGKILL)
     os.waitpid(int(os_pid), 0)
     asked = []
-    ends = lambda audit, _: asked.append(audit) or not there  # noqa: E731
+
+    def ends(audit, _):
+        asked.append(audit)
+        return not there
+
     every = Places(fake.machine.run, fake.top, os.getuid(), ends)
     assert not every.has_room(1) and not every.has_room(1)
     there.clear()
@@ -1028,7 +1032,10 @@ def test_two_at_work_when_the_end_comes(fake, agent, lock):
     agent.open()
     agent.type("typed", f"sh {lock}.sh\n".encode())
     agent.until(lambda: agent.page.shown.count(b"=") >= 4)
-    said = lambda text: sum(text in line for line in agent.lines)  # noqa: E731
+
+    def said(text):
+        return sum(text in line for line in agent.lines)
+
     agent.type("close")
     wait_for(lambda: said("may finish") == 2)
     open(lock + ".go", "w").close()

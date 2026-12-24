@@ -102,8 +102,8 @@ def test_a_program_that_only_acts_as_root(fake, lock, tmp_path, monkeypatch, whe
         mounts(monkeypatch, number=found.st_ino)
         for numbers in ([person, root, root, root], [root] * 4, [person] * 4):
             monkeypatch.setattr(
-                packages, "accounts_of", lambda _: numbers
-            )  # noqa: B023
+                packages, "accounts_of", lambda _, numbers=numbers: numbers
+            )
             by_table = root in (numbers if where == "here" else numbers[:1])
             by_files = where == "in its files" and root in numbers
             one = {child.pid: lock}
@@ -309,7 +309,7 @@ def test_one_that_is_dead_has_no_file_to_look_at(fake, lock, monkeypatch):
     monkeypatch.setattr(packages, "below", lambda: ({7: 1}, True))
     monkeypatch.setattr(packages, "accounts_of", lambda _: [os.getuid()])
     for began, missed in ((None, False), (1, True)):
-        monkeypatch.setattr(packages, "started_at", lambda _: began)  # noqa: B023
+        monkeypatch.setattr(packages, "started_at", lambda _, began=began: began)
         found = packages.holders(fake.machine, sure=True)
         assert not found.held and bool(found.missed) is missed
     monkeypatch.setattr(packages, "started_at", refused)
@@ -704,7 +704,10 @@ def test_a_look_that_fails_does_not_find_nobody(monkeypatch):
     signals = []
     runs(monkeypatch, lambda: [5, 6])
     monkeypatch.setattr(processes, "signal_one", lambda *a: signals.append(a[0]))
-    is_one = lambda pid: full() if pid == 5 else True  # noqa: E731
+
+    def is_one(pid):
+        return full() if pid == 5 else True
+
     assert processes.end_those(is_one, 0.05) == (0, False) and set(signals) == {6}
 
 
@@ -742,7 +745,10 @@ def test_one_that_ended_before_it_could_be_asked(monkeypatch):
     # It stopped by itself. One of the others that ends is not one of a chain.
     looks = []
     runs(monkeypatch, lambda: looks.append(1) or [7])
-    gone = lambda pid: session_of(8) if len(looks) == 2 else False  # noqa: E731
+
+    def gone(pid):
+        return session_of(8) if len(looks) == 2 else False
+
     assert processes.end_those(gone, 20.0) == (0, True) and len(looks) == 3
 
 
@@ -876,7 +882,10 @@ def test_a_number_that_is_another_s_now_gets_no_signal(monkeypatch, held):
     before = set(os.listdir("/proc/self/fd"))
     answers = iter([True, False])
     runs(monkeypatch, lambda: [stranger.pid])
-    is_one = lambda pid: next(answers, False)  # noqa: E731
+
+    def is_one(pid):
+        return next(answers, False)
+
     assert processes.end_those(is_one, 20.0) == (0, True)
     assert stranger.poll() is None
     assert kernel.signal_one(stranger.pid, signal.SIGKILL, lambda pid: True)
