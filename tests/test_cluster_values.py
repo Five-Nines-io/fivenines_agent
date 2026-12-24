@@ -598,6 +598,7 @@ TOKENS = [
     f"github_pat_{RUN[:22]}_{RUN}",
     f"glpat-{RUN[:20]}",
     f"glpat-{RUN[:20]}-{COMMIT}",
+    f"glptt-{COMMIT}",
     f"glagent-{RUN[:24]}-{RUN[:24]}_",
     f"dckr_pat_{RUN[:27]}",
     f"xoxb-{RUN[:12]}-{RUN[:24]}",
@@ -952,6 +953,14 @@ def test_any_other_config_text_stays(text):
         (f"reg/x:glpat-{RUN[:20]}-{COMMIT}", f"reg/x:[REDACTED]{COMMIT}"),
         (f"reg/x:{COMMIT}-{RUN}", f"reg/x:{COMMIT}-[REDACTED_BLOB]"),
         (f"reg/{RUN}/{RUN}:1", "reg/[REDACTED_BLOB]/[REDACTED_BLOB]:1"),
+        # GitLab's trigger tokens have the length of a commit's id.
+        (f"reg/x:glptt-{COMMIT}", "reg/x:[REDACTED]"),
+        (f"reg/x:glptt-{COMMIT}-{COMMIT}", f"reg/x:[REDACTED]{COMMIT}"),
+        (f"reg/x:shop-glptt-{COMMIT}", "reg/x:shop-[REDACTED]"),
+        (f"reg/x:shopglptt-{COMMIT}", "reg/x:shopglptt-[REDACTED_BLOB]"),
+        (f"reg/x:build-{COMMIT}", f"reg/x:build-{COMMIT}"),
+        (f"reg/glptt-{COMMIT}:{COMMIT}", f"reg/[REDACTED]:{COMMIT}"),
+        (f"glptt-{COMMIT}/x:{COMMIT}@{DIGEST}", f"[REDACTED]/x:{COMMIT}@{DIGEST}"),
         (f"reg/x:v{COMMIT}", "reg/x:[REDACTED_BLOB]"),
         (f"reg/x:{COMMIT}v", "reg/x:[REDACTED_BLOB]"),
         # After a word that announces a secret, nothing does.

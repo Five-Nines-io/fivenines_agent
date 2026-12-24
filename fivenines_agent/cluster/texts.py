@@ -114,10 +114,12 @@ _IMAGE_RE = re.compile(
     r"(@sha(256|512):[0-9a-f]{64,128})?"
 )
 # A commit's id, as a tag: it reads as a token, and says which version runs.
+# Behind "glptt-" it is one: GitLab makes these tokens of 40 digits, the only
+# known ones that have a commit's length.
 _COMMIT_RE = re.compile(
-    r"(?<![0-9A-Za-z])([0-9a-f]{40}(?:[0-9a-f]{24})?)(?![0-9A-Za-z])"
+    r"(?<![0-9A-Za-z])(?<!glptt-)([0-9a-f]{40}(?:[0-9a-f]{24})?)(?![0-9A-Za-z])"
 )
-_SHA1_RE = re.compile(r"(?<![0-9A-Za-z])([0-9a-f]{40})(?![0-9A-Za-z])")
+_SHA1_RE = re.compile(r"(?<![0-9A-Za-z])(?<!glptt-)([0-9a-f]{40})(?![0-9A-Za-z])")
 
 # What the kubelet says of a container it cannot configure, when it names an
 # object and not what the container holds: another of its texts quotes the path
@@ -161,10 +163,10 @@ _TOKEN_RE = re.compile(
     r")"
 )
 
-# A name made of words is no token, whatever it begins with:
-# "glpat-kubernetes-controller-v2". A random one is made so about once in a
-# million at most, but for two kinds: Slack's old ones, whose last part can be
-# ten digits, and GitLab's for incoming mail, made without a capital.
+# A name made of words is no token, whatever it begins with. A random token is
+# made so about once in a million at most, but for two kinds: Slack's old ones,
+# whose last part can be ten digits, and GitLab's for incoming mail, made
+# without a capital.
 _WORDS_RE = re.compile(r"(?!xox|glimt-)(?:(?:[a-z]++[0-9]*+|[0-9]++)(?:[-_.]|\Z))+")
 
 PULL_FAILED = "Failed to pull image "
