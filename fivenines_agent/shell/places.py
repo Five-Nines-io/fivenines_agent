@@ -14,7 +14,7 @@ import fcntl
 import os
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from fivenines_agent.shell.files import Unusable, open_directory
 from fivenines_agent.shell.processes import started_at
@@ -81,11 +81,11 @@ class Places:
         run: str,
         top: str = "/",
         owner: int = 0,
-        ends: Callable[[int, float], bool] = lambda audit, limit: True,
+        ends: Callable[[set[int], float], Iterable[int]] = lambda audits, limit: audits,
     ) -> None:
         """`run` is there already: systemd made it for the socket. `ends` is called
-        with the audit's number of each session that was killed and the seconds
-        that it has, and says whether nothing of it is left: its place is not free
+        with the audit's numbers of the sessions that were killed and the seconds that
+        it has, and gives each one of which nothing is left: its place is not free
         before."""
         self._ends = ends
         self._path = os.path.join(run, "places")
@@ -147,39 +147,38 @@ class Places:
 
     def sweep(self, limit: float) -> None:
         """Ends what is left of the sessions that were killed. It can take seconds:
-        each place is kept by its own lock meanwhile, and the directory is free. Each
-        has its share of the time, and what it does not need goes to those after it:
-        one that cannot be ended never keeps another from being looked at. One that
-        another program is ending is looked at again in the time that is left: it may
-        have had less than it needs."""
+        each place is kept by its own lock meanwhile, and the directory is free. All
+        have the same time, and each is free as soon as nothing of it is left: one that
+        cannot be ended never keeps another. One that another program is ending is
+        looked at again in the time that is left: it may have had less than it needs."""
         until = time.monotonic() + limit
         directory = self._directory()
-        done: set[int] = set()
         try:
-            while True:
-                waits, many = False, 0
-                for number, fd, numbers in self._left(directory):
-                    if number not in done and _is_passing(fd):
-                        many += len(numbers)
-                for number, fd, _ in self._left(directory):
-                    if number in done:
-                        continue
-                    if not _lock(fd):
-                        waits |= _is_passing(fd)
-                        continue
-                    done.add(number)
-                    clean = True
-                    for audit in AUDIT.findall(os.pread(fd, 4096, 0)):
-                        share = (until - time.monotonic()) / max(many, 1)
-                        many -= 1
-                        clean &= self._ends(int(audit), share)
-                    if clean:
-                        os.ftruncate(fd, 0)
-                if not waits or time.monotonic() >= until:
-                    return
+            while self._end_killed(directory, until) and time.monotonic() < until:
                 time.sleep(WAIT_EACH)
         finally:
             os.close(directory)
+
+    def _end_killed(self, directory: int, until: float) -> bool:
+        """Whether another program is at one of them."""
+        waits, ours = False, {}
+        try:
+            for _, fd, _ in self._left(directory):
+                if not _lock(fd):
+                    waits |= _is_passing(fd)
+                elif said := AUDIT.findall(os.pread(fd, 4096, 0)):  # not free since
+                    ours[os.dup(fd)] = {int(audit) for audit in said}
+            audits = set().union(*ours.values())
+            for audit in self._ends(audits, until - time.monotonic()) if audits else ():
+                for fd, numbers in ours.items():
+                    if numbers == {audit}:
+                        os.ftruncate(fd, 0)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    numbers.discard(audit)
+        finally:
+            for fd in ours:
+                os.close(fd)
+        return waits
 
     def has_room(self, most: int) -> bool:
         self.sweep(OPEN_LIMIT)

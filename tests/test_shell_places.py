@@ -107,13 +107,13 @@ def test_two_sessions_never_count_at_the_same_time(run, monkeypatch):
 def test_others_come_and_go_while_what_a_killed_one_left_is_ended(run):
     said = []
 
-    def slow(audit, limit):
+    def slow(audits, limit):
         # Another program, meanwhile: this place is not free, the next one is.
-        said.append(audit)
+        said.extend(audits)
         assert places(run).take(1, 2, KEY) is None
         there = places(run).take(2, 3, KEY)
         there.leave()
-        return True
+        return audits
 
     every = Places(run, run, os.getuid(), slow)
     os.close(every.take(2, 1, KEY)._fd)
@@ -127,7 +127,12 @@ def test_one_that_only_looks_takes_no_place(run):
     """Another session that counts, at the moment at which what a killed one left
     is looked for, or at which this one counts."""
     ended = []
-    every = Places(run, run, os.getuid(), lambda audit, _: not ended.append(audit))
+    every = Places(
+        run,
+        run,
+        os.getuid(),
+        lambda audits, _: [one for one in audits if not ended.append(one)],
+    )
     place = every.take(3, 1, KEY)
     place.leave()
     looks = os.open(f"{run}/places/1", os.O_RDWR)
@@ -170,13 +175,13 @@ class Slow:
     def __init__(self, needs):
         self.needs, self.asked, self.at_work = needs, [], threading.Event()
 
-    def __call__(self, audit, limit):
-        self.asked.append(audit)
+    def __call__(self, audits, limit):
+        self.asked += audits
         self.at_work.set()
         limit = max(limit, 0.0)
         time.sleep(min(limit, self.needs))
         self.needs -= min(limit, self.needs)
-        return not self.needs
+        return [] if self.needs else audits
 
 
 def killed(run, number, pid):
@@ -233,10 +238,37 @@ def test_an_open_session_is_not_waited_for(run, nobody, monkeypatch, pid):
     os.close(held)
 
 
+def test_one_that_another_ended_before_we_had_it_is_free(run, nobody, monkeypatch):
+    """Its number was read, and it is empty at the lock: not kept while we look."""
+    killed(run, 1, nobody)
+    killed(run, 2, nobody)
+    real, taken = module._lock, []
+
+    def lock(fd, *how):
+        if os.readlink(f"/proc/self/fd/{fd}") == f"{run}/places/2":
+            os.ftruncate(fd, 0)
+        return real(fd, *how)
+
+    def ends(audits, limit):
+        assert audits == {1}
+        taken.append(places(run).take(2, 3, KEY))
+        return audits
+
+    monkeypatch.setattr(module, "_lock", lock)
+    Places(run, run, os.getuid(), ends).sweep(10.0)
+    assert taken[0] and text(run, 1) == "" and text(run, 2) == f"pid 3\nkey {KEY}\n"
+    taken[0].leave()
+
+
 def test_a_line_that_was_not_written_whole(run, nobody, monkeypatch):
     """What is there of it can be the number of somebody else's session."""
     ended = []
-    every = Places(run, run, os.getuid(), lambda audit, _: not ended.append(audit))
+    every = Places(
+        run,
+        run,
+        os.getuid(),
+        lambda audits, _: [one for one in audits if not ended.append(one)],
+    )
     place, real = every.take(3, nobody, KEY), os.write
     monkeypatch.setattr(os, "write", lambda fd, data: real(fd, data[:-3]))
     with pytest.raises(OSError, match="could not be written whole"):
@@ -308,11 +340,11 @@ def test_one_that_cannot_be_ended_costs_the_others_nothing(run, monkeypatch):
     monkeypatch.setattr(module, "OPEN_LIMIT", 0.6)
     good, asked = 4_000_000_000, []
 
-    def ends(audit, limit):
-        asked.append(audit)
-        if audit != good:
-            time.sleep(max(limit, 0))  # none is left on a slow machine
-        return audit == good
+    def ends(audits, limit):
+        asked.extend(audits)
+        yield good
+        places(run).take(10, 2, KEY).leave()  # it is free at once, not at the end
+        time.sleep(limit)
 
     every = Places(run, run, os.getuid(), ends)
     for free in range(1, 11):

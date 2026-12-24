@@ -633,9 +633,9 @@ def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     os.waitpid(int(os_pid), 0)
     asked = []
 
-    def ends(audit, _):
-        asked.append(audit)
-        return not there
+    def ends(audits, _):
+        asked.extend(audits)
+        return [] if there else audits
 
     every = Places(fake.machine.run, fake.top, os.getuid(), ends)
     assert not every.has_room(1) and not every.has_room(1)

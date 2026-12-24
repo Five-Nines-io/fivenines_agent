@@ -216,7 +216,7 @@ def session(world):
     here._relayed = types.SimpleNamespace(all_at_once=False)
     here._clock = lambda: 0.0
     here._holds, here._seen, here._unplaced = {}, {}, {}
-    here._at_work = set()
+    here._at_work = {}
     here._unsure = here._finished = False
     here._unsure_until = here._finish_until = running.NEVER
     here._clean_at = running.NEVER
@@ -494,3 +494,31 @@ def test_a_lock_that_goes_from_hand_to_hand(monkeypatch):
     world = World({APT: FRONT}, {1: [("take", DPKG)], 12: [("take", OTHER)]})
     put(monkeypatch, world)
     assert packages.holders(session(world)._machine).missed
+
+
+def test_one_at_work_when_no_look_is_whole_any_more(monkeypatch):
+    """It was seen with the lock, and from then on something cannot be read. Minutes
+    later the person closes: it is waited for, for as long as it runs."""
+    monkeypatch.setattr(running, "UNSURE_LIMIT", 10.0)
+    world, now = World({APT: FRONT}, {}), [0.0]
+    put(monkeypatch, world)
+    here = session(world)
+    here._clock = lambda: now[0]
+    here._terminal, here._locks_at, holds = object(), 0.0, []
+    here._session = types.SimpleNamespace(
+        reason=None, hold_idle=lambda _, at_work: holds.append(at_work)
+    )
+    assert here._look_for_locks()
+    world.fails["the list"] = ALWAYS
+    while now[0] < 300.0:
+        now[0] += running.LOCKS_EVERY
+        assert here._look_for_locks()
+    assert all(holds)
+    for _ in range(100):
+        now[0] += running.FINISH_EVERY
+        assert here._lets_finish(now[0])
+    del world.all[APT]
+    now[0] += running.FINISH_EVERY
+    assert here._lets_finish(now[0])  # who else is there cannot be known
+    now[0] += 10.0
+    assert not here._lets_finish(now[0]) and not here._holds

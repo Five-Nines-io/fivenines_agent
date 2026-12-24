@@ -6,7 +6,7 @@ moment the protocol says, and writes in the system log what root can act on.
 """
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -21,7 +21,7 @@ from fivenines_agent.shell.handshake import (
     refusal,
 )
 from fivenines_agent.shell.places import Place, Places
-from fivenines_agent.shell.processes import end_audit_session
+from fivenines_agent.shell.processes import end_audit_sessions
 from fivenines_agent.shell.settings import (
     Machine,
     Settings,
@@ -95,11 +95,12 @@ def places_of(machine: Machine, say: Callable[[str], None]) -> Places:
     """They end what a session left whose program was killed. systemd ends its unit,
     not a program that sudo moved to another one."""
 
-    def ends(audit: int, limit: float) -> bool:
-        many, clean = end_audit_session(audit, limit)
-        how = "ended" if clean else "not all of them end"
-        say(f"a session left {many} of its processes: {how}")
-        return clean
+    def ends(audits: set[int], limit: float) -> Iterator[int]:
+        for audit, many, clean in end_audit_sessions(audits, limit):
+            how = "ended" if clean else "not all of them end"
+            say(f"a session left {many} of its processes: {how}")
+            if clean:
+                yield audit
 
     return Places(machine.run, machine.top, machine.root, ends)
 
