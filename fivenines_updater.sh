@@ -4453,7 +4453,10 @@ install_tarball() {
             write_status
             return 1
         fi
-        if ! mark_committed "$STAGED_DIR" || ! raise_high_water "$TARGET"; then
+        # What an earlier failure left of this version goes, as when a switch
+        # to it is committed (finish_commit).
+        if ! mark_committed "$STAGED_DIR" || ! raise_high_water "$TARGET" || ! clear_failed "$TARGET" \
+            || ! clear_backoff "$TARGET" || ! clear_disk_tries "$TARGET"; then
             close_install_journal failed
             print_error "Could not record the release as committed."
             write_status

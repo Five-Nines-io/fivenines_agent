@@ -940,8 +940,13 @@ check "installed, and no release record left" "live_is 1.45.4 && [ \"\$(status_o
 # A re-install of the live build puts the release's own definition back
 # (the installers put the previous one back before handing it over).
 printf 'damaged\n' > "$SBX/etc/systemd/system/fivenines-agent.service"
+for record in failed backoff disk_tries; do
+    printf '1.45.4 5 -\n1.44.0 5 -\n' > "$STATE/$record"
+done
 run_updater --install-tarball "$SBX/c.tar.gz" --version 1.45.4
 check "a re-install of the live build repairs its startup definition" "live_is 1.45.4 && grep -q '# release 1.45.4' '$SBX/etc/systemd/system/fivenines-agent.service'"
+check "and clears what an earlier failure left of this version, of no other" "[ \"\$(cat '$STATE/failed' '$STATE/backoff' '$STATE/disk_tries' | sort -u)\" = '1.44.0 5 -' ]"
+rm -f "$STATE/failed" "$STATE/backoff" "$STATE/disk_tries"
 check "a re-install of the live build, its version checked, writes the release record" "[ \"\$(cat '$INSTALL/release_version')\" = 1.45.4 ]"
 # A damaged record is repaired by a re-install of the live build (#403
 # review), and a directory at its name is refused, never moved into.
