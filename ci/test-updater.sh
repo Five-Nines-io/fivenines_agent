@@ -762,15 +762,27 @@ mkfifo "$STATE/journal"
 rm -f "$CFG/update_request"
 run_updater
 rc=$?
-check "another owner, a writable file, a link, a second name, a FIFO: set aside unread, and said" \
-    "[ $rc -eq 0 ] && live_is 1.40.0 && grep -q 'set aside unread in' '$RUN_LOG' && [ \"\$(find '$STATE'/set-aside.* -mindepth 1 | sed 's|.*/||' | sort | tr '\n' ' ')\" = 'committed failed high_water journal min_version ' ]"
+check "another owner, a writable file, a link, a FIFO: set aside unread, and said" \
+    "[ $rc -eq 0 ] && live_is 1.40.0 && grep -q 'set aside unread in' '$RUN_LOG' && [ \"\$(find '$STATE'/set-aside.* -mindepth 1 | sed 's|.*/||' | sort | tr '\n' ' ')\" = 'failed high_water journal min_version ' ]"
 check "none of them counts: no floor nor mark of theirs, what the link names as it was" \
     "! grep -rqs '99.0.0' '$STATE'/min_version '$STATE'/high_water && [ \"\$(cat /root/elsewhere)\" = '1.40.0 -' ]"
 check "a write cut before its rename is cleared, a name that is no record's is not" \
     "[ ! -e '$STATE/.last.AbCd12' ] && [ -e '$STATE/.other.AbCd12' ]"
 run_updater
 check "said once" "! grep -q 'set aside' '$RUN_LOG'"
-rm -rf "$STATE" "$SBX/second-name" /root/elsewhere
+# A backup of hard links, taken while a switch is open: each record is still
+# root's alone. The floor is above what the live release states: read again
+# from it, it would come back lower.
+printf 'version=1.39.9\n' > "$STATE/min_version"
+: > "$SBX/crash_at_switching"
+request 1.42.0
+run_updater
+rm -f "$CFG/update_request"
+cp -al "$STATE" "$SBX/state-backup"
+run_updater
+check "a backup of hard links (cp -al): the open switch is resumed, the floor as it was" \
+    "live_is 1.40.0 && ! grep -q 'set aside' '$RUN_LOG' && grep -q '1.42.0 was interrupted while switching' '$RUN_LOG' && ! grep -q '^phase=switching' '$STATE/journal' && grep -qx 'version=1.39.9' '$STATE/min_version'"
+rm -rf "$STATE" "$SBX/second-name" "$SBX/state-backup" /root/elsewhere
 mv "$SBX/state-saved" "$STATE"
 
 half 1 1.40.0

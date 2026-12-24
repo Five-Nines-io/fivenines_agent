@@ -1159,9 +1159,9 @@ clear_backoff() {
 
 # The switches to version $1 that ended on a full disk, per version:
 # "<version> <count> <retry nonce>". Counted BEFORE each switch
-# (count_switch), since a full disk may refuse it after; put back when
-# something else ended the switch (forget_switch), gone once the version is
-# committed.
+# (count_switch), since a full disk may refuse it after, and once the journal
+# holds the count it replaces: put back when something else ended the switch
+# (forget_switch), gone once the version is committed.
 disk_tries() {
     dt_count=$(field_of disk_tries "$1" 2)
     if valid_uint "$dt_count"; then
@@ -1182,11 +1182,9 @@ counted_switch() {
     [ "$J_MODE" = "update" ] || [ "$J_MODE" = "switch" ]
 }
 
-# J_TRIES: the count before this switch, kept in its journal.
+# J_TRIES: the count before this switch, already in its journal.
 count_switch() {
-    J_TRIES=""
     counted_switch || return 0
-    J_TRIES=$(disk_tries "$TARGET")
     replace_line disk_tries "$TARGET" "$TARGET $((J_TRIES + 1)) ${REQ_RETRY:--}"
 }
 
@@ -2531,11 +2529,12 @@ health_timeout() {
 
 # Is there room for a switch (SWITCH_ROOM_KB, SWITCH_ROOM_INODES), as the
 # agent's account counts it (df's Available leaves out the blocks root alone
-# may use), in each directory it writes in? A free space that cannot be read
-# is none (the downloads' rule); a file system that counts no inodes (btrfs)
-# is read on its space alone.
+# may use), in each directory it writes in (ACTIVE_DIR: the release's updater
+# once it is committed)? A free space that cannot be read is none (the
+# downloads' rule); a file system that counts no inodes (btrfs) is read on its
+# space alone.
 room_for_switch() {
-    for rfs_dir in "$AGENT_CONFIG_DIR" "$STATE_DIR" "$INSTALL_DIR" "${AGENT_UNIT%/*}"; do
+    for rfs_dir in "$AGENT_CONFIG_DIR" "$STATE_DIR" "$INSTALL_DIR" "$ACTIVE_DIR" "${AGENT_UNIT%/*}"; do
         if [ -z "$rfs_dir" ]; then
             continue
         fi
@@ -3510,15 +3509,19 @@ reconcile() {
     esac
 }
 
+# No room to switch to TARGET, and nothing live changed. Whoever asked:
+# --update-now skips the backoff, never this.
+refuse_for_disk() {
+    discard_staged
+    back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN" || true
+    log "update to ${TARGET}: failed (disk_space)"
+    last_record "$TARGET" "$(live_version)" failed disk_space
+}
+
 # Move to version TARGET (release dir STAGED_DIR, staged or committed).
 run_switch() {
-    if counted_switch && { ! room_for_switch || ! count_switch; }; then
-        # Nothing live changed. Whoever asked: --update-now skips the
-        # backoff, never this.
-        discard_staged
-        back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN" || true
-        log "update to ${TARGET}: failed (disk_space)"
-        last_record "$TARGET" "$(live_version)" failed disk_space
+    if counted_switch && ! room_for_switch; then
+        refuse_for_disk
         return 1
     fi
     J_TARGET="$TARGET"
@@ -3533,11 +3536,20 @@ run_switch() {
         # Nothing ran before: nothing to roll back to.
         J_MODE=first
     fi
+    J_TRIES=""
+    if counted_switch; then
+        J_TRIES=$(disk_tries "$TARGET")
+    fi
     J_PHASE=staged
     if ! journal_save; then
-        forget_switch
         discard_staged
         switch_back_off
+        return 1
+    fi
+    if ! count_switch; then
+        refuse_for_disk
+        J_PHASE=closed
+        journal_save || true
         return 1
     fi
     last_record "$J_TARGET" "$J_FROM" in_progress ""
@@ -3623,10 +3635,11 @@ fetch_and_stage() {
         return 1
     }
     TXN_END=$(($(now) + TXN_DEADLINE))
-    load_manifest || return 1
     # Room for the download before it starts: a request must never make
     # root fill the disk (and its reserved blocks) with a tarball. What a
-    # killed stage left goes first.
+    # killed stage left goes first. The manifest too: with room for it but
+    # not for the key beside it, a sound signature would not verify, and
+    # `signature` is held against the release.
     remove_leftover_trees
     if ! room_for_switch; then
         FAIL_RESULT=failed
@@ -3640,6 +3653,7 @@ fetch_and_stage() {
         FAIL_REASON=disk_space
         return 1
     fi
+    load_manifest || return 1
     fs_cap=$(((fs_free - DOWNLOAD_SPARE_KB) * 1024))
     if [ "$fs_cap" -gt "$TARBALL_CAP" ]; then
         fs_cap="$TARBALL_CAP"
@@ -4203,11 +4217,13 @@ clean_state_dir() {
 }
 
 # What is not root's alone in the state directory (another owner, group or
-# others may write it, a link, a file with a second name, neither a file nor
-# a directory): a restored backup, a chown -R.
+# others may write it, a link, neither a file nor a directory): a restored
+# backup, a chown -R. A second name (a backup made of hard links) gives
+# nobody the right to write the file: such a record counts, or the floor and
+# an open journal would be lost with it.
 foreign_state() {
     find "$STATE_DIR" -mindepth 1 -maxdepth 1 \( ! -user 0 -o -type l -o -perm -020 -o -perm -002 \
-        -o \( -type f ! -links 1 \) -o ! \( -type f -o -type d -o -type l \) \) "$@" 2> /dev/null
+        -o ! \( -type f -o -type d -o -type l \) \) "$@" 2> /dev/null
 }
 
 # Moved unread into a directory of root's own, and said: each record then

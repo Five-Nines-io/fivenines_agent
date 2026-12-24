@@ -823,13 +823,16 @@ echo "=== a full disk while a release is judged ==="
 tries_of() {
     sed -n "s/^$1 //p" "$INST/updater/disk_tries" 2> /dev/null
 }
+small_home() {
+    [ "$(stat -c '%d' "$HOME")" != "$(stat -c '%d' /)" ] && [ "$(df -Pk "$HOME" | awk 'NR == 2 { print $2 }')" -le 1048576 ]
+}
 no_way_back() {
     [ ! -L "$INST/current.fivenines-back" ]
 }
 # A tick every 10 s, two needed: the first one alone is there when the disk
 # fills.
 make_release 1.52.0 slow
-if [ "$(stat -c '%d' "$HOME")" = "$(stat -c '%d' /)" ] || [ "$(df -Pk "$HOME" | awk 'NR == 2 { print $2 }')" -gt 1048576 ]; then
+if ! small_home; then
     fail "$HOME is not a small file system of its own: nothing here fills another one"
 else
     RUN_LOG=$(mktemp)
@@ -858,7 +861,34 @@ else
     request 1.52.0 after-the-disk
     run_updater
     check "a new retry nonce brings it back, its count gone" "live_is 1.52.0 && last_is 1.52.0 installed && [ -z \"\$(tries_of 1.52.0)\" ] && no_way_back"
-    rm -rf "$SBX/filler" "$SBX"/full_at_*
+    # The journal first, with the count it replaces: a run cut there has not
+    # spent the last try.
+    make_release 1.52.1 healthy
+    printf '1.52.1 4 -\n' > "$INST/updater/disk_tries"
+    : > "$SBX/crash_at_staged"
+    request 1.52.1
+    run_updater
+    check "a run cut before its try is counted: not counted" "grep -q '^phase=staged' '$INST/updater/journal' && [ \"\$(tries_of 1.52.1)\" = '4 -' ]"
+    rm -f "$CFG/update_request"
+    run_updater
+    check "nor once the next run closes it" "live_is 1.52.0 && last_is 1.52.1 failed interrupted && [ \"\$(tries_of 1.52.1)\" = '4 -' ]"
+    # Room for a few small files alone: whichever of the manifest, its
+    # signature and the key does not fit, the release is not blamed.
+    request 1.52.1
+    BLAMED=""
+    for blocks in 2 3 4 5; do
+        rm -f "$INST/updater/backoff"
+        mkdir "$SBX/filler"
+        dd if=/dev/zero of="$SBX/filler/spare" bs=4096 count="$blocks" 2> /dev/null
+        dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+        dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
+        rm -f "$SBX/filler/spare"
+        run_updater
+        last_is 1.52.1 failed disk_space || BLAMED="$BLAMED $blocks:$(status_of last_result)/$(status_of last_reason)"
+        rm -rf "$SBX/filler"
+    done
+    check "a few blocks left: the disk's, never the signature's (${BLAMED:-none})" "[ -z '$BLAMED' ] && live_is 1.52.0"
+    rm -rf "$SBX/filler" "$SBX"/full_at_* "$INST/updater/backoff"
     rm -f "$RUN_LOG" "$FULL_PROOF" "$CFG/update_request"
     RUN_LOG="$SBX/last.log"
 fi
@@ -928,6 +958,10 @@ check "no agent runs: no second window, rolled back" "live_is 1.53.1 && ! grep -
 # Not a block left on the sandbox's file system (without an inode the run
 # could not take the installation's lock, a link in it).
 fill_disk() {
+    if ! small_home; then
+        fail "$HOME is not a small file system of its own: nothing here fills another one"
+        return 0
+    fi
     mkdir "$SBX/filler"
     dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
     dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
