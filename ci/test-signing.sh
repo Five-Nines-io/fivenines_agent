@@ -1671,12 +1671,16 @@ for _ar in "$MOVE/arbase/armade/sub/inst" "$MOVE/arkeep" "$MOVE/arshared/inst"; 
   : > "$_ar/releases/.fivenines-updater"
   : > "$_ar/updater/.fivenines-updater"
   for _f in start.sh stop.sh status.sh logs.sh refresh.sh fivenines_updater.sh updater.conf; do : > "$_ar/$_f"; done
+  ln -s /nowhere "$_ar/current.fivenines-back"
 done
+# Only a link of that name is the updater's.
+rm "$MOVE/arkeep/current.fivenines-back"
+: > "$MOVE/arkeep/current.fivenines-back"
 : > "$MOVE/arkeep/notes.txt"
 : > "$MOVE/arkeep/agent.log"
 check "--from-system takes back the installation it wrote when its agent cannot run, and only that" \
   "$(AR_CFG="$MOVE/armade-cfg" agent_runs "$MOVE/arbase/armade/sub/inst" "$MOVE/arbase/armade")|$([ -e "$MOVE/arbase/armade" ] && echo made)$([ -d "$MOVE/arbase" ] && echo base)$([ -d "$MOVE/armade-cfg" ] && echo cfg)|$(agent_runs "$MOVE/arkeep")|$(move_names "$MOVE/arkeep")|$([ -d "$MOVE/arkeep.cfg" ] && echo cfg)" \
-  "1|1|basecfg|1|1|agent.log notes.txt |cfg"
+  "1|1|basecfg|1|1|agent.log current.fivenines-back notes.txt |cfg"
 # Both directories made under one parent this run made too: it goes once
 # both are gone, whichever is removed first.
 check "--from-system takes back a parent it made for both directories" \
@@ -2402,6 +2406,8 @@ for _f in start.sh stop.sh status.sh logs.sh refresh.sh agent.pid agent.log \
   fivenines-agent-linux-amd64/fivenines-agent-linux-amd64; do
   : > "$MOVE_UI/$_f"
 done
+# The updater's own, beside current: a link (a switch cut short left it).
+ln -s /nowhere "$MOVE_UI/current.fivenines-back"
 printf 'the operator keeps notes here\n' > "$MOVE_UI/notes.txt"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.Xy12Zw dpkg_log_cursor \
@@ -2422,15 +2428,18 @@ printf '%s\n' '0 * * * * echo other' "@reboot $MOVE_UI/start.sh" \
   '@reboot ~/.local/fivenines/start.sh' '@reboot $HOME/.local/fivenines/start.sh' \
   '@reboot ${HOME}/.local/fivenines/start.sh' '0 3 * * * /usr/local/bin/fivenines-db-backup' \
   > "$MOVE/crontab"
-(
-  # shellcheck source=/dev/null
-  . "$MOVE/from_user.sh"
-  FROM_USER_NAME=alice
-  FROM_USER_HOME="$MOVE_HOME"
-  USER_INSTALL_DIR="$MOVE_UI"
-  USER_CONFIG_DIR="$MOVE_UC"
-  remove_user_installation > "$MOVE/out" 2>&1
-)
+from_user_remove() {
+  (
+    # shellcheck source=/dev/null
+    . "$MOVE/from_user.sh"
+    FROM_USER_NAME=alice
+    FROM_USER_HOME="$MOVE_HOME"
+    USER_INSTALL_DIR="$MOVE_UI"
+    USER_CONFIG_DIR="$MOVE_UC"
+    remove_user_installation > "$MOVE/out" 2>&1
+  )
+}
+from_user_remove
 check "--from-user removes the installer's and the agent's files only, and keeps .env and .env.system" \
   "$(move_names "$MOVE_UI")|$(move_names "$MOVE_UC")|$(grep -c '^Kept ' "$MOVE/out")" \
   "notes.txt |.env .env.system |2"
@@ -2442,6 +2451,12 @@ if [ -n "$MOVE_RESTARTED" ]; then
 fi
 check "--from-user drops the crontab lines that start it, however spelled, and only those" \
   "$(tr '\n' '|' < "$MOVE/crontab")" "0 * * * * echo other|0 3 * * * /usr/local/bin/fivenines-db-backup|"
+# Only a link of that name is the updater's.
+printf 'the user keeps this\n' > "$MOVE_UI/current.fivenines-back"
+from_user_remove
+check "--from-user keeps a file of the user's named as the updater's link beside current" \
+  "$(move_names "$MOVE_UI")|$(cat "$MOVE_UI/current.fivenines-back")" \
+  "current.fivenines-back notes.txt |the user keeps this"
 # Value: protects=--from-user removes every file the user-level scripts write in their install directory;
 #   fails_when=fivenines_setup_user.sh or fivenines_update_user.sh starts writing another $INSTALL_DIR file and remove_user_installation's list is not updated;
 #   why_new=the removal check above creates its files from the same list it checks; seam=none;
@@ -2452,9 +2467,10 @@ _written=$(grep -ho '\$INSTALL_DIR/[A-Za-z0-9_.-]*' "$ROOT/fivenines_setup_user.
   | sed 's|^\$INSTALL_DIR/||;s|\.*$||' | grep . | LC_ALL=C sort -u | tr '\n' ' ')
 # The user updater's directories (releases/, updater/) go whole, by name; the
 # list also holds what the updater and the agent write there (updater.lock,
-# updater.log), which the installers do not name.
+# updater.log), which the installers do not name. current.fivenines-back is
+# removed apart, when it is a link (checked above).
 _unremoved=$(for _w in $_written; do
-  case " $(sed -n 's/^USER_INSTALL_FILES="\(.*\)"$/\1/p' "$ROOT/fivenines_setup.sh") releases updater " in
+  case " $(sed -n 's/^USER_INSTALL_FILES="\(.*\)"$/\1/p' "$ROOT/fivenines_setup.sh") releases updater current.fivenines-back " in
     *" $_w "*) ;;
     *) printf '%s ' "$_w" ;;
   esac

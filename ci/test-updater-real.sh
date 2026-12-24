@@ -434,6 +434,17 @@ echo "    9.0.4 rolled back ${early_took} s after its service was restarted"
 check "the reason is the crash loop, found within 90 seconds" "[ \"\$(status_of last_reason)\" = crash_loop ] && [ $early_took -le 90 ]"
 check "the updater's log names the processes that ended" "ends_logged 'before its first report'"
 check "the launcher points at 9.0.1 again after 9.0.4" "[ \"\$(live_version)\" = 9.0.1 ] && ! grep -rq 'CONFIG_DIR=/nonexistent' /etc/systemd/system/fivenines-agent.service /etc/init.d/fivenines-agent 2> /dev/null"
+# The copy prepared beside it waits at 600: OpenRC runs its file, systemd
+# reads its own.
+if [ "$INIT" = systemd ]; then
+    DEFINITION=/etc/systemd/system/fivenines-agent.service
+    DEFINITION_MODE=644
+else
+    DEFINITION=/etc/init.d/fivenines-agent
+    DEFINITION_MODE=755
+fi
+check "its service definition is back with its mode ($DEFINITION_MODE), nothing beside it" \
+    "[ \"\$(stat -c %a $DEFINITION)\" = $DEFINITION_MODE ] && [ ! -e $DEFINITION.fivenines-back ]"
 check "9.0.1 runs and reports again after 9.0.4" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 check "9.0.4's oldest accepted version stays recorded, 9.0.1 now below it" "min_version_is 9.0.2"
 check "the status names it, and lists no release below it" \
