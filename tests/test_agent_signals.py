@@ -87,14 +87,24 @@ def test_exit_signals_set_the_exit_event_only(fresh_events, signame):
 def test_sighup_requests_a_capability_refresh_without_exiting(fresh_events):
     fake, handlers = _run_setup_signals()
 
-    with patch("fivenines_agent.agent.log") as mock_log:
-        handlers[fake.SIGHUP](fake.SIGHUP, None)
+    handlers[fake.SIGHUP](fake.SIGHUP, None)
 
     assert fresh_events.refresh.is_set()
     assert not fresh_events.exit.is_set()
-    mock_log.assert_called_once_with(
-        "Received SIGHUP - will refresh capabilities", "info"
-    )
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_handler_writes_nothing(fresh_events, monkeypatch, signame):
+    """It can come in the middle of a print(), and on a full pipe its own would
+    wait for ever, with nothing able to get past it."""
+    fake, handlers = _run_setup_signals()
+    stdout = MagicMock()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    with patch("fivenines_agent.debug.log_level", return_value="debug"):
+        handlers[getattr(fake, signame)](getattr(fake, signame), None)
+
+    assert stdout.mock_calls == []
 
 
 # --- _load_file (TOKEN at startup) ---

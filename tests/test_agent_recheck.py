@@ -334,7 +334,8 @@ def _waits_under_fake_clock(agent, running_time):
 
     def wait(timeout):
         waits.append(timeout)
-        clock[0] += timeout
+        # A real wait ends a little after its time, never on it to the last bit.
+        clock[0] += timeout + 1e-9
 
     with patch.object(agent_module, "exit_event") as fake_event, patch.object(
         agent_module.time, "monotonic", lambda: clock[0]

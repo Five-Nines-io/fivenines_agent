@@ -504,7 +504,8 @@ class _FakeExitEvent:
 
     def wait(self, timeout):
         self.waits.append(timeout)
-        self.clock[0] += timeout
+        # A real wait ends a little after its time, never on it to the last bit.
+        self.clock[0] += timeout + 1e-9
         return self.stop_after is not None and self.clock[0] >= self.stop_after
 
 
@@ -598,8 +599,8 @@ def test_the_sliced_wait_works_without_a_watchdog():
     agent = make_agent()
     agent.config = {"enabled": True, "interval": 100}
     waits, slept = _wait_under_fake_clock(agent, 0)
-    assert waits == [30, 30, 30, 10]
-    assert slept == 100
+    assert waits == pytest.approx([30, 30, 30, 10])
+    assert slept == pytest.approx(100)
 
 
 # Value: protects=the watchdog is fed after the config fetch and between the

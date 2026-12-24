@@ -202,6 +202,67 @@ def test_a_page_in_chunks_and_one_that_ends_with_the_connection():
     assert read_from(old + PAGE[:-1]) == failed("http_error")
 
 
+@pytest.mark.parametrize("whole", [True, False])
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Transfer-Encoding: chunked ",
+        "Transfer-Encoding: gzip, chunked",
+        "Transfer-Encoding: chun",
+        "Transfer-Encoding:",
+        "Content-Length: {0}, {0}",
+        "Content-Length: -{0}",
+        "Content-Length:",
+        # The first is not read as chunks, so the second is not the page's.
+        "Transfer-Encoding: x\r\nContent-Length: {0}",
+        # Two that differ: a page cut at the first would pass for whole.
+        "Content-Length: 1\r\nContent-Length: {0}",
+        # A line that is no header, and all that follows it is not seen.
+        "Content-Length : {0}",
+        "Transfer-Encoding : chunked",
+        "X Powered: 1\r\nContent-Length: {0}",
+        "no header\r\nContent-Length: {0}",
+        "X: 1\r\r\nContent-Length: {0}",
+        "X: 1\r\r2\r\nContent-Length: {0}",
+    ],
+)
+def test_a_page_whose_end_is_not_understood(header, whole):
+    """http.client passes over such a header: the page would end with the
+    connection, wherever it is cut."""
+    head = "HTTP/1.1 200 OK\r\n" + header.format(len(PAGE)) + "\r\n\r\n"
+    page = PAGE if whole else PAGE.split(b"\n")[0] + b"\n"
+    assert read_from(head.encode() + page) == failed("http_error")
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Transfer-Encoding: Chunked\r\nContent-Length: 1",
+        "Content-Length: {0} ",
+        "content-length: {0}\r\nContent-Length: {0}",
+        # Lines that are wrong or old, and hide nothing.
+        ": 1\r\nContent-Length: {0}",
+        "X:\r\n folded\r\nY: \xe9\r\nContent-Length: {0}",
+    ],
+)
+def test_a_page_whose_end_is_said_another_way(header):
+    head = "HTTP/1.1 200 OK\r\n" + header.format(len(PAGE)) + "\r\n\r\n"
+    page = PAGE
+    if "Chunked" in header:
+        page = b"%x\r\n%s\r\n0\r\n\r\n" % (len(PAGE), PAGE)
+    assert read_from(head.encode() + page).outcome == "scraped"
+
+
+def test_an_answer_cut_inside_its_headers():
+    answer = ok(PAGE)
+    length = answer.index(b"Content-Length: ")
+    # Its length is not all there, or not at all.
+    for cut in (len("Content-Length:"), len("Content-Length: 1")):
+        assert read_from(answer[: length + cut]) == failed("http_error")
+    # Nothing says that a page was to come.
+    assert read_from(b"HTTP/1.1 200 OK\r\nContent-Ty") == failed("not_node_exporter")
+
+
 def test_a_page_in_chunks_whose_last_line_is_not_ended():
     def chunked(page):
         head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"

@@ -35,9 +35,16 @@ def test_sighup_triggers_force_refresh_and_banner():
     before = dict(agent.static_data)
 
     agent_module.refresh_permissions_event.set()
-    with patch("fivenines_agent.agent.print_capabilities_banner") as banner:
+    with patch("fivenines_agent.agent.print_capabilities_banner") as banner, patch(
+        "fivenines_agent.agent.log"
+    ) as mock_log:
         agent._handle_sighup_refresh()
 
+    # Said here, since the signal's handler writes nothing.
+    assert mock_log.call_args_list[0].args == (
+        "Received SIGHUP - will refresh capabilities",
+        "info",
+    )
     agent.permissions.force_refresh.assert_called_once()
     banner.assert_called_once()
     # The handler does not touch static_data itself anymore.

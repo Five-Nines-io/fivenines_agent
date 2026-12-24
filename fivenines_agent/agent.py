@@ -257,12 +257,13 @@ _DRY_RUN_CONFIG = {
 }
 
 
+# A handler only sets its flag. It runs in the middle of anything, a print()
+# included, and its own could wait for ever on a full pipe.
 def _on_exit_signal(signum, frame):
     exit_event.set()
 
 
 def _on_sighup(signum, frame):
-    log("Received SIGHUP - will refresh capabilities", "info")
     refresh_permissions_event.set()
 
 
@@ -926,6 +927,7 @@ class Agent:
         config) so it stays responsive even when the backend is unreachable."""
         if refresh_permissions_event.is_set():
             refresh_permissions_event.clear()
+            log("Received SIGHUP - will refresh capabilities", "info")
             self.permissions.force_refresh()
             # capabilities/reasons/pending are republished by
             # _apply_config_driven_refresh, which always runs later this same
@@ -1143,9 +1145,9 @@ class Agent:
 
     @staticmethod
     def _show_payload(data):
-        """Log the whole payload. One that cannot be written costs this line
-        alone: whether it leaves is serialize_payload's to say. A dry run
-        is there to print it, and fails without it."""
+        """Log the whole payload. One that cannot be written as JSON costs this
+        line alone: whether it leaves is serialize_payload's to say. A dry run
+        is there to print it, and fails on it."""
         try:
             log(json.dumps(data, indent=2), "debug")
         except Exception as e:
@@ -1169,18 +1171,18 @@ class Agent:
         watchdog before each (#392): the unit's WatchdogSec=90 killed an agent
         whose interval left more than 90s to sleep, every tick. The feed
         before the first slice also covers the tick's last synchronous send,
-        whose attempt can run past the ladder's budget.
+        whose attempt can run past the ladder's budget. A feed that takes all
+        that was left is followed by no wait.
         """
         interval = self._collection_interval(self.config)
         ended = time.monotonic()
-        rest_end = ended + 0.1
         sleep_time = max(interval - (ended - start), 0.1)
         log(f"Running time: {ended - start:.3f}s", "debug")
         log(f"Sleeping time: {sleep_time * 1000:.0f} ms", "debug")
 
         def left():
             now = time.monotonic()
-            return max(interval - (now - start), rest_end - now)
+            return max(interval - (now - start), 0.1 - (now - ended))
 
         while left() > 0:
             if self._watchdog is not None:

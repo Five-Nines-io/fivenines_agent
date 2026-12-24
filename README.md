@@ -2034,10 +2034,10 @@ reachable, the capabilities banner reports the exact path it tried.
 
 ### Refreshing Capabilities After Permission Changes
 
-The agent automatically re-probes capabilities every 5 minutes. If you make permission changes and want immediate detection:
+The agent automatically re-probes capabilities every 5 minutes. After a permission change you can ask for it sooner. A restart does it at once, except for what sudo refused (see below). `SIGHUP` does it at the start of the agent's next round, once the round under way and its wait are over (within a minute or so at the default interval):
 
 ```bash
-# Send SIGHUP to refresh capabilities without restart
+# Send SIGHUP to refresh capabilities at the next round, without restart
 sudo kill -HUP $(pgrep -f fivenines_agent)
 
 # Or restart the service
@@ -2833,7 +2833,8 @@ implicit `.service` on both sides of the match, so `nginx` and `nginx.service`
 are the same entry. With a policy in force the agent also matches at most 200
 units per tick out of whatever the server asked for, and refuses the rest --
 reported as refusals, not dropped silently. Edits are picked up on the next
-collection tick -- no restart needed -- and `SIGHUP` applies them immediately.
+collection tick -- no restart needed. `SIGHUP` applies them at the start of that
+same tick, not sooner.
 
 Refused units are also reported **in the payload** (`refused_units`), not just
 in the agent's own journal: a unit that was never read must not render on the

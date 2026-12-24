@@ -38,16 +38,6 @@ def test_the_flag():
     assert time.monotonic() - before >= 0.04
 
 
-def test_a_wait_under_way_is_woken():
-    flag = SignalFlag()
-    timer = threading.Timer(0.05, flag.set)
-    timer.start()
-    before = time.monotonic()
-    assert flag.wait(20) is True
-    assert time.monotonic() - before < 10
-    timer.join()
-
-
 def interrupted_at(line, act, handler, patience):
     """Run `act` with `handler` called before its line number `line`, in it or
     in what it calls, as Python calls a signal's: on the same thread, with
@@ -128,30 +118,62 @@ from fivenines_agent.signal_flag import SignalFlag
 print([SignalFlag().wait(timeout) for timeout in (0, -0.5, -1)])
 """
 
+# waiting(frame): whether that thread is on the line of the system's wait.
+WAITING = """
+import inspect, random, signal, sys, threading, time
+from fivenines_agent.signal_flag import SignalFlag
+source, first = inspect.getsourcelines(SignalFlag.wait)
+at = first + ["timeout=" in line for line in source].index(True)
+def waiting(frame):
+    return frame.f_code is SignalFlag.wait.__code__ and frame.f_lineno == at
+flag = SignalFlag()
+"""
+
+WOKEN = """
+found, main = [], threading.get_ident()
+def wake():
+    while not waiting(sys._current_frames()[main]):
+        time.sleep(0.001)
+    time.sleep(0.1)
+    found.append(waiting(sys._current_frames()[main]))
+    flag.set()
+threading.Thread(target=wake, daemon=True).start()
+before = time.monotonic()
+found.append(flag.wait(20))
+print(found, time.monotonic() - before < 10)
+"""
+
 # SIGHUP's handler, slow, ends after the time of the loop's wait on the other
 # flag: that wait must end then, and not begin again without an end.
 LATE = """
-import signal, time
-from fivenines_agent.signal_flag import SignalFlag
-flag = SignalFlag()
-signal.signal(signal.SIGALRM, lambda *_: time.sleep(0.3))
-signal.setitimer(signal.ITIMER_REAL, 0.1)
-print(flag.wait(0.2))
+interrupted = []
+def slow(_signum, frame):
+    interrupted.append(waiting(frame))
+    time.sleep(0.3)
+signal.signal(signal.SIGALRM, slow)
+# Again when the signal came before the wait.
+while True not in interrupted:
+    signal.setitimer(signal.ITIMER_REAL, 0.1)
+    answer = flag.wait(0.2)
+print(answer)
 """
 
+# How many waits a signal ended, in a second and a half or more on a slow
+# machine. Were they to last to their end, there would be ten at most.
 STORM = """
-import random, signal, time
-from fivenines_agent.signal_flag import SignalFlag
-flag = SignalFlag()
-signal.signal(signal.SIGALRM, lambda *_: flag.set())
-rounds, end = 0, time.monotonic() + 1.5
-while time.monotonic() < end:
+ended = 0
+def ring(_signum, frame):
+    global ended
+    ended += waiting(frame)
+    flag.set()
+signal.signal(signal.SIGALRM, ring)
+start = time.monotonic()
+while time.monotonic() - start < (1.5 if ended > 20 else 20):
     flag.clear()
-    signal.setitimer(signal.ITIMER_REAL, random.uniform(0.000005, 0.0003))
-    while not flag.wait(0.05):
+    signal.setitimer(signal.ITIMER_REAL, random.uniform(0.000005, 0.001))
+    while not flag.wait(2):
         pass
-    rounds += 1
-print(rounds)
+print(ended)
 """
 
 
@@ -168,6 +190,10 @@ def printed_by(script):
     return ran.stdout.strip()
 
 
+def test_a_wait_under_way_is_woken():
+    assert printed_by(WAITING + WOKEN) == "[True, True] True"
+
+
 def test_no_time_left_is_no_wait():
     assert printed_by(NO_TIME) == "[False, False, False]"
 
@@ -179,9 +205,9 @@ real_signals = pytest.mark.skipif(
 
 @real_signals
 def test_a_handler_that_ends_after_the_time_of_the_wait():
-    assert printed_by(LATE) == "False"
+    assert printed_by(WAITING + LATE) == "False"
 
 
 @real_signals
 def test_a_storm_of_real_signals():
-    assert int(printed_by(STORM)) > 20
+    assert int(printed_by(WAITING + STORM)) > 20

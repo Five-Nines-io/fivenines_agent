@@ -167,6 +167,15 @@ def test_a_tick_longer_than_the_interval_is_followed_by_a_short_rest(
     assert world.waits[:3] == pytest.approx([0.1] * 3)
 
 
+def test_a_rest_is_not_one_bit_short():
+    """40317.93 + 0.1 is 40318.03, and 40318.03 - 40317.93 is
+    0.09999999999854481."""
+    world = World(interval=5, collecting=6.0, packing=0.0, now=40311.93)
+    world.run(2)
+    assert world.ends[0] == 40317.93
+    assert 0.1 <= world.starts[1] - world.ends[0] < 0.101
+
+
 @pytest.mark.parametrize("wakes_early", [0.0, 0.01])
 @pytest.mark.parametrize("packing", [0.0, 0.8, 4.0, 30.0])
 def test_two_ticks_never_overlap(packing, wakes_early):
@@ -174,7 +183,7 @@ def test_two_ticks_never_overlap(packing, wakes_early):
     world.wakes_early = wakes_early
     world.run(5)
     for end, following in zip(world.ends, world.starts[1:]):
-        assert following >= end + 0.1 - 1e-9
+        assert following - end >= 0.1
 
 
 @pytest.mark.parametrize("jump", [86400 * 365, -86400 * 365, 3600, -3600])

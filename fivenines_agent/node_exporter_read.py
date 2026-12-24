@@ -484,6 +484,8 @@ def _get(sock, target):
         # As Prometheus: a 206 is a part of a page, and would pass for one.
         if response.status != 200:
             raise _Failed(HTTP_ERROR)
+        if _end_unread(response):
+            raise _Failed(HTTP_ERROR)
         left = sock.deadline - time.monotonic()
         page = _Page(response)
         found = parse(iter_capped_body(page, MAX_PAGE_BYTES, left), target.families)
@@ -498,9 +500,28 @@ def _get(sock, target):
     # Before its last line is judged: a web page need not end that one.
     if found is None:
         raise _Failed(NOT_NODE_EXPORTER)
-    if page.unfinished:
+    # http.client stops at a line it cannot read as a header, and keeps it here
+    # with all that follow: the length of the page can be one of them.
+    if page.unfinished or response.headers.get_payload():
         raise _Failed(HTTP_ERROR)
     return found
+
+
+def _end_unread(response):
+    """Whether the answer says where its page ends in words http.client passes
+    over: "chunked " with a blank after it, "Content-Length: 88, 88". It then
+    takes the end of the connection for the page's, and a page cut between two
+    lines for a whole one. Of two lengths that differ it believes the first."""
+    if response.chunked:
+        return False
+    lengths = {
+        value.strip() for value in response.headers.get_all("content-length", ())
+    }
+    return (
+        "transfer-encoding" in response.headers
+        or len(lengths) > 1
+        or (bool(lengths) and response.length is None)
+    )
 
 
 class _Page:
