@@ -332,8 +332,9 @@ def test_a_page_past_the_cap_does_not_stay_in_memory(kubernetes, monkeypatch):
         gc.enable()
 
 
-def test_the_cap_fits_the_memory_of_the_pod():
-    """256 MB, for an answer that weighs up to 16 times its text once parsed."""
+def test_the_cap_on_an_answer():
+    """An answer weighs up to 16 times its text once parsed: a quarter of the
+    pod's 256 MB. No memory is measured here."""
     assert api.BODY_MAX * 16 <= 64 * 1024 * 1024
 
 

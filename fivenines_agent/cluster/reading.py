@@ -382,10 +382,11 @@ class _Pass:
             )
 
     def _pods(self, items, kept):
-        now = _now()
         mounts = {}
         self._between.clear()
         for item in items:
+            # After the answer that holds it: a pod can be younger than the call.
+            now = _now()
             if pods.is_listed(item, now):
                 row = pods.pod(item, now, self._reader.loops)
                 kept.add_problems_first(row, is_problem("pods", row))
@@ -399,15 +400,19 @@ class _Pass:
 
     def _finish_pods(self):
         """Name each pod's workload, and remember since when pods loop."""
-        loops = self._between
-        for row in self._sections["pods"]["items"]:
+        loops, section = self._between, self._sections["pods"]
+        for row in section["items"]:
             owner = row["owner"]
             if isinstance(owner, pods.Via):
                 gone = {"kind": owner.kind, "name": None, "uid": owner.uid}
                 key = (row["namespace"], owner.uid)
                 row["owner"] = self._owners[owner.kind].get(key, gone)
             if row["problem"] and row["problem"]["code"] == "crash_loop":
+                # As Kubernetes dates it: held to this clock, it would keep the
+                # date of a clock that was late once.
                 loops[row["uid"]] = row["problem"]["since"]
+            # Not the time it is now: the owners were read since.
+            pods.hold(row, section["read_at"])
         self._reader.loops = loops
 
     def _replicasets(self, items, _kept):
@@ -465,8 +470,15 @@ class _Pass:
             group[1] += count
         for key, (at, count, text) in groups.items():
             kept.add((key, at, count, text), -at)
+
+        def row(event):
+            # A text can take a while, and no call looks at the clock here.
+            if self._api.left() <= -_LAST_WORK / 2:
+                raise ReadError("deadline", "cut")
+            return rows.warning_row(event)
+
         # The texts are read last, for the few that leave.
-        kept.map(rows.warning_row)
+        kept.map(row)
 
 
 def _drop_old_texts(groups):

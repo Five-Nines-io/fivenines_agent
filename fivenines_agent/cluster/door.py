@@ -6,17 +6,17 @@ status, the name of an exception's class and checked JSON pointers: never the
 text of an exception nor of an answer, which can quote a credential.
 """
 
-import gzip
 import json
 import re
 import time
+import zlib
 from typing import NamedTuple
 
 import requests
 from requests.adapters import HTTPAdapter
 from requests.utils import get_environ_proxies
 
-from fivenines_agent import payload_json
+from fivenines_agent.cluster.fit import pieces
 from fivenines_agent.server_address import certificate_hint
 
 MINUTE = 60
@@ -29,6 +29,7 @@ MAX_ANSWER_BYTES = 64 * 1024
 CONNECT_TIMEOUT = 5  # always less than what a caller gives the request
 # As the host agent: past 6, gzip costs far more time than it saves bytes.
 GZIP_LEVEL = 6
+_GZIP = 31  # zlib's word for a gzip header and trailer around it
 
 # What answer.v1.json lets a secret be: also what a header can carry.
 SECRET = re.compile(r"[A-Za-z0-9._-]{32,255}")
@@ -170,15 +171,20 @@ def post(url, call, credential, body, timeout, tls=None, arrived=None):
     Whoever reads the cluster cuts what it read to fit the limit, long before
     this. The check here is a last guard, not that rule: a body past the limit
     is not sent, since the answer is known."""
-    data = payload_json.encode(body, f"Kubernetes {call}")
-    if len(data) > MAX_BODY_BYTES:
-        return Answer(413, {}, 0)
+    size, packed = 0, []
+    packer = zlib.compressobj(GZIP_LEVEL, zlib.DEFLATED, _GZIP)
+    for piece in pieces(body):
+        size += len(piece)
+        if size > MAX_BODY_BYTES:
+            return Answer(413, {}, 0)
+        packed.append(packer.compress(piece))
+    packed.append(packer.flush())
     url = f"{url}/kubernetes/v1/{call}"
     status, headers, raw = send(
         "POST",
         url,
         credential,
-        gzip.compress(data, GZIP_LEVEL),
+        b"".join(packed),
         {"Content-Type": "application/json", "Content-Encoding": "gzip"},
         timeout,
         MAX_ANSWER_BYTES,

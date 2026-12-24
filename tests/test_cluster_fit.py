@@ -2,10 +2,16 @@
 
 import copy
 import json
+import types
 
 import pytest
 
 from fivenines_agent.cluster import fit
+
+
+def weight(value):
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return len(text.encode())
 
 
 def section(rows, **more):
@@ -62,10 +68,56 @@ def names(found):
 
 
 def cut(reading, by):
-    limit = len(json.dumps(reading)) - by
+    limit = weight(reading) - by
     fit.fit(reading, limit)
-    assert len(json.dumps(reading)) <= limit
+    assert weight(reading) <= limit
     return reading
+
+
+def test_a_row_that_is_cut_is_weighed_in_one_piece(reading, monkeypatch):
+    """Field by field, 10,000 of them would take the time that is left."""
+    asked = []
+
+    def dumps(value, **options):
+        asked.append(value)
+        return json.dumps(value, **options)
+
+    monkeypatch.setattr(fit, "json", types.SimpleNamespace(dumps=dumps))
+    fit.fit(reading, 10**6)
+    whole = len(asked)
+    del asked[:]
+    rows = [row for name in fit._CUT_ORDER for row in reading[name]["items"] or ()]
+    fit.fit(reading, 0)
+    assert len(rows) > 10 and len(asked) == whole + len(rows)
+
+
+def test_a_body_is_written_a_row_at_a_time(reading):
+    reading["cluster"]["name"] = "sh\u00f6p \U0001f4a5"
+    reading["empty"] = {}
+    written = list(fit.pieces(reading))
+    assert json.loads(b"".join(written)) == reading
+    assert sum(map(len, written)) == weight(reading)
+    row = json.dumps(reading["pods"]["items"][1], separators=(",", ":")).encode()
+    assert row in written
+    # Half a character, which no UTF-8 can hold.
+    assert b"".join(fit.pieces(["a\ud83d"])) == b'["a?"]'
+
+
+def test_a_number_that_is_no_json_is_not_written():
+    with pytest.raises(ValueError):
+        list(fit.pieces({"a": [float("inf")]}))
+
+
+def test_the_nodes_alone_always_fit():
+    """They are never cut, and each text of theirs can be 255 characters that
+    weigh 4 bytes."""
+    row = {str(n): "\U0001f4a5" * 255 for n in range(6)}
+    reading = {name: section([]) for name in fit._CUT_ORDER}
+    reading["nodes"] = section([row] * 500)
+    before = copy.deepcopy(reading)
+    fit.fit(reading)
+    assert reading == before
+    assert weight(reading) < fit.BODY_MAX / 2
 
 
 def test_what_fits_is_left_as_it_is(reading):
@@ -92,9 +144,9 @@ def test_a_row_is_not_cut_for_bytes_that_went_already(reading):
         found["pods"].update(
             status="truncated", problems_complete=False, items=pods[:left]
         )
-        weight = len(json.dumps(found))
+        whole = weight(found)
         again = copy.deepcopy(reading)
-        fit.fit(again, weight)
+        fit.fit(again, whole)
         assert again == found
 
 
@@ -109,20 +161,20 @@ def test_the_only_row_of_a_section_frees_no_comma():
         reading[name]["items"] = [row]
     one = copy.deepcopy(reading)
     one[both[0]]["items"] = []
-    limit = len(json.dumps(one)) - 1
+    limit = weight(one) - 1
     fit.fit(reading, limit)
-    assert len(json.dumps(reading)) <= limit
+    assert weight(reading) <= limit
 
 
 def test_every_healthy_row_goes_before_one_with_a_problem(reading):
     healthy = {"ok-0", "ok-1", "ok-2", "ran", "never", "bound", "fine"}
-    weight = sum(
-        len(json.dumps(row))
+    healthy_rows = sum(
+        weight(row)
         for name, part in reading.items()
         for row in part.get("items") or ()
         if row["name"] in healthy
     )
-    found = cut(reading, weight - 60)
+    found = cut(reading, healthy_rows - 60)
     assert names(found) == {
         "nodes": ["node"],
         "deployments": ["short", "stuck"],

@@ -127,6 +127,15 @@ def unready(at, reason="ContainersNotReady"):
     return [condition("PodScheduled"), condition("Ready", "False", at, **more)]
 
 
+def mounting(claim):
+    """The spec of a pod whose container mounts `claim`."""
+    mount = {"name": "data", "mountPath": f"/{PLANTED}"}
+    return {
+        "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim}}],
+        "containers": [{**container(), "volumeMounts": [mount]}],
+    }
+
+
 def pod(name="checkout-1", **changes):
     return merged(
         {

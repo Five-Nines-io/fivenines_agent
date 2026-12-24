@@ -5,6 +5,7 @@ import json
 import threading
 import time
 import tracemalloc
+import weakref
 
 import pytest
 
@@ -82,15 +83,10 @@ def names(section):
 
 
 def one_of_each(kubernetes):
-    mounts = [
-        {"name": "data", "persistentVolumeClaim": {"claimName": "data-postgres-0"}}
-    ]
+    mounts = k.mounting("data-postgres-0")
     replicaset = "checkout-7c9d8b6f5d"
     kubernetes.lists.update(
-        nodes=[
-            k.node(**kubernetes.kubelet),
-            k.merged(k.dead_node(), kubernetes.kubelet),
-        ],
+        nodes=[k.node(**kubernetes.kubelet)],
         deployments=[k.deployment()],
         statefulsets=[k.statefulset()],
         daemonsets=[k.daemonset()],
@@ -108,13 +104,11 @@ def one_of_each(kubernetes):
         cronjobs=[k.cronjob()],
         pods=[
             k.pod(metadata={"ownerReferences": k.owned_by("ReplicaSet", replicaset)}),
-            k.pod("postgres-0", spec={"volumes": mounts}),
+            k.pod("postgres-0", spec=mounts),
         ],
         volumes=[k.claim()],
         warnings=[k.event("BackOff", PLANTED)],
     )
-    # One server is the kubelet of both nodes: it does not say which it is.
-    kubernetes.summary = {"node": {"startTime": ago()}}
 
 
 def test_a_whole_read(kubernetes, lines):
@@ -578,7 +572,7 @@ def test_a_push_that_weighs_too_much_is_cut_as_the_contract_says(
     for limit in range(weight, 1500, -700):
         monkeypatch.setattr(reading, "fit", lambda found: fit(found, limit))
         found = read(kubernetes)
-        assert len(names(found["nodes"])) == 2
+        assert names(found["nodes"]) == ["shop-1"]
         complete.append(found["pods"]["problems_complete"])
     # Whole, then without healthy rows, then without all its problems.
     assert complete == sorted(complete, reverse=True)
@@ -690,6 +684,71 @@ def test_a_list_read_again_keeps_no_loop_of_the_first_time(kubernetes, monkeypat
     assert since(crashed(ago(1), False)) == ago(1)
 
 
+def test_a_clock_that_was_late_once_leaves_no_date_behind(kubernetes, monkeypatch):
+    """A pod made at 10:00:01 and crashed at 10:00:03, read at 10:00:00."""
+    clock = [NOW]
+    monkeypatch.setattr(reading, "_now", lambda: clock[0])
+    kubernetes.lists["pods"] = [
+        k.pod(
+            metadata={"creationTimestamp": ago(seconds=-1)},
+            status={
+                "conditions": k.unready(ago(seconds=-3)),
+                "containerStatuses": [
+                    k.status_of(ready=False, state=k.waiting("CrashLoopBackOff"))
+                ],
+            },
+        )
+    ]
+
+    def since(reader):
+        return read(kubernetes, reader)["pods"]["items"][0]["problem"]["since"]
+
+    reader = reader_of(kubernetes)
+    assert since(reader) == ago(seconds=-1)
+    clock[0] += 60
+    assert since(reader) == ago(seconds=-3)
+    # The agent starts again, and then goes on.
+    reader = reader_of(kubernetes)
+    assert since(reader) == ago(seconds=-3)
+    clock[0] += 60
+    assert since(reader) == ago(seconds=-3)
+    # And one that starts while its clock is late.
+    clock[0] = NOW
+    reader = reader_of(kubernetes)
+    assert since(reader) == ago(seconds=-1)
+    clock[0] += 60
+    assert since(reader) == ago(seconds=-3)
+
+
+@pytest.mark.parametrize("waits", ["CrashLoopBackOff", "ImagePullBackOff"])
+def test_no_problem_begins_after_its_section_was_read(kubernetes, monkeypatch, waits):
+    """The clock of its node is 3 seconds ahead, and the owners take longer."""
+    clock = [NOW]
+    monkeypatch.setattr(reading, "_now", lambda: clock[0])
+    state = k.status_of(ready=False, restarts=9, state=k.waiting(waits))
+    status = {"conditions": k.unready(ago(seconds=-3)), "containerStatuses": [state]}
+    owner = {"ownerReferences": k.owned_by("ReplicaSet", "checkout-7d9")}
+    kubernetes.lists["pods"] = [k.pod(metadata=owner, status=status)]
+    kubernetes.lists["replicasets"] = [k.replicaset("checkout-7d9", "checkout")]
+    answered = kubernetes.respond
+
+    def slow(path, query):
+        if path in (reading.PATHS["replicasets"], reading.PATHS["jobs"]):
+            clock[0] += 5
+        return answered(path, query)
+
+    monkeypatch.setattr(kubernetes, "respond", slow)
+    reader = reader_of(kubernetes)
+    found = read(kubernetes, reader)
+    section, (row,) = found["pods"], found["pods"]["items"]
+    assert found["jobs"]["read_at"] == ago(seconds=-10)
+    assert row["owner"]["name"] == "checkout"
+    assert row["problem"]["since"] == section["read_at"] == ago(0)
+    # As its node dates it, once the clock is there.
+    row = read(kubernetes, reader)["pods"]["items"][0]
+    assert row["problem"]["since"] == ago(seconds=-3)
+
+
 # Warnings
 
 
@@ -768,6 +827,61 @@ def test_a_read_that_found_no_thread_says_so(kubernetes, monkeypatch):
     assert reader.no_thread is True
     read(kubernetes, reader)
     assert reader.no_thread is False
+
+
+def test_the_texts_of_the_warnings_end_with_the_time_of_the_read(
+    kubernetes, monkeypatch
+):
+    """No call looks at the clock there, and a text can be long to go through."""
+    late = []
+
+    def slow(event):
+        late.append(event)
+        return made(event)
+
+    made = reading.rows.warning_row
+    monkeypatch.setattr(reading.rows, "warning_row", slow)
+    left = reading.ApiClient.left
+    monkeypatch.setattr(
+        reading.ApiClient, "left", lambda api: left(api) if len(late) < 3 else -0.6
+    )
+    kubernetes.lists["warnings"] = [
+        k.event("FailedMount", "no", about=f"pod-{n}") for n in range(9)
+    ]
+    found = read(kubernetes)
+    assert outcome(found["warnings"]) == ("error", "deadline")
+    assert len(late) == 3
+    assert outcome(found["pods"]) == ("ok", None)
+
+
+def test_the_texts_of_the_warnings_that_are_not_sent_leave_the_memory(
+    kubernetes, small_caps, monkeypatch
+):
+    """An event's text is let go once newer ones take its place."""
+
+    class Text(str):
+        pass
+
+    alive = weakref.WeakSet()
+    most = []
+
+    def warning(item):
+        most.append(len(alive))
+        key, at, count, text = made(item)
+        text = Text(text)
+        alive.add(text)
+        return key, at, count, text
+
+    made = reading.rows.warning
+    monkeypatch.setattr(reading.rows, "warning", warning)
+    monkeypatch.setattr(reading, "_TEXTS_KEPT", 2)
+    monkeypatch.setattr(reading, "PAGE_LIMIT", 6)
+    kubernetes.lists["warnings"] = [
+        k.event("FailedMount", f"text {n}", about=f"pod-{n}") for n in range(60)
+    ]
+    assert read(kubernetes)["warnings"]["total"] == 60
+    # Twice what is kept, and one page.
+    assert max(most) <= 2 * 2 + 6
 
 
 def test_dates_are_the_clocks():

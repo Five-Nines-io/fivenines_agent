@@ -51,3 +51,12 @@ https://planted:1234#x@h.example
 # the hook's match runs to the next space or slash)
 http://user:{OTHER}@127.0.0.1:{port}")
 https://user:planted@example.test",
+# made-up names proving that a name made of words is no token, and stays in the
+# texts the Kubernetes agent sends (tests/test_cluster_values.py, agent #549);
+# allowed by the maintainer on 2026-12-24
+glpat-kubernetes-controller
+glpat-kubernetes-amd64-rc1
+glpat-Kubernetes-controller-x
+glpat-kubernetes-1controller-x
+glpat-kubernetes--controller-x
+glpat-kubernetes-c0ntroller-xy

@@ -852,6 +852,22 @@ def test_the_writes_of_a_secret_share_their_time(world, monkeypatch):
     assert world.api.patches == [["tried_at"]]
 
 
+def test_a_slow_api_keeps_the_secret_at_the_second_try(world, monkeypatch):
+    """The first one has the time of a look alone: what it saw serves."""
+
+    def slow():
+        world.clock.now += 5.1
+
+    world.api.before = slow
+    monkeypatch.setattr(vault, "time", world.clock)
+    kept = vault.Vault(world.settings)
+    with pytest.raises(vault.VaultError, match="takes too long"):
+        kept.save(OLD, UID, set(), WHEN, 10)
+    assert kept.save(OLD, UID, set(), WHEN, 10) is None
+    assert world.api.patches == [["tried_at"], ["cluster_uid", "secret"]]
+    assert world.api.held() == OLD
+
+
 def test_a_refused_secret_is_written_all_the_same(world):
     """The server can take it again: only the Secret outlives this process."""
     world.api.only_tries = True
@@ -1313,20 +1329,32 @@ def test_a_401_stops_the_pushes_for_good(world):
 
 
 def test_after_a_401_another_secret_is_used_at_once(world):
+    """Its file cannot be read for a while before it holds the other one."""
     world.hold()
     world.stub.revoke()
-    world.run(121)
-    (world.api.mounted / "secret").unlink()
-    world.run(61)
-    world.api.put(OTHER)
-    world.api.sync()
     world.stub.add_cluster(OTHER)
-    begin = world.clock.now
-    world.run(61)
-    assert world.calls[-1][2] == OTHER
-    # Without waiting for the hour, and one call for each secret.
-    assert world.calls[-2][0] - begin <= 60
-    assert world.answers()[-1] == "collect_200_stored"
+    sleep, file = world.clock.sleep, world.api.mounted / "secret"
+
+    def replace(seconds):
+        sleep(seconds)
+        since = world.clock.now - begin
+        if 120 <= since < 180:
+            file.unlink(missing_ok=True)
+        elif since >= 180 and world.api.held() == OLD:
+            world.api.put(OTHER)
+            world.api.sync()
+            replaced.append(world.clock.now)
+
+    replaced = []
+    begin, world.clock.sleep = world.clock.now, replace
+    # The same wait goes on all along: the hour that the 401 ordered.
+    world.run(300)
+    refused, *after = world.calls
+    assert refused == (begin, "collect", OLD)
+    assert after, "the other secret waits for the hour"
+    assert after[0][0] - replaced[0] <= 60
+    assert {credential for _when, _call, credential in after} == {OTHER}
+    assert world.answers()[1:] == ["collect_200_stored"] * len(after)
 
 
 def test_a_secret_replaced_in_the_middle_of_the_hour(world):

@@ -68,7 +68,8 @@ def is_listed(item, now):
 
 
 def claims(item):
-    """The names of the claims a running pod mounts, and its node."""
+    """The names of the claims a running pod mounts, and its node. A volume
+    that none of its containers names is never mounted."""
     spec, status = obj(item.get("spec")), obj(item.get("status"))
     node = values.string(spec.get("nodeName"))
     phase = status.get("phase")
@@ -77,8 +78,17 @@ def claims(item):
     if phase == "Pending" and not _has_volumes(item):
         return []
     pod = obj(item.get("metadata")).get("name")
+    named = {
+        values.string(place.get("name"))
+        for containers in ("initContainers", "containers", "ephemeralContainers")
+        for container in objects(spec.get(containers))
+        for places in ("volumeMounts", "volumeDevices")
+        for place in objects(container.get(places))
+    }
     found = []
     for volume in objects(spec.get("volumes")):
+        if values.string(volume.get("name")) not in named:
+            continue
         name = obj(volume.get("persistentVolumeClaim")).get("claimName")
         if "ephemeral" in volume:
             # Its claim is made with the pod, under this name.
@@ -114,7 +124,7 @@ def pod(item, now, loops):
     phase = status.get("phase")
     ready = obj(conditions(item).get("Ready")).get("status")
     keys = identity(item)
-    kill = _last_kill(status)
+    kill = _last_kill(_ends(status))
     row = {
         **keys,
         "node": values.string(spec.get("nodeName")),
@@ -133,8 +143,18 @@ def pod(item, now, loops):
         "last_oom": kill
         and {"container": kill[1], "finished_at": values.moment(kill[0])},
     }
-    row["problem"] = _problem(item, row, kill, now, loops.get(keys["uid"]))
+    row["problem"] = _problem(item, row, now, loops.get(keys["uid"]))
     return row
+
+
+def hold(row, read_at):
+    """Hold the date of the row's problem to what can be: a node's clock can be
+    ahead of this one, and nothing began after the pods were read, at `read_at`,
+    nor before its pod."""
+    problem = row["problem"]
+    if problem and problem["since"]:
+        since = min(problem["since"], read_at)
+        problem["since"] = max(since, row["created_at"] or since)
 
 
 def _deleting_since(meta):
@@ -198,11 +218,12 @@ def _ends(status):
                 yield container.get("name"), end
 
 
-def _last_kill(status):
-    """(when, container, exit code) of the last end for lack of memory."""
+def _last_kill(ends):
+    """(when, container, exit code) of the last of `ends`, those of _ends(),
+    for lack of memory."""
     kills = [
         (at, container, values.exit_code(end.get("exitCode")))
-        for name, end in _ends(status)
+        for name, end in ends
         if end.get("reason") == "OOMKilled"
         and (at := values.seconds(end.get("finishedAt"))) is not None
         and (container := values.string(name)) is not None
@@ -233,7 +254,7 @@ def _containers(spec, status):
     return [container for container in found if not container.done]
 
 
-def _problem(item, row, kill, now, looping_since):
+def _problem(item, row, now, looping_since):
     """The first that applies, or None. The order is the contract's."""
     spec, status = obj(item.get("spec")), obj(item.get("status"))
     if row["deleting_since"] is not None:
@@ -281,6 +302,8 @@ def _problem(item, row, kill, now, looping_since):
         since = min(filter(None, (since, looping_since)), default=None)
         return _described("crash_loop", since, container, spec, reason)
 
+    # Not of a container that ended well since, as an init container does.
+    kill = _last_kill((c.name, c.ended) for c in containers)
     if row["ready"] and kill and now - kill[0] < OOM_WINDOW:
         at, name, exit_code = kill
         return {

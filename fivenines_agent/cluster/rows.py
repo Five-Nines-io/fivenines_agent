@@ -203,7 +203,7 @@ def _workload(item, desired, ready, available, updated, paused, rollout):
     settled = None if generation is None or observed is None else observed >= generation
     if settled is False:
         # The counters still are the former version's.
-        rollout = "progressing"
+        rollout = _under_way(obj(spec.get("updateStrategy")))
     return {
         **identity(item),
         "created_at": created_at(item),
@@ -246,14 +246,17 @@ def deployment(item):
     return _workload(item, desired, ready, available, updated, paused, rollout)
 
 
+def _under_way(strategy):
+    """The rollout of a version that some copies do not run yet. With OnDelete
+    a copy changes when a person deletes it: nothing progresses by itself."""
+    return None if strategy.get("type") == "OnDelete" else "progressing"
+
+
 def _rolled_out(updated, wanted, strategy):
-    """The rollout of what has no condition for it. With OnDelete a copy
-    changes when a person deletes it: nothing progresses by itself."""
+    """The rollout of what has no condition for it."""
     if None in (updated, wanted):
         return None
-    if updated >= wanted:
-        return "complete"
-    return None if strategy.get("type") == "OnDelete" else "progressing"
+    return "complete" if updated >= wanted else _under_way(strategy)
 
 
 def statefulset(item):

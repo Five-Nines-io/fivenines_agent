@@ -30,9 +30,6 @@ ALL_TIMEOUT = 20
 # What the kubelets leave of a read's time to metrics.k8s.io.
 METRICS_TIME = 5
 
-# A volume's capacity goes past its claim by what a disk is rounded up to.
-_OWN_AT_MOST = 1.2
-
 _NOT_ASKED = KubeletError("deadline", "not asked")
 
 
@@ -220,7 +217,10 @@ def fill_node(row, read, failed, metrics):
 
 def fill_pod(row, read, metrics):
     by_name = _name_of(row)
-    if row["node"] in read:
+    if row["node"] is None:
+        # It runs nowhere yet: a sample under its name is that of another.
+        usage = None
+    elif row["node"] in read:
         pods = read[row["node"]].pods
         usage = pods.get(row["uid"]) or pods.get(by_name)
     else:
@@ -249,4 +249,6 @@ def _space(volume, requested):
         return "node_disk"
     if volume.capacity_bytes is None or requested is None:
         return None
-    return "own" if volume.capacity_bytes <= _OWN_AT_MOST * requested else "shared"
+    # At most 1.2 times the claim, by what a disk is rounded up to. In whole
+    # numbers: a float is wrong by some bytes on a big disk.
+    return "own" if 5 * volume.capacity_bytes <= 6 * requested else "shared"
