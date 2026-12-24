@@ -188,11 +188,12 @@ def start_shell(
     name: str,
     size: tuple[int, int],
     network: int | None,
-    note: Callable[[int], None],
+    note: Callable[[int], tuple[int, int]],
 ) -> Terminal:
     """A login shell of the account, on a terminal of its own. `network` is the
     machine's, when this program left it. `note` gets the number of the process
-    before that process runs anything."""
+    before that process runs anything, and says the size that the terminal has by
+    then: getting there takes time."""
     account = machine.user(name)
     groups = os.getgrouplist(name, account.pw_gid)
     variables = environment(machine, account)
@@ -209,7 +210,8 @@ def start_shell(
         gate.close()
         ours.settimeout(WORD_LIMIT)
         if ours.recv(1):  # else it ended, and the terminal shows why
-            note(pid)
+            size = note(pid)
+            _set_size(master, size)
             ours.send(b"1")
     except BaseException:
         os.close(master)

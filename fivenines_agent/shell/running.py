@@ -196,7 +196,8 @@ class Running:
         if self.link:
             wants[self.link.fileno()] = self.link.events
         if self._terminal:
-            reads = self._session.reads_terminal or self._holds
+            unsure = self._unsure_until != NEVER
+            reads = self._session.reads_terminal or self._holds or unsure
             events = select.POLLIN if reads and not self._terminal.over else 0
             events |= select.POLLOUT if events and self._session.to_terminal else 0
             if events:  # without it the kernel would still say that it is over
@@ -276,12 +277,14 @@ class Running:
         session.output(self._began, FIRST_LINES + FOR_SUDO * account.sudo)
         self._say(f"the shell of {user} is process {self._terminal.pid}")
 
-    def _let_it_run(self, pid: int) -> None:
+    def _let_it_run(self, pid: int) -> tuple[int, int]:
         """The last thing before the shell runs. What must be true then is asked here:
         the request was accepted some time ago.
 
         Its number is written in the place, for the one that looks after a kill
-        (`places_of`): what could not be found again then is never started."""
+        (`places_of`): what could not be found again then is never started.
+
+        The size of its terminal is the page's last one, as the recording says it."""
         if why := why_not(self._machine, self._opened.account.user):
             raise PermissionError(why)
         number = audit_session(pid)
@@ -295,6 +298,7 @@ class Running:
             raise Stopped("the session ended")
         if self._wake.is_told:  # the last thing that is asked
             raise Stopped("told to stop")
+        return self._session.size
 
     def _carry(self, now: float, terminal: Terminal) -> None:
         session = self._session
@@ -390,7 +394,7 @@ class Running:
             held = self._holders(now, sure=True)
             # From the end of a look, which can take longer: the terminal is read
             # meanwhile, or what writes a lot would wait for us.
-            self._clean_at = self._clock() + FINISH_EVERY
+            self._clean_at = min(self._clock() + FINISH_EVERY, self._finish_until)
             if self._unsure and not held:
                 self._unsure_until = min(self._unsure_until, now + UNSURE_LIMIT)
                 if now < self._unsure_until:
@@ -417,7 +421,8 @@ class Running:
             if self._terminal and not self._terminal.over:
                 self._terminal.read()
                 wants[self._terminal.fileno()] = select.POLLIN
-            wait(0 if take_away_others(self._spare) else FINISH_EVERY, wants)
+            dead = take_away_others(self._spare)
+            wait(0 if dead else self._clean_at - self._clock(), wants)
             if self._wake.told_to_stop():
                 self._relayed.all_at_once = True
             now = self._clock()

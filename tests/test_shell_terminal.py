@@ -212,6 +212,11 @@ def test_the_terminal_is_the_account_s_alone(fake, monkeypatch):
     assert calls[0][:2] == (7, 1500)
 
 
+def same(_):
+    """The size is still the one that was asked for."""
+    return 80, 24
+
+
 def test_a_shell_that_cannot_be_forked_leaves_nothing_open(fake, monkeypatch):
     monkeypatch.setattr(terminal, "_give", lambda *_: None)
 
@@ -221,7 +226,7 @@ def test_a_shell_that_cannot_be_forked_leaves_nothing_open(fake, monkeypatch):
     monkeypatch.setattr(os, "fork", none_left)
     before = set(os.listdir("/proc/self/fd"))
     with pytest.raises(BlockingIOError):
-        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, print)
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, same)
     assert set(os.listdir("/proc/self/fd")) == before
 
 
@@ -237,7 +242,7 @@ def test_the_new_process_never_comes_back(fake, monkeypatch):
 
     monkeypatch.setattr(terminal, "_run_shell", runs)
     with pytest.raises(Left):
-        terminal.start_shell(fake.machine, "shell-seb", (80, 24), 9, print)
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), 9, same)
     assert calls[0][1].pw_name == "shell-seb" and calls[0][4] == 9
 
 
@@ -264,6 +269,7 @@ def test_nothing_runs_before_the_process_is_noted(fake, as_we_are):
     def note(pid):
         time.sleep(0.3)
         noted.append((pid, os.path.exists(as_we_are)))
+        return same(pid)
 
     shown = terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, note)
     ends(shown)
@@ -299,7 +305,7 @@ def test_a_new_process_that_says_nothing(fake, as_we_are, monkeypatch):
     monkeypatch.setattr(terminal, "WORD_LIMIT", 0.05)
     monkeypatch.setattr(terminal, "_run_shell", lambda *_: time.sleep(1) or os._exit(0))
     with pytest.raises(TimeoutError):
-        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, print)
+        terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, same)
     os.wait()
 
 
@@ -544,7 +550,56 @@ def test_one_that_leaves_while_we_look_goes_on(monkeypatch):
     monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
     assert processes.end_all(()) == 1
     assert set(signals[:2]) == {(5, signal.SIGSTOP), (-7, signal.SIGSTOP)}
-    assert signals[2:] == [(5, signal.SIGCONT), (6, signal.SIGCONT)]
+    assert set(signals[2:]) == {(5, signal.SIGCONT), (-7, signal.SIGCONT)}
+
+
+@pytest.mark.parametrize("fails", ["the list", "one of them", "a group"])
+def test_nobody_stays_stopped(monkeypatch, fails):
+    """Only the first look sees them, and stops them. There may be no other round."""
+    code = "sleep 60 & echo $!; wait"
+    child = subprocess.Popen(
+        ["sh", "-c", code], stdout=subprocess.PIPE, start_new_session=True
+    )
+    below = int(child.stdout.readline())
+    fields, looks = processes._fields, []
+
+    def numbers():
+        looks.append(1)
+        if len(looks) > 1 and fails != "one of them":
+            raise OSError(24, "Too many open files")
+        # That one began after the look, and only its group is seen.
+        return {os.getpid(), child.pid} | ({below} if fails != "a group" else set())
+
+    def reads(pid):
+        if len(looks) > 1 and pid == below:
+            raise OSError(24, "Too many open files")
+        return fields(pid)
+
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_numbers", numbers)
+    monkeypatch.setattr(processes, "_fields", reads)
+    stops, signals = processes._signal, []
+
+    def signal_and_wait(pid, number):
+        signals.append((pid, number))
+        stops(pid, number)
+        if number == signal.SIGSTOP:
+            wait_for(lambda: fields(abs(pid))[0] == b"T")
+
+    monkeypatch.setattr(processes, "_signal", signal_and_wait)
+    try:
+        assert processes.end_all(()) > 0
+        assert (-child.pid, signal.SIGSTOP) in signals and len(looks) == 2
+        wait_for(lambda: fields(below)[0] != b"T")
+        if fails != "one of them":
+            wait_for(lambda: fields(child.pid)[0] != b"T")
+        else:  # it was seen again: it is dead before the other goes on
+            kill = signals.index((child.pid, signal.SIGKILL))
+            assert kill < signals.index((below, signal.SIGCONT))
+    finally:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.stdout.close()
+        child.wait()
 
 
 def test_a_child_that_cannot_be_asked_is_not_killed(monkeypatch):

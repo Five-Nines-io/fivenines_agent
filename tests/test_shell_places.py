@@ -257,6 +257,29 @@ def test_a_line_that_was_not_written_whole(run, nobody, monkeypatch):
     os.close(held)
 
 
+@pytest.mark.parametrize("fails", ["write", "flock"])
+def test_a_place_that_cannot_be_taken_is_not_held(run, nobody, monkeypatch, fails):
+    """The disk is full, or the lock cannot be had: the place is the next one's."""
+    every, before = Places(run, run, os.getuid()), set(os.listdir("/proc/self/fd"))
+
+    where = os if fails == "write" else module.fcntl
+    real = getattr(where, fails)
+
+    def full(fd, what):
+        if fails == "flock" and what != module.fcntl.LOCK_EX:
+            return real(fd, what)  # that of the directory
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(where, fails, full)
+        with pytest.raises(OSError, match="No space left"):
+            every.take(1, nobody, KEY)
+    assert set(os.listdir("/proc/self/fd")) == before
+    place = every.take(1, nobody, KEY)
+    assert place is not None
+    place.leave(clean=True)
+
+
 def test_two_hellos_at_the_same_moment(run, nobody, monkeypatch):
     """Neither waits longer than one alone, whatever the number of places."""
     monkeypatch.setattr(module, "OPEN_LIMIT", 0.6)

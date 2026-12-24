@@ -662,6 +662,54 @@ def test_a_process_that_can_never_be_read(fake, agent, monkeypatch):
         assert f"audit {AUDIT}" in f.read()
 
 
+def test_nobody_stays_stopped_after_the_last_round(agent, monkeypatch):
+    """Each round sees them and stops them, and then it sees nobody any more."""
+    monkeypatch.setattr(running, "UNSURE_LIMIT", 0.3)
+    monkeypatch.setattr(running, "SEAL_LIMIT", 0.1)
+    monkeypatch.setattr(running, "END_LIMIT", 0.5)
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    pids, numbers, ends = started(agent.open()), processes._numbers, processes.end_all
+    looks, rounds, stopped = [], [], []
+
+    def list_once():
+        looks.append(1)
+        if len(looks) == 2:
+            raise OSError(24, "Too many open files")
+        return numbers()
+
+    def ends_once(spare):
+        looks.clear()
+        monkeypatch.setattr(processes, "_numbers", list_once)
+        rounds.append(ends(spare))
+        monkeypatch.setattr(processes, "_numbers", numbers)
+        return rounds[-1]
+
+    signals = processes._signal
+
+    def spy(pid, number):
+        stopped.extend([pid] if number == signal.SIGSTOP else [])
+        signals(pid, number)
+
+    monkeypatch.setattr(processes, "_signal", spy)
+
+    def nobody():
+        processes.take_away_others(())
+        return not processes.children()
+
+    monkeypatch.setattr(running, "end_all", ends_once)
+    agent.type("close")
+    agent.end()
+    try:
+        assert len(rounds) > 1 and all(rounds) and set(pids) <= set(stopped)
+        assert any("of its processes do not end" in line for line in agent.lines)
+        for pid in pids:
+            wait_for(lambda pid=pid: processes._fields(pid)[0] != b"T")
+    finally:
+        for pid in pids:
+            os.kill(pid, signal.SIGKILL)
+        wait_for(nobody)  # what they started ends with their last `sleep`
+
+
 # --- an end that does not break a package --------------------------------------------------------------
 
 
@@ -786,6 +834,68 @@ def test_much_is_said_while_a_look_is_slow(fake, agent, lock, monkeypatch, broke
     nothing_is_left(fake)
 
 
+def test_much_is_said_while_it_is_not_known(fake, agent, lock, monkeypatch):
+    """Whether a package manager is there cannot be read: one that is must not wait
+    for a reader until the time is over."""
+    monkeypatch.setattr(running, "FINISH_EVERY", 0.2)
+    real, reads, order = running.holders, terminal.Terminal.read, []
+
+    def looks(machine, sure, unplaced):
+        order.append("look")
+        done = os.path.exists(lock + ".done")
+        return real(machine, sure, unplaced) if done else FAILED
+
+    def read(self):
+        data = reads(self)
+        order.append("read" if data else "nothing")
+        return data
+
+    monkeypatch.setattr(running, "holders", looks)  # it is never seen
+    pid = works(agent, lock)
+    agent.type("close")
+    wait_for(lambda: any("ended: " in line for line in agent.lines))
+    order.clear()
+    monkeypatch.setattr(terminal.Terminal, "read", read)
+    open(lock + ".more", "w").close()
+    open(lock + ".go", "w").close()
+    # The agent says nothing meanwhile, which would wake the loop too.
+    wait_for(lambda: os.path.exists(lock + ".done"), 5)
+    agent.end()
+    assert not is_alive(pid)
+    between = " ".join(order).split("look")
+    assert max(part.count("read") for part in between) > 3, order
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("ends", ["the shell exits", "a close, then it is killed"])
+def test_a_terminal_that_is_over_wakes_nobody(fake, agent, monkeypatch, ends):
+    """The kernel says it at each question, and the loop would turn in circles."""
+    monkeypatch.setattr(running, "UNSURE_LIMIT", 1.0)
+    monkeypatch.setattr(running, "holders", lambda *_: FAILED)
+    agent.open()
+    agent.type("typed", b"echo pid=$$=\n")
+    agent.shows(b"\npid=")
+    agent.until(lambda: agent.page.shown.count(b"=") >= 4)
+    shell = int(agent.page.shown.split(b"\npid=")[1].split(b"=")[0])
+    if ends == "the shell exits":
+        agent.type("typed", b"exit\n")
+    else:
+        agent.type("close")
+        wait_for(lambda: any("cannot be read" in line for line in agent.lines))
+        os.kill(shell, signal.SIGKILL)
+    waits, real = [], running.wait
+
+    def wait(seconds, wants):
+        waits.append(seconds)
+        real(seconds, wants)
+
+    monkeypatch.setattr(running, "wait", wait)
+    began = time.monotonic()
+    agent.end()
+    assert time.monotonic() - began > 0.5 and len(waits) < 60, len(waits)
+    nothing_is_left(fake)
+
+
 def test_a_term_ends_the_wait(fake, agent, lock):
     pid = works(agent, lock)
     agent.type("close")
@@ -804,6 +914,33 @@ def test_it_has_ten_minutes(fake, agent, lock, monkeypatch):
     agent.end()
     assert any("may finish" in line for line in agent.lines)
     assert not is_alive(pid) and not os.path.exists(lock + ".done")
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["a close", "an error of ours"])
+def test_a_look_that_goes_past_the_ten_minutes(fake, agent, lock, monkeypatch, broken):
+    """The next one is due at that moment, not some time after it."""
+    monkeypatch.setattr(running, "FINISH_LIMIT", 0.3)
+    monkeypatch.setattr(running, "FINISH_EVERY", 5.0)
+    pid, looks, real = works(agent, lock), [], running.Running._holders
+
+    def look(self, now, sure=False):
+        looks.extend([1] if sure else [])
+        time.sleep(0.4 if sure else 0)
+        return real(self, now, sure)
+
+    monkeypatch.setattr(running.Running, "_holders", look)
+    began = time.monotonic()
+    if broken:
+        monkeypatch.setattr("threading.excepthook", lambda hook: None)
+        monkeypatch.setattr(relayed.Relayed, "tick", lambda *_: 1 / 0)
+        agent.type("typed", b"x")
+    else:
+        agent.type("close")
+    agent.end()
+    agent.thread.join(20)
+    assert time.monotonic() - began < 4 and len(looks) == 1
+    assert any("may finish" in line for line in agent.lines) and not is_alive(pid)
     nothing_is_left(fake)
 
 
@@ -1301,6 +1438,38 @@ def test_a_shell_that_ends_before_its_word(fake, agent, monkeypatch):
     agent.type("resize", b"\0\x50\0\x18")
     agent.end()
     assert len(began) == 1 and began[0] >= first + 5
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("ends", [True, False], ids=["ends at once", "goes on"])
+def test_a_resize_while_the_shell_gets_ready(fake, agent, monkeypatch, ends):
+    """The terminal has the size that its recording begins with, for a shell that
+    asks once and ends too. One that comes after the word is in the recording."""
+
+    def looks(pid):
+        if pid != "self":
+            agent.type("resize", b"\0\x64\0\x1e")
+        return audited(pid)
+
+    code = "stty size"
+    if not ends:
+        code += '; while [ "$(stty size)" != "24 80" ]; do sleep 0.01; done'
+
+    def asks(*_):
+        os.execv("/bin/sh", ["sh", "-c", code])
+
+    monkeypatch.setattr(running, "audit_session", looks)
+    monkeypatch.setattr(terminal, "_become", asks)
+    agent.send(agent.request())
+    agent.type("resize", b"\0\x50\0\x18")
+    agent.shows(b"\r\n30 100\r\n")
+    if not ends:
+        agent.type("resize", b"\0\x50\0\x18")
+    agent.end()
+    verdict, text = agent.store.verdict()[:2]
+    first, _, rest = text.partition(b"\n")
+    assert verdict == "whole" and b"100" in first and b"30" in first, first
+    assert (b'"r"' in rest and b"80x24" in rest) is not ends, rest
     nothing_is_left(fake)
 
 

@@ -361,20 +361,21 @@ def end_all(spare: Collection[int]) -> int:
     that finds nobody is sure: only we take a dead one away, so none can go
     unseen while it lasts.
 
-    One can leave for a unit of its own between two looks: it goes on then.
+    Whoever was stopped here and is not killed here goes on, once the others are
+    dead: one that left for a unit of its own between two looks, and all of them when
+    the last look could not be made. So nobody stays stopped when we leave.
 
     It waits for nothing, so the caller comes back until nothing is left.
     """
     _catch(spare)
     seen: set[int] = set()
     below: dict[int, Seen] = {}
-    others: dict[int, Seen] = {}
     first = 0
     for _ in range(STOP_ROUNDS):
         # Never one of the last look: until it is taken away, nobody else gets the
         # number of a dead one.
         _take_away(below)
-        below, others, groups, whole = _below(spare)
+        below, _, groups, whole = _below(spare)
         first = first or len(below)
         found = below.keys() | {-group for group in groups}
         if found <= seen:
@@ -382,10 +383,9 @@ def end_all(spare: Collection[int]) -> int:
         for pid in found - seen:
             _signal(pid, signal.SIGSTOP)
         seen |= found
-    for pid, one in others.items():
-        if pid in seen or -one.group in seen:
-            _signal(pid, signal.SIGCONT)
     for pid in found:
         _signal(pid, signal.SIGKILL)
+    for pid in seen - found:
+        _signal(pid, signal.SIGCONT)
     _take_away(below)
     return first or (0 if whole else 1)

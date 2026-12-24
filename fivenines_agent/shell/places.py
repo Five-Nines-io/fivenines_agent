@@ -202,9 +202,13 @@ class Places:
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
             flags |= os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
             fd = os.open(str(number), flags, 0o600, dir_fd=directory)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            place = Place(fd)
-            place.add(pid=pid, key=key)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                place = Place(fd)
+                place.add(pid=pid, key=key)
+            except BaseException:
+                os.close(fd)  # or it stays taken
+                raise
             return place
         finally:
             os.close(directory)
