@@ -100,10 +100,6 @@ jobs:
       - name: Publish twice, then pull
         run: |
           sh ci/kubernetes-image.sh registry 5000
-          # Something else under that name: a version is only published once the
-          # registry lists the others.
-          tar -cf - --files-from /dev/null | docker import - "$NAME:other"
-          docker push "$NAME:other"
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
           python3 ci/kubernetes_image.py publish "$NAME" "$version" image/amd64.tar image/arm64.tar | tee first
           # A release job that runs again finds its own bytes.
@@ -114,4 +110,22 @@ jobs:
           for arch in amd64 arm64; do
             docker pull --platform "linux/$arch" "$NAME@$digest"
           done
+          python3 ci/kubernetes_image.py public "$NAME" "$digest"
+        shell: bash
+
+      # Other bytes of the same length, which the registry still gives.
+      - name: Damage a layer, then publish again
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
+          arm64=$(sed -n 's/^arm64=//p' first)
+          layer=$(skopeo inspect --raw --tls-verify=false "docker://$NAME@$arm64" | jq -r '.layers[-1].digest | ltrimstr("sha256:")')
+          # shellcheck disable=SC2016
+          docker exec kubernetes-image-registry sh -c '
+            file=$(find /var/lib/registry -path "*/$1/data") && test -s "$file" &&
+            size=$(wc -c < "$file") && head -c "$size" /dev/zero > "$file"' sh "$layer"
+          if python3 ci/kubernetes_image.py publish "$NAME" "$version" image/amd64.tar image/arm64.tar > third; then
+            echo "::error::A damaged layer went unseen"
+            exit 1
+          fi
+          grep 'cannot be downloaded whole' third
         shell: bash

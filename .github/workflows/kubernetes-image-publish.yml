@@ -42,8 +42,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The tags: whether an older version may have made the package.
-          fetch-depth: 0
 
       - name: Download both images
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -97,3 +95,12 @@ jobs:
         run: |
           # shellcheck disable=SC2016
           printf 'Kubernetes agent: `%s:%s@%s`\n' "$IMAGE" "${GITHUB_REF_NAME#v}" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+      # Last, so that all the rest is done when somebody has to make the package
+      # public: GitHub makes the first one private, and this job, which has an
+      # account, would not see it. Nobody may be told to install an image that
+      # only we can download.
+      - name: Download it as anybody would
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: python3 ci/kubernetes_image.py public "$IMAGE" "$DIGEST"

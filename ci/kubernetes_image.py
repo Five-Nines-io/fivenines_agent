@@ -8,10 +8,12 @@
         that its list of components (SPDX JSON) names those that matter
     kubernetes_image.py publish NAME VERSION ARCHIVE ARCHIVE
         puts one archive per architecture under NAME:VERSION, with skopeo
+    kubernetes_image.py public NAME DIGEST
+        that anybody can download it, without an account
 
 A version is published once: the very same bytes again are fine, so a job that
-stopped half-way can run again, and any others are refused. An error of the
-registry is never taken for the absence of a version (_prove_absent).
+stopped half-way can run again, and any others are refused. Only the registry's
+own list says that a version is absent, never an error (_versions).
 
 Standard library only: the release publishes with the runner's own Python.
 """
@@ -266,13 +268,8 @@ class Refused(Exception):
 
 
 TRIES, PAUSE = 4, 15
-
-WORKFLOW = ".github/workflows/kubernetes-image-publish.yml"
-# Versions that have WORKFLOW and never published anything, because what they
-# publish with is at fault: to run their job again runs the same program. The
-# pull request that repairs it adds them here, or no version could ever make
-# the package.
-NEVER_PUBLISHED = ()
+# A tag that is no version (_versions).
+MARKER = "not-a-version"
 
 
 def _skopeo(*args):
@@ -283,89 +280,127 @@ def _skopeo(*args):
     return done.returncode, done.stdout, done.stderr.decode("utf-8", "replace").strip()
 
 
-def _ask(*args):
-    """(stdout, None), or (None, what the registry said last): an error never
-    tells what the registry has."""
+def _ask(*args, holds=b""):
+    """(stdout, None), or (None, what skopeo said last): tried again until it
+    answers, with `holds` in the answer."""
     for left in reversed(range(TRIES)):
         status, out, said = _skopeo(*args)
-        if status == 0:
+        if status == 0 and holds in out:
             return out, None
+        said = said or f"{holds.decode()} is not in the answer"
         print(f"skopeo {args[0]}: {said}", file=sys.stderr)
         if left:
             time.sleep(PAUSE)
     return None, said
 
 
-def published(reference, *options):
-    """The digest behind `reference`, None when it cannot be read."""
-    raw, _said = _ask("inspect", "--raw", *options, reference)
-    return None if raw is None else "sha256:" + hashlib.sha256(raw).hexdigest()
+def _plain(name, option):
+    """A registry of this machine has no certificate."""
+    return [f"--{option}=false"] * name.startswith("localhost:")
 
 
-def _git(*args):
-    done = subprocess.run(
-        ["git", "-C", str(REPO), *args], capture_output=True, check=False
+def _push(name, tag, directory):
+    status, _out, said = _skopeo(
+        "copy",
+        "--all",
+        "--preserve-digests",
+        f"--retry-times={TRIES - 1}",
+        *_plain(name, "dest-tls-verify"),
+        f"oci:{directory}",
+        f"docker://{name}:{tag}",
     )
-    if done.returncode:
-        said = done.stderr.decode("utf-8", "replace").strip()
-        raise Refused(f"git {args[0]} failed: {said}")
-    return done.stdout.decode("utf-8", "replace").splitlines()
+    if status:
+        raise Refused(f"the push of {name}:{tag} failed: {said}")
 
 
-def _numbers(version):
-    return tuple(map(int, version.split(".")))
+def _versions(name):
+    """The tags of `name`, from the registry's list: nothing else says that a
+    version is absent. A package nobody made yet has no list, and neither has a
+    registry that is out of order. A push tells them apart: of the marker, the
+    same few bytes each time under a tag of its own, so it makes the package or
+    changes nothing. The list that comes next has to name it."""
+    ask = ["list-tags", *_plain(name, "tls-verify"), f"docker://{name}"]
+    listed, _said = _ask(*ask)
+    if listed is None:
+        with tempfile.TemporaryDirectory() as directory:
+            _marker(Path(directory))
+            _push(name, MARKER, directory)
+        listed, said = _ask(*ask, holds=f'"{MARKER}"'.encode("ascii"))
+        if listed is None:
+            raise Refused(f"the versions of {name} cannot be listed: {said}")
+    return json.loads(listed)["Tags"] or ()
 
 
-def _elders(version):
-    """The older versions that may have made the package, the oldest first."""
-    tags = [
-        tag[1:]
-        for tag in _git("tag")
-        if re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", tag)
-    ]
-    older = [tag for tag in tags if _numbers(tag) < _numbers(version)]
-    if not older:
-        raise Refused("no older version's tag in this copy of the repository")
-    return [
-        tag
-        for tag in sorted(older, key=_numbers)
-        if tag not in NEVER_PUBLISHED
-        and _git("ls-tree", "--name-only", f"refs/tags/v{tag}", "--", WORKFLOW)
-    ]
+def _digest(name, tag):
+    """The digest behind NAME:TAG."""
+    reference = f"docker://{name}:{tag}"
+    raw, said = _ask("inspect", "--raw", *_plain(name, "tls-verify"), reference)
+    if raw is None:
+        raise Refused(f"{name}:{tag} is there, and cannot be read: {said}")
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def _prove_absent(name, version, *options):
-    """Refuses unless NAME:VERSION, which could not be read, is not there. The
-    list of the versions says so. A package nobody made yet has no list: then
-    git says that this version is the first to publish.
-
-    Without a list, the first version, or a fix of an older line tagged later,
-    writes its own tag alone, which was never published: `release` refuses a
-    version that is out. Its failed jobs run again after a push that went well
-    write the same bytes: the files are those of the first try."""
-    listed, said = _ask("list-tags", *options, f"docker://{name}")
-    if listed is not None:
-        if version in (json.loads(listed)["Tags"] or ()):
-            raise Refused(f"{name}:{version} is there, and cannot be read")
-        return
-    if elders := _elders(version):
-        raise Refused(
-            f"cannot tell whether {name}:{version} is there: neither it nor the "
-            f"list of the versions can be read ({said}). If none was ever "
-            f"published, run the failed jobs of v{elders[0]} again, or have the "
-            f"pull request that repairs them add it to NEVER_PUBLISHED in "
-            f"ci/kubernetes_image.py"
+def _unreadable(name, digest, *options):
+    """Why the whole of NAME@DIGEST cannot be downloaded, None when it can.
+    skopeo compares each manifest, configuration and layer with its digest."""
+    with tempfile.TemporaryDirectory() as directory:
+        _out, said = _ask(
+            "copy",
+            "--all",
+            "--preserve-digests",
+            *_plain(name, "src-tls-verify"),
+            *options,
+            f"docker://{name}@{digest}",
+            f"dir:{directory}/image",
         )
+    return said
+
+
+def _write(directory, blobs, kind):
+    """An OCI layout of `blobs`, of which the last, a `kind`, names the others;
+    its digest."""
+    here = directory / "blobs/sha256"
+    here.mkdir(parents=True)
+    for data in blobs:
+        (here / hashlib.sha256(data).hexdigest()).write_bytes(data)
+    entry = _descriptor(blobs[-1], kind)
+    top = {"schemaVersion": 2, "manifests": [entry]}
+    (directory / "index.json").write_text(json.dumps(top))
+    (directory / "oci-layout").write_text('{"imageLayoutVersion": "1.0.0"}')
+    return entry["digest"]
+
+
+def _descriptor(data, kind):
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    return {"mediaType": kind, "digest": digest, "size": len(data)}
+
+
+def _marker(directory):
+    """An image of nothing; its label ties the package to this repository."""
+    layer = bytes(1024)  # an empty tar
+    config = {
+        "architecture": "amd64",
+        "os": "linux",
+        "config": {"Labels": {LABEL + "source": SOURCE}},
+        "rootfs": {"type": "layers", "diff_ids": [_descriptor(layer, "")["digest"]]},
+    }
+    config = json.dumps(config, sort_keys=True).encode("ascii")
+    image = "application/vnd.oci.image."
+    manifest = {
+        "schemaVersion": 2,
+        "mediaType": image + "manifest.v1+json",
+        "config": _descriptor(config, image + "config.v1+json"),
+        "layers": [_descriptor(layer, image + "layer.v1.tar")],
+    }
+    data = json.dumps(manifest, sort_keys=True).encode("ascii")
+    return _write(directory, [layer, config, data], manifest["mediaType"])
 
 
 def layout(archives, directory):
     """The images as one, in the OCI layout `directory`; its digest."""
-    blobs = directory / "blobs/sha256"
-    blobs.mkdir(parents=True)
-    entries = []
+    blobs, entries = [], []
     for archive in archives:
-        for digest, data in archive.blobs():
-            (blobs / digest.partition(":")[2]).write_bytes(data)
+        blobs += [data for _digest, data in archive.blobs()]
         entry = {key: archive.entry[key] for key in ("mediaType", "digest", "size")}
         platform = {"architecture": archive.arch, "os": archive.config["os"]}
         entries.append({**entry, "platform": platform})
@@ -378,28 +413,8 @@ def layout(archives, directory):
             LABEL + "version": archives[0].version,
         },
     }
-    data = json.dumps(index, sort_keys=True).encode("ascii")
-    digest = hashlib.sha256(data).hexdigest()
-    (blobs / digest).write_bytes(data)
-    entry = {"mediaType": INDEX, "digest": f"sha256:{digest}", "size": len(data)}
-    top = {"schemaVersion": 2, "manifests": [entry]}
-    (directory / "index.json").write_text(json.dumps(top))
-    (directory / "oci-layout").write_text('{"imageLayoutVersion": "1.0.0"}')
-    return entry["digest"]
-
-
-def _missing(name, archives, *options):
-    """The architectures whose image the registry does not give: it may well
-    have the index that names them."""
-    missing = []
-    for archive in archives:
-        digest = archive.entry["digest"]
-        there = published(f"docker://{name}@{digest}", *options)
-        if there is None:
-            missing.append(archive.arch)
-        elif there != digest:  # skopeo does not look
-            raise Refused(f"{name} answers {there} when asked for {digest}")
-    return missing
+    blobs.append(json.dumps(index, sort_keys=True).encode("ascii"))
+    return _write(directory, blobs, INDEX)
 
 
 def publish(name, wanted, *paths):
@@ -410,34 +425,30 @@ def publish(name, wanted, *paths):
     for archive in archives:
         if archive.version != wanted:
             raise Refused(f"{archive.path} is version {archive.version}, not {wanted}")
-    reference = f"docker://{name}:{wanted}"
-    local = name.startswith("localhost:")
-    options = ["--tls-verify=false"] * local
     with tempfile.TemporaryDirectory() as directory:
         digest = layout(archives, Path(directory))
-        there = published(reference, *options)
-        if there is None:
-            _prove_absent(name, wanted, *options)
-        elif there != digest:
-            raise Refused(f"{name}:{wanted} is already published, as {there}")
-        if there is None or _missing(name, archives, *options):
-            status, _out, said = _skopeo(
-                "copy",
-                "--all",
-                "--preserve-digests",
-                f"--retry-times={TRIES - 1}",
-                *["--dest-tls-verify=false"] * local,
-                f"oci:{directory}",
-                reference,
-            )
-            if status:
-                raise Refused(f"the push failed: {said}")
-    now = published(reference, *options)
-    if now != digest:
-        raise Refused(f"{name}:{wanted} is {now} after the push of {digest}")
-    if missing := _missing(name, archives, *options):
-        raise Refused(f"{name}:{wanted} has no image for {' and '.join(missing)}")
+        there = wanted in _versions(name)
+        if there and (now := _digest(name, wanted)) != digest:
+            raise Refused(f"{name}:{wanted} is already published, as {now}")
+        if not there or _unreadable(name, digest):
+            _push(name, wanted, directory)
+            if (now := _digest(name, wanted)) != digest:
+                raise Refused(f"{name}:{wanted} is {now} after the push of {digest}")
+            if said := _unreadable(name, digest):
+                raise Refused(f"{name}:{wanted} cannot be downloaded whole: {said}")
     return {"digest": digest, **{it.arch: it.entry["digest"] for it in archives}}
+
+
+def public(name, digest):
+    if said := _unreadable(name, digest, "--src-no-creds"):
+        print(
+            f"::error::{name} is published, and nobody can download it without an "
+            f"account ({said}). A new package is private: make it public in its "
+            'settings on GitHub, once, then "Re-run failed jobs".'
+        )
+        return 1
+    print(f"Anybody can download {name}@{digest}")
+    return 0
 
 
 def main(what, *args):
@@ -445,6 +456,8 @@ def main(what, *args):
         return check(*args)
     if what == "components":
         return components(*args)
+    if what == "public":
+        return public(*args)
     try:
         digests = publish(*args)
     except Refused as e:

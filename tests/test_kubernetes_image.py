@@ -12,7 +12,6 @@ import json
 import os
 import re
 import runpy
-import shutil
 import stat
 import subprocess
 import sys
@@ -339,13 +338,15 @@ def test_a_list_of_components_names_those_that_matter(tmp_path, capsys):
 
 
 SKOPEO = """#!{python}
-# A registry in a directory: one file for each reference, holding its index.
-import json, os, pathlib, sys
+# A registry in a directory: a file for each tag, and one for each blob. What is
+# in fail-WHAT is said that many times instead of doing WHAT.
+import hashlib, json, os, pathlib, sys
 here = pathlib.Path(os.environ["REGISTRY"])
 args = [arg for arg in sys.argv[1:] if not arg.startswith("--") and arg != "10m"]
+what = "pull" if args[-1].startswith("dir:") else args[0]
 with open(here / "calls", "a") as calls:
-    calls.write(" ".join(sys.argv[1:]) + "\\n")
-fail = here / f"fail-{{args[0]}}"
+    calls.write(what + " " + " ".join(sys.argv[1:]) + "\\n")
+fail = here / f"fail-{{what}}"
 if fail.exists():
     said, _, times = fail.read_text().partition("|")
     if int(times or 1) > 1:
@@ -353,29 +354,57 @@ if fail.exists():
     else:
         fail.unlink()
     sys.exit(said)
-name = here / args[-1].rpartition("/")[2]
-repository = name.name.partition(":")[0]
-if args[0] == "inspect":
-    if not name.exists():
+def blob(digest):
+    return here / digest.replace(":", "-")
+def read(digest):
+    if not blob(digest).exists():
+        sys.exit("blob unknown")
+    data = blob(digest).read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest[7:]:
+        sys.exit("Digest did not match")
+    return data
+def tag_of(reference):
+    return here / reference.rpartition("/")[2]
+if what == "inspect":
+    if not tag_of(args[1]).exists():
         sys.exit("reading manifest 1.2.3 in it: manifest unknown")
-    sys.stdout.buffer.write(name.read_bytes())
-elif args[0] == "list-tags":
-    tags = [each.name.partition(":")[2] for each in here.glob(name.name + ":*")]
+    sys.stdout.buffer.write(tag_of(args[1]).read_bytes())
+elif what == "list-tags":
+    tags = [each.name.partition(":")[2] for each in here.glob("it:*")]
     if not tags:
         sys.exit("fetching tags list: name unknown")
-    print(json.dumps({{"Repository": "it", "Tags": tags}}))
+    late = here / "late"
+    if late.exists():
+        late.write_text(late.read_text()[1:])
+        if not late.read_text():
+            late.unlink()
+        tags = ["0.0.1"]
+    print(json.dumps({{"Repository": "it", "Tags": tags}}, indent=4))
+elif what == "pull":
+    if (here / "private").exists() and "--src-no-creds" in sys.argv:
+        sys.exit("requested access to the resource is denied")
+    for image in json.loads(read(args[1].partition("@")[2]))["manifests"]:
+        manifest = json.loads(read(image["digest"]))
+        for each in [manifest["config"], *manifest["layers"]]:
+            read(each["digest"])
 else:
     layout = pathlib.Path(args[1].removeprefix("oci:"))
+    for each in (layout / "blobs/sha256").iterdir():
+        blob("sha256:" + each.name).write_bytes(each.read_bytes())
     (entry,) = json.loads((layout / "index.json").read_text())["manifests"]
-    index = (layout / "blobs" / entry["digest"].replace(":", "/")).read_bytes()
-    for each in json.loads(index)["manifests"]:
-        image = (layout / "blobs" / each["digest"].replace(":", "/")).read_bytes()
-        if not (here / "lose").exists() or each["platform"]["architecture"] != "arm64":
-            image += b" " * (here / "alter").exists()
-            (here / f"{{repository}}@{{each['digest']}}").write_bytes(image)
-    name.write_bytes(index)
-    if (here / "slow").exists():
-        (here / "slow").rename(here / "fail-inspect")
+    top = read(entry["digest"])
+    tag_of(args[2]).write_bytes(top)
+    if "manifests" in json.loads(top):
+        if (here / "slow").exists():
+            (here / "slow").rename(here / "fail-inspect")
+        damage = here / "damage"
+        if damage.exists():
+            part, how = damage.read_text().split()
+            image = json.loads(top)["manifests"][1]
+            manifest = json.loads(read(image["digest"]))
+            manifest.update(manifest=image, layer=manifest["layers"][-1])
+            file = blob(manifest[part]["digest"])
+            file.unlink() if how == "lost" else file.write_bytes(b"other")
 """
 
 
@@ -395,33 +424,6 @@ def registry(tmp_path, monkeypatch):
     return directory
 
 
-@pytest.fixture
-def tags(tmp_path, monkeypatch):
-    """Makes the repository: tags without the workflow, then tags with it."""
-
-    def make(*without, image=()):
-        repo = tmp_path / "repo"
-        shutil.rmtree(repo, ignore_errors=True)
-        (repo / images.WORKFLOW).parent.mkdir(parents=True)
-
-        def git(*args):
-            who = ["-c", "user.name=it", "-c", "user.email=it@example.org"]
-            subprocess.run(["git", *who, "-C", str(repo), *args], check=True)
-
-        git("init", "-q")
-        for names in (without, image):
-            git("add", ".")
-            git("commit", "-q", "--allow-empty", "-m", "it")
-            for name in names:
-                git("tag", name)
-            (repo / images.WORKFLOW).write_text("")
-
-    for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
-        monkeypatch.setenv(name, os.devnull)
-    monkeypatch.setattr(images, "REPO", tmp_path / "repo")
-    return make
-
-
 NAME = "example.org/us/it"
 
 
@@ -436,7 +438,12 @@ def _publish(tmp_path, version="1.2.3", **changes):
 def _calls(registry, what):
     file = registry / "calls"
     lines = file.read_text().splitlines() if file.exists() else []
-    return [line for line in lines if f" {what} " in line]
+    return [line for line in lines if line.startswith(f"{what} ")]
+
+
+def _pushed(registry):
+    """The tags that were written, in order."""
+    return [line.rpartition(":")[2] for line in _calls(registry, "copy")]
 
 
 @posix
@@ -468,7 +475,7 @@ def test_both_architectures_are_published_as_one(
 @posix
 def test_a_job_that_runs_again_finds_its_own_bytes(tmp_path, registry):
     assert _publish(tmp_path) == _publish(tmp_path) == 0
-    assert len(_calls(registry, "copy")) == 1
+    assert _pushed(registry) == ["1.2.3"]
 
 
 @posix
@@ -480,96 +487,88 @@ def test_a_published_version_is_never_replaced(tmp_path, registry, capsys):
     assert (registry / "it:1.2.3").read_bytes() == before
 
 
-@posix
-@pytest.mark.parametrize("said", ["denied: denied", "manifest unknown", "HTTP 502"])
-def test_a_wrong_answer_does_not_replace_a_published_version(
-    tmp_path, registry, capsys, said
-):
-    assert _publish(tmp_path) == 0
-    before = (registry / "it:1.2.3").read_bytes()
-    (registry / "fail-inspect").write_text(f"{said}|3")
-    assert _publish(tmp_path, Cmd=["other"]) == 1
-    assert "is already published" in capsys.readouterr().out
-    assert (registry / "it:1.2.3").read_bytes() == before
-
-
 SAID = ["requested access to the resource is denied", "manifest unknown", "HTTP 502"]
 
 
 @posix
 @pytest.mark.parametrize("said", SAID)
 @pytest.mark.parametrize("changes", [{}, {"Cmd": ["other"]}])
-def test_a_version_that_cannot_be_read_is_not_taken_for_absent(
-    tmp_path, registry, tags, capsys, said, changes
+def test_an_error_does_not_replace_a_published_version(
+    tmp_path, registry, capsys, said, changes
 ):
-    tags("v1.2.1", image=["v1.2.2", "v1.2.3"])
+    (registry / "it:0.0.1").unlink()  # it is the first one, and the only one
     assert _publish(tmp_path) == 0
     before = (registry / "it:1.2.3").read_bytes()
-    # The list has it.
-    (registry / "fail-inspect").write_text(f"{said}|4")
-    assert _publish(tmp_path, **changes) == 1
-    assert "it:1.2.3 is there, and cannot be read" in capsys.readouterr().out
-    # Not even a list.
-    for what in ("inspect", "list-tags"):
-        (registry / f"fail-{what}").write_text(f"{said}|4")
-    assert _publish(tmp_path, **changes) == 1
-    out = capsys.readouterr().out
-    assert f"can be read ({said})" in out
-    assert "the failed jobs of v1.2.2 again" in out and "NEVER_PUBLISHED" in out
-    assert len(_calls(registry, "copy")) == 1
-    assert (registry / "it:1.2.3").read_bytes() == before
+    wrong = "is there, and cannot be read" if not changes else "is already published"
+    for what, times, reason in (
+        # Nothing can be read, and what is pushed is taken.
+        (("list-tags", "inspect"), 99, "us/it cannot be listed: "),
+        # The list alone comes back, right after the push of the marker.
+        (("list-tags", "inspect"), 4, "is there, and cannot be read"),
+        (("list-tags",), 4, wrong if changes else None),
+        (("inspect",), 4, "is there, and cannot be read"),
+        (("inspect",), 3, wrong if changes else None),
+    ):
+        for each in what:
+            (registry / f"fail-{each}").write_text(f"{said}|{times}")
+        assert _publish(tmp_path, **changes) == bool(reason)
+        assert (reason or "digest=sha256:") in capsys.readouterr().out
+        for each in what:
+            (registry / f"fail-{each}").unlink(missing_ok=True)
+        assert (registry / "it:1.2.3").read_bytes() == before
+    assert _pushed(registry).count("1.2.3") == 1
 
 
 @posix
-@pytest.mark.parametrize(
-    "without, image, never, status",
-    [
-        (["v1.2.2"], ["v1.2.3"], (), 0),
-        # The first one failed, others came out: it can still be run again.
-        (["v1.2.2"], ["v1.2.3", "v1.2.4", "v1.10.0"], (), 0),
-        (["v1.2.1"], ["v1.2.2", "v1.2.3"], (), 1),
-        # It could not work, and this version repairs it.
-        (["v1.2.1"], ["v1.2.2", "v1.2.3"], ("1.2.2",), 0),
-        (["v1.2.0"], ["v1.2.1", "v1.2.2", "v1.2.3"], ("1.2.2",), 1),
-        # Not a version of the agent.
-        (["v1.2.2"], ["v1.2.1-rc1", "v.1.2.1", "other", "v1.2.3"], (), 0),
-    ],
-)
-def test_the_first_version_makes_the_package(
-    tmp_path, registry, tags, monkeypatch, without, image, never, status
+def test_the_first_version_finds_no_package(tmp_path, registry):
+    (registry / "it:0.0.1").unlink()
+    assert _publish(tmp_path) == 0
+    assert _pushed(registry) == [images.MARKER, "1.2.3"]
+    # Whatever came of it, the next one needs nothing of the kind.
+    (registry / "it:1.2.3").unlink()
+    assert _publish(tmp_path) == 0
+    assert _pushed(registry) == [images.MARKER, "1.2.3", "1.2.3"]
+
+
+@posix
+@pytest.mark.parametrize("late, status", [(3, 0), (4, 1)])
+def test_a_list_that_does_not_name_the_marker_proves_nothing(
+    tmp_path, registry, capsys, late, status
 ):
-    (registry / "it:0.0.1").unlink()
-    tags(*without, image=image)
-    monkeypatch.setattr(images, "NEVER_PUBLISHED", never)
+    (registry / "fail-list-tags").write_text("HTTP 502|4")
+    (registry / "late").write_text("." * late)
     assert _publish(tmp_path) == status
-    assert len(_calls(registry, "copy")) == 1 - status
+    assert _pushed(registry) == [images.MARKER, "1.2.3"][: 2 - status]
+    said = '"not-a-version" is not in the answer' in capsys.readouterr().out
+    assert said == bool(status)
 
 
 @posix
-def test_a_copy_without_the_tags_proves_nothing(tmp_path, registry, tags, capsys):
-    (registry / "it:0.0.1").unlink()
-    for others in ((), ("v1.2.4", "v2.0.0")):
-        tags(*others, image=["v1.2.3"])
-        assert _publish(tmp_path) == 1
-        assert "no older version's tag in this copy" in capsys.readouterr().out
-    shutil.rmtree(images.REPO / ".git")
+def test_the_marker_that_is_refused_ends_it(tmp_path, registry, capsys):
+    (registry / "fail-list-tags").write_text("denied|4")
+    (registry / "fail-copy").write_text("denied")
     assert _publish(tmp_path) == 1
-    assert "git tag failed: " in capsys.readouterr().out
-    assert _calls(registry, "copy") == []
+    said = capsys.readouterr().out
+    assert "the push of example.org/us/it:not-a-version failed: denied" in said
+    assert _pushed(registry) == [images.MARKER]
 
 
-@posix
-def test_versions_are_compared_as_numbers(tags):
-    tags("v1.8.0", image=["v1.9.0", "v1.10.0", "v1.11.0"])
-    assert images._elders("1.10.0") == ["1.9.0"]
-    assert images._elders("1.9.0") == []
-    assert images._elders("1.11.0") == ["1.9.0", "1.10.0"]
+MARKER = "sha256:939ce9ed8286f6a59383f86634b3be5ca40f61e3b606afb89fad848c1c2c131b"  # fmt: skip
 
 
-def test_no_version_is_said_to_have_published_nothing():
-    # Until a first publication fails for a reason of its own.
-    assert images.NEVER_PUBLISHED == ()
-    assert (ROOT / images.WORKFLOW).is_file()
+def test_the_marker_is_no_version_and_always_the_same(tmp_path):
+    assert not re.match(r"v?\d|latest", images.MARKER)
+    digests = set()
+    for name in ("one", "other"):
+        digests.add(images._marker(tmp_path / name))
+    # Another one would leave the former without a tag in the package.
+    assert digests == {MARKER}
+    blobs = tmp_path / "one/blobs/sha256"
+    manifest = json.loads((blobs / MARKER.partition(":")[2]).read_bytes())
+    config = blobs / manifest["config"]["digest"].partition(":")[2]
+    labels = json.loads(config.read_bytes())["config"]["Labels"]
+    assert labels == {"org.opencontainers.image.source": images.SOURCE}
+    assert sum(each.stat().st_size for each in blobs.iterdir()) < 2048
 
 
 @posix
@@ -579,27 +578,41 @@ def test_a_registry_slow_to_show_what_it_got_is_asked_again(tmp_path, registry):
 
 
 @posix
-def test_an_index_without_one_of_its_images_fails_the_job(tmp_path, registry, capsys):
-    (registry / "lose").write_text("")
-    assert _publish(tmp_path) == 1
-    assert "it:1.2.3 has no image for arm64" in capsys.readouterr().out
-    # Run again, it does not take the index for the whole.
-    (registry / "lose").unlink()
+@pytest.mark.parametrize("part", ["manifest", "config", "layer"])
+@pytest.mark.parametrize("how", ["lost", "altered"])
+def test_a_version_that_cannot_be_downloaded_whole_fails_the_job(
+    tmp_path, registry, capsys, part, how
+):
+    (registry / "damage").write_text(f"{part} {how}")
+    # Right after the push, then when the job runs again.
+    for pushes in (1, 2):
+        assert _publish(tmp_path) == 1
+        said = capsys.readouterr().out
+        reason = "blob unknown" if how == "lost" else "Digest did not match"
+        assert f"it:1.2.3 cannot be downloaded whole: {reason}" in said
+        assert len(_pushed(registry)) == pushes
+    # Once the registry keeps what it gets, the same bytes are pushed again.
+    (registry / "damage").unlink()
     assert _publish(tmp_path) == 0
-    assert len(_calls(registry, "copy")) == 2
+    assert len(_pushed(registry)) == 3
+    pulls = _calls(registry, "pull")
+    assert all(" --all --preserve-digests " in line for line in pulls)
+    digest = hashlib.sha256((registry / "it:1.2.3").read_bytes()).hexdigest()
+    assert all(f" docker://{NAME}@sha256:{digest} dir:" in line for line in pulls)
 
 
 @posix
-def test_an_image_that_is_not_the_one_asked_for_fails_the_job(
-    tmp_path, registry, capsys
-):
-    (registry / "alter").write_text("")
-    # After the push, then before one: the index alone is right.
-    for _ in range(2):
-        assert _publish(tmp_path) == 1
-        said = capsys.readouterr().out
-        assert re.search(r"it answers sha256:\w+ when asked for sha256:", said)
-    assert len(_calls(registry, "copy")) == 1
+def test_an_image_only_we_can_download_fails_the_job(tmp_path, registry, capsys):
+    assert _publish(tmp_path) == 0
+    digest = "sha256:" + hashlib.sha256((registry / "it:1.2.3").read_bytes()).hexdigest()  # fmt: skip
+    assert images.main("public", NAME, digest) == 0
+    assert capsys.readouterr().out.endswith(f"Anybody can download {NAME}@{digest}\n")
+    (registry / "private").write_text("")
+    assert _publish(tmp_path) == 0  # this one has an account
+    assert images.main("public", NAME, digest) == 1
+    said = capsys.readouterr().out
+    assert "access to the resource is denied" in said
+    assert 'make it public in its settings on GitHub, once, then "Re-run' in said
 
 
 @posix
@@ -609,12 +622,12 @@ def test_a_push_that_fails_or_lies_fails_the_job(
     (registry / "fail-copy").write_text("no room")
     assert _publish(tmp_path) == 1
     said = capsys.readouterr().out
-    assert "the push failed: no room" in said
+    assert "the push of example.org/us/it:1.2.3 failed: no room" in said
     # Whoever reads this needs to know which of GitHub's two buttons works.
     assert '"Re-run failed jobs" tries again; "Re-run all jobs" cannot' in said
-    monkeypatch.setattr(images, "published", lambda *_args: None)
+    monkeypatch.setattr(images, "_digest", lambda *_args: "another")
     assert _publish(tmp_path) == 1
-    assert "is None after the push of sha256:" in capsys.readouterr().out
+    assert "is another after the push of sha256:" in capsys.readouterr().out
 
 
 @posix
@@ -632,8 +645,9 @@ def test_a_registry_of_this_machine_has_no_certificate(tmp_path, registry):
     paths = [_archive(tmp_path / a, a, "1.2.3") for a in ("amd64", "arm64")]
     assert images.main("publish", "localhost:5000/it", "1.2.3", *paths) == 0
     assert "--dest-tls-verify=false" in _calls(registry, "copy")[0]
-    asked = _calls(registry, "inspect") + _calls(registry, "list-tags")
-    assert len(asked) == 8 and all("--tls-verify=false" in line for line in asked)
+    for what in ("inspect", "list-tags"):
+        assert " --tls-verify=false " in _calls(registry, what)[0]
+    assert " --src-tls-verify=false " in _calls(registry, "pull")[0]
 
 
 # The script that downloads
@@ -747,6 +761,19 @@ def test_the_components_are_listed_without_a_network(tmp_path):
         assert status == 2 and "kubernetes-image.sh build ARCH" in said
 
 
+@posix
+def test_a_container_nobody_can_look_at_is_removed(tmp_path, monkeypatch):
+    docker = tmp_path / "docker"
+    docker.write_text(f'#!/bin/sh\necho "$*" >> {tmp_path}/log\n[ "$1" != inspect ]\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    with pytest.raises(subprocess.CalledProcessError):
+        kubernetes_image.Container("it", {}, {})
+    calls = (tmp_path / "log").read_text().splitlines()
+    assert [call.split()[0] for call in calls] == ["run", "inspect", "rm"]
+    assert calls[-1] == f"rm -f {kubernetes_image.Container.name}"
+
+
 # The workflows
 
 
@@ -764,10 +791,6 @@ def test_only_a_release_tag_publishes_the_image():
     """A pull request, a branch or a fork reaches neither the registry nor a
     token that can write to it."""
     text = _workflow("kubernetes-image-publish.yml")
-    # Every tag, or nothing says which version is the first.
-    assert (
-        "persist-credentials: false\n" in text and "          fetch-depth: 0\n" in text
-    )
     name = re.search(r"(?m)^  IMAGE: (ghcr\.io/\S+)$", text)[1]
     # In one place: another name is a change of one line.
     everywhere = [
@@ -825,9 +848,14 @@ def test_the_workflow_that_builds_the_image_cannot_publish_it():
     assert not re.search(r"login|secrets|ghcr\.io|write\b|--push|attest", text)
     assert re.findall(r"\bNAME: (\S+)", text) == ["localhost:5000/rehearsal"]
     published = re.findall(r"kubernetes_image\.py publish (\S+)", text)
-    assert published == ['"$NAME"'] * 2
-    # The registry has a list of versions by then, as the real one.
-    assert 0 < text.find('docker push "$NAME:other"\n') < text.find("image.py publish")
+    assert published == ['"$NAME"'] * 3
+    # The third time it has to refuse.
+    damaged = text.split("- name: Damage a layer")[1]
+    assert re.search(r"if python3 .* publish .*; then\n.*\n +exit 1\n +fi\n", damaged)
+    assert "grep 'cannot be downloaded whole' third\n" in damaged
+    # A registry that is new has no list, as the real one the first time.
+    assert text.index("registry 5000") < text.index("image.py publish")
+    assert "docker push" not in text
     # Docker takes the layers of the platform it is told, no other's.
     pull = 'docker pull --platform "linux/$arch" "$NAME@$digest"'
     assert f"for arch in amd64 arm64; do\n            {pull}\n" in text
@@ -870,6 +898,11 @@ def test_what_is_published_is_attested():
         assert ("sbom-path: image/%s.spdx.json" % subject in step) == (
             subject != "digest"
         )
+    # Then, last of all, as somebody without an account.
+    last = text.split("      - name: ")[-1]
+    assert "DIGEST: ${{ steps.publish.outputs.digest }}" in last
+    assert 'run: python3 ci/kubernetes_image.py public "$IMAGE" "$DIGEST"\n' in last
+    assert " if: " not in last and "continue-on-error" not in text
 
 
 def test_a_check_that_fails_is_not_hidden_by_tee():

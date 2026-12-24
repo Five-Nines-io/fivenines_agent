@@ -169,8 +169,12 @@ class Container:
         for path, here in mounts.items():
             options += ["--volume", f"{here}:{path}:ro"]
         _docker("run", "-d", "--pull=never", f"--name={self.name}", *options, image)
-        self.id = self._inspect("{{.Id}}")
-        self.pid = self._inspect("{{.State.Pid}}")
+        try:
+            self.id = self._inspect("{{.Id}}")
+            self.pid = self._inspect("{{.State.Pid}}")
+        except BaseException:
+            self.remove()  # nobody else can: there is no Container yet
+            raise
 
     def _inspect(self, what):
         return _docker("inspect", "-f", what, self.name).stdout.strip()
