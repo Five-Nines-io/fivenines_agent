@@ -168,6 +168,7 @@ def _below(spare: Collection[int]) -> Below:
             pass
         except OSError:
             stays, whole = True, False
+            away.add(pid)  # what is under it can be of another unit too
         (others if stays else ours)[pid] = one
     for pid in dead:  # only its parent can take it away
         parent = table[pid].parent
@@ -221,6 +222,15 @@ def take_away_others(keep: Collection[int]) -> bool:
             return False
         os.waitpid(dead.si_pid, 0)
     return True
+
+
+def _is_another(pid: int, began: int | None) -> bool:
+    """Whether the number was given again since. One that cannot be read counts as the
+    same. The kernel gives none again while a group has it."""
+    try:
+        return started_at(pid) not in (None, began)
+    except OSError:
+        return False
 
 
 def _take_away(pids: Collection[int]) -> None:
@@ -368,24 +378,26 @@ def end_all(spare: Collection[int]) -> int:
     It waits for nothing, so the caller comes back until nothing is left.
     """
     _catch(spare)
-    seen: set[int] = set()
+    seen: dict[int, int | None] = {}  # when the one with this number began
     below: dict[int, Seen] = {}
     first = 0
     for _ in range(STOP_ROUNDS):
         # Never one of the last look: until it is taken away, nobody else gets the
         # number of a dead one.
         _take_away(below)
-        below, _, groups, whole = _below(spare)
+        below, others, groups, whole = _below(spare)
         first = first or len(below)
         found = below.keys() | {-group for group in groups}
-        if found <= seen:
+        if found <= seen.keys():
             break
-        for pid in found - seen:
+        for pid in found - seen.keys():
             _signal(pid, signal.SIGSTOP)
-        seen |= found
+            one = (below | others).get(abs(pid))
+            seen[pid] = one.began if one else None
     for pid in found:
         _signal(pid, signal.SIGKILL)
-    for pid in seen - found:
-        _signal(pid, signal.SIGCONT)
+    for pid in seen.keys() - found:
+        if not _is_another(abs(pid), seen[pid]):
+            _signal(pid, signal.SIGCONT)
     _take_away(below)
     return first or (0 if whole else 1)

@@ -82,7 +82,9 @@ def test_a_lock_that_whoever_can_read_can_take(fake, lock):
         open(lock + ".go", "w").close()
 
 
-@pytest.mark.parametrize("where", ["here", "perhaps here", "in its files"])
+@pytest.mark.parametrize(
+    "where", ["here", "perhaps here", "in its files", "perhaps in its files"]
+)
 def test_a_program_that_only_acts_as_root(fake, lock, tmp_path, monkeypatch, where):
     """`su` and `sudo` do, before they know who asks. A lock that is on the very file
     is root's all the same: with `stay_setuid`, sudo leaves the person's number to a
@@ -91,10 +93,13 @@ def test_a_program_that_only_acts_as_root(fake, lock, tmp_path, monkeypatch, whe
     is_on(monkeypatch, lock, PART)
     found = os.stat(lock)
     at = lock if where == "in its files" else str(tmp_path / "other")
+    if where == "perhaps in its files":  # in a part of the disk that is the person's
+        os.mkdir(tmp_path / "part")
+        at = str(tmp_path / "part" / os.path.basename(lock))
     with worker(at) as child:
         disk = PART if where == "here" else MOUNTED
         table(fake, (WRITES, child.pid, disk, found.st_ino))
-        mounts(monkeypatch)
+        mounts(monkeypatch, number=found.st_ino)
         for numbers in ([person, root, root, root], [root] * 4, [person] * 4):
             monkeypatch.setattr(
                 packages, "accounts_of", lambda _: numbers
@@ -176,7 +181,7 @@ def test_the_table_is_read_again(fake, lock, monkeypatch, at):
     says = ["/dev/null"] * (6 if at < 3 else 9)
     says[at] = "/proc/locks"
     tables = iter(says)
-    monkeypatch.setattr(packages, "LOCKED", re.compile("nothing"))
+    monkeypatch.setattr(packages, "LOCKED", re.compile(b"nothing"))
     real = open
     monkeypatch.setattr(
         packages,
@@ -233,25 +238,38 @@ def test_only_root_s_processes_are_looked_at(fake, lock, monkeypatch):
         open(lock + ".go", "w").close()
 
 
-def test_a_file_with_another_name_is_not_looked_at(fake, lock, tmp_path, monkeypatch):
-    """It can be on a disk that does not answer, and a look at it never comes back."""
-    looked, real = [], os.stat
+def test_no_disk_is_asked_for_what_is_open(fake, lock, tmp_path, monkeypatch):
+    """It can be on one that does not answer, and a `stat` of it never comes back,
+    whatever its name, and whoever has a lock on it. The kernel says all by itself,
+    and only files with the name of a lock are asked about."""
     fake.write("etc/locks", "")
     object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
+    os.mkdir(tmp_path / "far")
+    far = str(tmp_path / "far" / os.path.basename(lock))
+    asked, real, opens = [], os.stat, open
 
     def stat(path, *arguments, **more):
-        there = str(path)
-        looked.append(os.path.basename(os.readlink(there)) if "/fd/" in there else "")
+        assert "/fd/" not in str(path), "a disk was asked"
         return real(path, *arguments, **more)
 
-    with open(tmp_path / "far away", "w") as far, worker(lock) as child:
-        with subprocess.Popen(["sleep", "60"], stdout=far) as other:
+    def spy(path, *how, **more):
+        if "/fdinfo/" in str(path) and "/self/" not in path:
+            asked.append(os.path.basename(os.readlink(path.replace("info", ""))))
+        return opens(path, *how, **more)
+
+    with open(tmp_path / "other", "w") as other, worker(far), worker(lock) as child:
+        with subprocess.Popen(["sleep", "60"], stdout=other) as last:
             monkeypatch.setattr(packages.os, "stat", stat)
-            assert held(fake.machine, sure=True) == {child.pid: lock}
-            other.kill()
-        assert set(looked) == {"", os.path.basename(lock)}
-        monkeypatch.undo()
-        open(lock + ".go", "w").close()
+            monkeypatch.setattr(packages, "open", spy, raising=False)
+            try:
+                found = packages.holders(fake.machine, sure=True)
+            finally:
+                monkeypatch.undo()
+                last.kill()
+                for path in (far, lock):
+                    open(path + ".go", "w").close()
+    assert [pid for pid, _ in found.held] == [child.pid] and not found.missed
+    assert set(asked) == {os.path.basename(lock)} and len(asked) >= 2
 
 
 @pytest.mark.parametrize("where", ["a file", "a process", "the list"])
@@ -387,10 +405,27 @@ def is_on(monkeypatch, lock, disk, real=os.stat):
     monkeypatch.setattr(packages.os, "stat", stat)
 
 
-def mounts(monkeypatch, id_says=b"mnt_id:\t7\n", row=b"7 1 0:44 / / - btrfs x\n"):
+def with_disk(path, disk, number=None):
+    """What the kernel says of an open file, had it that disk, and that number."""
+    with open(path, "rb") as f:
+        says = f.read()
+    there = f" {os.major(disk):02x}:{os.minor(disk):02x}:".encode()
+    number = b"\\1" if number is None else str(number).encode()
+    row = rb" [0-9a-f]+:[0-9a-f]+:([0-9]+)(?= )"
+    return io.BytesIO(re.sub(row, lambda f: f.expand(there + number), says))
+
+
+def mounts(
+    monkeypatch,
+    id_says=b"mnt_id:\t7\n",
+    row=b"7 1 0:44 / / - btrfs x\n",
+    number=None,
+):
     """As a system says where a file is; `row` is None when it does not answer."""
 
     def opens(path, *how, **more):
+        if "/fdinfo/" in str(path) and "/self/" not in path:
+            return with_disk(path, MOUNTED, number)
         if str(path).startswith("/proc/self/fdinfo/"):
             return io.BytesIO(b"pos:\t0\n" + id_says)
         if path == "/proc/self/mountinfo":
@@ -428,6 +463,14 @@ def test_a_disk_that_is_a_device(fake, lock, monkeypatch):
     disk, number = os.makedev(252, 0), os.stat(lock).st_ino
     is_on(monkeypatch, lock, disk)
     monkeypatch.setattr(packages, "_disk_of", lambda _: pytest.fail("it was asked"))
+    monkeypatch.setattr(
+        packages,
+        "open",
+        lambda path, *how, **more: (
+            with_disk(path, disk) if "/fdinfo/" in path else open(path, *how, **more)
+        ),
+        raising=False,
+    )
     with worker(lock) as child:
         for row, one in ((disk, {child.pid: lock}), (MOUNTED, {})):
             table(fake, (WRITES, child.pid, row, number))
@@ -446,27 +489,6 @@ def test_a_file_with_the_same_number_on_another_disk(fake, lock, tmp_path):
         open(str(tmp_path / "other.go"), "w").close()
 
 
-def test_a_number_of_a_file_that_is_another_s_now(fake, lock, monkeypatch):
-    """Closed between the two looks, and another file has its number."""
-    ours, real = [], os.stat
-    fake.write("etc/locks", "")
-    object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
-
-    def stat(path, *arguments):
-        found = real(path, *arguments)
-        if str(path).startswith("/proc/") and os.path.samestat(found, real(lock)):
-            ours.append(path)
-            return found if len(ours) % 2 else real("/dev/null")
-        return found
-
-    with worker(lock) as child:
-        assert held(fake.machine, sure=True) == {child.pid: lock}
-        monkeypatch.setattr(packages.os, "stat", stat)
-        assert held(fake.machine, sure=True) == {} and ours
-        monkeypatch.undo()
-        open(lock + ".go", "w").close()
-
-
 def test_one_that_ends_while_it_is_looked_at(fake, lock, monkeypatch):
     fake.write("etc/locks", "")
     object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
@@ -479,16 +501,10 @@ def test_one_that_ends_while_it_is_looked_at(fake, lock, monkeypatch):
         monkeypatch.setattr(packages, "below", lambda: ({child.pid: 1}, True))
         assert held(fake.machine, sure=True) == {}
         monkeypatch.undo()
-        monkeypatch.setattr(packages.os, "stat", lambda p, s=os.stat: _gone(p, s))
+        monkeypatch.setattr(packages.os, "readlink", ended)
         assert held(fake.machine, sure=True) == {}
         monkeypatch.undo()
         open(lock + ".go", "w").close()
-
-
-def _gone(path, stat):
-    if path.startswith("/proc/"):
-        raise FileNotFoundError(2, "No such file or directory", path)
-    return stat(path)
 
 
 # --- a session that was killed --------------------------------------------------------

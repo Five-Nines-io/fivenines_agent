@@ -531,12 +531,33 @@ def test_who_goes_on_and_who_ends(monkeypatch):
     assert groups == {51, 56, 57, 58, 59} and whole
     # Who can be a package manager: every one that runs.
     assert processes.below() == (dict.fromkeys((51, 52, 53, 54, 58, 59), 1), True)
-    # One that cannot be asked is left alone, and it is not all. What is under it is
-    # asked for itself.
+    # One that cannot be asked is left alone, with what is under it: it can be of
+    # another unit. And it is not all.
     places[58] = OSError(24, "Too many open files")
     ours, others, groups, whole = processes._below(())
-    assert ours.keys() == {51, 56, 57, 59} and not whole
-    assert others.keys() == {52, 53, 54, 55, 58}
+    assert ours.keys() == {51, 56, 57} and not whole
+    assert others.keys() == {52, 53, 54, 55, 58, 59}
+
+
+@pytest.mark.parametrize("away", [True, False], ids=["another unit's", "the session's"])
+def test_what_is_under_one_that_cannot_be_asked_waits(monkeypatch, away):
+    """A login that it made (`su -`) reads as the session's by itself. Once it can be
+    asked, it is known whose both are."""
+    me, signals = os.getpid(), []
+    table = {me: (0, 1), 51: (me, 51), 52: (51, 52)}
+    seen = {pid: processes.Seen(*two, 1, True) for pid, two in table.items()}
+    monkeypatch.setattr(processes, "_table", lambda: (seen, True, True))
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    places = {51: OSError(24, "Too many open files")}
+    stand_in(monkeypatch, places)
+    assert processes.end_all(()) > 0  # so there is another round
+    assert signals == []
+    places[51] = not away
+    left = processes.end_all(())
+    killed = {pid for pid, number in signals if number == signal.SIGKILL}
+    assert (left, killed) == ((0, set()) if away else (2, {51, 52, -51, -52}))
 
 
 def test_one_that_leaves_while_we_look_goes_on(monkeypatch):
@@ -547,10 +568,59 @@ def test_one_that_leaves_while_we_look_goes_on(monkeypatch):
     signals = []
     monkeypatch.setattr(processes, "_catch", lambda spare: None)
     monkeypatch.setattr(processes, "_below", lambda spare: next(looks))
+    monkeypatch.setattr(processes, "started_at", {5: 1}.get)
     monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
     assert processes.end_all(()) == 1
     assert set(signals[:2]) == {(5, signal.SIGSTOP), (-7, signal.SIGSTOP)}
     assert set(signals[2:]) == {(5, signal.SIGCONT), (-7, signal.SIGCONT)}
+
+
+@pytest.mark.parametrize(
+    "now, goes_on",
+    [
+        (9, set()),  # both numbers are another's, who may have been stopped before
+        (1, {5, -5}),
+        (None, {5, -5}),  # it ended, and others of its group may not have
+        (OSError(24, "Too many open files"), {5, -5}),
+    ],
+    ids=["another's", "the same", "it ended", "cannot be read"],
+)
+def test_a_number_that_was_given_again(monkeypatch, now, goes_on):
+    """One that we stopped ended, and somebody else has its number: not ours to wake.
+    When that is not known, nobody stays stopped."""
+    first = processes.Below({5: processes.Seen(1, 5, 1, True)}, {}, {5}, True)
+    looks = iter([first, processes.Below({}, {}, set(), True)])
+    signals = []
+
+    def began(pid):
+        if isinstance(now, OSError):
+            raise now
+        return now
+
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    monkeypatch.setattr(processes, "_below", lambda spare: next(looks))
+    monkeypatch.setattr(processes, "started_at", began)
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    assert processes.end_all(()) == 1
+    assert {pid for pid, number in signals if number == signal.SIGSTOP} == {5, -5}
+    assert {pid for pid, number in signals if number == signal.SIGCONT} == goes_on
+    assert len(signals) == 2 + len(goes_on)
+
+
+def test_a_group_whose_first_one_is_not_ours(monkeypatch):
+    """It has left the group, whose number is its own still, and is of another unit."""
+    one = {6: processes.Seen(1, 5, 2, True)}
+    first = processes.Below(one, {5: processes.Seen(1, 7, 1, True)}, {5}, True)
+    looks = iter([first, processes.Below({}, {}, set(), True)])
+    signals = []
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    monkeypatch.setattr(processes, "_below", lambda spare: next(looks))
+    monkeypatch.setattr(processes, "started_at", {5: 1, 6: 2}.get)
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    processes.end_all(())
+    assert {pid for pid, number in signals if number == signal.SIGCONT} == {6, -5}
 
 
 @pytest.mark.parametrize("fails", ["the list", "one of them", "a group"])

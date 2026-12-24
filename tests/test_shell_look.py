@@ -174,7 +174,7 @@ class World:
         if not one.lock:
             raise FileNotFoundError(2, "No such file or directory", path)
         row = f"1: POSIX  ADVISORY  WRITE {pid} fe:01:{LOCKS[one.lock]} 0 EOF"
-        return io.StringIO(f"pos:\t0\nflags:\t0100001\nlock:\t{row}\n")
+        return io.BytesIO(f"pos:\t0\nflags:\t0100001\nlock:\t{row}\n".encode())
 
     def listdir(self, path):
         if path == "/proc":
@@ -182,22 +182,17 @@ class World:
             return ["locks", "self", *map(str, self.all)]
         return ["7"] if self._one(path)[1].lock else []
 
-    def _file(self, path):
+    def readlink(self, path):
         lock = self._one(path)[1].lock
         if not lock:
             raise FileNotFoundError(2, "No such file or directory", path)
         return lock
 
-    def readlink(self, path):
-        return self._file(path)
-
     def stat(self, path):
-        if path in LOCKS:
-            self._read("a lock's file")
-            if path not in self.locks:
-                raise FileNotFoundError(2, "No such file or directory", path)
-        else:
-            path = self._file(path)
+        assert path in LOCKS, "a file of another can be on a disk that is dead"
+        self._read("a lock's file")
+        if path not in self.locks:
+            raise FileNotFoundError(2, "No such file or directory", path)
         return types.SimpleNamespace(st_ino=LOCKS[path], st_dev=DISK)
 
     def clock_gettime(self, _):

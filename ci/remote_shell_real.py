@@ -746,9 +746,10 @@ def _is_not_waited_for(what, name):
     agent = session()
     unit = instances()[0]
     python = shutil.which("python3") or sys.executable
+    before = set(said("pgrep", "-x", name).split())  # this can run by `sudo` itself
     agent.type("typed", f"{python} /var/tmp/nobody_s_lock.py {what}\n".encode())
-    wait_for(lambda: said("pgrep", "-x", name), 300)
-    pid = said("pgrep", "-x", name)
+    wait_for(lambda: set(said("pgrep", "-x", name).split()) - before, 300)
+    [pid] = set(said("pgrep", "-x", name).split()) - before
     accounts = said("grep", "Uid", f"/proc/{pid}/status")
     rows = [r for r in said("cat", "/proc/locks").split("\n") if f" {pid} " in r]
     print(f"    {accounts}; {rows}", flush=True)
