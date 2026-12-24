@@ -2,8 +2,8 @@
 
 tests/fixtures/uptime_checks_contract_payload.json is the server's
 spec/fixtures/uptime_checks_contract_payload.json, byte for byte, from
-fivenines_server commit 59019a40a2c1a7cfbcf5f41c85694daa1260f2ce (its PR
-#3600). It is written there first: change it there, then copy it here.
+fivenines_server commit 14845e2fedbe488cf39485a9f9e9e60c09087c7b (its issue
+#3502). It is written there first: change it there, then copy it here.
 
 Every `config` of the fixture and every hostile entry goes through the agent's
 own tick (_begin_uptime_checks, _finish_uptime_checks), its scheduler and its

@@ -2931,8 +2931,8 @@ is a closed range, `1 0`; systemd's settings open it to every group since versio
 ```bash
 sysctl net.ipv4.ping_group_range
 
-echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-ping.conf
-sudo sysctl -p /etc/sysctl.d/60-ping.conf
+echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-fivenines-ping.conf
+sudo sysctl -p /etc/sysctl.d/60-fivenines-ping.conf
 ```
 
 With the range closed, a user without privilege could still ping through the
