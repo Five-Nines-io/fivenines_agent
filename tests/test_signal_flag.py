@@ -118,7 +118,7 @@ from fivenines_agent.signal_flag import SignalFlag
 print([SignalFlag().wait(timeout) for timeout in (0, -0.5, -1)])
 """
 
-# waiting(frame): whether that thread is on the line of the system's wait.
+# waiting(frame): whether that thread is on the line of the wait.
 WAITING = """
 import inspect, random, signal, sys, threading, time
 from fivenines_agent.signal_flag import SignalFlag

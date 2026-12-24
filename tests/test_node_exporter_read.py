@@ -224,6 +224,9 @@ def test_a_page_in_chunks_and_one_that_ends_with_the_connection():
         "no header\r\nContent-Length: {0}",
         "X: 1\r\r\nContent-Length: {0}",
         "X: 1\r\r2\r\nContent-Length: {0}",
+        # A line passed over, alone: one that continues no other, or no name.
+        " Content-Length: {0}",
+        ": 1\r\nContent-Length: {0}",
     ],
 )
 def test_a_page_whose_end_is_not_understood(header, whole):
@@ -240,8 +243,8 @@ def test_a_page_whose_end_is_not_understood(header, whole):
         "Transfer-Encoding: Chunked\r\nContent-Length: 1",
         "Content-Length: {0} ",
         "content-length: {0}\r\nContent-Length: {0}",
-        # Lines that are wrong or old, and hide nothing.
-        ": 1\r\nContent-Length: {0}",
+        "Content-Length: {0}\r\nContent-Length: 0{0}",
+        # Old ways to write a header, which http.client reads.
         "X:\r\n folded\r\nY: \xe9\r\nContent-Length: {0}",
     ],
 )
@@ -259,8 +262,22 @@ def test_an_answer_cut_inside_its_headers():
     # Its length is not all there, or not at all.
     for cut in (len("Content-Length:"), len("Content-Length: 1")):
         assert read_from(answer[: length + cut]) == failed("http_error")
+    head = b"HTTP/1.1 200 OK\r\n"
+    # In a header's name, which may be the length's.
+    assert read_from(head + b"Content-Ty") == failed("http_error")
     # Nothing says that a page was to come.
-    assert read_from(b"HTTP/1.1 200 OK\r\nContent-Ty") == failed("not_node_exporter")
+    assert read_from(head + b"Content-Type: te") == failed("not_node_exporter")
+
+
+@pytest.mark.parametrize("page", [b"node_load", b"<html>Hello</html>\n", PAGE])
+@pytest.mark.parametrize("line", [b"Bad header", b": 1"])
+def test_headers_not_read_whole_are_an_error_whatever_the_page(line, page):
+    head = b"HTTP/1.1 200 OK\r\n" + line + b"\r\nContent-Length: 100\r\n\r\n"
+    assert read_from(head + page) == failed("http_error")
+    # In chunks too, though they say where the page ends.
+    head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" + line + b"\r\n\r\n"
+    page = b"%x\r\n%s\r\n0\r\n\r\n" % (len(page), page)
+    assert read_from(head + page) == failed("http_error")
 
 
 def test_a_page_in_chunks_whose_last_line_is_not_ended():

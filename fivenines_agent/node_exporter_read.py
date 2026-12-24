@@ -96,7 +96,7 @@ _REFUSED = [
     )
 ]
 # IPv6 addresses that lead to the IPv4 address they hold, and the bits after it:
-# NAT64 and 6to4.
+# NAT64's well-known prefix and 6to4.
 _EMBEDDED = (
     (ipaddress.ip_network("64:ff9b::/96"), 0),
     (ipaddress.ip_network("2002::/16"), 80),
@@ -500,28 +500,37 @@ def _get(sock, target):
     # Before its last line is judged: a web page need not end that one.
     if found is None:
         raise _Failed(NOT_NODE_EXPORTER)
-    # http.client stops at a line it cannot read as a header, and keeps it here
-    # with all that follow: the length of the page can be one of them.
-    if page.unfinished or response.headers.get_payload():
+    if page.unfinished:
         raise _Failed(HTTP_ERROR)
     return found
 
 
 def _end_unread(response):
-    """Whether the answer says where its page ends in words http.client passes
-    over: "chunked " with a blank after it, "Content-Length: 88, 88". It then
-    takes the end of the connection for the page's, and a page cut between two
-    lines for a whole one. Of two lengths that differ it believes the first."""
+    """Whether the answer says, or may say, where its page ends in words that
+    http.client passes over. It then takes the end of the connection for the
+    page's, and a page cut between two lines for a whole one.
+
+    A header line it cannot read is left out (`defects`), or ends the headers
+    there, that line and those after it kept as their payload: the length can
+    be in what it left. It also passes over "chunked " with a blank after it and
+    "Content-Length: 88, 88", and of two lengths believes the first."""
+    headers = response.headers
+    if headers.defects or headers.get_payload():
+        return True
     if response.chunked:
         return False
-    lengths = {
-        value.strip() for value in response.headers.get_all("content-length", ())
-    }
-    return (
-        "transfer-encoding" in response.headers
-        or len(lengths) > 1
-        or (bool(lengths) and response.length is None)
+    return "transfer-encoding" in headers or any(
+        not _is_number(value, response.length)
+        for value in headers.get_all("content-length", ())
     )
+
+
+def _is_number(value, number):
+    """Whether `value` is `number` as http.client reads one: 013 is 13."""
+    try:
+        return int(value) == number
+    except ValueError:
+        return False
 
 
 class _Page:
