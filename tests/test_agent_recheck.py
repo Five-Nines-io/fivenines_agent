@@ -328,23 +328,35 @@ def test_apply_recomputes_pending_only_when_gap_probe_flips():
 # --- _wait_interval (uses the clamped collection interval) ---
 
 
+def _waits_under_fake_clock(agent, running_time):
+    clock = [running_time]
+    waits = []
+
+    def wait(timeout):
+        waits.append(timeout)
+        # A real wait ends a little after its time, never on it to the last bit.
+        clock[0] += timeout + 1e-9
+
+    with patch.object(agent_module, "exit_event") as fake_event, patch.object(
+        agent_module.time, "monotonic", lambda: clock[0]
+    ):
+        fake_event.wait.side_effect = wait
+        agent._wait_interval(0.0)
+    return waits
+
+
 def test_wait_interval_uses_clamped_interval():
     agent = _agent()
     # Under WATCHDOG_FEED_PERIOD: one wait (a longer one is sliced, #392).
     agent.config = {"interval": 20}
-    with patch.object(agent_module, "exit_event") as fake_event:
-        agent._wait_interval(0.5)
-    fake_event.wait.assert_called_once()
-    assert abs(fake_event.wait.call_args[0][0] - 19.5) < 0.01
+    assert _waits_under_fake_clock(agent, 0.5) == [19.5]
 
 
 def test_wait_interval_floors_sleep_at_minimum():
     """A 5s warmup interval with longer running_time floors the sleep at 0.1s."""
     agent = _agent()
     agent.config = {"interval": 5}
-    with patch.object(agent_module, "exit_event") as fake_event:
-        agent._wait_interval(10.0)
-    assert fake_event.wait.call_args[0][0] == 0.1
+    assert _waits_under_fake_clock(agent, 10.0) == pytest.approx([0.1])
 
 
 # --- enabled features reach the probe (sudo refusal retry policy) ---

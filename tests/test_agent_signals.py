@@ -9,7 +9,6 @@ only when its own config flag is on."""
 
 import signal as real_signal
 import sys
-from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
@@ -20,6 +19,7 @@ sys.modules.setdefault("libvirt", MagicMock())
 
 import fivenines_agent.agent as agent_module  # noqa: E402
 from fivenines_agent.agent import Agent, setup_signals  # noqa: E402
+from fivenines_agent.signal_flag import SignalFlag  # noqa: E402
 
 
 def _run_setup_signals(sighup=True):
@@ -67,7 +67,7 @@ def test_setup_signals_registers_sighup_when_available():
 def fresh_events(monkeypatch):
     """Private exit/refresh events, so a handler under test never sets the
     module-level ones other tests (and the real loop) read."""
-    exit_event, refresh_event = Event(), Event()
+    exit_event, refresh_event = SignalFlag(), SignalFlag()
     monkeypatch.setattr(agent_module, "exit_event", exit_event)
     monkeypatch.setattr(agent_module, "refresh_permissions_event", refresh_event)
     return SimpleNamespace(exit=exit_event, refresh=refresh_event)
@@ -87,14 +87,24 @@ def test_exit_signals_set_the_exit_event_only(fresh_events, signame):
 def test_sighup_requests_a_capability_refresh_without_exiting(fresh_events):
     fake, handlers = _run_setup_signals()
 
-    with patch("fivenines_agent.agent.log") as mock_log:
-        handlers[fake.SIGHUP](fake.SIGHUP, None)
+    handlers[fake.SIGHUP](fake.SIGHUP, None)
 
     assert fresh_events.refresh.is_set()
     assert not fresh_events.exit.is_set()
-    mock_log.assert_called_once_with(
-        "Received SIGHUP - will refresh capabilities", "info"
-    )
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_handler_writes_nothing(fresh_events, monkeypatch, signame):
+    """It can come in the middle of a print(), and on a full pipe its own would
+    wait for ever, with nothing able to get past it."""
+    fake, handlers = _run_setup_signals()
+    stdout = MagicMock()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    with patch("fivenines_agent.debug.log_level", return_value="debug"):
+        handlers[getattr(fake, signame)](getattr(fake, signame), None)
+
+    assert stdout.mock_calls == []
 
 
 # --- _load_file (TOKEN at startup) ---
