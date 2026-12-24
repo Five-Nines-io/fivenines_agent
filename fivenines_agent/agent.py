@@ -7,7 +7,6 @@ import signal
 import sys
 import time
 import traceback
-from threading import Event
 
 import psutil
 
@@ -65,6 +64,7 @@ from fivenines_agent.permissions import get_permissions, print_capabilities_bann
 from fivenines_agent.ping import tcp_ping
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.server_address import load_env_file
+from fivenines_agent.signal_flag import SignalFlag
 from fivenines_agent.synchronization_queue import SynchronizationQueue
 from fivenines_agent.synchronizer import QueuedPayload, Synchronizer, serialize_payload
 from fivenines_agent.systemd import (
@@ -90,9 +90,9 @@ CONFIG_DIR = config_dir()
 load_env_file(env_file())
 
 # Exit event for safe shutdown
-exit_event = Event()
+exit_event = SignalFlag()
 # Event to signal permission refresh needed
-refresh_permissions_event = Event()
+refresh_permissions_event = SignalFlag()
 
 # Sentinel for "no permissions_recheck_token observed yet", so the first
 # observation (including a real token already set when the agent restarts)

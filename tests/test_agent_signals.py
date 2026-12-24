@@ -9,7 +9,6 @@ only when its own config flag is on."""
 
 import signal as real_signal
 import sys
-from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
@@ -20,6 +19,7 @@ sys.modules.setdefault("libvirt", MagicMock())
 
 import fivenines_agent.agent as agent_module  # noqa: E402
 from fivenines_agent.agent import Agent, setup_signals  # noqa: E402
+from fivenines_agent.signal_flag import SignalFlag  # noqa: E402
 
 
 def _run_setup_signals(sighup=True):
@@ -67,7 +67,7 @@ def test_setup_signals_registers_sighup_when_available():
 def fresh_events(monkeypatch):
     """Private exit/refresh events, so a handler under test never sets the
     module-level ones other tests (and the real loop) read."""
-    exit_event, refresh_event = Event(), Event()
+    exit_event, refresh_event = SignalFlag(), SignalFlag()
     monkeypatch.setattr(agent_module, "exit_event", exit_event)
     monkeypatch.setattr(agent_module, "refresh_permissions_event", refresh_event)
     return SimpleNamespace(exit=exit_event, refresh=refresh_event)
