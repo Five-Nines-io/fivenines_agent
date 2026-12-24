@@ -8,6 +8,7 @@
 
 $ErrorActionPreference = "Stop"
 . "C:\fn\common.ps1"
+. "C:\fn\windows-agent-running.ps1"
 
 if (Test-Path "C:\fn\stage2.started") {
     Log "stage2: already ran once, not twice"
@@ -181,6 +182,22 @@ function Wait-AgentRunning {
         Get-Content $_.FullName -Tail 8 -ErrorAction SilentlyContinue | ForEach-Object { Log ("  | log: " + $_) }
     }
     return $false
+}
+
+# The agent runs on one process, 10 seconds long, with no unexpected end of the
+# service since the last msiexec or bootstrap (windows-agent-running.ps1).
+# -Same: on that very process; without it, on one started since. Unlike
+# Wait-AgentRunning, it never starts the service, which would hide a refusal
+# that stopped it.
+function Check-AgentRunning {
+    param([string]$What, [string]$Same)
+
+    $read = @{ Since = $script:InstallStartedAt }
+    if ($PSBoundParameters.ContainsKey("Same")) { $read.Same = $Same } else { $read.StartedAfter = $script:InstallStartedAt }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $fault = Get-AgentFault @read
+    if ($fault) { Get-AgentHistory $script:InstallStartedAt | ForEach-Object { Log ("  | " + $_) } }
+    Check (-not $fault) ("{0} ({1}waited {2:N1} s)" -f $What, $(if ($fault) { "$fault; " }), $watch.Elapsed.TotalSeconds)
 }
 
 # Run one of the bootstrap scripts (fivenines_setup.ps1, fivenines_uninstall.ps1)
@@ -406,17 +423,19 @@ try {
     Test-Installed "S6" $Operator
 
     Log "== S10: fivenines_update.ps1 without the password, on an operator-managed account"
+    $agent = Get-AgentProcess
     $failed = Invoke-UpdateScript "s10-update-no-password"
     Check ("$failed" -match "Nothing was changed") "S10 the update is refused ($failed)"
     Check (-not (Test-Path "C:\fn\logs\s10-update-no-password.log")) "S10 refused before msiexec ran"
     Check (Test-AgentInstalled) "S10 the agent is still installed"
-    Check (Wait-AgentRunning) "S10 the service still runs"
+    Check-AgentRunning "S10 the agent was not stopped" -Same $agent
 
     Log "== S11: fivenines_update.ps1 with a wrong password"
     $failed = Invoke-UpdateScript "s11-update-wrong" ("Fn9-wrong-" + (Get-Random))
     Check ("$failed" -match "does not log") "S11 the update is refused: wrong password ($failed)"
     Check (-not (Test-Path "C:\fn\logs\s11-update-wrong.log")) "S11 refused before msiexec ran"
     Check (Test-AgentInstalled) "S11 the agent is still installed"
+    Check-AgentRunning "S11 the agent was not stopped" -Same $agent
     Check ((Get-AdAccount).Description -eq $Operator) "S11 no tag changed"
 
     Log "== S12: a new password, applied by fivenines_update.ps1 to the installed version"
@@ -432,6 +451,7 @@ try {
 
     Log "== S13: the updater refuses an operator-managed account: it has no password to pass"
     Check ($null -ne (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue)) "S13 the updater task is registered"
+    $agent = Get-AgentProcess
     # The installed updater's own pre-flight (msiexec /a, the agent's
     # --version and --check-imports, the account step's -PlanOnly), on this
     # build's MSI: what an update to it would decide.
@@ -452,7 +472,7 @@ try {
     }
     Check ($null -eq $failed) "S13 the pre-flight refuses with needs_password ($failed)"
     Check ((Get-AdAccount).Description -eq $Operator) "S13 no tag changed"
-    Check (Wait-AgentRunning) "S13 the service still runs"
+    Check-AgentRunning "S13 the agent was not stopped" -Same $agent
 
     Log "== S7: fivenines_uninstall.ps1 keeps a shared account"
     $failed = Invoke-Bootstrap -Arguments @("C:\fn\logs\s7-uninstall.log") -Script {
@@ -473,7 +493,7 @@ try {
     # An uninstall a second after the install finds the service still
     # starting, which msiexec cannot stop yet: let it come up, as on a real
     # host.
-    Check (Wait-AgentRunning) "S8 service reaches Running"
+    Check-AgentRunning "S8 the agent runs"
     $deletedSid = (Get-AdAccount).SID.Value
     $failed = Invoke-Bootstrap -Arguments @("C:\fn\logs\s8-uninstall.log") -Script {
         param($LogFile)
@@ -489,7 +509,7 @@ try {
     Log "== S8b: an account deleted by hand leaves its WMI grant behind; the next install must cope"
     $r = Install-Agent "s8b-install"
     Check ($r.ExitCode -eq 0) "S8b install exits 0"
-    Check (Wait-AgentRunning) "S8b service reaches Running"
+    Check-AgentRunning "S8b the agent runs"
     Check ((Uninstall-Agent "s8b-uninstall").ExitCode -eq 0) "S8b uninstall exits 0"
     ([ADSI]("WinNT://{0},computer" -f $env:COMPUTERNAME)).Delete("user", $Account)
     Check ($null -eq (Get-AdAccount)) "S8b the account is deleted by hand"
