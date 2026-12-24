@@ -216,6 +216,27 @@ def test_one_that_another_ended_is_not_ended_again(run, nobody):
     other.join()
 
 
+def test_one_that_was_locked_for_a_moment_has_its_turn(run, nobody, monkeypatch):
+    """What is left of the other takes all the time that it is given."""
+    clock, asked = [0.0], []
+    for number in (1, 2):
+        killed(run, number, nobody)
+    held = [os.open(f"{run}/places/1", os.O_RDWR)]
+    module.fcntl.flock(held[0], module.fcntl.LOCK_EX)
+
+    def ends(audits, limit):
+        asked.append((set(audits), limit))
+        clock[0] += limit
+        if held:
+            os.close(held.pop())
+        return audits & {1}
+
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    Places(run, run, os.getuid(), ends).sweep(10.0)
+    assert asked == [({2}, 5.0), ({1, 2}, 5.0)]
+    assert text(run, 1) == "" and "audit 2" in text(run, 2)
+
+
 @pytest.mark.parametrize("pid", ["runs", "cannot be read", "is not said"])
 def test_an_open_session_is_not_waited_for(run, nobody, monkeypatch, pid):
     def unreadable(_):

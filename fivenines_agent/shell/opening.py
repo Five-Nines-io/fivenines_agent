@@ -97,10 +97,14 @@ def places_of(machine: Machine, say: Callable[[str], None]) -> Places:
 
     def ends(audits: set[int], limit: float) -> Iterator[int]:
         for audit, many, clean in end_audit_sessions(audits, limit):
-            how = "ended" if clean else "not all of them end"
-            say(f"a session left {many} of its processes: {how}")
             if clean:
+                say(f"a session left {many} of its processes: ended")
                 yield audit
+            else:
+                say(
+                    "a session's processes are not all known to have ended "
+                    f"({many} were told to): the next cleanup looks again"
+                )
 
     return Places(machine.run, machine.top, machine.root, ends)
 

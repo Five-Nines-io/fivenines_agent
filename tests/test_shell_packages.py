@@ -569,7 +569,7 @@ def test_a_kernel_that_gives_no_number(monkeypatch, tmp_path):
 
 
 def end_those(is_one, limit):
-    ((_, many, clean),) = processes.end_those(is_one, {True}, limit)
+    ((_, many, clean),) = processes.end_those(lambda pid, _: is_one(pid), {True}, limit)
     return many, clean
 
 
@@ -679,7 +679,7 @@ def test_what_another_unit_started_is_not_ended_by_its_number(monkeypatch):
     def fields(pid):
         if pid not in parents:
             raise FileNotFoundError(2, "No such file or directory")
-        return [b"S", b"%d" % parents[pid]]
+        return [b"S", b"%d" % parents[pid], *[b"0"] * 17, b"1"]
 
     monkeypatch.setattr(processes, "_fields", fields)
     monkeypatch.setattr(
@@ -692,6 +692,124 @@ def test_what_another_unit_started_is_not_ended_by_its_number(monkeypatch):
     parents[9] = 1
     there.append(11)  # and one that ends while it is asked who made it
     assert end_audit(AUDIT, 20.0) == (3, True) and signals == [7, 9, 10, 11]
+
+
+def tree(monkeypatch, parents, elsewhere=(), costs=0.0):
+    """These processes, by number, with who started each, all of one session. The clock
+    that they are asked by: `costs` seconds for each question of the audit's number."""
+    clock = [0.0]
+
+    def session_of(pid):
+        clock[0] += costs
+        return AUDIT if pid in parents else 1
+
+    def fields(pid):
+        if pid not in parents:
+            raise FileNotFoundError(2, "No such file or directory")
+        return [b"S", b"%d" % parents[pid], *[b"0"] * 17, b"1"]
+
+    audits(monkeypatch, {}, elsewhere)
+    runs(monkeypatch, lambda: parents)
+    monkeypatch.setattr(processes, "_session_of", session_of)
+    monkeypatch.setattr(processes, "_fields", fields)
+    monkeypatch.setattr(processes.time, "monotonic", lambda: clock[0])
+    return clock
+
+
+@pytest.mark.parametrize("step", [-1, 1], ids=["the oldest first", "the newest first"])
+@pytest.mark.parametrize("another", [True, False], ids=["another unit's", "ours"])
+def test_a_deep_tree_costs_one_look(monkeypatch, step, another):
+    """1,500 programs, each started by the one before, and none that a signal ends. The
+    way up is walked once in a look, not once for each."""
+    parents = {pid: pid + step for pid in range(100, 1600)}
+    top = 99 if step < 0 else 1600
+    parents[top] = 1
+    signals = []
+    clock = tree(monkeypatch, parents, {top} if another else (), 0.00002)
+
+    def signal_one(pid, _, is_one):
+        clock[0] += 0.003
+        signals.append(pid)
+        return is_one(pid)
+
+    monkeypatch.setattr(processes, "signal_one", signal_one)
+    many, clean = end_audit(AUDIT, 2.0)
+    assert (many, clean) == ((0, True) if another else (len(signals), False))
+    assert clock[0] < (0.4 if another else 2.8) and bool(signals) != another
+
+
+def test_what_one_look_found_is_not_believed_by_the_next(monkeypatch):
+    """8 is in another unit, and 9 below it stays with it. Then 8 ends."""
+    parents, signals = {8: 1, 9: 8}, []
+    tree(monkeypatch, parents, {8})
+    looks = []
+
+    def there():
+        looks.append(1)
+        if len(looks) == 2:
+            del parents[8]
+            parents[9] = 1
+        return parents
+
+    runs(monkeypatch, there)
+    monkeypatch.setattr(
+        processes, "signal_one", lambda pid, *_: signals.append(pid) or parents.pop(pid)
+    )
+    assert end_audit(AUDIT, 20.0) == (1, True) and signals == [9]
+
+
+def test_who_started_it_is_asked_again_before_the_signal(monkeypatch):
+    """Root puts 8 in another unit after 9, below it, was looked at."""
+    elsewhere = set()
+    tree(monkeypatch, {9: 8, 8: 1}, elsewhere)
+    answers = []
+
+    def signal_one(pid, _, is_one):
+        elsewhere.add(8)
+        answers.append((pid, is_one(pid)))
+        return False
+
+    monkeypatch.setattr(processes, "signal_one", signal_one)
+    runs(monkeypatch, lambda: [9])
+    assert end_audit(AUDIT, 20.0) == (0, True) and answers == [(9, False)]
+
+
+def test_an_error_about_one_session_is_that_one_s_alone(monkeypatch):
+    """What could not be asked of 6 may be anybody's."""
+    audits(monkeypatch, {5: AUDIT})
+    runs(monkeypatch, lambda: [5, 6])
+
+    def denied(*_):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(processes, "signal_one", denied)
+    numbers = {AUDIT, AUDIT + 1}
+    answers = {one: clean for one, _, clean in processes.end_audit_sessions(numbers, 1)}
+    assert answers == {AUDIT: False, AUDIT + 1: True}
+
+    monkeypatch.setattr(
+        processes, "_session_of", lambda pid: denied() if pid == 6 else None
+    )
+    answers = {one: clean for one, _, clean in processes.end_audit_sessions(numbers, 1)}
+    assert answers == {AUDIT: False, AUDIT + 1: False}
+
+
+def test_one_session_does_not_spend_the_signals_of_another(monkeypatch):
+    """700 programs of one, then one of another, at 3 milliseconds for each signal."""
+    clock, signals = [0.0], []
+    audits(monkeypatch, {**dict.fromkeys(range(100, 800), AUDIT), 800: AUDIT + 1})
+    runs(monkeypatch, lambda: range(100, 801))
+    monkeypatch.setattr(processes.time, "monotonic", lambda: clock[0])
+
+    def signal_one(pid, *_):
+        clock[0] += 0.003
+        signals.append(pid)
+        return True
+
+    monkeypatch.setattr(processes, "signal_one", signal_one)
+    answers = list(processes.end_audit_sessions({AUDIT, AUDIT + 1}, 2.0))
+    assert signals == [*range(100, 767), 800]
+    assert sorted(answers) == [(AUDIT, 667, False), (AUDIT + 1, 1, False)]
 
 
 @pytest.mark.parametrize("limit, most", [(1.0, 334), (0.0, 20), (-1.0, 20)])
@@ -1022,7 +1140,10 @@ def test_a_place_is_not_free_while_something_of_it_runs(fake, monkeypatch):
     )
     every = opening.places_of(fake.machine, lines.append)
     assert not every.has_room(1) and every.take(1, 2, "B" * 43) is None
-    assert lines == ["a session left 1 of its processes: not all of them end"]
+    assert lines == [
+        "a session's processes are not all known to have ended (1 were told to): the "
+        "next cleanup looks again"
+    ]
     assert every.has_room(1) and every.take(1, 2, "B" * 43)
     child.kill()
     child.wait()
@@ -1045,7 +1166,7 @@ def test_one_that_the_kernel_holds_does_not_keep_the_others(fake, monkeypatch):
     assert child.wait(20) == -signal.SIGKILL
     sizes = [os.stat(fake.path(f"run/places/{n}")).st_size for n in (1, 2, 3)]
     assert sizes[0] == 0 and all(sizes[1:])
-    assert sum("not all of them end" in line for line in lines) == 2
+    assert sum("not all known to have ended" in line for line in lines) == 2
 
 
 @pytest.mark.parametrize("limit", [2.0, 10.0])

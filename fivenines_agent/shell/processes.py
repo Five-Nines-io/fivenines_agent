@@ -27,6 +27,8 @@ PARENT_ROUNDS = 5
 TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
 T = TypeVar("T")
+# What one look found on the way up, by number and start: whose it is.
+Known = dict[tuple[int, bytes], int | None]
 # What /proc says of one that ended. Any other error says nothing of it.
 GONE = (FileNotFoundError, ProcessLookupError)
 # In systemd's own hierarchy: the one that it names, or on newer machines the only one.
@@ -323,27 +325,37 @@ def end_audit_sessions(
     is under one of another unit stays with it here too, for as long as that one runs:
     once it ended, nothing says who started whom."""
 
-    def whose(pid: int) -> int | None:
+    def whose(pid: int, known: Known) -> int | None:
         number = _session_of(pid)
         if number not in numbers or not ends_with_sessions(pid):
             return None
+        way: list[tuple[int, bytes]] = []
+        answer: int | None = number
         try:
-            while _session_of(pid := int(_fields(pid)[1])) == number:
+            while (one := (pid, (said := _fields(pid))[19])) not in known:
+                way.append(one)
+                if _session_of(pid := int(said[1])) != number:
+                    break
                 if not ends_with_sessions(pid):
-                    return None
+                    answer = None
+                    break
+            else:
+                answer = known[one]
         except GONE:
             pass
-        return number
+        known.update(dict.fromkeys(way, answer))
+        return answer
 
     return end_those(whose, numbers, limit)
 
 
 def end_those(
-    whose: Callable[[int], T | None], each: Collection[T], limit: float
+    whose: Callable[[int, Known], T | None], each: Collection[T], limit: float
 ) -> Iterator[tuple[T, int, bool]]:
     """Those that are not below us, of each one that `whose` names: as soon as nothing
     is left of one, how many were found and True, and at the end False for the others.
-    One look at the processes is for all of them.
+    One look at the processes is for all of them: what is known of one counts for that
+    one alone, and a process that could not be asked counts for all.
 
     `whose` raises an OSError for one that it cannot ask. One that only starts another
     and ends, again and again, has often ended when it is asked, but the kernel lists
@@ -355,12 +367,13 @@ def end_those(
 
     The first look goes to the end of the list however little time there is, or on a
     slow machine the last ones would never be asked. But to hold one and signal it can
-    take milliseconds: after the time, no more than `LATE_MOST` of them."""
+    take milliseconds: after the time, no more than `LATE_MOST` of each."""
     seen: dict[T, set[int]] = {one: set() for one in each}
     quiet = dict.fromkeys(seen, 0)  # looks in a row that found nothing of it
+    signals = dict.fromkeys(seen, 0)
     others: set[int] = set()
     until = time.monotonic() + limit
-    looks = signals = 0
+    looks = 0
     while quiet and (not looks or time.monotonic() < until):
         looks += 1
         try:
@@ -370,15 +383,16 @@ def end_those(
             time.sleep(0.01)
             continue
         counts, runs = True, set()
+        known: Known = {}
         others &= there
         for pid in sorted(there, key=others.__contains__):  # the new ones first
             late = time.monotonic() >= until
-            if late and (looks > 1 or signals >= LATE_MOST):
+            if late and looks > 1:
                 counts = False  # that was not a whole one
                 break
-            new = pid not in others
+            new, one = pid not in others, None
             try:
-                one = whose(pid)
+                one = whose(pid, known)
                 if one is None or one not in quiet:
                     others.add(pid)
                     continue
@@ -387,14 +401,16 @@ def end_those(
                     runs.add(one)  # what it started can be newer than this look
                 if ended:
                     others.add(pid)
-                    continue
-                signals += 1
-                if signal_one(pid, signal.SIGKILL, lambda pid: whose(pid) == one):
-                    seen[one].add(pid)
-            except GONE:
-                counts = counts and not new
-            except OSError:
-                counts = False  # the others are looked at all the same
+                elif not late or signals[one] < LATE_MOST:
+                    signals[one] += 1
+                    # Asked again, and nothing of this look is believed.
+                    if signal_one(pid, signal.SIGKILL, lambda p: whose(p, {}) == one):
+                        seen[one].add(pid)
+            except OSError as error:
+                if one is not None:
+                    runs.add(one)
+                elif new or not isinstance(error, GONE):
+                    counts = False  # the others are looked at all the same
         for one in list(quiet):
             quiet[one] = quiet[one] + 1 if counts and one not in runs else 0
             if quiet[one] == QUIET_LOOKS:

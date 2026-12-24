@@ -149,8 +149,8 @@ class Places:
         """Ends what is left of the sessions that were killed. It can take seconds:
         each place is kept by its own lock meanwhile, and the directory is free. All
         have the same time, and each is free as soon as nothing of it is left: one that
-        cannot be ended never keeps another. One that another program is ending is
-        looked at again in the time that is left: it may have had less than it needs."""
+        cannot be ended never keeps another. One that another program is ending has half
+        of the time kept for it: that one may have had less than it needs."""
         until = time.monotonic() + limit
         directory = self._directory()
         try:
@@ -169,7 +169,8 @@ class Places:
                 elif said := AUDIT.findall(os.pread(fd, 4096, 0)):  # not free since
                     ours[os.dup(fd)] = {int(audit) for audit in said}
             audits = set().union(*ours.values())
-            for audit in self._ends(audits, until - time.monotonic()) if audits else ():
+            limit = (until - time.monotonic()) / (2 if waits else 1)
+            for audit in self._ends(audits, limit) if audits else ():
                 for fd, numbers in ours.items():
                     if numbers == {audit}:
                         os.ftruncate(fd, 0)
