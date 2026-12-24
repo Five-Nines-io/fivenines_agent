@@ -2034,10 +2034,10 @@ reachable, the capabilities banner reports the exact path it tried.
 
 ### Refreshing Capabilities After Permission Changes
 
-The agent automatically re-probes capabilities every 5 minutes. If you make permission changes and want immediate detection:
+The agent automatically re-probes capabilities every 5 minutes. After a permission change you can ask for it sooner. A restart does it at once, except for what sudo refused (see below). `SIGHUP` does it at the start of the agent's next round, once the round under way and its wait are over (within a minute or so at the default interval):
 
 ```bash
-# Send SIGHUP to refresh capabilities without restart
+# Send SIGHUP to refresh capabilities at the next round, without restart
 sudo kill -HUP $(pgrep -f fivenines_agent)
 
 # Or restart the service
@@ -2833,7 +2833,8 @@ implicit `.service` on both sides of the match, so `nginx` and `nginx.service`
 are the same entry. With a policy in force the agent also matches at most 200
 units per tick out of whatever the server asked for, and refuses the rest --
 reported as refusals, not dropped silently. Edits are picked up on the next
-collection tick -- no restart needed -- and `SIGHUP` applies them immediately.
+collection tick -- no restart needed. `SIGHUP` applies them at the start of that
+same tick, not sooner.
 
 Refused units are also reported **in the payload** (`refused_units`), not just
 in the agent's own journal: a unit that was never read must not render on the
@@ -2992,20 +2993,26 @@ one, the agent reads nobody.
   too, up to 25 while they run: 65 connections at once is the most.
 
 To refuse all of this on a machine, whatever the dashboard says, add
-`NODE_EXPORTER_TARGETS=off` to the agent's `.env` (`/etc/fivenines_agent/.env`,
-`~/.config/fivenines_agent/.env` for a user-level installation,
-`%ProgramData%\fivenines_agent\.env` on Windows) and restart it. No request leaves
-then, and the dashboard is told that this agent refuses. Any word there but `on`,
-`yes`, `true` or `1` refuses as well, and so does a line that starts with that
-name and that the agent cannot read.
+`NODE_EXPORTER_TARGETS=off`, on a line of its own, to the agent's `.env`
+(`/etc/fivenines_agent/.env`, `~/.config/fivenines_agent/.env` for a user-level
+installation, `%ProgramData%\fivenines_agent\.env` on Windows) and restart it.
+No request leaves then, and the dashboard is told that this agent refuses. Any
+word there but `on`, `yes`, `true` or `1` refuses as well, and so does a line
+that starts with that name and that the agent cannot read. Glued to the end of
+another line, it refuses nothing. A later line of the file with exactly the same
+name counts in its place, and so does that name in the environment the agent is
+started with (a line of its service definition, for instance). With
+`PYTHON_DOTENV_DISABLED=1` in that environment, the agent does not read the file
+at all.
 
-On UNRAID, which rebuilds `/etc` at every boot, add that line at the end of
-`/boot/config/custom/fivenines_agent/.env` instead, and create that file if there
-is none. Keep the lines already in it: on an agent installed with `--server`, they
-name your server, and without them the agent would report to fivenines.io. Any
-other line you want in the agent's `.env` goes in that file too. Add the first of
-these two to `/boot/config/go`, above the one that starts `fivenines_boot`, then
-run both once yourself, and again after each change of that file:
+On UNRAID, which rebuilds `/etc` at every boot, add it at the end of
+`/boot/config/custom/fivenines_agent/.env` instead, on a line of its own too,
+and create that file if there is none. Keep the lines already in it: on an agent
+installed with `--server`, they name your server, and without them the agent
+would report to fivenines.io. Any other line you want in the agent's `.env` goes
+in that file too. Add the first of these two to `/boot/config/go`, above the one
+that starts `fivenines_boot`, then run both once yourself, and again after each
+change of that file:
 
 ```bash
 install -D -m 0644 /boot/config/custom/fivenines_agent/.env /etc/fivenines_agent/.env

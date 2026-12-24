@@ -96,7 +96,7 @@ _REFUSED = [
     )
 ]
 # IPv6 addresses that lead to the IPv4 address they hold, and the bits after it:
-# NAT64 and 6to4.
+# NAT64's well-known prefix and 6to4.
 _EMBEDDED = (
     (ipaddress.ip_network("64:ff9b::/96"), 0),
     (ipaddress.ip_network("2002::/16"), 80),
@@ -158,8 +158,11 @@ def refusal(value):
             return "a link-local, metadata or reserved address"
         for network, after in _EMBEDDED:
             if address in network:
-                inside = int(address) >> after & 0xFFFFFFFF
-                return refusal(str(ipaddress.IPv4Address(inside)))
+                inside = ipaddress.IPv4Address(int(address) >> after & 0xFFFFFFFF)
+                if inside.is_loopback:
+                    # Whose machine that is, the translator decides.
+                    return "a loopback address inside an IPv6 one"
+                return refusal(str(inside))
     return refused
 
 
@@ -300,6 +303,27 @@ class _TlsSocket(_Timed, ssl.SSLSocket):
     pass
 
 
+# Python 3.11.0 to 3.11.2 (Debian 12's) sets it, with OpenSSL 3: a connection
+# closed without TLS's own goodbye then passes for one that ended well, and so
+# does a page whose end is the connection's. An older OpenSSL has no such option.
+_HIDES_A_CUT = int(getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0))
+
+
+def _prepared(context):
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.options &= ~_HIDES_A_CUT
+    context.sslsocket_class = _TlsSocket
+    return context
+
+
+def _cut_in_tls(error):
+    # The reason alone says it on those same Pythons, in a plain SSLError.
+    return (
+        isinstance(error, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+        or getattr(error, "reason", None) == "UNEXPECTED_EOF_WHILE_READING"
+    )
+
+
 class Reader:
     """Reads targets, from any thread. It holds the two TLS contexts, which
     take some 20 ms to build: at the first read over https."""
@@ -322,10 +346,7 @@ class Reader:
     @cached_property
     def _verified(self):
         # certifi's list, as for every other service the agent reads.
-        context = ssl.create_default_context(cafile=certifi.where())
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.sslsocket_class = _TlsSocket
-        return context
+        return _prepared(ssl.create_default_context(cafile=certifi.where()))
 
     @cached_property
     def _unverified(self):
@@ -334,9 +355,7 @@ class Reader:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.sslsocket_class = _TlsSocket
-        return context
+        return _prepared(context)
 
     def _read(self, target, address, deadline):
         sock = _connect(address, target.port, deadline)
@@ -346,13 +365,11 @@ class Reader:
             return _get(sock, target)
         except TimeoutError:
             raise _Failed(TIMEOUT) from None
-        except (ssl.SSLEOFError, ssl.SSLZeroReturnError):
-            # Cut inside TLS, once it was set up.
-            raise _Failed(HTTP_ERROR) from None
-        except ssl.SSLError:
-            # Said once it was set up: it wants a certificate of ours, say. The
-            # one it presented is not at fault, so it is not named.
-            raise _Failed(TLS_ERROR) from None
+        except ssl.SSLError as e:
+            # Once TLS was set up: a connection cut, or a refusal (it wants a
+            # certificate of ours, say). The one it presented is not at fault,
+            # so it is not named.
+            raise _Failed(HTTP_ERROR if _cut_in_tls(e) else TLS_ERROR) from None
         except (ConnectionError, http.client.IncompleteRead):
             # http.client's word for no answer at all is a ConnectionError too.
             raise _Failed(HTTP_ERROR) from None
@@ -467,6 +484,8 @@ def _get(sock, target):
         # As Prometheus: a 206 is a part of a page, and would pass for one.
         if response.status != 200:
             raise _Failed(HTTP_ERROR)
+        if _end_unread(response):
+            raise _Failed(HTTP_ERROR)
         left = sock.deadline - time.monotonic()
         page = _Page(response)
         found = parse(iter_capped_body(page, MAX_PAGE_BYTES, left), target.families)
@@ -476,19 +495,58 @@ def _get(sock, target):
         raise _Failed(TIMEOUT) from None
     finally:
         response.close()
-    if page.cut:
+    if page.short:
         raise _Failed(HTTP_ERROR)
+    # Before its last line is judged: a web page need not end that one.
     if found is None:
         raise _Failed(NOT_NODE_EXPORTER)
+    if page.unfinished:
+        raise _Failed(HTTP_ERROR)
     return found
 
 
+def _end_unread(response):
+    """Whether the answer says, or may say, where its page ends in words that
+    http.client passes over. It then takes the end of the connection for the
+    page's, and a page cut between two lines for a whole one.
+
+    A header line it cannot read is left out (`defects`), or ends the headers
+    there, that line and those after it kept as their payload: the length can
+    be in what it left. It also passes over "chunked " with a blank after it and
+    "Content-Length: 88, 88", and of two lengths believes the first."""
+    headers = response.headers
+    if headers.defects or headers.get_payload():
+        return True
+    if response.chunked:
+        return False
+    return "transfer-encoding" in headers or any(
+        not _is_number(value, response.length)
+        for value in headers.get_all("content-length", ())
+    )
+
+
+def _is_number(value, number):
+    """Whether `value` is `number` as http.client reads one: 013 is 13."""
+    try:
+        return int(value) == number
+    except ValueError:
+        return False
+
+
 class _Page:
-    """A response as iter_capped_body reads one. `cut`, once it is read: it
-    stopped before its Content-Length (http.client says nothing of that), or
-    in the middle of a line, which every exporter ends. A chunked page that
-    stops early raises. What cannot be told: a page with neither, cut exactly
-    between two lines."""
+    """A response as iter_capped_body reads one. Once it is read, two signs of
+    a cut: `short`, it stopped before its Content-Length (http.client says
+    nothing of that), and `unfinished`, in the middle of a line, which every
+    exporter ends. A chunked page that stops early raises.
+
+    Inside TLS, a connection that ends without TLS's own goodbye raises until
+    the whole page is there, and always with neither a length nor chunks. In
+    plain HTTP, or after that goodbye, three cuts are not seen. Of a chunked
+    page: one after http.client has read a "0" as the last chunk, be it in what
+    follows that chunk or in a longer size that only began with a 0. Of a page
+    with neither a length nor chunks: one exactly between two lines, and one
+    before its first node_ line can be read, number included, which reads as no
+    exporter's."""
 
     def __init__(self, response):
         self._response = response
@@ -508,8 +566,12 @@ class _Page:
             raise _Failed(HTTP_ERROR) from None
 
     @property
-    def cut(self):
-        return bool(self._response.length) or self._last != b"\n"
+    def short(self):
+        return bool(self._response.length)
+
+    @property
+    def unfinished(self):
+        return self._last != b"\n"
 
 
 def parse(chunks, asked):
