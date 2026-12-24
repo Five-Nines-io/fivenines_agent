@@ -573,6 +573,15 @@ check "crash at restarted: the run died there, one agent on 1.44.2" "grep -q '^p
 sleep 10
 run_updater
 check "crash at restarted: the health check resumed and committed" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.44.2 ]"
+# Resumed at once (a Ctrl-C, then the timer or the path unit): what is left
+# of the window is enough for a release that reports.
+: > "$SBX/crash_at_restarted"
+run_updater --update-now 1.44.0
+check "crash at restarted, the window still open: the run died there" "grep -q '^phase=restarted' '$INST/updater/journal' && [ \"\$(live_version)\" = 1.44.0 ]"
+rm -f "$CFG/update_request"
+run_updater
+check "resumed inside the window: committed, not held" "live_is 1.44.0 && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.44.0 installed' ] && ! grep -qs '^1.44.0 ' '$INST/updater/failed'"
+run_updater --update-now 1.44.2
 : > "$SBX/crash_at_rolling_back"
 request 1.44.3
 run_updater
