@@ -198,3 +198,130 @@ def test_the_uninstaller_removes_the_way_back_only_when_it_is_a_link(tmp_path, m
     else:
         assert (way_back / "notes").read_text() == "the operator's"
         assert result.stdout.endswith("else it holds: fivenines_agent.fivenines-back\n")
+
+
+@pytest.mark.parametrize("stated, read", [("90", 90), ("08", 60), ("0", 60), ("", 60)])
+def test_an_interval_the_shell_cannot_compute_with_is_not_read(stated, read):
+    """08 is an error in $((...)), which would end the updater's run."""
+    result = _sh(
+        "\n".join(
+            [
+                "AGENT_CONFIG_DIR=/etc/agent HEALTH_MIN=1 HEALTH_MAX=3600",
+                f"agent_read() {{ printf 'pid=5\\ninterval={stated}\\n'; }}",
+                "valid_version() { :; }",
+                _function("kv_text"),
+                _function("valid_uint"),
+                _function("read_progress"),
+                _function("health_timeout"),
+                'read_progress; health_timeout; echo " and goes on"',
+            ]
+        )
+    )
+    assert (result.stdout, result.stderr) == (f"{read * 3} and goes on\n", "")
+
+
+LOCK_LOST = [
+    "log() { :; }; keep_lock() { return 1; }",
+    _function("hold_lock_or_end"),
+]
+
+
+def test_a_switch_cut_short_is_not_rolled_back_once_the_lock_is_lost():
+    result = _sh(
+        "\n".join(
+            [
+                *LOCK_LOST,
+                "agent_out_of_room() { echo probed; }",
+                _function("switch_cut_short"),
+                "switch_cut_short; echo rolled back",
+            ]
+        )
+    )
+    assert (result.returncode, result.stdout) == (1, "probed\n"), result.stderr
+
+
+def test_a_rollback_deletes_nothing_once_the_lock_is_lost():
+    result = _sh(
+        "\n".join(
+            [
+                *LOCK_LOST,
+                "J_REASON=interrupted J_FROM_LINK= J_UNIT_SAVED= J_MODE= J_DIR=x",
+                "journal_save() { :; }; release_dir_of() { :; }",
+                "restart_agent() { echo restarted; }",
+                "discard_staged() { echo deleted; }",
+                _function("roll_back"),
+                "roll_back",
+            ]
+        )
+    )
+    assert (result.returncode, result.stdout) == (1, "restarted\n"), result.stderr
+
+
+@pytest.mark.parametrize("held_by", ["link", "file"])
+def test_the_way_back_takes_the_place_of_a_link_only(tmp_path, held_by):
+    way_back = tmp_path / "current.fivenines-back"
+    if held_by == "link":
+        way_back.symlink_to("/nowhere")
+    else:
+        way_back.write_text("the operator's")
+    functions = "".join(
+        _function(name) for name in ("make_link", "drop_way_back", "prepare_way_back")
+    )
+    settings = f"LAUNCHER={tmp_path / 'current'} USER_MODE=1 J_FROM_LINK=/r/old\n"
+    result = _sh(settings + functions + "prepare_way_back")
+    assert (result.returncode, result.stderr) == (0, "")
+    if held_by == "link":
+        assert os.readlink(way_back) == "/r/old"
+    _sh(settings + functions + "drop_way_back")
+    if held_by == "link":
+        assert not os.path.lexists(way_back)
+    else:
+        assert way_back.read_text() == "the operator's"
+
+
+def _reboot_in_the_window(reopened, started):
+    """reconcile() 1000 s after a boot that cut the window of a release whose
+    agent reports every 60 s and started STARTED s after that boot (None: no
+    agent runs). Prints when the judgement ends."""
+    agent = "" if started is None else f"echo {started}00"
+    result = _sh(
+        "\n".join(
+            [
+                "MODE=run J_FROM_LINK=/r/old HEALTH_POLL=0 J_DIR=x J_TARGET=1.2.3",
+                "HEALTH_MAX=3600 REQUIRED_TICKS=2 TICK_MARGIN=120 P_INTERVAL=60",
+                f"J_PHASE=restarted J_BOOT=before J_DEADLINE=99999 J_REOPENED={reopened}",
+                "recover_replaced() { :; }; journal_load() { :; }; log() { :; }",
+                "live_target() { echo /r/x; }; release_dir_of() { echo x; }",
+                "boot_id() { echo now; }; uptime_s() { echo 1000; }",
+                "service_main_process() { SM_PID= SM_ENDED=; }",
+                "own_agent_pids() { echo 5; }; agent_process_of() { :; }",
+                f"proc_start() {{ :; {agent}\n}}",
+                "read_progress() { :; }; journal_save() { :; }",
+                "start_health_window() { J_BOOT=now J_DEADLINE=whole; }",
+                'judge_target() { echo "$J_BOOT $J_DEADLINE"; J_PHASE=closed; }',
+                _function("valid_uint"),
+                _function("required_ticks"),
+                _function("window_to_reopen"),
+                _function("report_time_left"),
+                _function("reconcile"),
+                "reconcile",
+            ]
+        )
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    return result.stdout
+
+
+@pytest.mark.parametrize("started", [990, 100, None])
+def test_the_first_reboot_opens_the_whole_window_again(started):
+    assert _reboot_in_the_window("", started) == "now whole\n"
+
+
+@pytest.mark.parametrize("started, end", [(990, 1170), (821, 1001), (820, 1000)])
+def test_a_second_reboot_leaves_a_new_agent_the_time_of_its_reports(started, end):
+    """180 s from its start: 60 s between two ticks, and the margin."""
+    assert _reboot_in_the_window("1", started) == f"now {end}\n"
+
+
+def test_a_second_reboot_is_judged_at_once_when_no_agent_runs():
+    assert _reboot_in_the_window("1", None) == "now 1000\n"

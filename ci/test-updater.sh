@@ -1078,7 +1078,7 @@ rm -f "$SBX/restart_delay"
 echo "=== the health window opened again for a run that resumes too late, once ==="
 # A tick every 10 s, two needed: right after its restart an agent has made
 # one report at most, which a single look would hold against the release.
-for spec in "1.45.13 slow" "1.45.14 slow" "1.45.15 slow" "1.45.16 crash" "1.45.17 healthy"; do
+for spec in "1.45.13 slow" "1.45.14 slow" "1.45.15 early" "1.45.18 hang" "1.45.16 crash" "1.45.17 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -1127,20 +1127,27 @@ run_updater
 check "the second window is noted before it is waited for" "live_is 1.45.15 && grep -q '^phase=restarted' '$STATE/journal' && grep -qx 'reopened=1' '$STATE/journal'"
 rebooted
 restart_and_wait
-WINDOW_START=$(date +%s)
 run_updater
-WINDOW_TOOK=$(($(date +%s) - WINDOW_START))
-check "a second reboot: no third window, rolled back (${WINDOW_TOOK} s)" "live_is 1.45.14 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.45.15 rolled_back health_timeout' ] && grep -q '^1.45.15 ' '$STATE/failed' && [ $WINDOW_TOOK -lt 18 ]"
+check "a second reboot, the agent just started: the time of its reports, no third window, installed" "live_is 1.45.15 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.45.15 installed' ]"
+# One that never reports ends there.
+cut_at_restarted 1.45.18
+rebooted
+: > "$SBX/crash_at_restarted"
+run_updater
+rebooted
+restart_and_wait
+run_updater
+check "a second reboot, no report in that time: rolled back" "live_is 1.45.15 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.45.18 rolled_back health_timeout' ] && grep -q '^1.45.18 ' '$STATE/failed'"
 # A release that dies at every start gets the second window, and its end.
 cut_at_restarted 1.45.16
 resumed_late
 run_updater
-check "a release that keeps dying: rolled back at the end of the second window at the latest" "live_is 1.45.14 && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.45.16 rolled_back' ] && grep -q '^1.45.16 ' '$STATE/failed'"
+check "a release that keeps dying: rolled back at the end of the second window at the latest" "live_is 1.45.15 && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.45.16 rolled_back' ] && grep -q '^1.45.16 ' '$STATE/failed'"
 cut_at_restarted 1.45.17
 resumed_late
 "$SBX/bin/systemctl" stop fivenines-agent.service
 run_updater
-check "no agent runs: no second window, rolled back" "live_is 1.45.14 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.45.17 rolled_back health_timeout' ]"
+check "no agent runs: no second window, rolled back" "live_is 1.45.15 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.45.17 rolled_back health_timeout' ]"
 # What supervise-daemon's child_pid tells under OpenRC: a process gone while
 # its PID is still there ended by itself; no child_pid is a stopped service.
 # Prints "<PID known> <ended>".

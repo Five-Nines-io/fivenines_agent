@@ -1428,6 +1428,10 @@ read_progress() {
     valid_version "$P_VERSION" || P_VERSION=""
     if valid_uint "$rp_ticks"; then P_TICKS=$rp_ticks; fi
     if valid_uint "$rp_idle"; then P_IDLE=$rp_idle; fi
+    # 08 compares as a number, and is an error in $((...)): it ends the shell.
+    case "$rp_interval" in
+        0*) rp_interval="" ;;
+    esac
     if valid_uint "$rp_interval" && [ "$rp_interval" -ge 1 ] && [ "$rp_interval" -le 86400 ]; then
         P_INTERVAL=$rp_interval
     fi
@@ -1967,7 +1971,9 @@ land_launcher() {
 # taken for it, and goes at the next one.
 prepare_way_back() {
     drop_way_back
-    if [ -n "$J_FROM_LINK" ]; then
+    # What is no link there is not the updater's: left alone, the switch does
+    # without (restore_launcher).
+    if [ -n "$J_FROM_LINK" ] && [ ! -e "${LAUNCHER}.fivenines-back" ]; then
         make_link "$J_FROM_LINK" "${LAUNCHER}.fivenines-back" || return 1
     fi
     # The definition, when the release brings another one: a directory that
@@ -1981,7 +1987,9 @@ prepare_way_back() {
 }
 
 drop_way_back() {
-    rm -f "${LAUNCHER}.fivenines-back"
+    if [ -L "${LAUNCHER}.fivenines-back" ]; then
+        rm -f "${LAUNCHER}.fivenines-back"
+    fi
     if [ -n "$AGENT_UNIT" ]; then
         rm -f "${AGENT_UNIT}.fivenines-back"
     fi
@@ -2857,9 +2865,8 @@ start_health_window() {
 # was cut short by a reboot, or it ended while no run watched and the agent
 # started too recently to have made its reports: one look would hold a
 # release that had no time against it. Once per switch (J_REOPENED, kept in
-# the journal): an agent that crashes in a loop, or a host that reboots in a
-# loop, still ends in a rollback. On the same boot an agent must run (one the
-# init system is starting again gets a few seconds to appear).
+# the journal): an agent that crashes in a loop still ends in a rollback. On
+# the same boot an agent must run.
 window_to_reopen() {
     [ -z "$J_REOPENED" ] || return 1
     [ "$J_BOOT" = "$(boot_id)" ] || return 0
@@ -2867,26 +2874,39 @@ window_to_reopen() {
     if ! valid_uint "$wtr_now" || ! valid_uint "$J_DEADLINE" || [ "$wtr_now" -lt "$J_DEADLINE" ]; then
         return 1
     fi
-    wtr_looks=0
+    [ "$(report_time_left)" -gt 0 ]
+}
+
+# The seconds the target's agent still needs for its reports, from its start
+# to the last tick asked of it: 0 when it has run that long, or none runs (one
+# the init system is starting again gets a few seconds to appear).
+report_time_left() {
+    rtl_looks=0
     service_main_process
-    while [ -n "$SM_ENDED" ] && [ "$wtr_looks" -lt 3 ]; do
+    while [ -n "$SM_ENDED" ] && [ "$rtl_looks" -lt 3 ]; do
         sleep "$HEALTH_POLL"
-        wtr_looks=$((wtr_looks + 1))
+        rtl_looks=$((rtl_looks + 1))
         service_main_process
     done
     read_progress || true
-    # From its start to the last tick asked of it.
-    wtr_time=$((P_INTERVAL * ($(required_ticks "$P_INTERVAL") - 1) + TICK_MARGIN))
+    rtl_time=$((P_INTERVAL * ($(required_ticks "$P_INTERVAL") - 1) + TICK_MARGIN))
     # A user agent has no service: the installation's own processes.
-    for wtr_pid in ${SM_PID:-$(own_agent_pids)}; do
-        agent_process_of "$wtr_pid" "$J_DIR" || continue
-        wtr_start=$(proc_start "$wtr_pid")
+    for rtl_pid in ${SM_PID:-$(own_agent_pids)}; do
+        agent_process_of "$rtl_pid" "$J_DIR" || continue
+        rtl_start=$(proc_start "$rtl_pid")
+        valid_uint "$rtl_start" || continue
         # In clock ticks, 100 a second on every architecture the agent has.
-        if valid_uint "$wtr_start" && [ "$(($(uptime_s) - wtr_start / 100))" -lt "$wtr_time" ]; then
+        rtl_left=$((rtl_time - $(uptime_s) + rtl_start / 100))
+        if [ "$rtl_left" -gt "$rtl_time" ]; then
+            # A container's uptime may be its own, a start its host's.
+            rtl_left=$rtl_time
+        fi
+        if [ "$rtl_left" -gt 0 ]; then
+            printf '%s' "$rtl_left"
             return 0
         fi
     done
-    return 1
+    printf '0'
 }
 
 # Switch the live installation to release directory J_DIR: journal first.
@@ -3019,6 +3039,8 @@ roll_back() {
             return 1
         fi
         rb_restarted=1
+        # The restart may take a minute or two, and what follows deletes.
+        hold_lock_or_end
     fi
     # The rejected tree goes (neither live nor committed) once nothing runs
     # from it, and before what follows writes: on a full disk, the room it
@@ -3374,6 +3396,8 @@ switch_cut_short() {
     if agent_out_of_room; then
         J_REASON=disk_space
     fi
+    # That write may take seconds, and a rollback follows.
+    hold_lock_or_end
 }
 
 # A rollback reconcile resumes. Under an installer (which stopped the agent,
@@ -3486,8 +3510,12 @@ reconcile() {
             elif [ "$J_BOOT" != "$(boot_id)" ]; then
                 # Rebooted again: that window is over (its deadline is on
                 # another boot's clock), what the agent wrote since decides.
+                # One that has only just started (OpenRC's loop and a user
+                # agent start this run at once) gets the time its reports
+                # take.
+                rc_left=$(report_time_left)
                 J_BOOT=$(boot_id)
-                J_DEADLINE=$(uptime_s)
+                J_DEADLINE=$(($(uptime_s) + rc_left))
                 journal_save || log "could not write the journal: ${J_TARGET} is judged all the same"
             fi
             judge_target || true
