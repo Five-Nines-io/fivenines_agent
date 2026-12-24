@@ -1208,7 +1208,8 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    fallback), or from [your own server](#reporting-to-your-own-fivenines-server)
    alone when the agent was installed for one, and checks it against the release's signed `SHA256SUMS`, the
    same check as the installer. A release older than one this host already
-   ran is refused, as is a release that failed here before.
+   ran is refused, unless it ran here too and is still on disk. A release
+   that failed here before is refused as well.
 2. It unpacks the release in its own directory under
    `/opt/fivenines/releases/` and runs its `--version` and `--check-imports`
    as the `fivenines` account, before anything changes.
@@ -1232,7 +1233,10 @@ starts, the updater puts the previous one back, says the same, and tries
 again later, at most 5 times. After that, make room, then use "Retry" on the
 host's page, or `--update-now` below.
 
-The two previous releases stay on disk. The updater runs from a systemd
+The two previous releases stay on disk. Files named
+`fivenines-agent.service.fivenines-back` beside the unit, or
+`/etc/init.d/fivenines-agent.fivenines-back`, are the updater's own: it
+removes them. The updater runs from a systemd
 path unit (`fivenines-agent-updater.path`) and an hourly timer, or, on
 OpenRC, from the `fivenines-agent-updater` service. What it did last is
 in `/var/lib/fivenines-updater/status`, which the agent reports to the
@@ -1346,7 +1350,8 @@ rest:
    and its signed `VERSION`. An MSI that carries an Authenticode signature
    must have a valid one, and once the installed release's MSI was signed,
    an unsigned one is refused. A release older than one this host already
-   ran is refused, as is a release that failed here before.
+   ran is refused, unless it ran here too and is still on disk. A release
+   that failed here before is refused as well.
 2. Before anything changes, it extracts the MSI (`msiexec /a`), runs the
    release's agent with `--version` and `--check-imports`, and asks the
    release's account step what it would do with the service account. An
