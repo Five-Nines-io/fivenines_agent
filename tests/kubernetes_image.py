@@ -168,12 +168,15 @@ class Container:
             options += ["--env", f"{name}={value}"]
         for path, here in mounts.items():
             options += ["--volume", f"{here}:{path}:ro"]
-        _docker("run", "-d", "--pull=never", f"--name={self.name}", *options, image)
+        options += ["--pull=never", f"--name={self.name}"]
         try:
+            _docker("run", "-d", *options, image)
             self.id = self._inspect("{{.Id}}")
             self.pid = self._inspect("{{.State.Pid}}")
         except BaseException:
-            self.remove()  # nobody else can: there is no Container yet
+            # Nobody else can: there is no Container yet. Docker may have made
+            # it all the same when `run` takes too long to say so.
+            self.remove()
             raise
 
     def _inspect(self, what):

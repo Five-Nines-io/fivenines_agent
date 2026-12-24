@@ -368,6 +368,8 @@ def tag_of(reference):
 if what == "inspect":
     if not tag_of(args[1]).exists():
         sys.exit("reading manifest 1.2.3 in it: manifest unknown")
+    if not tag_of(args[1]).read_bytes():
+        sys.stderr.write("a warning: manifest unknown")
     sys.stdout.buffer.write(tag_of(args[1]).read_bytes())
 elif what == "list-tags":
     tags = [each.name.partition(":")[2] for each in here.glob("it:*")]
@@ -379,6 +381,8 @@ elif what == "list-tags":
         if not late.read_text():
             late.unlink()
         tags = ["0.0.1"]
+    if (here / "stale").exists():
+        tags.remove("1.2.3")
     print(json.dumps({{"Repository": "it", "Tags": tags}}, indent=4))
 elif what == "pull":
     if (here / "private").exists() and "--src-no-creds" in sys.argv:
@@ -483,11 +487,17 @@ def test_a_published_version_is_never_replaced(tmp_path, registry, capsys):
     assert _publish(tmp_path) == 0
     before = (registry / "it:1.2.3").read_bytes()
     assert _publish(tmp_path, Cmd=["other"]) == 1
-    assert "is already published" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "::error::This version was not pushed: " in said
+    assert "is already published" in said and '"Re-run failed jobs"' in said
     assert (registry / "it:1.2.3").read_bytes() == before
 
 
-SAID = ["requested access to the resource is denied", "manifest unknown", "HTTP 502"]
+SAID = [
+    "requested access to the resource is denied",
+    "reading manifest 1.2.3 in it: manifest unknown",
+    "HTTP 502",
+]
 
 
 @posix
@@ -520,10 +530,73 @@ def test_an_error_does_not_replace_a_published_version(
 
 
 @posix
+@pytest.mark.parametrize("said", [None, SAID[0], "HTTP 502"])
+@pytest.mark.parametrize("changes", [{}, {"Cmd": ["other"]}])
+def test_a_list_that_forgets_a_version_does_not_replace_it(
+    tmp_path, registry, capsys, said, changes
+):
+    assert _publish(tmp_path) == 0
+    before = (registry / "it:1.2.3").read_bytes()
+    (registry / "stale").write_text("")
+    if said:  # not at the first try
+        (registry / "fail-inspect").write_text(f"{said}|3")
+    capsys.readouterr()
+    assert _publish(tmp_path, **changes) == bool(changes)
+    expected = "is already published, as sha256:" if changes else "digest=sha256:"
+    assert expected in capsys.readouterr().out
+    assert _pushed(registry) == ["1.2.3"]
+    assert (registry / "it:1.2.3").read_bytes() == before
+
+
+@posix
+@pytest.mark.parametrize(
+    "said",
+    [
+        "requested access to the resource is denied",
+        "context deadline exceeded",
+        "received unexpected HTTP status: 503",
+        "reading manifest 1.2.3 in it: name unknown",
+        "reading manifest 1.2.3 in it: StatusCode: 502, manifest unknown",
+        "reading manifest 1.2.3 in it: manifest unknown, or so",
+        "",
+    ],
+)
+def test_a_version_out_of_the_list_that_cannot_be_read_is_not_pushed(
+    tmp_path, registry, capsys, said
+):
+    """The version is not there; nothing proves it."""
+    if said:
+        (registry / "fail-inspect").write_text(f"{said}|4")
+    else:
+        (registry / "it:1.2.3").write_text("")
+        (registry / "stale").write_text("")
+    assert _publish(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "This version was not pushed: " in out
+    assert "it:1.2.3 may be there, and cannot be read: " in out
+    assert len(_calls(registry, "inspect")) == 4
+    assert _pushed(registry) == []
+
+
+@posix
+def test_a_version_that_is_absent_is_pushed_at_once(tmp_path, registry, monkeypatch):
+    waits = []
+    monkeypatch.setattr(images.time, "sleep", waits.append)
+    assert _publish(tmp_path) == 0
+    assert waits == [] and _pushed(registry) == ["1.2.3"]
+    # Asked before the push, and after.
+    assert len(_calls(registry, "inspect")) == 2
+
+
+@posix
 def test_the_first_version_finds_no_package(tmp_path, registry):
     (registry / "it:0.0.1").unlink()
     assert _publish(tmp_path) == 0
     assert _pushed(registry) == [images.MARKER, "1.2.3"]
+    # The list that the marker made does not name it: it is asked for all the same.
+    calls = (registry / "calls").read_text().splitlines()
+    done = [line.partition(" ")[0] for line in calls]
+    assert done == ["list-tags"] * 4 + ["copy", "list-tags", "inspect"] + ["copy", "inspect", "pull"]  # fmt: skip
     # Whatever came of it, the next one needs nothing of the kind.
     (registry / "it:1.2.3").unlink()
     assert _publish(tmp_path) == 0
@@ -550,6 +623,7 @@ def test_the_marker_that_is_refused_ends_it(tmp_path, registry, capsys):
     assert _publish(tmp_path) == 1
     said = capsys.readouterr().out
     assert "the push of example.org/us/it:not-a-version failed: denied" in said
+    assert "This version was not pushed: " in said
     assert _pushed(registry) == [images.MARKER]
 
 
@@ -573,7 +647,7 @@ def test_the_marker_is_no_version_and_always_the_same(tmp_path):
 
 @posix
 def test_a_registry_slow_to_show_what_it_got_is_asked_again(tmp_path, registry):
-    (registry / "slow").write_text("manifest unknown|3")
+    (registry / "slow").write_text("reading manifest 1.2.3 in it: manifest unknown|3")
     assert _publish(tmp_path) == 0
 
 
@@ -589,7 +663,9 @@ def test_a_version_that_cannot_be_downloaded_whole_fails_the_job(
         assert _publish(tmp_path) == 1
         said = capsys.readouterr().out
         reason = "blob unknown" if how == "lost" else "Digest did not match"
+        assert "::error::This version may be published, and was not" in said
         assert f"it:1.2.3 cannot be downloaded whole: {reason}" in said
+        assert '"Re-run failed jobs" tries again' in said
         assert len(_pushed(registry)) == pushes
     # Once the registry keeps what it gets, the same bytes are pushed again.
     (registry / "damage").unlink()
@@ -622,10 +698,14 @@ def test_a_push_that_fails_or_lies_fails_the_job(
     (registry / "fail-copy").write_text("no room")
     assert _publish(tmp_path) == 1
     said = capsys.readouterr().out
+    # The registry may have taken it all before it failed.
+    assert "::error::This version may be published, and was not proven whole: " in said
     assert "the push of example.org/us/it:1.2.3 failed: no room" in said
     # Whoever reads this needs to know which of GitHub's two buttons works.
     assert '"Re-run failed jobs" tries again; "Re-run all jobs" cannot' in said
-    monkeypatch.setattr(images, "_digest", lambda *_args: "another")
+    monkeypatch.setattr(
+        images, "_digest", lambda *_args, listed=True: "another" if listed else None
+    )
     assert _publish(tmp_path) == 1
     assert "is another after the push of sha256:" in capsys.readouterr().out
 
@@ -762,16 +842,30 @@ def test_the_components_are_listed_without_a_network(tmp_path):
 
 
 @posix
-def test_a_container_nobody_can_look_at_is_removed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fails, status", [("inspect", 0), ("run", 0), ("run", 1)])
+def test_a_container_nobody_can_look_at_is_removed(
+    tmp_path, monkeypatch, fails, status
+):
+    """Docker answers too late: with a container, or with none to remove."""
+    log = tmp_path / "log"
     docker = tmp_path / "docker"
-    docker.write_text(f'#!/bin/sh\necho "$*" >> {tmp_path}/log\n[ "$1" != inspect ]\n')
+    docker.write_text(
+        f'#!/bin/sh\necho "$*" >> {log}\n[ "$1" != rm ] || exit {status}\n'
+        f'[ "$1" != {fails} ] || exec sleep 20\n'
+    )
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    with pytest.raises(subprocess.CalledProcessError):
+    real = kubernetes_image._docker
+    monkeypatch.setattr(
+        kubernetes_image,
+        "_docker",
+        lambda *args, **options: real(*args, **{**options, "timeout": 1}),
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
         kubernetes_image.Container("it", {}, {})
-    calls = (tmp_path / "log").read_text().splitlines()
-    assert [call.split()[0] for call in calls] == ["run", "inspect", "rm"]
+    calls = log.read_text().splitlines()
     assert calls[-1] == f"rm -f {kubernetes_image.Container.name}"
+    assert calls[-2].startswith(fails)
 
 
 # The workflows
@@ -849,6 +943,9 @@ def test_the_workflow_that_builds_the_image_cannot_publish_it():
     assert re.findall(r"\bNAME: (\S+)", text) == ["localhost:5000/rehearsal"]
     published = re.findall(r"kubernetes_image\.py publish (\S+)", text)
     assert published == ['"$NAME"'] * 3
+    # The first time, what says that the version is absent is skopeo's own.
+    assert """grep '^skopeo inspect: .*: manifest unknown"$' said\n""" in text
+    assert "grep -c '^skopeo inspect: ' said | grep -x 1\n" in text
     # The third time it has to refuse.
     damaged = text.split("- name: Damage a layer")[1]
     assert re.search(r"if python3 .* publish .*; then\n.*\n +exit 1\n +fi\n", damaged)

@@ -12,8 +12,9 @@
         that anybody can download it, without an account
 
 A version is published once: the very same bytes again are fine, so a job that
-stopped half-way can run again, and any others are refused. Only the registry's
-own list says that a version is absent, never an error (_versions).
+stopped half-way can run again, and any others are refused. A version is absent
+when the registry's list does not name it and the registry, asked for it, says
+that it knows no such thing; never because of another error (publish).
 
 Standard library only: the release publishes with the runner's own Python.
 """
@@ -264,12 +265,19 @@ def components(path):
 
 
 class Refused(Exception):
-    """Nothing was published. The text says why."""
+    """The version was not pushed. The text says why."""
+
+
+class Unproven(Refused):
+    """Its push was tried: it may be there, and was not proven whole."""
 
 
 TRIES, PAUSE = 4, 15
 # A tag that is no version (_versions).
 MARKER = "not-a-version"
+# How skopeo ends when a package is there and has no such tag. Not the same words
+# in the page of a proxy, which it quotes after a status and a comma.
+_UNKNOWN = re.compile(r': manifest unknown"?$')
 
 
 def _skopeo(*args):
@@ -280,15 +288,18 @@ def _skopeo(*args):
     return done.returncode, done.stdout, done.stderr.decode("utf-8", "replace").strip()
 
 
-def _ask(*args, holds=b""):
+def _ask(*args, holds=b"", ends=None):
     """(stdout, None), or (None, what skopeo said last): tried again until it
-    answers, with `holds` in the answer."""
+    answers, with `holds` in the answer, or fails with what `ends` matches."""
     for left in reversed(range(TRIES)):
         status, out, said = _skopeo(*args)
         if status == 0 and holds in out:
             return out, None
-        said = said or f"{holds.decode()} is not in the answer"
+        if status == 0:  # a warning is no reason
+            said = f"{holds.decode()} is not in the answer"
         print(f"skopeo {args[0]}: {said}", file=sys.stderr)
+        if ends and ends.search(said):
+            break
         if left:
             time.sleep(PAUSE)
     return None, said
@@ -314,11 +325,12 @@ def _push(name, tag, directory):
 
 
 def _versions(name):
-    """The tags of `name`, from the registry's list: nothing else says that a
-    version is absent. A package nobody made yet has no list, and neither has a
-    registry that is out of order. A push tells them apart: of the marker, the
-    same few bytes each time under a tag of its own, so it makes the package or
-    changes nothing. The list that comes next has to name it."""
+    """The tags of `name`, from the registry's list, which can be an old one: a
+    version it does not name may be there. That there is a list proves that the
+    package is. A package nobody made yet has none, and neither has a registry
+    that is out of order. A push tells them apart: of the marker, the same few
+    bytes each time under a tag of its own, so it makes the package or changes
+    nothing. The list that comes next has to name it."""
     ask = ["list-tags", *_plain(name, "tls-verify"), f"docker://{name}"]
     listed, _said = _ask(*ask)
     if listed is None:
@@ -331,12 +343,16 @@ def _versions(name):
     return json.loads(listed)["Tags"] or ()
 
 
-def _digest(name, tag):
-    """The digest behind NAME:TAG."""
-    reference = f"docker://{name}:{tag}"
-    raw, said = _ask("inspect", "--raw", *_plain(name, "tls-verify"), reference)
+def _digest(name, tag, listed=True):
+    """The digest behind NAME:TAG. None when the list does not name it either,
+    and the registry says that it has no such tag."""
+    ask = ["inspect", "--raw", *_plain(name, "tls-verify"), f"docker://{name}:{tag}"]
+    raw, said = _ask(*ask, holds=b"{", ends=None if listed else _UNKNOWN)
     if raw is None:
-        raise Refused(f"{name}:{tag} is there, and cannot be read: {said}")
+        if not listed and _UNKNOWN.search(said):
+            return None
+        there = "is" if listed else "may be"
+        raise Refused(f"{name}:{tag} {there} there, and cannot be read: {said}")
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
@@ -427,15 +443,20 @@ def publish(name, wanted, *paths):
             raise Refused(f"{archive.path} is version {archive.version}, not {wanted}")
     with tempfile.TemporaryDirectory() as directory:
         digest = layout(archives, Path(directory))
-        there = wanted in _versions(name)
-        if there and (now := _digest(name, wanted)) != digest:
-            raise Refused(f"{name}:{wanted} is already published, as {now}")
-        if not there or _unreadable(name, digest):
-            _push(name, wanted, directory)
-            if (now := _digest(name, wanted)) != digest:
-                raise Refused(f"{name}:{wanted} is {now} after the push of {digest}")
-            if said := _unreadable(name, digest):
-                raise Refused(f"{name}:{wanted} cannot be downloaded whole: {said}")
+        there = _digest(name, wanted, listed=wanted in _versions(name))
+        if there not in (None, digest):
+            raise Refused(f"{name}:{wanted} is already published, as {there}")
+        if there is None or _unreadable(name, digest):
+            try:
+                _push(name, wanted, directory)
+                if (now := _digest(name, wanted)) != digest:
+                    raise Refused(
+                        f"{name}:{wanted} is {now} after the push of {digest}"
+                    )
+                if said := _unreadable(name, digest):
+                    raise Refused(f"{name}:{wanted} cannot be downloaded whole: {said}")
+            except Refused as e:
+                raise Unproven(e) from None
     return {"digest": digest, **{it.arch: it.entry["digest"] for it in archives}}
 
 
@@ -461,8 +482,11 @@ def main(what, *args):
     try:
         digests = publish(*args)
     except Refused as e:
+        known = "This version was not pushed"
+        if isinstance(e, Unproven):
+            known = "This version may be published, and was not proven whole"
         print(
-            f'::error::The image is not published: {e}. For a release, "Re-run '
+            f'::error::{known}: {e}. For a release, "Re-run '
             'failed jobs" tries again; "Re-run all jobs" cannot, since the '
             "release is already out."
         )
