@@ -1220,6 +1220,10 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    minutes, 3 collection intervals). If the agent crashes, or the fivenines
    API rejects what it sends, the updater puts the previous release back and
    restarts it. The release is then marked failed on this host.
+   If the server reboots during that check, the new agent gets that time once
+   more. Known limit: once only, so two reboots within a few minutes can put a
+   healthy release back; run the [update command](#standard-update-with-sudoroot)
+   again to install it.
 
 A full disk is not held against the release. The updater needs 300 MB free
 in `/var/lib/fivenines-updater` for a download, and 20 MB and 100 inodes
