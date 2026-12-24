@@ -2995,7 +2995,9 @@ To refuse all of this on a machine, whatever the dashboard says, add
 `NODE_EXPORTER_TARGETS=off`, on a line of its own, to the agent's `.env`
 (`/etc/fivenines_agent/.env`, `~/.config/fivenines_agent/.env` for a user-level
 installation, `%ProgramData%\fivenines_agent\.env` on Windows) and restart it.
-No request leaves then, and the dashboard is told that this agent refuses. Any
+No request leaves then, and the dashboard is told that this agent refuses. That
+holds unless the agent is started with that name already in its environment (a
+line of its service definition, for instance), which counts before the file. Any
 word there but `on`, `yes`, `true` or `1` refuses as well, and so does a line
 that starts with that name and that the agent cannot read. Glued to the end of
 another line, it refuses nothing.

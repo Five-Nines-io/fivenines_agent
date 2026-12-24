@@ -105,7 +105,7 @@ def test_run_enqueues_precompressed_payload(mock_ps, mock_cm, mock_dr, mock_sis)
     # Everything landing in the payload must be JSON-serializable.
     agent.permissions.get_reasons.return_value = {}
 
-    def stop_loop(_running_time):
+    def stop_loop(_start):
         agent_module.exit_event.set()
 
     agent._wait_interval = stop_loop
@@ -161,7 +161,7 @@ def test_run_dumps_payload_only_at_debug_level(
     agent._systemd_force_resend = False
     agent.permissions.get_reasons.return_value = {}
 
-    def stop_loop(_running_time):
+    def stop_loop(_start):
         agent_module.exit_event.set()
 
     agent._wait_interval = stop_loop
@@ -199,7 +199,7 @@ def test_run_survives_unserializable_payload(mock_ps, mock_cm, mock_dr, mock_sis
 
     mock_cm.side_effect = poison
 
-    def stop_loop(_running_time):
+    def stop_loop(_start):
         agent_module.exit_event.set()
 
     agent._wait_interval = stop_loop
@@ -239,7 +239,7 @@ def test_run_queues_a_non_finite_value_as_null(mock_ps, mock_cm, mock_dr, mock_s
 
     mock_cm.side_effect = collect
 
-    def stop_loop(_running_time):
+    def stop_loop(_start):
         agent_module.exit_event.set()
 
     agent._wait_interval = stop_loop
@@ -450,16 +450,18 @@ class _FakeExitEvent:
         return self.stop_after is not None and self.clock[0] >= self.stop_after
 
 
-def _wait_under_fake_clock(agent, running_time, stop_after=None):
-    clock = [0.0]
+def _wait_under_fake_clock(agent, running_time, stop_after=None, logging=0.0):
+    clock = [float(running_time)]
     event = _FakeExitEvent(clock, stop_after)
     if agent._watchdog is not None:
         agent._watchdog.notify.side_effect = lambda: event.waits.append("feed")
     with patch.object(agent_module, "exit_event", event), patch.object(
         agent_module.time, "monotonic", lambda: clock[0]
+    ), patch.object(
+        agent_module, "log", lambda *_: clock.append(clock.pop() + logging)
     ):
-        agent._wait_interval(running_time)
-    return event.waits, clock[0]
+        agent._wait_interval(0.0)
+    return event.waits, clock[0] - running_time
 
 
 # Value: protects=#392: an interval of 90s or more is slept in slices of
@@ -488,7 +490,15 @@ def test_a_short_interval_is_one_wait_after_a_feed():
     agent.config = {"enabled": True, "interval": 5}
     agent._watchdog = MagicMock()
     events, _ = _wait_under_fake_clock(agent, 10.0)
-    assert events == ["feed", 0.1]
+    assert events == ["feed", pytest.approx(0.1)]
+
+
+def test_what_the_wait_itself_logs_counts_in_the_interval():
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": 20}
+    events, slept = _wait_under_fake_clock(agent, 1.0, logging=0.005)
+    assert slept == pytest.approx(19.0)
+    assert events == [pytest.approx(19.0 - 2 * 0.005)]
 
 
 def test_a_shutdown_ends_the_sliced_wait():

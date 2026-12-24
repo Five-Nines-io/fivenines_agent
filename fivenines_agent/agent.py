@@ -598,9 +598,7 @@ class Agent:
                             self.health_records.tick_completed(
                                 self._collection_interval(self.config)
                             )
-                    # From the tick's start, the packing above included:
-                    # running_time was taken before it.
-                    self._wait_interval(time.monotonic() - start)
+                    self._wait_interval(start)
             exit_code = 0
 
         except BaseException as e:
@@ -1143,9 +1141,17 @@ class Agent:
             pending.append("windows_update")
         return list(dict.fromkeys(pending))
 
-    def _wait_interval(self, running_time):
-        """Sleep the rest of the interval, or until shutdown: `running_time`
-        seconds of it have passed since the tick's start.
+    def _wait_interval(self, start):
+        """Sleep until one interval after `start`, the tick's own, or until
+        shutdown, and never less than 0.1s. The packing of the payload, which
+        running_time leaves out, is a part of the tick.
+
+        It ends on the comparison the SNMP polls, the checks and the
+        node_exporter reads make between two starts, `now - start >= interval`:
+        start + interval, as a float, can be the last bit short of it, and each
+        of them would lose a whole turn. The next start comes a little later
+        still, by what the loop does before it takes it (the config, a
+        permission refresh, a capture request).
 
         In slices of at most WATCHDOG_FEED_PERIOD, feeding the systemd
         watchdog before each (#392): the unit's WatchdogSec=90 killed an agent
@@ -1153,19 +1159,20 @@ class Agent:
         before the first slice also covers the tick's last synchronous send,
         whose attempt can run past the ladder's budget.
         """
-        log(f"Running time: {running_time:.3f}s", "debug")
         interval = self._collection_interval(self.config)
-        sleep_time = max(interval - running_time, 0.1)
+        ended = time.monotonic()
+        rest_end = ended + 0.1
+        sleep_time = max(interval - (ended - start), 0.1)
+        log(f"Running time: {ended - start:.3f}s", "debug")
         log(f"Sleeping time: {sleep_time * 1000:.0f} ms", "debug")
-        deadline = time.monotonic() + sleep_time
-        remaining = sleep_time
         while True:
+            now = time.monotonic()
+            remaining = max(interval - (now - start), rest_end - now)
+            if remaining <= 0:
+                return
             if self._watchdog is not None:
                 self._watchdog.notify()
             if exit_event.wait(min(remaining, WATCHDOG_FEED_PERIOD)):
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
                 return
 
     @staticmethod

@@ -495,8 +495,8 @@ class _Page:
     nothing of that), and `unfinished`, in the middle of a line, which every
     exporter ends. A chunked page that stops early raises. What cannot be told,
     of a page with neither a length nor chunks: one cut exactly between two
-    lines, and one cut before its first node_ line, which reads as no
-    exporter's."""
+    lines, and one cut before its first node_ line can be read, number
+    included, which reads as no exporter's."""
 
     def __init__(self, response):
         self._response = response

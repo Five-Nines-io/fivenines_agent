@@ -398,7 +398,7 @@ def test_checks_start_before_the_collectors_and_only_results_hold_the_next(
         if not ticks:
             data["broken"] = object()
 
-    def wait(_running_time):
+    def wait(_start):
         ticks.append(1)
         if len(ticks) == 3:
             agent_module.exit_event.set()

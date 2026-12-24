@@ -202,6 +202,22 @@ def test_a_page_in_chunks_and_one_that_ends_with_the_connection():
     assert read_from(old + PAGE[:-1]) == failed("http_error")
 
 
+def test_a_page_in_chunks_whose_last_line_is_not_ended():
+    def chunked(page):
+        head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        return read_from(head + b"%x\r\n%s\r\n0\r\n\r\n" % (len(page), page))
+
+    assert chunked(b"<html>Hello</html>") == failed("not_node_exporter")
+    assert chunked(b"node_load1 1\nnode_loa") == failed("http_error")
+
+
+def test_the_last_line_is_looked_at_on_the_last_piece_of_a_page():
+    # Longer than one read, and no read ends where a line does.
+    page = b"node_load1 1\n" * 20_000
+    assert read_from(ok(page)).outcome == "scraped"
+    assert read_from(ok(page + b"node_load5 0.")) == failed("http_error")
+
+
 @pytest.mark.parametrize(
     "size, error",
     [
@@ -507,6 +523,16 @@ def test_a_server_that_wants_a_certificate_of_ours(cert, trusted):
     assert server.requests == []
 
 
+# Python 3.11.0 to 3.11.2 (Debian 12's) makes OpenSSL 3 take a connection closed
+# without TLS's own goodbye for one that ended well, so that nothing is left to
+# see. The agent's binaries carry a later one.
+@pytest.mark.skipif(
+    bool(
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).options
+        & getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+    ),
+    reason="this Python hides a TLS connection cut short",
+)
 def test_a_page_cut_inside_tls(cert, trusted):
     def cut(connection):
         connection.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + PAGE)
