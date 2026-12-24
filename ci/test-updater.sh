@@ -1296,8 +1296,21 @@ leave_room() {
 empty_disk() {
     rm -rf "$SBX/filler" "$STATE/backoff"
 }
+# Not a block nor an inode left on the sandbox's file system.
+fill_disk() {
+    mkdir "$SBX/filler"
+    dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+    dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
+    (
+        fi=0
+        while : > "$SBX/filler/$fi"; do
+            fi=$((fi + 1))
+        done
+    ) 2> /dev/null
+}
+# How often the agent's service was stopped, started or restarted.
 restarts() {
-    grep -c '^systemctl restart fivenines-agent.service' "$SBX/systemctl.log"
+    grep -c '^systemctl [a-z]*start fivenines-agent.service\|^systemctl stop fivenines-agent.service' "$SBX/systemctl.log"
 }
 reset_sandbox
 if [ "$(stat -c '%d' "$SBX")" = "$(stat -c '%d' /)" ] || [ "$(df -Pk "$SBX" | awk 'NR == 2 { print $2 }')" -gt 1048576 ]; then
@@ -1306,7 +1319,7 @@ else
     RUN_LOG=/tmp/fivenines-test-run.log
     # slow: a tick every 10 s, two needed; the first one alone is there when
     # the disk fills.
-    for spec in "1.70.0 healthy" "1.70.1 healthy" "1.71.0 slow" "1.72.0 healthy" "1.73.0 hang"; do
+    for spec in "1.70.0 healthy" "1.70.1 healthy" "1.71.0 slow" "1.72.0 healthy" "1.73.0 hang" "1.74.0 crash" "1.75.0 crash"; do
         # shellcheck disable=SC2086 # two words
         make_release $spec
     done
@@ -1401,6 +1414,28 @@ else
     run_updater
     check "another switch's way back is not used: rolled back to what this one replaced" \
         "back_on_1701 && last_is 1.73.0 rolled_back health_timeout && [ -z \"\$(tries_of 1.73.0)\" ]"
+
+    # A reboot in the health window, then a disk full for root too: "opened
+    # again, once" cannot be noted, and the run watches that window to its end
+    # all the same. One that ended there would leave the host on an agent that
+    # dies at every start until somebody frees the disk.
+    cut_at_restarted 1.74.0
+    rebooted
+    fill_disk
+    run_updater
+    check "the second window cannot be noted: a release that dies is judged and put back" \
+        "back_on_1701 && last_is 1.74.0 failed disk_space && grep -q 'could not write the journal: 1.74.0 is judged all the same' '$RUN_LOG' && grep -q 'opened again, once' '$RUN_LOG'"
+    empty_disk
+    cut_at_restarted 1.75.0
+    rebooted
+    : > "$SBX/crash_at_restarted"
+    run_updater
+    rebooted
+    fill_disk
+    run_updater
+    check "nor the reboot in that window: judged all the same" \
+        "back_on_1701 && last_is 1.75.0 failed disk_space && grep -q 'could not write the journal: 1.75.0 is judged all the same' '$RUN_LOG'"
+    empty_disk
 
     run_updater --update-now 1.71.0
     check "--update-now brings the one set aside back, its count gone" \

@@ -2557,11 +2557,12 @@ room_for_switch() {
 # agent writes its records? Proved by a write made there as that account,
 # never by the agent's silence; what else could refuse it (a read-only file
 # system, permissions) proves nothing. The file has the name of a temporary
-# one of the agent's, which the uninstallers know.
+# one of the agent's, which the uninstallers know; it is made here (noclobber),
+# never one already there or what a link of that name points to.
 agent_out_of_room() {
     # shellcheck disable=SC2016 # expanded by the agent's shell
     aor=$(as_agent timeout 10 sh -c \
-        'umask 077; f="$1/.progress.fivenines-tmp.$2"; dd if=/dev/zero of="$f" bs=4096 count=1; rm -f "$f"' \
+        'umask 077; f="$1/.progress.fivenines-tmp.$2"; rm -f "$f"; set -C; dd if=/dev/zero bs=4096 count=1 > "$f"; rm -f "$f"' \
         sh "$AGENT_CONFIG_DIR" "$(printf '%08x' "$$")" 2>&1)
     case "$aor" in
         *"No space left on device"* | *"uota exceeded"*) return 0 ;;
@@ -3474,13 +3475,17 @@ reconcile() {
                 read_progress || true
                 start_health_window
                 J_REOPENED=1
-                journal_save || return 1
+                # Watched to its end even when "once" cannot be noted (a full
+                # disk): this run decides then. Ending it here, as every
+                # later run would, never judged an agent that crashes in a
+                # loop.
+                journal_save || log "could not write the journal: ${J_TARGET} is judged all the same"
             elif [ "$J_BOOT" != "$(boot_id)" ]; then
                 # Rebooted again: that window is over (its deadline is on
                 # another boot's clock), what the agent wrote since decides.
                 J_BOOT=$(boot_id)
                 J_DEADLINE=$(uptime_s)
-                journal_save || return 1
+                journal_save || log "could not write the journal: ${J_TARGET} is judged all the same"
             fi
             judge_target || true
             ;;
@@ -4183,8 +4188,12 @@ clean_state_dir() {
     if [ "$USER_MODE" != "1" ]; then
         set_aside_foreign_state || return 1
     fi
-    # A write cut before its rename (state_write); no other run writes now.
+    # A write cut before its rename (state_write); no other run writes now,
+    # but --min-version-refresh, which takes no lock, may.
     for csd_name in $STATE_RECORDS; do
+        if [ "$csd_name" = min_version_refresh ]; then
+            continue
+        fi
         for csd_tmp in "${STATE_DIR}/.${csd_name}."??????; do
             if [ -f "$csd_tmp" ] && [ ! -L "$csd_tmp" ]; then
                 rm -f "$csd_tmp"

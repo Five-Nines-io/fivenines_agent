@@ -866,7 +866,7 @@ fi
 echo "=== the health window opened again for a run that resumes too late, once ==="
 # A tick every 10 s, two needed: right after its restart an agent has made
 # one report at most, which a single look would hold against the release.
-for spec in "1.53.0 slow" "1.53.1 slow" "1.53.2 slow" "1.53.3 crash" "1.53.4 healthy"; do
+for spec in "1.53.0 slow" "1.53.1 slow" "1.53.2 slow" "1.53.3 crash" "1.53.4 healthy" "1.53.5 crash" "1.53.6 crash"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -923,6 +923,36 @@ resumed_late
 sh "$INST/stop.sh" > /dev/null 2>&1
 run_updater
 check "no agent runs: no second window, rolled back" "live_is 1.53.1 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.53.4 rolled_back health_timeout' ]"
+# A reboot, then a full disk: "once" cannot be noted, and the run watches that
+# window to its end all the same.
+# Not a block left on the sandbox's file system (without an inode the run
+# could not take the installation's lock, a link in it).
+fill_disk() {
+    mkdir "$SBX/filler"
+    dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+    dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
+}
+cut_at_restarted 1.53.5
+rebooted
+fill_disk
+RUN_LOG=$(mktemp)
+run_updater
+check "the second window cannot be noted: a release that dies is judged, put back, one agent" "live_is 1.53.1 && no_way_back && last_is 1.53.5 rolled_back crash_loop && grep -q 'could not write the journal: 1.53.5 is judged all the same' '$RUN_LOG' && grep -q 'opened again, once' '$RUN_LOG'"
+rm -rf "$SBX/filler"
+rm -f "$RUN_LOG" "$INST/updater/backoff"
+RUN_LOG="$SBX/last.log"
+cut_at_restarted 1.53.6
+rebooted
+: > "$SBX/crash_at_restarted"
+run_updater
+rebooted
+fill_disk
+RUN_LOG=$(mktemp)
+run_updater
+check "nor the reboot in that window: judged all the same" "live_is 1.53.1 && no_way_back && last_is 1.53.6 failed disk_space && grep -q 'could not write the journal: 1.53.6 is judged all the same' '$RUN_LOG'"
+rm -rf "$SBX/filler"
+rm -f "$RUN_LOG" "$INST/updater/backoff"
+RUN_LOG="$SBX/last.log"
 
 echo "=== the uninstaller ==="
 # What a switch cut short can leave beside current goes too.
