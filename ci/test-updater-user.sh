@@ -4,9 +4,11 @@
 # throwaway container:
 #
 #   gcc -static -O2 -o fake-agent ci/fake-agent.c
-#   docker run --rm -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
+#   docker run --rm --tmpfs /home/fivenines-test:exec,mode=755,size=512m,nr_inodes=10000 \
+#     -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
 #     debian:12 sh /src/ci/test-updater-user.sh /fake-agent
 #
+# The home is a small file system of its own, which one section fills.
 # As root it installs the tools and makes the user, then runs itself as that
 # user. Everything the user installers make lives where they put it
 # ($HOME/.local/fivenines, $HOME/.config/fivenines_agent); the updater, the
@@ -71,6 +73,8 @@ if [ "$(id -u)" -eq 0 ]; then
         else
             adduser -D -s /bin/sh "$TEST_USER"
         fi
+        # A home that was there before the account (--tmpfs) is root's.
+        chown "$TEST_USER" "/home/$TEST_USER"
     fi
     cp "$FAKE_BIN" /tmp/fake-agent-user
     chmod 755 /tmp/fake-agent-user
@@ -86,6 +90,8 @@ cd "$HOME" || exit 2
 SBX="$HOME/sbx"
 INST="$HOME/.local/fivenines"
 CFG="$HOME/.config/fivenines_agent"
+# What the last run printed.
+RUN_LOG="$SBX/last.log"
 PASS=0
 FAIL=0
 
@@ -97,8 +103,8 @@ pass() {
 fail() {
     FAIL=$((FAIL + 1))
     echo "FAIL: $1"
-    if [ -f "$SBX/last.log" ]; then
-        sed 's/^/    | /' "$SBX/last.log"
+    if [ -f "$RUN_LOG" ]; then
+        sed 's/^/    | /' "$RUN_LOG"
     fi
     echo "    agents: $(agent_pids | tr '\n' ' ')"
 }
@@ -176,9 +182,12 @@ kill_agents() {
 trap 'kill "$HTTP_PID" 2> /dev/null; kill_agents' EXIT
 sleep 1
 
-# The updater with its key, mirrors and timings replaced, and a crash hook:
-# journal_save kills the run once the file crash_at_<phase> exists.
+# The updater with its key, mirrors and timings replaced, and two hooks:
+# journal_save kills the run once the file crash_at_<phase> exists, and fills
+# the file system of the home once full_at_<phase> does: not a block nor an
+# inode left, which the user's own next writes prove ($FULL_PROOF).
 UPDATER="$SBX/updater.sh"
+FULL_PROOF=/tmp/fivenines-test-full.$$
 replace_key() {
     awk -v pub="$KEYS/test.pub" '
         /^release_signing_pubkey\(\) \{/ {
@@ -214,6 +223,21 @@ journal_save() {
         rm -f "$SBX/crash_at_\${J_PHASE}"
         kill -9 \$\$
     fi
+    if [ -f "$SBX/full_at_\${J_PHASE}" ]; then
+        rm -f "$SBX/full_at_\${J_PHASE}"
+        mkdir "$SBX/filler"
+        dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+        dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
+        : > "$SBX/filler/one"
+        dd if=/dev/zero of="$SBX/filler/one" bs=4096 count=1 2> "$FULL_PROOF"
+        (
+            fi=0
+            while : > "$SBX/filler/\$fi"; do
+                fi=\$((fi + 1))
+            done
+        ) 2>> "$FULL_PROOF"
+    fi
+    return 0
 }
 
 updater_main "\$@"
@@ -312,7 +336,7 @@ run_updater() {
     if [ "$#" -eq 0 ]; then
         set -- --once
     fi
-    timeout 180 sh "$INST/fivenines_updater.sh" "$@" > "$SBX/last.log" 2>&1 < /dev/null
+    timeout 180 sh "$INST/fivenines_updater.sh" "$@" > "$RUN_LOG" 2>&1 < /dev/null
 }
 
 status_of() {
@@ -549,6 +573,15 @@ check "crash at restarted: the run died there, one agent on 1.44.2" "grep -q '^p
 sleep 10
 run_updater
 check "crash at restarted: the health check resumed and committed" "live_is 1.44.2 && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 1.44.2 ]"
+# Resumed at once (a Ctrl-C, then the timer or the path unit): what is left
+# of the window is enough for a release that reports.
+: > "$SBX/crash_at_restarted"
+run_updater --update-now 1.44.0
+check "crash at restarted, the window still open: the run died there" "grep -q '^phase=restarted' '$INST/updater/journal' && [ \"\$(live_version)\" = 1.44.0 ]"
+rm -f "$CFG/update_request"
+run_updater
+check "resumed inside the window: committed, not held" "live_is 1.44.0 && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.44.0 installed' ] && ! grep -qs '^1.44.0 ' '$INST/updater/failed'"
+run_updater --update-now 1.44.2
 : > "$SBX/crash_at_rolling_back"
 request 1.44.3
 run_updater
@@ -784,7 +817,192 @@ rc=$?
 unset FIVENINES_ALLOW_DOWNGRADE
 check "the user's own downgrade below it: installed with a warning, the floor stays" "[ $rc -eq 0 ] && live_is 1.49.0 && grep -q 'older than 1.50.0' '$SBX/last.log' && floor_is 1.50.0"
 
+echo "=== a full disk while a release is judged ==="
+# The whole installation is on the home's file system: the updater's records,
+# the agent's and the release trees.
+tries_of() {
+    sed -n "s/^$1 //p" "$INST/updater/disk_tries" 2> /dev/null
+}
+small_home() {
+    [ "$(stat -c '%d' "$HOME")" != "$(stat -c '%d' /)" ] && [ "$(df -Pk "$HOME" | awk 'NR == 2 { print $2 }')" -le 1048576 ]
+}
+no_way_back() {
+    [ ! -L "$INST/current.fivenines-back" ]
+}
+# A tick every 10 s, two needed: the first one alone is there when the disk
+# fills.
+make_release 1.52.0 slow
+if ! small_home; then
+    fail "$HOME is not a small file system of its own: nothing here fills another one"
+else
+    RUN_LOG=$(mktemp)
+    : > "$SBX/full_at_restarted"
+    request 1.52.0
+    run_updater
+    check "the disk was full: not a block, not an inode" "[ \"\$(grep -c 'No space left on device' '$FULL_PROOF')\" = 2 ]"
+    check "a healthy release that could not report: put back, one agent" "live_is 1.49.0 && no_way_back"
+    check "the server reads failed (disk_space), never rolled_back" "last_is 1.52.0 failed disk_space"
+    check "the release is not held: not in the failed set, one try counted" "! grep -q '^1.52.0 ' '$INST/updater/failed' && [ \"\$(tries_of 1.52.0)\" = '1 -' ]"
+    run_updater
+    check "it is not tried again before its backoff" "last_is 1.52.0 failed disk_space && [ \"\$(tries_of 1.52.0)\" = '1 -' ] && ! grep -q 'rolled back' '$RUN_LOG'"
+    rm -f "$INST/updater/backoff"
+    PID_BEFORE=$(agent_pids)
+    run_updater
+    check "nor after it while the disk is full: the agent is left alone" "last_is 1.52.0 failed disk_space && [ \"\$(tries_of 1.52.0)\" = '1 -' ] && grep -q 'not enough room' '$RUN_LOG' && [ \"\$(agent_pids)\" = '$PID_BEFORE' ]"
+    rm -rf "$SBX/filler" "$INST/updater/backoff"
+    printf '1.52.0 4 -\n' > "$INST/updater/disk_tries"
+    # Full before the switch itself this time: its journal cannot be written.
+    : > "$SBX/full_at_switching"
+    run_updater
+    check "the fifth try on a full disk: said plainly, still the host's" "live_is 1.49.0 && last_is 1.52.0 failed disk_space && grep -q '1.52.0 is set aside: 5 tries, the disk full each time' '$RUN_LOG' && ! grep -q '^1.52.0 ' '$INST/updater/failed'"
+    rm -rf "$SBX/filler" "$INST/updater/backoff"
+    run_updater
+    check "with room again it is not tried by itself, the record left as it was" "live_is 1.49.0 && last_is 1.52.0 failed disk_space && grep -q 'is set aside' '$RUN_LOG' && [ \"\$(tries_of 1.52.0)\" = '5 -' ]"
+    request 1.52.0 after-the-disk
+    run_updater
+    check "a new retry nonce brings it back, its count gone" "live_is 1.52.0 && last_is 1.52.0 installed && [ -z \"\$(tries_of 1.52.0)\" ] && no_way_back"
+    # The journal first, with the count it replaces: a run cut there has not
+    # spent the last try.
+    make_release 1.52.1 healthy
+    printf '1.52.1 4 -\n' > "$INST/updater/disk_tries"
+    : > "$SBX/crash_at_staged"
+    request 1.52.1
+    run_updater
+    check "a run cut before its try is counted: not counted" "grep -q '^phase=staged' '$INST/updater/journal' && [ \"\$(tries_of 1.52.1)\" = '4 -' ]"
+    rm -f "$CFG/update_request"
+    run_updater
+    check "nor once the next run closes it" "live_is 1.52.0 && last_is 1.52.1 failed interrupted && [ \"\$(tries_of 1.52.1)\" = '4 -' ]"
+    # Room for a few small files alone: whichever of the manifest, its
+    # signature and the key does not fit, the release is not blamed.
+    request 1.52.1
+    BLAMED=""
+    for blocks in 2 3 4 5; do
+        rm -f "$INST/updater/backoff"
+        mkdir "$SBX/filler"
+        dd if=/dev/zero of="$SBX/filler/spare" bs=4096 count="$blocks" 2> /dev/null
+        dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+        dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
+        rm -f "$SBX/filler/spare"
+        run_updater
+        last_is 1.52.1 failed disk_space || BLAMED="$BLAMED $blocks:$(status_of last_result)/$(status_of last_reason)"
+        rm -rf "$SBX/filler"
+    done
+    check "a few blocks left: the disk's, never the signature's (${BLAMED:-none})" "[ -z '$BLAMED' ] && live_is 1.52.0"
+    rm -rf "$SBX/filler" "$SBX"/full_at_* "$INST/updater/backoff"
+    rm -f "$RUN_LOG" "$FULL_PROOF" "$CFG/update_request"
+    RUN_LOG="$SBX/last.log"
+fi
+
+echo "=== the health window opened again for a run that resumes too late ==="
+# A tick every 10 s, two needed: right after its restart an agent has made
+# one report at most, which a single look would hold against the release.
+for spec in "1.53.0 slow" "1.53.1 slow" "1.53.2 slow" "1.53.7 hang" "1.53.3 crash" "1.53.4 healthy" "1.53.5 crash" "1.53.6 crash"; do
+    # shellcheck disable=SC2086 # two words
+    make_release $spec
+done
+resumed_late() {
+    # The window ended long ago, on this boot, and no run watched.
+    sed -i 's/^deadline_uptime=.*/deadline_uptime=1/' "$INST/updater/journal"
+}
+rebooted() {
+    # The window belongs to another boot, whose clock was far ahead.
+    sed -i -e 's/^boot_id=.*/boot_id=another/' -e 's/^deadline_uptime=.*/deadline_uptime=99999999/' "$INST/updater/journal"
+}
+# cut_at_restarted VERSION: the run that switches to it dies in its window.
+cut_at_restarted() {
+    : > "$SBX/crash_at_restarted"
+    request "$1"
+    run_updater
+    rm -f "$CFG/update_request"
+}
+reopened() {
+    grep -q 'opened again' "$SBX/last.log"
+}
+# On one boot that is noted: once per switch.
+reopened_once() {
+    reopened && grep -qx 'reopened=1' "$INST/updater/journal"
+}
+cut_at_restarted 1.53.0
+resumed_late
+sh "$INST/stop.sh" > /dev/null 2>&1
+sh "$INST/start.sh" > /dev/null 2>&1
+run_updater
+check "resumed after the window, the agent just started: opened again, once, installed" "live_is 1.53.0 && reopened_once && [ \"\$(status_of last_result)\" = installed ]"
+cut_at_restarted 1.53.1
+rebooted
+sh "$INST/stop.sh" > /dev/null 2>&1
+sh "$INST/start.sh" > /dev/null 2>&1
+run_updater
+check "a reboot in the window: opened again, installed" "live_is 1.53.1 && reopened && ! reopened_once && [ \"\$(status_of last_result)\" = installed ]"
+# Cut in its second window too, then rebooted again: a third one.
+cut_at_restarted 1.53.2
+rebooted
+: > "$SBX/crash_at_restarted"
+run_updater
+check "the second window is noted before it is waited for" "live_is 1.53.2 && grep -q '^phase=restarted' '$INST/updater/journal' && ! grep -qx 'boot_id=another' '$INST/updater/journal'"
+rebooted
+sh "$INST/stop.sh" > /dev/null 2>&1
+sh "$INST/start.sh" > /dev/null 2>&1
+run_updater
+check "a second reboot: opened again, installed" "live_is 1.53.2 && reopened && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.53.2 installed' ]"
+# One that never reports is put back at the end of it.
+cut_at_restarted 1.53.7
+rebooted
+: > "$SBX/crash_at_restarted"
+run_updater
+rebooted
+sh "$INST/stop.sh" > /dev/null 2>&1
+sh "$INST/start.sh" > /dev/null 2>&1
+run_updater
+check "a second reboot, no report in that window: rolled back" "live_is 1.53.2 && reopened && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.53.7 rolled_back health_timeout' ] && grep -q '^1.53.7 ' '$INST/updater/failed'"
+# A release that dies at every start gets the second window, and its end.
+cut_at_restarted 1.53.3
+resumed_late
+run_updater
+check "a release that keeps dying: rolled back at the end of the second window at the latest" "live_is 1.53.2 && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.53.3 rolled_back' ] && grep -q '^1.53.3 ' '$INST/updater/failed'"
+cut_at_restarted 1.53.4
+resumed_late
+sh "$INST/stop.sh" > /dev/null 2>&1
+run_updater
+check "no agent runs: no second window, rolled back" "live_is 1.53.2 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.53.4 rolled_back health_timeout' ]"
+# A reboot, then a full disk: the window opened again cannot be noted, and the
+# run watches it to its end all the same.
+# Not a block left on the sandbox's file system (without an inode the run
+# could not take the installation's lock, a link in it).
+fill_disk() {
+    if ! small_home; then
+        fail "$HOME is not a small file system of its own: nothing here fills another one"
+        return 0
+    fi
+    mkdir "$SBX/filler"
+    dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+    dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
+}
+cut_at_restarted 1.53.5
+rebooted
+fill_disk
+RUN_LOG=$(mktemp)
+run_updater
+check "the second window cannot be noted: a release that dies is judged, put back, one agent" "live_is 1.53.2 && no_way_back && last_is 1.53.5 rolled_back crash_loop && grep -q 'could not write the journal: 1.53.5 is judged all the same' '$RUN_LOG' && grep -q 'opened again' '$RUN_LOG'"
+rm -rf "$SBX/filler"
+rm -f "$RUN_LOG" "$INST/updater/backoff"
+RUN_LOG="$SBX/last.log"
+cut_at_restarted 1.53.6
+rebooted
+: > "$SBX/crash_at_restarted"
+run_updater
+rebooted
+fill_disk
+RUN_LOG=$(mktemp)
+run_updater
+check "nor the one after a second reboot: judged all the same" "live_is 1.53.2 && no_way_back && last_is 1.53.6 rolled_back crash_loop && grep -q 'could not write the journal: 1.53.6 is judged all the same' '$RUN_LOG' && grep -q 'opened again' '$RUN_LOG'"
+rm -rf "$SBX/filler"
+rm -f "$RUN_LOG" "$INST/updater/backoff"
+RUN_LOG="$SBX/last.log"
+
 echo "=== the uninstaller ==="
+# What a switch cut short can leave beside current goes too.
+ln -s /nowhere "$INST/current.fivenines-back"
 # An updater run by hand from the install directory (its command line
 # names the script without a directory) holds the lock: the uninstaller
 # ends it as the updater, never mistaking it for an installer.

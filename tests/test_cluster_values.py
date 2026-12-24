@@ -9,6 +9,7 @@ import pytest
 
 from fivenines_agent.cluster import texts, values
 from fivenines_agent.cluster.texts import config_message, image_name, message
+from tests.linear_time import CEILING, LIMIT, growth
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -708,23 +709,32 @@ def test_a_long_text_loses_the_word_it_was_cut_in():
 
 
 def test_a_long_text_takes_no_time():
-    begun = time.monotonic()
-    # What runs before a text is cut reads it whole, whatever it repeats.
-    for piece in (*string.printable, '\\"', "a@", "a.", "a ", '"a', "@a.", "args: ["):
-        text = piece * (200_000 // len(piece))
-        message(text)
-        message("Mounting command: " + text)
-        texts.config_message(text)
-        image_name(text)
-    for piece in ("/", ".", "a://", "://,", "a@", "password=", "options:(", " '", '"'):
-        text = piece * (1_000_000 // len(piece))
-        message(text)
-        assert image_name(text) == "[REDACTED]"
-        message(text[:1999])
-        image_name(text[:1999])
+    """What runs before a text is cut reads it whole, whatever it repeats, and
+    costs what its length does: both lengths are past the cut."""
+    any_piece = *string.printable, '\\"', "a@", "a.", "a ", '"a', "@a.", "args: ["
+    pieces = "/", ".", "a://", "://,", "a@", "password=", "options:(", " '", '"'
+
+    def read(length):
+        for piece in any_piece:
+            text = piece * (length // len(piece))
+            message(text)
+            message("Mounting command: " + text)
+            texts.config_message(text)
+            image_name(text)
+        for piece in pieces:
+            text = piece * (5 * length // len(piece))
+            message(text)
+            assert image_name(text) == "[REDACTED]"
+
+    assert texts._READ_MAX < 50_000
+    assert growth(read, 50_000, 200_000) < LIMIT
+    begun = time.process_time()
+    for piece in pieces:
+        message((piece * 1999)[:1999])
+        image_name((piece * 1999)[:1999])
     # Many addresses, each with another user and another password.
     message(" ".join(f"u%{n:02x}n{n}:p%{n:02x}{n}@h" for n in range(16, 116)))
-    assert time.monotonic() - begun < 10
+    assert time.process_time() - begun < CEILING
 
 
 @pytest.mark.parametrize(
