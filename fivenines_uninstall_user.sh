@@ -20,7 +20,7 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and mkstemp's 8
 # characters) are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new current.fivenines-back fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp update_request progress acked agent.lock fivenines_server_ca.crt fivenines_server_ca.crt.fivenines-new .env.fivenines-new"
 
 # Colors for output
@@ -328,6 +328,11 @@ for name in $USER_INSTALL_FILES; do
     fi
     rm -f -- "${INSTALL_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
+# A link when the updater made it (a switch cut short leaves it), never a file
+# of the user's own of that name.
+if [ -L "$INSTALL_DIR/current.fivenines-back" ]; then
+    rm -f -- "$INSTALL_DIR/current.fivenines-back" || REMOVE_FAILED=1
+fi
 for agent_dir in "$INSTALL_DIR"/fivenines-agent-* "$INSTALL_DIR/releases" "$INSTALL_DIR/updater"; do
     case "$agent_dir" in
         "$INSTALL_DIR/releases" | "$INSTALL_DIR/updater")

@@ -1075,10 +1075,10 @@ check "restarted three times by an operator, each process having reported: insta
     "[ $early_restarts -eq 3 ] && live_is 1.45.11 && [ \"\$(status_of last_result)\" = installed ] && ! grep -q 'agent process [0-9]* ended' '$SBX/last.log'"
 make_updater
 rm -f "$SBX/restart_delay"
-echo "=== the health window opened again for a run that resumes too late, once ==="
+echo "=== the health window opened again for a run that resumes too late ==="
 # A tick every 10 s, two needed: right after its restart an agent has made
 # one report at most, which a single look would hold against the release.
-for spec in "1.45.13 slow" "1.45.14 slow" "1.45.15 early" "1.45.18 hang" "1.45.16 crash" "1.45.17 healthy"; do
+for spec in "1.45.13 slow" "1.45.14 slow" "1.45.15 slow" "1.45.18 hang" "1.45.16 crash" "1.45.17 healthy"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -1107,29 +1107,33 @@ restart_and_wait() {
     running_version > /dev/null
 }
 reopened() {
-    grep -q 'opened again, once' "$SBX/last.log" && grep -qx 'reopened=1' "$STATE/journal"
+    grep -q 'opened again' "$SBX/last.log"
+}
+# On one boot that is noted: once per switch.
+reopened_once() {
+    reopened && grep -qx 'reopened=1' "$STATE/journal"
 }
 cut_at_restarted 1.45.13
 resumed_late
 restart_and_wait
 run_updater
-check "resumed after the window, the agent just started: opened again, installed" "live_is 1.45.13 && reopened && [ \"\$(status_of last_result)\" = installed ]"
+check "resumed after the window, the agent just started: opened again, once, installed" "live_is 1.45.13 && reopened_once && [ \"\$(status_of last_result)\" = installed ]"
 cut_at_restarted 1.45.14
 rebooted
 restart_and_wait
 run_updater
-check "a reboot in the window: opened again, installed" "live_is 1.45.14 && reopened && [ \"\$(status_of last_result)\" = installed ]"
-# Cut in its second window too, then rebooted again: there is no third one.
+check "a reboot in the window: opened again, installed" "live_is 1.45.14 && reopened && ! reopened_once && [ \"\$(status_of last_result)\" = installed ]"
+# Cut in its second window too, then rebooted again: a third one.
 cut_at_restarted 1.45.15
 rebooted
 : > "$SBX/crash_at_restarted"
 run_updater
-check "the second window is noted before it is waited for" "live_is 1.45.15 && grep -q '^phase=restarted' '$STATE/journal' && grep -qx 'reopened=1' '$STATE/journal'"
+check "the second window is noted before it is waited for" "live_is 1.45.15 && grep -q '^phase=restarted' '$STATE/journal' && ! grep -qx 'boot_id=another' '$STATE/journal'"
 rebooted
 restart_and_wait
 run_updater
-check "a second reboot, the agent just started: the time of its reports, no third window, installed" "live_is 1.45.15 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.45.15 installed' ]"
-# One that never reports ends there.
+check "a second reboot: opened again, installed" "live_is 1.45.15 && reopened && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.45.15 installed' ]"
+# One that never reports is put back at the end of it.
 cut_at_restarted 1.45.18
 rebooted
 : > "$SBX/crash_at_restarted"
@@ -1137,7 +1141,7 @@ run_updater
 rebooted
 restart_and_wait
 run_updater
-check "a second reboot, no report in that time: rolled back" "live_is 1.45.15 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.45.18 rolled_back health_timeout' ] && grep -q '^1.45.18 ' '$STATE/failed'"
+check "a second reboot, no report in that window: rolled back" "live_is 1.45.15 && reopened && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.45.18 rolled_back health_timeout' ] && grep -q '^1.45.18 ' '$STATE/failed'"
 # A release that dies at every start gets the second window, and its end.
 cut_at_restarted 1.45.16
 resumed_late
@@ -1417,7 +1421,9 @@ else
     run_updater
     check "cut once the way back is prepared: the journal says staged, the live installation as it was" \
         "grep -q '^phase=staged' '$STATE/journal' && [ -L '$INSTALL/fivenines_agent.fivenines-back' ] && [ -f '$UNIT.fivenines-back' ] && live_is 1.70.1"
-    check "what waits beside the unit is no service to OpenRC" "[ ! -x '$UNIT.fivenines-back' ]"
+    # Not executable (no service to OpenRC), nor readable by more accounts than
+    # the one in place, whatever its mode.
+    check "what waits beside the unit is its owner's alone" "[ \"\$(stat -c %a '$UNIT.fivenines-back')\" = 600 ]"
     rm -f "$CFG/update_request"
     run_updater
     check "the next run clears it, the try not counted" \
@@ -1434,16 +1440,16 @@ else
     check "another switch's way back is not used: rolled back to what this one replaced" \
         "back_on_1701 && last_is 1.73.0 rolled_back health_timeout && [ -z \"\$(tries_of 1.73.0)\" ]"
 
-    # A reboot in the health window, then a disk full for root too: "opened
-    # again, once" cannot be noted, and the run watches that window to its end
-    # all the same. One that ended there would leave the host on an agent that
+    # A reboot in the health window, then a disk full for root too: the window
+    # opened again cannot be noted, and the run watches it to its end all the
+    # same. One that ended there would leave the host on an agent that
     # dies at every start until somebody frees the disk.
     cut_at_restarted 1.74.0
     rebooted
     fill_disk
     run_updater
     check "the second window cannot be noted: a release that dies is judged and put back" \
-        "back_on_1701 && last_is 1.74.0 failed disk_space && grep -q 'could not write the journal: 1.74.0 is judged all the same' '$RUN_LOG' && grep -q 'opened again, once' '$RUN_LOG'"
+        "back_on_1701 && last_is 1.74.0 failed disk_space && grep -q 'could not write the journal: 1.74.0 is judged all the same' '$RUN_LOG' && grep -q 'opened again' '$RUN_LOG'"
     empty_disk
     cut_at_restarted 1.75.0
     rebooted

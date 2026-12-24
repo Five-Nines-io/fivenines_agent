@@ -5,8 +5,7 @@
 # every send acked; answer: every send refused by the API; network: no send
 # reaches the API; idle: the server switched it off; crash: exits at once;
 # crashtick: one tick, then exits; hourly: one tick and its send, then the
-# next an hour on; slow: every send acked, a tick every 10 s; early: the same, 3 s ahead
-# of what it states; hang: never reports; slowstart: healthy,
+# next an hour on; slow: every send acked, a tick every 10 s; hang: never reports; slowstart: healthy,
 # its first report after 8 s; crashtwice: exits at once twice, then healthy;
 # longcrash: exits after 5 s without a report) and FAKE_CHECK_FAIL
 # (--check-imports fails).
@@ -54,12 +53,8 @@ esac
 interval="$tick"
 case "$behavior" in
     hourly) interval=3600 ;;
-    slow | early) interval=10 ;;
+    slow) interval=10 ;;
 esac
-pause="$interval"
-if [ "$behavior" = early ]; then
-    pause=7
-fi
 ticks=0
 idle=0
 ok=0
@@ -75,7 +70,7 @@ while :; do
         *) ticks=$((ticks + 1)) ;;
     esac
     case "$behavior" in
-        healthy | hourly | slow | early | slowstart | crashtwice) ok=$((ok + 1)) ;;
+        healthy | hourly | slow | slowstart | crashtwice) ok=$((ok + 1)) ;;
         answer) answer=$((answer + 1)) ;;
         network) network=$((network + 1)) ;;
     esac
@@ -91,5 +86,5 @@ while :; do
             "$parent" "$version" "$boot" "$(date +%s)" "$ok" "$network" "$answer" > "$cfg/acked.tmp" \
             && mv -f "$cfg/acked.tmp" "$cfg/acked"
     fi
-    sleep "$pause"
+    sleep "$interval"
 done

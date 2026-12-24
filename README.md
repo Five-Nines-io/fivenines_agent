@@ -1220,11 +1220,9 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    minutes, 3 collection intervals). If the agent crashes, or the fivenines
    API rejects what it sends, the updater puts the previous release back and
    restarts it. The release is then marked failed on this host.
-   If the server reboots during that check, the new agent gets that time once
-   more; after another reboot, an agent that has only just started gets the
-   time of its first reports (3 minutes at the default interval). Known limit:
-   a server that keeps rebooting faster than that keeps the new release
-   without a verdict.
+   If the server reboots during that check, the new agent gets that time
+   again. Known limit: a server that keeps rebooting faster than that keeps
+   a new release that does not report, without a verdict.
 
 A full disk is not held against the release. The updater needs 300 MB free
 in `/var/lib/fivenines-updater` for a download, and 20 MB and 100 inodes
