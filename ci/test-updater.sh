@@ -1084,6 +1084,9 @@ cut_at_restarted() {
     request "$1"
     run_updater
     rm -f "$CFG/update_request"
+    # The stub starts the agent in the background: stopped or restarted
+    # before it runs, it would start all the same afterwards.
+    running_version > /dev/null
 }
 reopened() {
     grep -q 'opened again, once' "$SBX/last.log" && grep -qx 'reopened=1' "$STATE/journal"
