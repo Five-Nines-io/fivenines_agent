@@ -188,9 +188,10 @@ def test_a_clock_set_forward_or_back_moves_no_tick(jump):
     assert world.run(5, set_the_clock) == pytest.approx([60.0] * 4)
 
 
-@pytest.mark.parametrize("lost", [2, 4])
+# The last one too: nothing is queued after it, and the loop still ends.
+@pytest.mark.parametrize("lost", [3, 5])
 def test_a_payload_that_cannot_be_packed_keeps_the_rhythm(lost):
     world = World(interval=60, collecting=1.0, packing=2.0)
     world.unpackable = lost
     # That tick's payload is lost, not its turn: run() counts both.
-    assert world.run(4) == pytest.approx([60.0] * 3)
+    assert world.run(5) == pytest.approx([60.0] * 4)

@@ -560,7 +560,7 @@ class Agent:
                 # any log level -- real CPU on hosts with many processes/
                 # containers/units, discarded immediately.
                 if debug_enabled():
-                    log(json.dumps(data, indent=2), "debug")
+                    self._show_payload(data)
                 # Exit immediately in dry-run
                 if dry_run():
                     exit_event.set()
@@ -1141,6 +1141,18 @@ class Agent:
             pending.append("windows_update")
         return list(dict.fromkeys(pending))
 
+    @staticmethod
+    def _show_payload(data):
+        """Log the whole payload. One that cannot be written costs this line
+        alone: whether it leaves is serialize_payload's to say. A dry run
+        is there to print it, and fails without it."""
+        try:
+            log(json.dumps(data, indent=2), "debug")
+        except Exception as e:
+            if dry_run():
+                raise
+            log(f"Payload not shown: {log_safe(e)}", "debug")
+
     def _wait_interval(self, start):
         """Sleep until one interval after `start`, the tick's own, or until
         shutdown, with a rest of 0.1s when less than that is left. The packing
@@ -1165,14 +1177,17 @@ class Agent:
         sleep_time = max(interval - (ended - start), 0.1)
         log(f"Running time: {ended - start:.3f}s", "debug")
         log(f"Sleeping time: {sleep_time * 1000:.0f} ms", "debug")
-        while True:
+
+        def left():
             now = time.monotonic()
-            remaining = max(interval - (now - start), rest_end - now)
-            if remaining <= 0:
-                return
+            return max(interval - (now - start), rest_end - now)
+
+        while left() > 0:
             if self._watchdog is not None:
                 self._watchdog.notify()
-            if exit_event.wait(min(remaining, WATCHDOG_FEED_PERIOD)):
+            # Read again: the feed takes time too.
+            remaining = left()
+            if remaining <= 0 or exit_event.wait(min(remaining, WATCHDOG_FEED_PERIOD)):
                 return
 
     @staticmethod

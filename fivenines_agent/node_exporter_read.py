@@ -304,8 +304,8 @@ class _TlsSocket(_Timed, ssl.SSLSocket):
 
 
 # Python 3.11.0 to 3.11.2 (Debian 12's) sets it, with OpenSSL 3: a connection
-# closed without TLS's own goodbye then passes for one that ended well. An older
-# OpenSSL has no such option.
+# closed without TLS's own goodbye then passes for one that ended well, and so
+# does a page whose end is the connection's. An older OpenSSL has no such option.
 _HIDES_A_CUT = int(getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0))
 
 
@@ -507,11 +507,16 @@ class _Page:
     """A response as iter_capped_body reads one. Once it is read, two signs of
     a cut: `short`, it stopped before its Content-Length (http.client says
     nothing of that), and `unfinished`, in the middle of a line, which every
-    exporter ends. A chunked page that stops early raises, unless it stops right
-    after a "0" that begins a chunk's size: http.client takes that for the last
-    chunk. What cannot be told, of a page with neither a length nor chunks: one
-    cut exactly between two lines, and one cut before its first node_ line can
-    be read, number included, which reads as no exporter's."""
+    exporter ends. A chunked page that stops early raises.
+
+    Inside TLS, a connection that ends without TLS's own goodbye raises until
+    the whole page is there, and always with neither a length nor chunks. In
+    plain HTTP, or after that goodbye, three cuts are not seen. Of a chunked
+    page: one after http.client has read a "0" as the last chunk, be it in what
+    follows that chunk or in a longer size that only began with a 0. Of a page
+    with neither a length nor chunks: one exactly between two lines, and one
+    before its first node_ line can be read, number included, which reads as no
+    exporter's."""
 
     def __init__(self, response):
         self._response = response

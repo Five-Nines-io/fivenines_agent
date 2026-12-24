@@ -2998,8 +2998,8 @@ installation, `%ProgramData%\fivenines_agent\.env` on Windows) and restart it.
 No request leaves then, and the dashboard is told that this agent refuses. Any
 word there but `on`, `yes`, `true` or `1` refuses as well, and so does a line
 that starts with that name and that the agent cannot read. Glued to the end of
-another line, it refuses nothing. A later line of the file with the same name
-counts in its place, and so does that name in the environment the agent is
+another line, it refuses nothing. A later line of the file with exactly the same
+name counts in its place, and so does that name in the environment the agent is
 started with (a line of its service definition, for instance). With
 `PYTHON_DOTENV_DISABLED=1` in that environment, the agent does not read the file
 at all.

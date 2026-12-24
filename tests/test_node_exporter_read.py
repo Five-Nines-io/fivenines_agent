@@ -547,20 +547,42 @@ class SslThatHidesACut:
         return self._hiding(ssl.SSLContext(protocol))
 
 
+CHUNKED = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n" % (
+    len(PAGE),
+    PAGE,
+)
+
+
+@pytest.mark.parametrize(
+    "sent, outcome",
+    [
+        (b"HTTP/1.0 200 OK\r\n\r\n" + PAGE, failed("http_error")),
+        (CHUNKED + b"0", failed("http_error")),
+        (CHUNKED + b"0\r\n", failed("http_error")),
+        (CHUNKED + b"0\r\nExpires: 0\r\n", failed("http_error")),
+        # The whole page is there.
+        (CHUNKED + b"0\r\n\r\n", None),
+    ],
+)
 @pytest.mark.parametrize("verify", [True, False])
 @pytest.mark.parametrize("hidden", [False, True])
-def test_a_page_cut_inside_tls(cert, trusted, monkeypatch, hidden, verify):
+def test_a_page_cut_inside_tls(
+    cert, trusted, monkeypatch, hidden, verify, sent, outcome
+):
     if hidden:
         monkeypatch.setattr(reading, "ssl", SslThatHidesACut())
 
     def cut(connection):
-        connection.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + PAGE)
+        connection.sendall(sent)
         # Closed without TLS's own goodbye.
         raise OSError
 
     with ExporterServer(cut, cert[0]) as server:
         answer = read(server.port, scheme="https", verify_ssl=verify)
-    assert answer == failed("http_error")
+    if outcome is None:
+        assert answer.outcome == "scraped"
+    else:
+        assert answer == outcome
 
 
 @pytest.mark.parametrize(
