@@ -637,6 +637,31 @@ def test_a_process_that_the_kernel_holds(fake, agent, monkeypatch):
     assert every.has_room(1) and set(asked) == {AUDIT}
 
 
+def test_a_process_that_can_never_be_read(fake, agent, monkeypatch):
+    """The end has a limit, and the place says whom the next look must find."""
+    monkeypatch.setattr(running, "UNSURE_LIMIT", 0.3)
+    monkeypatch.setattr(running, "SEAL_LIMIT", 0.1)
+    monkeypatch.setattr(running, "END_LIMIT", 0.5)
+    pids, real = started(agent.open()), processes._fields
+
+    def fails(pid):
+        if pid == 1:
+            raise OSError(24, "Too many open files")
+        return real(pid)
+
+    monkeypatch.setattr(processes, "_fields", fails)
+    rounds, ends = [], processes.end_all
+    monkeypatch.setattr(
+        running, "end_all", lambda spare: rounds.append(ends(spare)) or rounds[-1]
+    )
+    agent.type("close")
+    agent.end()
+    assert not any(map(is_alive, pids)) and len(rounds) > 1 and all(rounds)
+    assert any("1 of its processes do not end" in line for line in agent.lines)
+    with open(fake.path("run/places/1")) as f:
+        assert f"audit {AUDIT}" in f.read()
+
+
 # --- an end that does not break a package --------------------------------------------------------------
 
 
@@ -719,6 +744,45 @@ def test_what_is_not_recorded_is_still_read(fake, agent, lock, monkeypatch):
     assert os.path.exists(lock + ".done")
     verdict, text = agent.store.verdict()[:2]
     assert verdict == "whole" and text.count(b"output_left_out") == 1
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["a close", "an error of ours"])
+def test_much_is_said_while_a_look_is_slow(fake, agent, lock, monkeypatch, broken):
+    """It is read between two looks, as it comes. Or each piece waits for a look, and
+    ten minutes are over before the end of the work."""
+    monkeypatch.setattr(running, "FINISH_EVERY", 0.1)
+    order, looks, reads = [], running.Running._holders, terminal.Terminal.read
+
+    def look(self, now, sure=False):
+        found = looks(self, now, sure)
+        time.sleep(0.15 if sure else 0)
+        order.append("look")
+        return found
+
+    def read(self):
+        data = reads(self)
+        order.append("read" if data else "nothing")
+        return data
+
+    works(agent, lock)
+    monkeypatch.setattr(running.Running, "_holders", look)
+    monkeypatch.setattr(terminal.Terminal, "read", read)
+    if broken:
+        monkeypatch.setattr("threading.excepthook", lambda hook: None)
+        monkeypatch.setattr(relayed.Relayed, "tick", lambda *_: 1 / 0)
+        agent.type("typed", b"x")
+    else:
+        agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    order.clear()
+    open(lock + ".more", "w").close()
+    open(lock + ".go", "w").close()
+    agent.end()
+    agent.thread.join(20)
+    assert os.path.exists(lock + ".done")
+    between = " ".join(order).split("look")
+    assert max(part.count("read") for part in between) > 3, order
     nothing_is_left(fake)
 
 

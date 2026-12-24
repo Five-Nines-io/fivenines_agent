@@ -29,6 +29,7 @@ LOCKS = {"/lib/lock-frontend": 11, "/lib/lock": 12}
 FRONT, LOCK = LOCKS
 DISK = os.makedev(0xFE, 1)
 LIMIT = 1.0
+TICKS = 2
 ONCE, ALWAYS = 1, 1 << 30
 LOOK = 3  # as often as one look asks, in the test that has it
 
@@ -40,7 +41,8 @@ class One:
 
 class World:
     """Who runs. Each read of the look is counted, and `events` come before theirs:
-    `{the number of the read: [an event, ...]}`."""
+    `{the number of the read: [an event, ...]}`. A read takes `TICKS`, and what begins
+    with an event begins in the middle of it."""
 
     def __init__(self, held, events, locks=tuple(LOCKS)):
         self.locks = locks  # that this kind of system has
@@ -95,15 +97,18 @@ class World:
     def give(self, pid, parent):
         """Its number is another's now."""
         self.end(pid)
-        self.all[pid] = One(parent, 100 + self.reads)
+        self.all[pid] = One(parent, self.now() + 1)
 
     def start(self, pid):
         """A new one takes a lock. The numbers start again from the first ones."""
-        self.all[pid] = One(APT if APT in self.all else ME, 100 + self.reads)
+        self.all[pid] = One(APT if APT in self.all else ME, self.now() + 1)
         self.take(pid)
 
     def fail(self, what, often):
         self.fails[what] += often
+
+    def now(self):
+        return 100 + TICKS * self.reads
 
     def is_slow(self):
         """More than any look may take."""
@@ -196,7 +201,7 @@ class World:
         return types.SimpleNamespace(st_ino=LOCKS[path], st_dev=DISK)
 
     def clock_gettime(self, _):
-        return (100 + self.reads) / os.sysconf("SC_CLK_TCK")
+        return self.now() / os.sysconf("SC_CLK_TCK")
 
     def getpid(self):
         return ME
@@ -335,6 +340,7 @@ def test_an_event_between_any_two_reads(monkeypatch, held):
             ("let_go", APT),
         ),
         ("one that is not ours", ("give", OTHER, ME), ("take", OTHER)),
+        ("nobody", ("start", 60), ("let_go", 60)),  # while the table is read
     ],
 )
 def test_two_events_that_belong_together(monkeypatch, held, first, then):

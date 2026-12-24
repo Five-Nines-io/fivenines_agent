@@ -209,7 +209,8 @@ def holders(
     has let go since: dnf writes its history then. Who it is, is read after the table
     and in one read with whose it is; one that began later is another, with the same
     number. And the last table names nobody that was not looked at. When the number of
-    a lock's file cannot be read, each lock of the table can be that one.
+    a lock's file cannot be read, each lock of the table can be that one. A number that
+    is given again while one table is read names the new one: it is waited for.
 
     The kernel gives its table a page at a time, and one that is held is missing from
     it when another goes away at that moment. To be `sure`, it is read `SURE` times in
@@ -228,12 +229,13 @@ def holders(
     until = time.monotonic() + (SURE_LIMIT if sure else LOOK_LIMIT)
     failed: list[OSError] = []
     held: dict[Process, str] = {}
-    rows: dict[Row, float] = {}  # and the time before its last table
+    rows: dict[Row, float] = {}  # and the time after its last table
     known: dict[int, float] = {}  # who was looked at, and the same
     for tables in range(TABLES_MOST):
         for _ in range(SURE if sure else 1):
-            now = ticks()
-            rows.update(dict.fromkeys(_in_table(machine, failed), now))
+            found = _in_table(machine, failed)
+            now = ticks()  # one can begin and take a lock while the table is read
+            rows.update(dict.fromkeys(found, now))
         files, places, unknown = _files(machine, failed)
         seen = unplaced | {
             pid: (lock[0], then, lock[1])

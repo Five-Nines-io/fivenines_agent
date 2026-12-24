@@ -88,8 +88,8 @@ class Seen(NamedTuple):
     runs: bool
 
 
-def _table() -> tuple[dict[int, Seen], bool]:
-    """Every process, and whether that is all.
+def _table() -> tuple[dict[int, Seen], bool, bool]:
+    """Every process, whether each one could be read, and whether that is all.
 
     They are read one after the other, and a parent can end meanwhile: its child has
     another one then, and would not be found below us. So one whose parent is not
@@ -99,7 +99,7 @@ def _table() -> tuple[dict[int, Seen], bool]:
     try:
         look = _numbers()
     except OSError:
-        return {}, False
+        return {}, False, False
     failed: set[int] = set()
     for _ in range(PARENT_ROUNDS):
         for pid in look:
@@ -122,7 +122,7 @@ def _table() -> tuple[dict[int, Seen], bool]:
         if not look:
             break
     alone = any(one.parent and one.parent not in table for one in table.values())
-    return table, not failed and not alone
+    return table, not failed, not failed and not alone
 
 
 def children() -> set[int]:
@@ -151,7 +151,7 @@ class Below(NamedTuple):
 def _below(spare: Collection[int]) -> Below:
     """The processes under this one. `spare` and what is under them are left out. What
     is under one of another unit stays with it, wherever a login has put it (`su -`)."""
-    table, whole = _table()
+    table, read, whole = _table()
     ours: dict[int, Seen] = {}
     others: dict[int, Seen] = {}
     dead, away = [], set()
@@ -175,6 +175,8 @@ def _below(spare: Collection[int]) -> Below:
         (others if stays else ours)[pid] = table[pid]
     groups = {one.group for one in ours.values()}
     groups -= {one.group for pid, one in table.items() if pid not in ours}
+    if not read:
+        groups.clear()  # one that could not be read can be in any of them
     # The kernel says 0 or -1 for one that is about to be nothing.
     return Below(ours, others, {group for group in groups if group > 1}, whole)
 
@@ -182,7 +184,7 @@ def _below(spare: Collection[int]) -> Below:
 def below() -> tuple[dict[int, int], bool]:
     """Every process under this one that runs, in whatever unit: its number, and when
     it began. And whether that is all."""
-    table, whole = _table()
+    table, _, whole = _table()
     found = {pid: table[pid] for pid in _under(table, ())}
     return {pid: one.began for pid, one in found.items() if one.runs}, whole
 

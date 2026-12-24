@@ -525,9 +525,24 @@ touch /run/fivenines-shell-test.begun
 sleep 8
 kill $daemon
 while kill -0 $daemon 2> /dev/null; do sleep 0.1; done
+[ ! -e /var/tmp/says_much ] || seq 300000
 echo the slow one is done
 """
+SAYS_MUCH = pathlib.Path("/var/tmp/says_much")
+# 40,000 rows of the kernel's table: every other byte of some files.
+MANY_LOCKS = """
+import fcntl, tempfile, time
+files = [tempfile.TemporaryFile() for _ in range(40)]
+for f in files:
+    for at in range(1999, 0, -2):
+        fcntl.lockf(f, fcntl.LOCK_EX, 1, at)
+print("locked", flush=True)
+time.sleep(1000)
+"""
 WITH_SUDO = "sudo -n {install}"
+# This one gives what a script prints to the terminal as it comes. apt goes through a
+# terminal of its own and loses the end when its reader is slow.
+BY_ITSELF = "sudo -n dpkg -i {file}"
 IN_ANOTHER_UNIT = {
     "systemd-run": "sudo -n systemd-run --scope --quiet dpkg -i {file}",
     "tmux": "sudo -n -i tmux new '{install}'",
@@ -548,6 +563,27 @@ def a_package_under_a_terminal_of_sudo():
         apt_goes_on("")
     finally:
         write(SUDO, rule, 0o440)
+
+
+def a_package_that_says_much():
+    """The table of the locks is long, so each look for them takes long."""
+    print("=== the same, and it prints a lot while each look is slow", flush=True)
+    others = subprocess.Popen(
+        [sys.executable, "-c", MANY_LOCKS], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        check("the locks are there", others.stdout.readline() == "locked\n")
+        SAYS_MUCH.touch()
+        began = time.monotonic()
+        apt_goes_on(" 2>&1 | tee /var/tmp/said", BY_ITSELF)
+        took = time.monotonic() - began
+        print(f"    it took {took:.0f} s", flush=True)
+        # One look for each 32 KiB of these 2 MB takes minutes.
+        check("it did not wait for our looks", took < 90, took)
+    finally:
+        SAYS_MUCH.unlink(missing_ok=True)
+        others.kill()
+        others.wait()
 
 
 def a_package_in_another_unit():
@@ -631,7 +667,7 @@ def apt_goes_on(pipe, how=WITH_SUDO):
     try:
         wait_for(begun.exists, 90)
         agent.here.settimeout(120)  # nothing is said while apt works
-        if how != WITH_SUDO:
+        if how in IN_ANOTHER_UNIT.values():
             where = _of_the_postinst()
             print(f"    it is in {where}", flush=True)
             check("which is a unit of its own", _is_away(where, how), where)
@@ -807,6 +843,7 @@ def main():
         a_program_that_is_killed,
         a_virtual_machine,
         a_package,
+        a_package_that_says_much,
         a_package_under_a_terminal_of_sudo,
         a_package_in_another_unit,
         a_package_on_btrfs,

@@ -385,10 +385,12 @@ class Running:
         waits = self._holds or self._unsure_until != NEVER
         if waits and now < self._clean_at and not self._relayed.all_at_once:
             return True  # its output woke us, and it was looked at just now
-        self._clean_at = now + FINISH_EVERY
         held: dict[Process, str] = {}
         if now < self._finish_until and not self._relayed.all_at_once:
             held = self._holders(now, sure=True)
+            # From the end of a look, which can take longer: the terminal is read
+            # meanwhile, or what writes a lot would wait for us.
+            self._clean_at = self._clock() + FINISH_EVERY
             if self._unsure and not held:
                 self._unsure_until = min(self._unsure_until, now + UNSURE_LIMIT)
                 if now < self._unsure_until:

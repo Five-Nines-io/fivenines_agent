@@ -515,7 +515,7 @@ def test_who_goes_on_and_who_ends(monkeypatch):
         59: (58, 59, True),
     }
     seen = {pid: processes.Seen(*two, 1, runs) for pid, (*two, runs) in table.items()}
-    monkeypatch.setattr(processes, "_table", lambda: (seen, True))
+    monkeypatch.setattr(processes, "_table", lambda: (seen, True, True))
     places = {52: False, 55: False, 56: False, 57: False}
     places[58] = ProcessLookupError(3, "No such process")
     stand_in(monkeypatch, places)
@@ -575,7 +575,7 @@ def test_a_group_is_signalled_when_all_of_it_is_ours(monkeypatch):
         81: (me, 0),
     }
     seen = {pid: processes.Seen(*two, 1, True) for pid, two in table.items()}
-    monkeypatch.setattr(processes, "_table", lambda: (seen, True))
+    monkeypatch.setattr(processes, "_table", lambda: (seen, True, True))
     stand_in(monkeypatch, {})
     below = processes._below({60})
     assert below.ours.keys() == {51, 52, 53, 70, 80, 81} and not below.others
@@ -670,8 +670,8 @@ def test_a_process_that_ends_while_we_look(monkeypatch):
     processes._signal(2**22 + 1, signal.SIGKILL)  # no such number
     real = os.listdir
     monkeypatch.setattr(os, "listdir", lambda path: [*real(path), "4194305"])
-    table, whole = processes._table()
-    assert 4194305 not in table and whole
+    table, read, whole = processes._table()
+    assert 4194305 not in table and read and whole
 
 
 def test_a_process_that_cannot_be_read_is_not_nobody(monkeypatch):
@@ -688,7 +688,48 @@ def test_a_process_that_cannot_be_read_is_not_nobody(monkeypatch):
     monkeypatch.setattr(processes, "_fields", fails)
     assert processes.end_all(spare) == 1 and processes.children() == spare
     monkeypatch.setattr(os, "listdir", lambda path: fails("1"))
-    assert processes._table() == ({}, False)
+    assert processes._table() == ({}, False, False)
+
+
+def test_no_group_is_signalled_while_one_cannot_be_read(monkeypatch):
+    """It can be in any of them, and in another unit: with its group it would end too.
+    One whose parent is not there is read, and its group is known."""
+    me = os.getpid()
+    # Each process, its parent, its group. 52 is in a unit of its own.
+    table = {me: (0, 1), 51: (me, 90), 52: (51, 90), 60: (me, 91), 61: (60, 91)}
+    signals, cannot = [], set()
+
+    def fields(pid):
+        if pid in cannot:
+            raise OSError(24, "Too many open files")
+        if pid not in table:
+            raise FileNotFoundError(2, "No such file or directory")
+        parent, group = table[pid]
+        return f"S {parent} {group}{' 0' * 14} 1 0 5".encode().split()
+
+    monkeypatch.setattr(processes, "_numbers", lambda: set(table))
+    monkeypatch.setattr(processes, "_fields", fields)
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    stand_in(monkeypatch, {52: False})
+
+    def killed():
+        signals.clear()
+        assert processes.end_all(()) > 0
+        stopped = {pid for pid, number in signals if number == signal.SIGSTOP}
+        killed = {pid for pid, number in signals if number == signal.SIGKILL}
+        assert stopped == killed and len(signals) == 2 * len(killed)
+        return killed
+
+    cannot.add(52)
+    assert killed() == {51, 60, 61}
+    assert not processes._below(()).whole
+    cannot.clear()
+    assert killed() == {51, 60, 61, -91}
+    table[70] = (999, 70)
+    assert not processes._below(()).whole
+    assert killed() == {51, 60, 61, -91}
 
 
 # --- the way back -------------------------------------------------------------------------
