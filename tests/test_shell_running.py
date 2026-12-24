@@ -101,9 +101,23 @@ def test_a_session_from_the_request_to_the_exit(fake, agent):
     nothing_is_left(fake)
 
 
-def test_the_first_line_says_that_it_is_recorded(agent):
+def test_the_first_lines(agent):
     agent.open()
-    assert agent.page.shown.startswith(b"[fivenines] This session is recorded.\r\n")
+    agent.type("typed", b"echo typed; exit\n")
+    agent.end()
+    assert agent.page.shown.startswith(
+        b"[fivenines] This session is recorded.\r\n"
+        b"[fivenines] All that you start here ends with it.\r\n"
+    )
+    assert b"systemd-run" not in agent.page.shown
+
+
+def test_the_first_lines_with_sudo(fake, agent):
+    fake.write("etc/shell/accounts", "shell-seb sudo\nshell-ada\n", 0o600)
+    agent.open({"sudo": True})
+    assert agent.page.shown.split(b"\r\n")[2] == (
+        b"[fivenines] To keep a command running after it: sudo systemd-run COMMAND"
+    )
 
 
 def test_what_a_shell_shows_last_is_not_lost(agent):

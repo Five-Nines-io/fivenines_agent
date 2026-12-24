@@ -35,13 +35,14 @@ LOOK = 3  # as often as one look asks, in the test that has it
 class One:
     def __init__(self, parent, began, lock=None, runs=True):
         self.parent, self.began, self.lock, self.runs = parent, began, lock, runs
+        self.away = False  # in a unit that is not the session's
 
 
 class World:
     """Who runs. Each read of the look is counted, and `events` come before theirs:
     `{the number of the read: [an event, ...]}`."""
 
-    def __init__(self, held, events, locks=tuple(LOCKS)):
+    def __init__(self, held, events, locks=tuple(LOCKS), away=()):
         self.locks = locks  # that this kind of system has
         self.all = {
             1: One(0, 0),
@@ -53,6 +54,8 @@ class World:
         }
         for pid, lock in held.items():
             self.all[pid].lock = lock
+        for pid in away:
+            self.leave(pid)
         self.events, self.reads = events, 0
         self.fails = Counter()  # what cannot be read, and how often still
         self.left_out = set()  # of the next table
@@ -101,6 +104,11 @@ class World:
         self.all[pid] = One(APT if APT in self.all else ME, 100 + self.reads)
         self.take(pid)
 
+    def leave(self, pid):
+        """Root puts it in another unit."""
+        if pid in self.all:
+            self.all[pid].away = True
+
     def fail(self, what, often):
         self.fails[what] += often
 
@@ -138,6 +146,8 @@ class World:
         return pid, self.all[pid]
 
     def open(self, path, mode="r", buffering=-1):
+        if path == "/proc/self/cgroup":
+            return self.open(f"/proc/{ME}/cgroup")
         if path == "/proc/locks":
             self._read("the table")
             rows = [
@@ -162,6 +172,9 @@ class World:
             state = "S" if one.runs else "Z"
             rest = f"{state} {one.parent} {pid} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0"
             return io.BytesIO(f"{pid} (x) {rest} {one.began} 0\n".encode())
+        if what == "cgroup":
+            unit = "x.scope" if one.away else "fivenines-shell@1.service"
+            return io.BytesIO(f"0::/system.slice/{unit}\n".encode())
         if what == "status":
             return io.BytesIO(b"Name:\tx\nUid:\t0\t0\t0\t0\n")
         assert what == "fdinfo"
@@ -235,21 +248,23 @@ def put(monkeypatch, world):
 
 def wrong(monkeypatch, name, events):
     """What does not hold, or None."""
-    world = World(HELD[name], events, THERE.get(name, tuple(LOCKS)))
+    away = [APT, DPKG] if name == AWAY else []
+    world = World(HELD[name], events, THERE.get(name, tuple(LOCKS)), away)
     put(monkeypatch, world)
     here, now = session(world), 0.0
+    gone = {one for one in world.all.values() if one.away}
 
     def at_work():
         return [
             pid
             for pid, one in world.all.items()
-            if one in world.had and one.runs and world.is_ours(one)
+            if one in world.had and one.runs and world.is_ours(one) and not one.away
         ]
 
     while here._lets_finish(now):
         now += running.FINISH_EVERY
         if now > LIMIT + 2 * running.FINISH_EVERY:
-            some = any(world.is_ours(one) for one in world.ever)
+            some = any(world.is_ours(one) for one in world.ever if one not in gone)
             return None if some else "nobody had one, and it is held"
     if at_work() and now < LIMIT:
         return f"{at_work()} had one, and is ended"
@@ -258,6 +273,7 @@ def wrong(monkeypatch, name, events):
     return None
 
 
+AWAY = "one in a unit of its own"
 HELD = {
     "nobody": {},
     "one": {APT: FRONT},
@@ -265,11 +281,13 @@ HELD = {
     "the one below": {DPKG: LOCK},
     "two": {APT: FRONT, DPKG: LOCK},
     "one that is not ours": {OTHER: FRONT},
+    AWAY: {APT: FRONT},
 }
 THERE = {"one, and there is no other lock": (FRONT,)}
 EVENTS = [
     *((name, pid) for pid in (APT, DPKG, OTHER) for name in ("let_go", "take", "end")),
     *(("end", pid, False) for pid in (APT, DPKG)),  # dead, and not taken away
+    *(("leave", pid) for pid in (SUDO, APT, DPKG)),
     ("end", SUDO),  # the parent of one that had it
     *(("give", pid, to) for pid in (SUDO, APT, DPKG, OTHER) for to in (ME, 1)),
     *(("start", pid) for pid in (60, 200)),
@@ -446,12 +464,16 @@ def test_two_events(monkeypatch):
     [("end", SUDO), ("give", SUDO, 1), ("give", SUDO, ME), ("fail", DPKG, ONCE)],
 )
 def test_what_is_read_again_in_the_same_look(monkeypatch, event):
-    """The child of a parent that ended is ours all the same."""
+    """The child of a parent that ended is ours all the same. The unit of a process is
+    read once: when that fails the look is not whole, and there is another one."""
     for at in range(1, 9):
         world = World({}, {at: [event]})
         put(monkeypatch, world)
         ours, whole = processes.below()
-        assert whole and {APT, DPKG} <= ours.keys(), at
+        if event[0] == "fail" and at >= 5:  # its line of the table was read before
+            assert not whole and APT in ours and DPKG not in ours
+        else:
+            assert whole and {APT, DPKG} <= ours.keys(), at
 
 
 def test_one_that_is_dead_does_not_run(monkeypatch):
@@ -482,7 +504,8 @@ def test_a_look_now_and_then(monkeypatch):
         one = world.all[APT]
         put(monkeypatch, world)
         held, missed = packages.holders(session(world)._machine)
-        assert missed or not one.runs or (APT, one.began) in held, (at, event)
+        gone = not one.runs or one.away
+        assert missed or gone or (APT, one.began) in held, (at, event)
 
 
 def test_a_lock_that_goes_from_hand_to_hand(monkeypatch):

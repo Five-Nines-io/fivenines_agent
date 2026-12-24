@@ -26,7 +26,13 @@ from fivenines_agent.shell.session import ERROR, NEVER, Session
 from fivenines_agent.shell.settings import Machine, why_not
 from fivenines_agent.shell.terminal import Terminal, start_shell
 
-FIRST_LINE = b"[fivenines] This session is recorded.\r\n"
+FIRST_LINES = (
+    b"[fivenines] This session is recorded.\r\n"
+    b"[fivenines] All that you start here ends with it.\r\n"
+)
+FOR_SUDO = (
+    b"[fivenines] To keep a command running after it: sudo systemd-run COMMAND\r\n"
+)
 OUT_MOST = 131_072  # what waits for the agent, beside what the session keeps
 WRITE_MOST = 4096
 # Of 32,768 bytes each. The kernel holds less than one of them for a terminal (8 KB, and
@@ -247,7 +253,8 @@ class Running:
             self._end(now)
 
     def _start(self, now: float) -> None:
-        session, user = self._session, self._opened.account.user
+        session, account = self._session, self._opened.account
+        user = account.user
         self._began = now  # of a shell that never asks for the word
         try:
             self._terminal = start_shell(
@@ -263,7 +270,7 @@ class Running:
         # The time at which the limits were asked. One that was reached since is
         # for the next look, when there is something to end.
         session.terminal_started(self._began, int(time.time()))
-        session.output(self._began, FIRST_LINE)
+        session.output(self._began, FIRST_LINES + FOR_SUDO * account.sudo)
         self._say(f"the shell of {user} is process {self._terminal.pid}")
 
     def _let_it_run(self, pid: int) -> None:

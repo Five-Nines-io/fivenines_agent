@@ -367,8 +367,10 @@ def _gone(path, stat):
 AUDIT = 4_000_000_001
 
 
-def audits(monkeypatch, numbers):
+def audits(monkeypatch, numbers, elsewhere=()):
+    """`elsewhere`: those that root has put in another unit."""
     monkeypatch.setattr(processes, "_session_of", numbers.get)
+    monkeypatch.setattr(processes, "ends_with_sessions", lambda p: p not in elsewhere)
 
 
 def runs(monkeypatch, numbers):
@@ -467,6 +469,18 @@ def test_one_that_the_kernel_holds_does_not_stop_us(monkeypatch):
     # It ended: no more waiting.
     monkeypatch.setattr(processes, "signal_one", lambda *_: there.remove(5) or True)
     assert processes.end_audit_session(AUDIT, 20.0) == (1, True)
+
+
+def test_one_in_another_unit_is_not_ended_by_its_number(monkeypatch):
+    signals, there = [], [5, 6]
+    audits(monkeypatch, {5: AUDIT, 6: AUDIT}, elsewhere={6})
+    runs(monkeypatch, lambda: there)
+    monkeypatch.setattr(
+        processes,
+        "signal_one",
+        lambda pid, *_: signals.append(pid) or not there.remove(pid),
+    )
+    assert processes.end_audit_session(AUDIT, 20.0) == (1, True) and signals == [5]
 
 
 @pytest.mark.parametrize("limit, most", [(1.0, 334), (0.0, 20), (-1.0, 20)])

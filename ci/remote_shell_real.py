@@ -326,8 +326,8 @@ def a_program_that_is_killed():
     print("=== the program itself is killed", flush=True)
     agent = session()
     starts_what_stays(agent)
-    # Not in our unit any more: only the audit's number tells it.
-    away = "sudo -n systemd-run --scope setsid sleep 1001"
+    # With the logins, as after `sudo -i`: only the audit's number tells it.
+    away = "sudo -n systemd-run --scope --slice=user.slice setsid sleep 1001"
     runs(agent, f"({away} > /dev/null 2>&1 &)")
     unit = instances()[0]
 
@@ -354,6 +354,82 @@ def a_program_that_is_killed():
     agent.type("close")
     agent.end()
     leaves_nothing("after a kill")
+
+
+# As Proxmox starts a virtual machine: the one that asks systemd for a scope waits until
+# it is in it, then starts the machine and ends.
+START_MACHINE = """#!/bin/sh
+busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 \\
+    org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \\
+    fivenines-test-$1.scope fail 4 PIDs au 1 $$ Slice s qemu.slice \\
+    KillMode s process SendSIGKILL b false 0 > /dev/null || exit 1
+until grep -q "qemu.slice/fivenines-test-$1.scope" /proc/$$/cgroup; do sleep 0.1; done
+setsid sleep $1 > /dev/null 2>&1 < /dev/null &
+"""
+WITHOUT_A_UNIT = """#!/bin/sh
+setsid sleep $1 > /dev/null 2>&1 < /dev/null &
+"""
+MACHINES, CONTROLS = ("2001", "2002"), ("3001", "3002")
+
+
+def _sleeps(number):
+    return said("pgrep", "-fx", f"sleep {number}")
+
+
+def _place_of(number):
+    return pathlib.Path(f"/proc/{_sleeps(number)}/cgroup").read_text()
+
+
+def starts_machines(agent):
+    """One with `sudo`, one in the login of root that `sudo -i` opens, and the same
+    without a unit of their own."""
+    for name, text in ("machine", START_MACHINE), ("control", WITHOUT_A_UNIT):
+        write(pathlib.Path(f"/var/tmp/start_{name}"), text, 0o755)
+    for name, numbers in ("machine", MACHINES), ("control", CONTROLS):
+        for sudo, number in zip(("sudo -n", "sudo -n -i"), numbers):
+            runs(agent, f"{sudo} /var/tmp/start_{name} {number}")
+            wait_for(lambda: _sleeps(number))
+    for number in MACHINES:
+        assert "/qemu.slice/" in _place_of(number), _place_of(number)
+    login = "/user.slice/" in _place_of(CONTROLS[1])
+    print(f"    `sudo -i` is {'' if login else 'not '}in user.slice", flush=True)
+
+
+def machines_go_on(what):
+    try:
+        for number in MACHINES:
+            pid = _sleeps(number)
+            state = pid and said("ps", "-o", "stat=", "-p", pid)
+            check(f"{what}: a virtual machine goes on", state[:1] == "S", state)
+        left = [number for number in CONTROLS if _sleeps(number)]
+        check(f"{what}: what has no unit of its own ended", not left, left)
+    finally:
+        for number in MACHINES:
+            said("systemctl", "kill", "-s", "KILL", f"fivenines-test-{number}.scope")
+
+
+def a_virtual_machine():
+    print("=== a virtual machine that was started in the session", flush=True)
+    off = SETTINGS / "off"
+    for what in "a close", "`off`", "a kill of the program":
+        agent = session()
+        main = int(show("MainPID", instances()[0]))
+        starts_machines(agent)
+        try:
+            if what == "a close":
+                agent.type("close")
+            elif what == "`off`":
+                off.touch()
+                os.kill(main, signal.SIGTERM)
+            else:
+                os.kill(main, signal.SIGKILL)
+            agent.end()
+        finally:
+            off.unlink(missing_ok=True)
+        leaves_nothing(f"after {what}")
+        machines_go_on(f"after {what}")
+        place = (RUN / "places/1").read_text()
+        check(f"after {what}: its place is free", place == "", place)
 
 
 PACKAGE = "fivenines-shell-test"
@@ -500,6 +576,7 @@ def main():
         the_agent_starts_again,
         the_ends_from_root,
         a_program_that_is_killed,
+        a_virtual_machine,
         a_package,
         a_package_under_a_terminal_of_sudo,
         a_burst,

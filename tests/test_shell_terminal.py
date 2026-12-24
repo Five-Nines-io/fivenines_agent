@@ -385,6 +385,159 @@ def test_only_ours_and_not_those_that_were_there():
             child.returncode = 0
 
 
+SCOPE = "/qemu.slice/100.scope"
+SESSION_UNIT = "/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@0-1-0"
+
+
+@pytest.mark.parametrize(
+    "rows, ends",
+    [
+        (f"0::{SESSION_UNIT}.service", True),
+        (f"0::{SESSION_UNIT}.service/below", True),
+        ("0::/user.slice/user-0.slice/session-4.scope", True),  # `sudo -i`
+        (f"12:pids:{SCOPE}\n1:name=systemd:{SESSION_UNIT}.service\n0::/", True),
+        ("0::/", True),  # no unit
+        ("", True),  # a kernel without them
+        (f"0::{SCOPE}", False),
+        (f"12:pids:/\n1:name=systemd:{SCOPE}\n0::/", False),
+        ("0::/system.slice/run-r12.scope", False),
+        ("0::/system.slice/run-r12.scope (deleted)", False),
+        ("0::/user.slices", False),
+        # A container has its own systemd, and it gives the same names.
+        (f"0::/lxc/100/ns{SESSION_UNIT}.service", False),
+        ("0::/lxc/100/ns/user.slice/user-0.slice/session-1.scope", False),
+        ("0::/machine.slice/user.slice/x.scope", False),
+    ],
+)
+def test_the_unit_of_a_process(monkeypatch, tmp_path, rows, ends):
+    texts = {"/proc/5/cgroup": f"{rows}\n", "/proc/self/cgroup": "0::/elsewhere\n"}
+
+    def opens(path, mode):
+        (tmp_path / "rows").write_text(texts[path])
+        return open(tmp_path / "rows", mode)
+
+    monkeypatch.setattr(processes, "open", opens, raising=False)
+    assert processes.ends_with_sessions(5) == ends
+    texts["/proc/self/cgroup"] = f"{rows}\n"  # where this program is
+    assert processes.ends_with_sessions(5)
+
+
+def stand_in(monkeypatch, places):
+    """Which places others than the session's processes are in."""
+
+    def ends(pid):
+        found = places.get(pid, True)
+        if isinstance(found, OSError):
+            raise found
+        return found
+
+    monkeypatch.setattr(processes, "ends_with_sessions", ends)
+
+
+MACHINE = "a_virtual_machine"
+
+
+@pytest.fixture
+def scopes(monkeypatch):
+    """What has this name is in a unit of its own, as its children are."""
+
+    def ends(pid):
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return not f.read().startswith(MACHINE.encode())
+
+    monkeypatch.setattr(processes, "ends_with_sessions", ends)
+
+
+def of_name(name):
+    done = subprocess.run(["pgrep", "-fx", f"{name} 60"], capture_output=True)
+    return {int(pid) for pid in done.stdout.split()}
+
+
+def state(pid):
+    return processes._fields(pid)[0]
+
+
+@pytest.mark.parametrize("stays", ["(exec -a %s sleep 60)", "exec -a %s sleep 60"])
+def test_a_virtual_machine_goes_on(scopes, monkeypatch, stays):
+    """In the group of the others, our own child or not. It is not even stopped."""
+    kernel.keep_descendants()
+    spare, signals, real = processes.children(), [], processes._signal
+    monkeypatch.setattr(
+        processes, "_signal", lambda *a: (signals.append(a[0]), real(*a))
+    )
+    code = f"(exec -a a_program sleep 60) & {stays % MACHINE} & wait"
+    child = subprocess.Popen(["bash", "-c", code], start_new_session=True)
+    child.returncode = 0
+    wait_for(lambda: of_name(MACHINE) and of_name("a_program"))
+    [machine] = of_name(MACHINE)
+    assert machine not in processes.below()[0]
+    try:
+        wait_for(lambda: processes.end_all(spare) == 0)
+        assert not of_name("a_program") and not is_alive(child.pid)
+        assert state(machine) == b"S"
+        assert not {machine, -machine, -child.pid} & set(signals)
+        assert processes.children() == spare | {machine}
+    finally:
+        os.kill(machine, signal.SIGKILL)
+    wait_for(lambda: not is_alive(machine))
+    # Dead, it is only taken away.
+    wait_for(lambda: processes.end_all(spare) == 0)
+    assert processes.children() == spare
+
+
+def test_each_one_by_its_own_unit(monkeypatch):
+    """And a dead one by its parent, who alone can take it away."""
+    me = os.getpid()
+    table = {
+        1: (0, 1, True),
+        me: (1, 50, True),
+        51: (me, 51, True),  # in a unit of its own
+        52: (51, 51, True),  # which started this one in ours
+        53: (51, 53, False),
+        54: (52, 54, False),
+        55: (me, 55, False),
+        56: (me, 56, True),  # it ended since
+    }
+    seen = {pid: processes.Seen(*two, 1, runs) for pid, (*two, runs) in table.items()}
+    monkeypatch.setattr(processes, "_table", lambda: (seen, True))
+    places = {51: False, 53: False, 54: False, 55: False}
+    places[56] = ProcessLookupError(3, "No such process")
+    stand_in(monkeypatch, places)
+    ours, others, groups, whole = processes._below(())
+    assert ours.keys() == {52, 54, 55, 56} and others.keys() == {51, 53}
+    assert groups == {54, 55, 56} and whole
+    assert processes.below() == ({52: 1, 56: 1}, True)
+    # One that cannot be asked is left alone, and it is not all.
+    places[52] = OSError(24, "Too many open files")
+    ours, others, groups, whole = processes._below(())
+    assert ours.keys() == {55, 56} and others.keys() == {51, 52, 53, 54} and not whole
+
+
+def test_one_that_leaves_while_we_look_goes_on(monkeypatch):
+    """systemd can move one that we have stopped: `qm start` waits for that."""
+    one = processes.Seen(1, 7, 1, True)
+    later = processes.Below({}, {5: one, 6: one, 8: one._replace(group=8)}, set(), True)
+    looks = iter([processes.Below({5: one}, {}, {7}, True), later, later])
+    signals = []
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_below", lambda spare: next(looks))
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    assert processes.end_all(()) == 1
+    assert set(signals[:2]) == {(5, signal.SIGSTOP), (-7, signal.SIGSTOP)}
+    assert signals[2:] == [(5, signal.SIGCONT), (6, signal.SIGCONT)]
+
+
+def test_a_child_that_cannot_be_asked_is_not_killed(monkeypatch):
+    child = subprocess.Popen(["sleep", "60"])
+    with monkeypatch.context() as patch:
+        stand_in(patch, {child.pid: OSError(24, "Too many open files")})
+        processes._catch(())
+        assert processes.end_all(()) == 1 and is_alive(child.pid)
+        stand_in(patch, {child.pid: ProcessLookupError(3, "No such process")})
+        processes._catch(())
+    assert child.wait(20) == -signal.SIGKILL or child.returncode == 0
+
+
 def test_a_group_is_signalled_when_all_of_it_is_ours(monkeypatch):
     """`table`: each process, its parent, its group."""
     me = os.getpid()
@@ -403,8 +556,10 @@ def test_a_group_is_signalled_when_all_of_it_is_ours(monkeypatch):
     }
     seen = {pid: processes.Seen(*two, 1, True) for pid, two in table.items()}
     monkeypatch.setattr(processes, "_table", lambda: (seen, True))
-    below, groups, whole = processes._below({60})
-    assert below == {51, 52, 53, 70, 80, 81} and groups == {52} and whole
+    stand_in(monkeypatch, {})
+    below = processes._below({60})
+    assert below.ours.keys() == {51, 52, 53, 70, 80, 81} and not below.others
+    assert below.groups == {52} and below.whole
 
 
 def test_a_program_that_starts_others_without_end(monkeypatch):
@@ -413,7 +568,8 @@ def test_a_program_that_starts_others_without_end(monkeypatch):
 
     def below(spare):
         looks.append(100 + len(looks))
-        return set(looks), {looks[0]}, True
+        ours = dict.fromkeys(looks, processes.Seen(1, 1, 1, True))
+        return processes.Below(ours, {}, {looks[0]}, True)
 
     monkeypatch.setattr(processes, "_below", below)
     monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))

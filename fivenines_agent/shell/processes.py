@@ -2,9 +2,14 @@
 
 The program is a "subreaper" (kernel.py), so whatever a shell started stays
 below it in the tree, even a program that went to the background by itself.
+
+But what root has put in another unit of the machine is not the session's any more: a
+virtual machine (`qm start` asks systemd for a scope), a container, `systemd-run`. It
+takes root to leave a unit, and the end of a session is no end for those.
 """
 
 import os
+import re
 import signal
 import time
 from collections.abc import Callable, Collection
@@ -21,6 +26,14 @@ TAKE_MOST = 256  # dead children, each time the loop looks
 NO_AUDIT = 0xFFFFFFFF
 # What /proc says of one that ended. Any other error says nothing of it.
 GONE = (FileNotFoundError, ProcessLookupError)
+# In systemd's own hierarchy: the one that it names, or on newer machines the only one.
+NAMED = re.compile(rb"^[0-9]+:name=systemd:(.*)$", re.MULTILINE)
+UNIFIED = re.compile(rb"^0::(.*)$", re.MULTILINE)
+# The unit of a session, and those of logins, where `sudo -i` and `su -` go. The root of
+# all is no unit: a dead one is shown there, and one whose first thread ended.
+OURS = re.compile(
+    rb"/((?:[^/]+\.slice/)*fivenines-shell@[^/]+\.service(?:/.*)?|user\.slice(?:/.*)?)?"
+)
 
 
 def _fields(pid: int | str) -> list[bytes]:
@@ -42,6 +55,20 @@ def started_at(pid: int) -> int | None:
     except GONE:
         return None
     return None if _is_dead(fields) else int(fields[19])
+
+
+def _place_of(pid: int | str) -> bytes:
+    with open(f"/proc/{pid}/cgroup", "rb") as f:
+        rows = f.read()
+    found = NAMED.search(rows) or UNIFIED.search(rows)
+    return found[1] if found else b"/"
+
+
+def ends_with_sessions(pid: int) -> bool:
+    """Whether it is where a session puts what it starts, or where this program is. If
+    not, root has put it in another unit. An error of `GONE`: it ended."""
+    place = _place_of(pid)
+    return OURS.fullmatch(place) is not None or place == _place_of("self")
 
 
 def _numbers() -> set[int]:
@@ -112,23 +139,47 @@ def _under(table: dict[int, Seen], spare: Collection[int]) -> set[int]:
     return below
 
 
-def _below(spare: Collection[int]) -> tuple[set[int], set[int], bool]:
-    """The processes under this one, dead ones too, the groups that have no other
-    member, and whether that is all. `spare` and what is under them are left out."""
+class Below(NamedTuple):
+    ours: dict[int, Seen]  # dead ones too
+    others: dict[int, Seen]  # in another unit, or it cannot be told
+    groups: set[int]  # that have no member but ours
+    whole: bool  # whether that is all
+
+
+def _below(spare: Collection[int]) -> Below:
+    """The processes under this one. `spare` and what is under them are left out. Each
+    is asked for its own unit, whatever its parent's is."""
     table, whole = _table()
-    below = _under(table, spare)
-    groups = {one.group for pid, one in table.items() if pid in below}
-    groups -= {one.group for pid, one in table.items() if pid not in below}
+    ours: dict[int, Seen] = {}
+    others: dict[int, Seen] = {}
+    dead = []
+    for pid in _under(table, spare):
+        one, stays = table[pid], False
+        if not one.runs:
+            dead.append(pid)
+            continue
+        try:
+            stays = not ends_with_sessions(pid)
+        except GONE:
+            pass
+        except OSError:
+            stays, whole = True, False
+        (others if stays else ours)[pid] = one
+    for pid in dead:  # only its parent can take it away
+        parent = table[pid].parent
+        stays = parent != os.getpid() and parent not in ours
+        (others if stays else ours)[pid] = table[pid]
+    groups = {one.group for one in ours.values()}
+    groups -= {one.group for pid, one in table.items() if pid not in ours}
     # The kernel says 0 or -1 for one that is about to be nothing.
-    return below, {group for group in groups if group > 1}, whole
+    return Below(ours, others, {group for group in groups if group > 1}, whole)
 
 
 def below() -> tuple[dict[int, int], bool]:
     """Every process of this session that runs, but this one: its number, and when it
     began. And whether that is all."""
-    table, whole = _table()
-    ours = {pid: table[pid] for pid in _under(table, ())}
-    return {pid: one.began for pid, one in ours.items() if one.runs}, whole
+    found = _below(())
+    return {pid: one.began for pid, one in found.ours.items() if one.runs}, found.whole
 
 
 def _signal(pid: int, number: int) -> None:
@@ -185,11 +236,19 @@ def _catch(spare: Collection[int]) -> None:
         fd = os.open(f"/proc/self/task/{me}/children", os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
         return  # a kernel without this list: `end_all` looks at all of them
+    keep = set(spare)
     try:
         for _ in range(CATCH_ROUNDS):
             ours = {int(pid) for pid in os.pread(fd, 65_536, 0).split()[:TAKE_MOST]}
-            ours.difference_update(spare)
-            if not ours:
+            for pid in ours - keep:
+                try:
+                    if not ends_with_sessions(pid):
+                        keep.add(pid)
+                except GONE:
+                    pass
+                except OSError:
+                    keep.add(pid)  # `end_all` asks again
+            if not (ours := ours - keep):
                 break
             for pid in ours:
                 _signal(pid, signal.SIGKILL)
@@ -206,7 +265,7 @@ def _session_of(pid: int | str) -> int:
 def audit_session(pid: int | str) -> int | None:
     """The number that the kernel's audit gave when the shell took its account. Only
     root changes it, and every program that the shell starts has it, under sudo or
-    in another unit too. None: this kernel gives none."""
+    in the unit of another login too. None: this kernel gives none."""
     try:
         number = _session_of(pid)
     except GONE:
@@ -224,7 +283,9 @@ def accounts_of(pid: int) -> list[int]:
 
 def end_audit_session(number: int, limit: float) -> tuple[int, bool]:
     """For a session whose program was killed: nothing is below it any more."""
-    return end_those(lambda pid: _session_of(pid) == number, limit)
+    return end_those(
+        lambda pid: _session_of(pid) == number and ends_with_sessions(pid), limit
+    )
 
 
 def end_those(is_one: Callable[[int], bool], limit: float) -> tuple[int, bool]:
@@ -292,24 +353,30 @@ def end_all(spare: Collection[int]) -> int:
     that finds nobody is sure: only we take a dead one away, so none can go
     unseen while it lasts.
 
+    One can leave for a unit of its own between two looks: it goes on then.
+
     It waits for nothing, so the caller comes back until nothing is left.
     """
     _catch(spare)
     seen: set[int] = set()
-    below: set[int] = set()
+    below: dict[int, Seen] = {}
+    others: dict[int, Seen] = {}
     first = 0
     for _ in range(STOP_ROUNDS):
         # Never one of the last look: until it is taken away, nobody else gets the
         # number of a dead one.
         _take_away(below)
-        below, groups, whole = _below(spare)
+        below, others, groups, whole = _below(spare)
         first = first or len(below)
-        found = below | {-group for group in groups}
+        found = below.keys() | {-group for group in groups}
         if found <= seen:
             break
         for pid in found - seen:
             _signal(pid, signal.SIGSTOP)
         seen |= found
+    for pid, one in others.items():
+        if pid in seen or -one.group in seen:
+            _signal(pid, signal.SIGCONT)
     for pid in found:
         _signal(pid, signal.SIGKILL)
     _take_away(below)
