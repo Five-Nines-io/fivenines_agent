@@ -534,6 +534,7 @@ def registry(tmp_path, monkeypatch, certificate):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(images, "PAUSE", 0)
+    monkeypatch.setattr(images, "LATER", 0)
     with Registry(directory, certificate / "server.pem") as registry:
         _log_in(tmp_path, {registry.host: {"auth": ACCOUNT}})
         yield registry
@@ -660,6 +661,28 @@ def test_a_list_that_forgets_a_version_does_not_replace_it(
     assert (registry / "it:1.2.3").read_bytes() == before
 
 
+@posix
+@pytest.mark.parametrize("lists, reads", [(2, 1), (1, 1), (1, 99)])
+@pytest.mark.parametrize("changes", [{}, {"Cmd": ["other"]}])
+def test_one_wrong_answer_of_each_does_not_replace_a_version(
+    registry, capsys, lists, reads, changes
+):
+    """An old list and a 404 for a tag that is there; then the list, the
+    registry, or both say otherwise."""
+    assert _publish(registry) == 0
+    before = (registry / "it:1.2.3").read_bytes()
+    (registry / "late").write_text("." * lists)
+    registry.late = reads
+    capsys.readouterr()
+    assert _publish(registry, **changes) == 1
+    said = capsys.readouterr().out
+    assert "::error::This version was not pushed: " in said
+    now = "is there, and cannot be read" if reads > 1 else "was absent, then there, as"
+    assert now in said
+    assert _pushed(registry) == ["1.2.3"]
+    assert (registry / "it:1.2.3").read_bytes() == before
+
+
 PAGE = b"<html>manifest unknown, MANIFEST_UNKNOWN</html>"
 # None: it closes without a word.
 SAYS_NOTHING = {
@@ -742,7 +765,7 @@ def test_the_account_goes_to_the_registry_alone(
     registry.realm = f"https://{registry.host}/token"
     assert _publish(registry) == 0
     query = {"service": "us", "scope": "repository:us/it:pull"}
-    assert registry.exchanges == [(f"Basic {ACCOUNT}", query)] * 2
+    assert registry.exchanges == [(f"Basic {ACCOUNT}", query)] * 3
 
 
 @posix
@@ -790,13 +813,15 @@ def test_the_registry_is_known_by_its_certificate(registry, monkeypatch, capsys)
 
 
 @posix
-def test_a_version_that_is_absent_is_pushed_at_once(registry, monkeypatch, capsys):
+def test_a_version_that_is_absent_is_looked_for_twice(registry, monkeypatch, capsys):
     waits = []
+    monkeypatch.setattr(images, "LATER", 60)
     monkeypatch.setattr(images.time, "sleep", waits.append)
     assert _publish(registry) == 0
-    assert waits == [] and _pushed(registry) == ["1.2.3"]
-    # Asked before the push, and after.
-    assert registry.asked() == ["1.2.3"] * 2
+    assert waits == [60] and _pushed(registry) == ["1.2.3"]
+    # Asked twice before the push, and once after.
+    assert registry.asked() == ["1.2.3"] * 3
+    assert len(_calls(registry, "list-tags")) == 2
     # What the rehearsal looks for.
     said = capsys.readouterr().err
     assert said == "The registry answered that it has no 1.2.3\n"
@@ -810,8 +835,8 @@ def test_the_first_version_finds_no_package(tmp_path, registry):
     # The list that the marker made does not name it: it is asked for all the same.
     calls = (registry / "calls").read_text().splitlines()
     done = [line.partition(" ")[0] for line in calls]
-    assert done == ["list-tags"] * 4 + ["copy", "list-tags"] + ["copy", "pull"]
-    assert registry.asked() == ["1.2.3"] * 2
+    assert done == ["list-tags"] * 4 + ["copy"] + ["list-tags"] * 2 + ["copy", "pull"]
+    assert registry.asked() == ["1.2.3"] * 3
     # Whatever came of it, the next one needs nothing of the kind.
     (registry / "it:1.2.3").unlink()
     assert _publish(registry) == 0
@@ -975,12 +1000,23 @@ def test_only_the_two_images_of_that_version(tmp_path, registry, capsys):
 
 
 @posix
+@pytest.mark.parametrize("what", ["dry-run", "Publish", ""])
+def test_an_unknown_command_does_nothing(tmp_path, registry, capsys, what):
+    paths = [_archive(tmp_path / f"{it}.tar", it, "1.2.3") for it in ("amd64", "arm64")]
+    assert images.main(what, registry.name, "1.2.3", *paths) == 2
+    said = capsys.readouterr()
+    assert "kubernetes_image.py publish NAME VERSION ARCHIVE ARCHIVE" in said.err
+    assert said.out == "" and registry.reads == []
+    assert not (registry / "calls").exists()
+
+
+@posix
 def test_a_registry_of_this_machine_has_no_certificate(tmp_path, registry):
     (tmp_path / ".docker/config.json").unlink()  # nor an account
     with Registry(registry.path) as here:
         assert here.name.startswith("localhost:")
         assert _publish(here) == 0
-        assert here.reads == [(TAGS + "1.2.3", None)] * 2
+        assert here.reads == [(TAGS + "1.2.3", None)] * 3
     assert "--dest-tls-verify=false" in _calls(registry, "copy")[0]
     assert " --tls-verify=false " in _calls(registry, "list-tags")[0]
     assert " --src-tls-verify=false " in _calls(registry, "pull")[0]
@@ -1278,10 +1314,52 @@ def test_the_workflow_that_builds_the_image_cannot_publish_it():
     # Docker takes the layers of the platform it is told, no other's.
     pull = 'docker pull --platform "linux/$arch" "$NAME@$digest"'
     assert f"for arch in amd64 arm64; do\n            {pull}\n" in text
-    # A fork's pull request and a draft build it too.
-    assert " if: " not in text
+    # A fork's pull request and a draft build it too. The one condition is that
+    # of test_a_run_has_one_image.
+    assert text.count(" if: ") == 1
     job = _job(_workflow("build-release.yml"), "kubernetes-image")
     assert job.strip() == "uses: ./.github/workflows/kubernetes-image.yml"
+
+
+@posix
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_run_has_one_image(tmp_path, kept):
+    """A job that runs again takes the image that an earlier attempt tested and
+    kept: two images of one version would need two runs, and `release` refuses
+    the second."""
+    text = _workflow("kubernetes-image.yml")
+    steps = _job(text, "build").split("    steps:\n")[1].split("      - name: ")[1:]
+    names = [step.partition("\n")[0] for step in steps]
+    taken = names.index("Take the image this run already has")
+    take, build, *tests, keep = steps[taken:]
+    assert "uses: actions/download-artifact@" in take
+    # With `name`, an artifact that is not there would be an error.
+    with_ = "pattern: kubernetes-image-${{ matrix.arch }}\n"
+    assert with_ in take and " name: " not in take and "path: image\n" in take
+    # A download that fails stops the job.
+    assert "continue-on-error" not in text and " if: " not in take + build
+    # What is taken is tested as what is built, and is not sent again.
+    assert len(tests) == 5 and " if: " not in "".join(tests)
+    assert "uses: actions/upload-artifact@" in keep
+    assert "        if: steps.build.outputs.new == 'true'\n" in keep
+    assert "name: kubernetes-image-${{ matrix.arch }}\n" in keep
+    assert "overwrite" not in text and "        id: build\n" in build
+    (tmp_path / "ci").mkdir()
+    (tmp_path / "ci/kubernetes-image.sh").write_text('echo "$1 $2" > "$3"\n')
+    if kept:
+        (tmp_path / "image").mkdir()
+        (tmp_path / "image/amd64.tar").write_text("the first\n")
+    output = tmp_path / "output"
+    output.write_text("")
+    subprocess.run(
+        ["bash", "-e", "-c", textwrap.dedent(build.split("        run: |\n")[1])],
+        env={**os.environ, "ARCH": "amd64", "GITHUB_OUTPUT": str(output)},
+        cwd=tmp_path,
+        check=True,
+    )
+    image = (tmp_path / "image/amd64.tar").read_text()
+    assert image == ("the first\n" if kept else "build amd64\n")
+    assert output.read_text() == ("" if kept else "new=true\n")
 
 
 def test_the_host_agents_release_waits_for_neither_job():

@@ -35,10 +35,27 @@ jobs:
         with:
           python-version: '3.11'
 
+      # A run has one image for each architecture: a job that runs again takes
+      # the one an earlier attempt tested and kept, so that a version already
+      # published never gets other bytes. None is no error here; a download that
+      # fails is one.
+      - name: Take the image this run already has
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kubernetes-image-${{ matrix.arch }}
+          merge-multiple: true
+          path: image
+
       - name: Build the image
+        id: build
         run: |
-          mkdir image
+          mkdir -p image
+          if [ -n "$(ls -A image)" ]; then
+            echo "This run already has its image: no other is built"
+            exit 0
+          fi
           sh ci/kubernetes-image.sh build "$ARCH" "image/$ARCH.tar"
+          echo "new=true" >> "$GITHUB_OUTPUT"
 
       - name: Check what it holds and how it starts
         run: python ci/kubernetes_image.py check "image/$ARCH.tar" "$ARCH" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -67,6 +84,7 @@ jobs:
 
       # Not named fivenines-agent-*: the release takes every such artifact.
       - name: Keep the image for the release
+        if: steps.build.outputs.new == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kubernetes-image-${{ matrix.arch }}

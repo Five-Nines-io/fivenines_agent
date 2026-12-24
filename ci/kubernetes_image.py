@@ -14,8 +14,9 @@
 A version is published once: the very same bytes again are fine, so a job that
 stopped half-way can run again, and any others are refused. A version is absent
 when the registry's list does not name it and the registry, asked for it over
-HTTP, answers 404 and MANIFEST_UNKNOWN; never because of anything else. What a
-program writes about its failure decides nothing here: it is only repeated.
+HTTP, answers 404 and MANIFEST_UNKNOWN, and both say so again a minute later;
+never because of anything else. What a program writes about its failure decides
+nothing here: it is only repeated.
 
 Standard library only: the release publishes with the runner's own Python.
 """
@@ -277,6 +278,8 @@ class Unproven(Refused):
 
 
 TRIES, PAUSE = 4, 15
+# Seconds before a version that is absent is looked for again.
+LATER = 60
 # A tag that is no version (_versions).
 MARKER = "not-a-version"
 # Seconds for each wait on the registry, and the most bytes of an answer: an
@@ -555,8 +558,25 @@ def layout(archives, directory):
     return _write(directory, blobs, INDEX)
 
 
+def _published(name, wanted):
+    """The digest behind NAME:VERSION, None when it is absent. The list and the
+    registry have to say so twice: one wrong answer of each is not enough."""
+    there = _digest(name, wanted, listed=wanted in _versions(name))
+    if there is None:
+        time.sleep(LATER)
+        now = _digest(name, wanted, listed=wanted in _again(_tags, name))
+        if now is not None:
+            raise Refused(f"{name}:{wanted} was absent, then there, as {now}")
+    return there
+
+
 def publish(name, wanted, *paths):
-    """The digest of NAME:VERSION, and of the image of each architecture."""
+    """The digest of NAME:VERSION, and of the image of each architecture.
+
+    A version has one image because a run has one: kubernetes-image.yml keeps
+    the image that the run already has, and `release` refuses the same tag in
+    another run. What the registry answers here is only the second barrier: it
+    has no push "only if absent"."""
     archives = sorted(map(Archive, paths), key=lambda archive: archive.arch)
     if tuple(archive.arch for archive in archives) != ARCHITECTURES:
         raise Refused(f"one image for each of {' and '.join(ARCHITECTURES)}")
@@ -566,7 +586,7 @@ def publish(name, wanted, *paths):
     with tempfile.TemporaryDirectory() as directory:
         digest = layout(archives, Path(directory))
         done = {"digest": digest, **{it.arch: it.entry["digest"] for it in archives}}
-        there = _digest(name, wanted, listed=wanted in _versions(name))
+        there = _published(name, wanted)
         if there == digest:
             try:
                 _download(name, digest)
@@ -608,6 +628,9 @@ def main(what, *args):
         return components(*args)
     if what == "public":
         return public(*args)
+    if what != "publish":
+        print(__doc__.partition("\n\nA version")[0], file=sys.stderr)
+        return 2
     try:
         digests = publish(*args)
     except Refused as e:
