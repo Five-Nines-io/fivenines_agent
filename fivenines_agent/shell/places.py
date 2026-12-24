@@ -175,13 +175,15 @@ class Places:
         return self._of(number, lambda fd: _empty(fd, self._say))
 
     def say_late(self, number: int) -> None:
-        """For those that are told no meanwhile."""
+        """For those that are told no meanwhile. A cleaner without its turn says it too:
+        another one can have freed the place since it was read, and a session taken it.
+        So under its lock, which that session waits for or has."""
 
         def says(fd: int) -> bool:
-            size = os.fstat(fd).st_size
-            return bool(
-                LATE.search(os.pread(fd, 4096, 0)) or os.pwrite(fd, b"late 1\n", size)
-            )
+            said = os.pread(fd, 4096, 0) if _is_free(fd) else b""
+            if AUDIT.search(said) and not LATE.search(said):
+                os.pwrite(fd, b"late 1\n", os.fstat(fd).st_size)
+            return True
 
         self._of(number, says)
 

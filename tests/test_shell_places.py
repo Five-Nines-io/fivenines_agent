@@ -129,6 +129,37 @@ def test_a_place_that_a_killed_session_left(run):
     assert every.left() == {2: {78}}
 
 
+@pytest.mark.parametrize("now", ["free", "of a session that begins", "open"])
+def test_nothing_is_written_in_a_place_that_was_freed_since(run, monkeypatch, now):
+    """A cleaner that could not have its turn read it, then the one that has freed it.
+    A byte of ours in the line of the audit, and nobody finds what that session left."""
+    every = places(run)
+    killed(run, 1, 77)
+    assert every.free(1)
+    place = None if now == "free" else every.take(3, 1, KEY)
+    if now == "open":
+        place.add(audit=78)
+    before = text(run, 1)
+    monkeypatch.setattr(module.os, "pwrite", None)
+    every.say_late(1)
+    assert text(run, 1) == before
+
+
+def test_nobody_takes_a_place_while_it_is_written_in(run, monkeypatch):
+    every, real, tried = places(run), os.pwrite, []
+    killed(run, 1, 77)
+
+    def pwrite(fd, data, at):
+        other = os.open(f"{run}/places/1", os.O_RDWR)
+        tried.append(module._lock(other))  # as one that takes it
+        os.close(other)
+        return real(fd, data, at)
+
+    monkeypatch.setattr(module.os, "pwrite", pwrite)
+    every.say_late(1)
+    assert tried == [False] and every.count() == (1, 1, 1)
+
+
 def test_one_that_only_looks_takes_no_place(run):
     """The opening that counts and the cleaner that reads, at the same moment."""
     every = places(run)
