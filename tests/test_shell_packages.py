@@ -88,7 +88,8 @@ def test_a_lock_that_whoever_can_read_can_take(fake, lock):
 def test_a_program_that_only_acts_as_root(fake, lock, tmp_path, monkeypatch, where):
     """`su` and `sudo` do, before they know who asks. A lock that is on the very file
     is root's all the same: with `stay_setuid`, sudo leaves the person's number to a
-    package manager. Where that is not known for sure, root must run it."""
+    package manager. Where that is not known for sure, as on btrfs by its files, root
+    must run it."""
     person, root = os.getuid() + 1, os.getuid()
     is_on(monkeypatch, lock, PART)
     found = os.stat(lock)
@@ -105,7 +106,7 @@ def test_a_program_that_only_acts_as_root(fake, lock, tmp_path, monkeypatch, whe
                 packages, "accounts_of", lambda _, numbers=numbers: numbers
             )
             by_table = root in (numbers if where == "here" else numbers[:1])
-            by_files = where == "in its files" and root in numbers
+            by_files = where == "in its files" and root in numbers[:1]
             one = {child.pid: lock}
             assert held(fake.machine) == (one if by_table else {})
             assert held(fake.machine, sure=True) == (

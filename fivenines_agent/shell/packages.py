@@ -151,11 +151,7 @@ def _in_files(
                 rows = map(_row, LOCKED.finditer(f.read()))
             for _, disk, number in rows:
                 if lock := _lock_of(places, disk, number):
-                    path, certain = lock
-                    if not certain and (disk, number) in places:
-                        # On the disk of the lock itself, which has just answered.
-                        certain = os.path.samestat(os.stat(there), os.stat(path))
-                    return path, certain
+                    return lock
         except GONE:
             continue  # closed meanwhile
         except OSError as error:

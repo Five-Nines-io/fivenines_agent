@@ -392,6 +392,7 @@ def test_only_ours_and_not_those_that_were_there():
 
 
 SCOPE = "/qemu.slice/100.scope"
+MANAGER = "/user.slice/user-%s.slice/user@%s.service"
 SESSION_UNIT = "/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@0-1-0"
 
 
@@ -411,13 +412,16 @@ SESSION_UNIT = "/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@0
         ("0::/user.slice/user-0.slice/session-c1.scope/below", True),
         ("0::/user.slice", False),
         ("0::/user.slice/user-1000.slice", False),
-        # The manager of a user, with what it holds: a container of theirs.
-        ("0::/user.slice/user-1000.slice/user@1000.service/init.scope", False),
-        ("0::/user.slice/user-1000.slice/user@1000.service/app.slice/r.scope", False),
-        (
-            "0::/user.slice/user-1000.slice/user@1000.service/session-4.scope",
-            False,
-        ),
+        # What the manager of a user holds: a window of tmux, a container of theirs.
+        (f"0::{MANAGER % (1001, 1001)}/tmux-spawn-1.scope", True),
+        (f"0::{MANAGER % (1001, 1001)}/app.slice/r.scope", True),
+        (f"12:pids:/\n1:name=systemd:{MANAGER % (1001, 1001)}/r.scope\n0::/", True),
+        (f"0::{MANAGER % (0, 0)}/tmux-spawn-1.scope", False),  # `sudo -i tmux`
+        (f"0::{MANAGER % (1002, 1002)}/app.slice/r.scope", False),
+        (f"0::{MANAGER % (1002, 1002)}/session-4.scope", False),
+        (f"0::{MANAGER % (1001, 1002)}/r.scope", False),
+        (f"0::{MANAGER % (1002, 1001)}/r.scope", False),
+        (f"0::/lxc/100/ns{MANAGER % (1001, 1001)}/r.scope", False),
         ("0::/user.slice/session-4.scope", False),
         ("0::/user.slices/user-0.slice/session-4.scope", False),
         # A container has its own systemd, and it gives the same names.
@@ -427,9 +431,11 @@ SESSION_UNIT = "/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@0
     ],
 )
 def test_the_unit_of_a_process(monkeypatch, tmp_path, rows, ends):
+    """In a session of the account 1001, as the audit says of each of its programs."""
     texts = {"/proc/5/cgroup": f"{rows}\n", "/proc/self/cgroup": "0::/elsewhere\n"}
+    texts["/proc/5/loginuid"] = "1001"
 
-    def opens(path, mode):
+    def opens(path, mode="r"):
         (tmp_path / "rows").write_text(texts[path])
         return open(tmp_path / "rows", mode)
 
@@ -558,6 +564,77 @@ def test_what_is_under_one_that_cannot_be_asked_waits(monkeypatch, away):
     left = processes.end_all(())
     killed = {pid for pid, number in signals if number == signal.SIGKILL}
     assert (left, killed) == ((0, set()) if away else (2, {51, 52, -51, -52}))
+
+
+def test_a_login_beside_the_session(monkeypatch):
+    """Of the same person, by ssh: what is not below the session is not touched, not
+    even in the unit of their manager, where the session puts things too."""
+    me, signals = os.getpid(), []
+    table = {1: (0, 1), me: (1, 50), 51: (me, 51), 52: (me, 52), 61: (1, 61)}
+    table |= {62: (61, 62), 63: (1, 52)}  # that one is in a group of ours
+    seen = {pid: processes.Seen(*two, 1, True) for pid, two in table.items()}
+    of_manager = f"{MANAGER % (1001, 1001)}/tmux-spawn-1.scope".encode()
+    places = dict.fromkeys(table, of_manager) | {"self": b"/", 61: b"/system.slice/x"}
+    monkeypatch.setattr(processes, "_table", lambda: (seen, True, True))
+    monkeypatch.setattr(processes, "_place_of", places.get)
+    monkeypatch.setattr(processes, "_login_of", lambda _: 1001)
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    monkeypatch.setattr(processes, "_signal", lambda *a: signals.append(a))
+    assert processes.end_all(()) == 2
+    assert {pid for pid, _ in signals} == {51, -51, 52}
+
+
+def test_one_that_refuses_a_signal(monkeypatch):
+    """The others get theirs, and whoever was stopped and left goes on. It is still
+    there, so nobody says that nothing is left."""
+    looks = iter([{5, 6, 7}, {5, 6}, {5, 6}])
+    one, got = processes.Seen(1, 1, 1, True), []
+
+    def below(spare):
+        return processes.Below(dict.fromkeys(next(looks), one), {}, set(), True)
+
+    def kills(pid, number):
+        if pid == 6:
+            raise PermissionError(1, "Operation not permitted")
+        got.append((pid, number))
+
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    monkeypatch.setattr(processes, "_below", below)
+    monkeypatch.setattr(processes, "started_at", lambda _: 1)
+    monkeypatch.setattr(processes.os, "kill", kills)
+    assert processes.end_all(()) == 3
+    assert set(got) == {
+        (5, signal.SIGSTOP),
+        (7, signal.SIGSTOP),
+        (5, signal.SIGKILL),
+        (7, signal.SIGCONT),
+    }
+
+
+def test_very_many_are_asked_once_each(monkeypatch):
+    """A session can have ten thousands, and the unit has 20 s to end."""
+    asked = []
+
+    class Counted(dict):
+        def get(self, pid):
+            asked.append(pid)
+            return super().get(pid)
+
+        def __or__(self, _):
+            pytest.fail("a table for each signal")
+
+    one = processes.Seen(1, 1, 1, True)
+    ours = Counted(dict.fromkeys(range(2, 1002), one))
+    all_of_it = processes.Below(ours, Counted({5000: one}), {7, 5000}, True)
+    monkeypatch.setattr(processes, "_catch", lambda spare: None)
+    monkeypatch.setattr(processes, "_take_away", lambda pids: None)
+    monkeypatch.setattr(processes, "_below", lambda spare: all_of_it)
+    monkeypatch.setattr(processes, "_signal", lambda *_: None)
+    assert processes.end_all(()) == 1000
+    # The group whose number is of one of another unit is looked for in both.
+    assert len(asked) == 1000 + 2 + 1
 
 
 def test_one_that_leaves_while_we_look_goes_on(monkeypatch):

@@ -462,6 +462,79 @@ def a_virtual_machine():
         check(f"after {what}: its place is free", place == "", place)
 
 
+BESIDE, IN_UNITS = "5001", ("5002", "5003", "5004")
+
+
+def _by_ssh(command):
+    key = "/run/fivenines-shell-test.key"
+    if not os.path.exists(key):
+        made = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key]
+        subprocess.run(made, check=True)
+        there = pathlib.Path(f"~{ACCOUNT}/.ssh").expanduser()
+        there.mkdir(mode=0o700, exist_ok=True)
+        shutil.copyfile(key + ".pub", there / "authorized_keys")
+        for path in (there, there / "authorized_keys"):
+            shutil.chown(path, ACCOUNT, ACCOUNT)
+        said("systemctl", "start", "ssh.service")
+    options = (
+        "BatchMode=yes",
+        "StrictHostKeyChecking=no",
+        "UserKnownHostsFile=/dev/null",
+    )
+    more = [part for option in options for part in ("-o", option)]
+    return said("ssh", "-q", "-i", key, *more, f"{ACCOUNT}@127.0.0.1", command)
+
+
+def units_of_the_account():
+    """An account that ssh opens as well, and whose manager stays: what the session put
+    in its units ends with the session, and a tmux of a login beside it does not."""
+    print("=== what the session put in the units of its own account", flush=True)
+    if not _has_managers():
+        print("SKIP: systemd is too old", flush=True)
+        return
+    _needs_tmux()
+    manager = f"user@{pwd.getpwnam(ACCOUNT).pw_uid}.service"
+    subprocess.run(["loginctl", "enable-linger", ACCOUNT], check=True)
+    try:
+        wait_for(lambda: show("ActiveState", manager) == "active", 60)
+        seen = _by_ssh(f"tmux -L beside new -d 'exec sleep {BESIDE}'")
+        check("a login by ssh has a tmux", _in_time(BESIDE), seen)
+        beside = _sleeps(BESIDE)
+        for what in "a close", "a kill of the program":
+            agent = session()
+            main = int(show("MainPID", instances()[0]))
+            runs(agent, "export XDG_RUNTIME_DIR=/run/user/$(id -u)")
+            first, second, scope = IN_UNITS
+            windows = f"new -d 'exec sleep {first}' \\; neww 'exec sleep {second}'"
+            seen = runs(agent, f"tmux -L ours {windows}")
+            seen += runs(
+                agent, f"(systemd-run --user --scope sh -c 'exec sleep {scope}' 2>&1 &)"
+            )
+            there = [number for number in IN_UNITS if _in_time(number)]
+            check("it has started all three", len(there) == 3, (there, seen))
+            for number in IN_UNITS:
+                print(f"    {_place_of(number).splitlines()[-1]}", flush=True)
+            check("one is in a unit of the manager", manager in _place_of(scope))
+            if what == "a close":
+                agent.type("close")
+            else:
+                os.kill(main, signal.SIGKILL)
+            agent.end()
+            wait_for(lambda: not instances(), 30)
+            left = [number for number in IN_UNITS if _sleeps(number)]
+            check(f"after {what}: nothing of the session is left", not left, left)
+            place = (RUN / "places/1").read_text()
+            check(f"after {what}: its place is free", place == "", place)
+            state = said("ps", "-o", "stat=", "-p", beside)
+            check(f"after {what}: the login beside it goes on", state[:1] == "S", state)
+    finally:
+        said("loginctl", "disable-linger", ACCOUNT)
+        said("systemctl", "stop", manager)
+        for number in (BESIDE, *IN_UNITS):
+            said("pkill", "-KILL", "-fx", f"sleep {number}")
+    wait_for(lambda: not said("pgrep", "-u", ACCOUNT), 30)
+
+
 def a_login_below_another_unit():
     """What root has put elsewhere keeps what it starts, a login of its own too."""
     print("=== a login that a program of another unit makes", flush=True)
@@ -586,12 +659,16 @@ def a_package_that_says_much():
         others.wait()
 
 
-def a_package_in_another_unit():
-    """A tmux of today gives each of its windows a unit, where root's own manager can
-    be asked for one."""
+def _needs_tmux():
     if not shutil.which("tmux"):
         needs = ("tmux", "dbus-user-session")
         subprocess.run(["apt-get", "install", "-y", "-qq", *needs], check=True)
+
+
+def a_package_in_another_unit():
+    """A tmux of today gives each of its windows a unit, where root's own manager can
+    be asked for one."""
+    _needs_tmux()
     for what, how in IN_ANOTHER_UNIT.items():
         print(f"=== the same, with {what}", flush=True)
         apt_goes_on("", how)
@@ -850,6 +927,7 @@ def main():
         a_package_on_btrfs,
         a_lock_of_no_package_manager,
         a_login_below_another_unit,
+        units_of_the_account,
         a_machine_that_stops_later,
         a_burst,
         more_than_the_places,

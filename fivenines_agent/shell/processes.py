@@ -5,9 +5,9 @@ below it in the tree, even a program that went to the background by itself.
 
 But what root has put in another unit of the machine is not the session's any more, nor
 what that one starts: a virtual machine (`qm start` asks systemd for a scope), a
-container, `systemd-run`. The end of a session is no end for those. A person without
-sudo puts nothing there, because their account has expired since it was made: systemd
-starts no manager of their own for it. That falls with an account that root opens.
+container, `systemd-run`. The end of a session is no end for those. The manager of the
+session's own account gives units too, to a window of tmux for one: what the session's
+programs put there ends with it.
 """
 
 import os
@@ -31,12 +31,13 @@ GONE = (FileNotFoundError, ProcessLookupError)
 # In systemd's own hierarchy: the one that it names, or on newer machines the only one.
 NAMED = re.compile(rb"^[0-9]+:name=systemd:(.*)$", re.MULTILINE)
 UNIFIED = re.compile(rb"^0::(.*)$", re.MULTILINE)
-# The unit of a session, and that of a login, where `sudo -i` and `su -` go: what a user's
-# own manager holds, a container of theirs, is not in one. The root of all is no unit: a
-# dead one is shown there, and one whose first thread ended.
+# The unit of a session, that of a login, where `sudo -i` and `su -` go, and what the
+# manager of a user holds: whose it is, is then to be asked. The root of all is no unit:
+# a dead one is shown there, and one whose first thread ended.
 OURS = re.compile(
     rb"/((?:[^/]+\.slice/)*fivenines-shell@[^/]+\.service(?:/.*)?"
-    rb"|user\.slice/user-[0-9]+\.slice/session-[^/]+\.scope(?:/.*)?)?"
+    rb"|user\.slice/user-[0-9]+\.slice/session-[^/]+\.scope(?:/.*)?"
+    rb"|user\.slice/user-([0-9]+)\.slice/user@\2\.service(?:/.*)?)?"
 )
 
 
@@ -68,11 +69,23 @@ def _place_of(pid: int | str) -> bytes:
     return found[1] if found else b"/"
 
 
+def _login_of(pid: int) -> int:
+    """The account that the audit names for every program of a session, under sudo too:
+    only root changes it. Without an audit no session is opened."""
+    with open(f"/proc/{pid}/loginuid") as f:
+        return int(f.read())
+
+
 def ends_with_sessions(pid: int) -> bool:
     """Whether it is where a session puts what it starts, or where this program is. If
     not, it was put in another unit. An error of `GONE`: it ended."""
     place = _place_of(pid)
-    return OURS.fullmatch(place) is not None or place == _place_of("self")
+    if place == _place_of("self"):
+        return True
+    found = OURS.fullmatch(place)
+    if found and found[2]:
+        return int(found[2]) == _login_of(pid)
+    return found is not None
 
 
 def _numbers() -> set[int]:
@@ -191,9 +204,10 @@ def below() -> tuple[dict[int, int], bool]:
 
 
 def _signal(pid: int, number: int) -> None:
+    """One that refuses it is still there at the next look, which says so."""
     try:
         os.kill(pid, number)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -392,7 +406,7 @@ def end_all(spare: Collection[int]) -> int:
             break
         for pid in found - seen.keys():
             _signal(pid, signal.SIGSTOP)
-            one = (below | others).get(abs(pid))
+            one = below.get(abs(pid)) or others.get(abs(pid))
             seen[pid] = one.began if one else None
     for pid in found:
         _signal(pid, signal.SIGKILL)
