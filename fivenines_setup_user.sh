@@ -2723,6 +2723,10 @@ check_agent_runs() {
         esac
         rm -f -- "${INSTALL_DIR:?}/${install_file:?}"
     done
+    # A link when the updater made it, never a file of the user's own.
+    if [ -L "$INSTALL_DIR/current.fivenines-back" ]; then
+        rm -f -- "$INSTALL_DIR/current.fivenines-back"
+    fi
     remove_made_dirs "$INSTALL_DIR" "$CREATED_USER_INSTALL_TOP"
     remove_made_dirs "$CONFIG_DIR" "$CREATED_USER_CONFIG_TOP"
     # A directory made for both (a parent they share, or a config directory

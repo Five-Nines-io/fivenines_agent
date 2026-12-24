@@ -960,7 +960,8 @@ jobs:
           IMAGE: ${{ matrix.image }}
           HALF: ${{ matrix.half }}
         run: |
-          docker run --rm --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
+          docker run --rm --cap-add SYS_PTRACE --tmpfs /sbx:exec,mode=755,size=512m,nr_inodes=10000 \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
             "$IMAGE" sh /src/ci/test-updater.sh /fake-agent "$HALF"
 
   # The updater in user mode with the user installers, as a user without any
@@ -989,7 +990,8 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
         run: |
-          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
+          docker run --rm --tmpfs /home/fivenines-test:exec,mode=755,size=512m,nr_inodes=10000 \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/fake-agent:/fake-agent:ro" \
             "$IMAGE" sh /src/ci/test-updater-user.sh /fake-agent
 
   # The installers and the updaters with a server of your own (--server), in
