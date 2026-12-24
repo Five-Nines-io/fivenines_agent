@@ -1,5 +1,6 @@
 """How Kubernetes' values and texts become the contract's."""
 
+import string
 import sys
 import time
 from itertools import product
@@ -164,51 +165,51 @@ def test_only_objects_come_out_of_a_list():
         ("0/3 nodes are available", "0/3 nodes are available"),
         ("token=planted-value-7f3a end", "token=[REDACTED]"),
         ("the password is wrong", "the password is wrong"),
-        # What follows an address goes with its query only when nothing tells
-        # where the query ends.
+        # A query takes the rest of the text with it...
+        ("pull reg/x:1?sig=planted now", "pull reg/x:1[REDACTED]"),
+        ("(https://h.example/a?b=c), then", "(https://h.example/a[REDACTED]"),
+        (r"\"https://h.example/a?b=c\" x", r"\"https://h.example/a[REDACTED]"),
+        ("is it there? no", "is it there[REDACTED]"),
+        ("is it there?", "is it there[REDACTED]"),
+        # ... but in the few forms that say where it ends.
         (
-            'Head "https://h.example:5000/v2/a?sig=planted#b": dial tcp',
+            'Head "https://h.example:5000/v2/a?sig=planted": dial tcp',
             'Head "https://h.example:5000/v2/a": dial tcp',
         ),
-        ("pull reg/x:1?sig=planted now", "pull reg/x:1 now"),
-        ("(https://h.example/a?b=c), then", "(https://h.example/a), then"),
-        ("volume(shop#data#share) refused", "volume(shop) refused"),
-        ('image "reg/x?sig=pla nted" bad', 'image "reg/x[REDACTED]'),
-        ("https://h.example/a?b='planted' x", "https://h.example/a[REDACTED]"),
-        (r"\"https://h.example/a?b=c\" x", r"\"https://h.example/a\" x"),
-        (r'"https://h.example/a?b=c\" planted" x', '"https://h.example/a[REDACTED]'),
-        ("is it there? no", "is it there[REDACTED]"),
-        ("is it there?", "is it there"),
-        # What is closed before a query says nothing of its end.
-        ('image "x" (y) of reg/x?a=b now', 'image "x" (y) of reg/x now'),
-        (r"image \"x\" of reg/x?a=b now", r"image \"x\" of reg/x now"),
-        ('"image of reg/x?a=b" x', '"image of reg/x" x'),
-        (r"\"image of reg/x?a=b\" x", r"\"image of reg/x\" x"),
-        ("(image of reg/x?a=b) x", "(image of reg/x) x"),
-        (r"x\" \"image of reg/x?a=b\" x", r"x\" \"image of reg/x\" x"),
-        ("'image of reg/x?a=b' x", "'image of reg/x' x"),
-        ("can't get 'x' of reg/x?a=b now", "can't get 'x' of reg/x now"),
-        ("can't get reg/x?a=b now", "can't get reg/x now"),
-        ("reg/x?a=&b=", "reg/x"),
+        (
+            r"Get \"https://h.example/a%2Fb?ns=x\": dial tcp",
+            r"Get \"https://h.example/a%2Fb\": dial tcp",
+        ),
+        (
+            "GET https://h.example/a?scope=b&service=h:80: 401",
+            "GET https://h.example/a 401",
+        ),
+        ("desc = volume(shop#data#share) refused", "desc = volume(shop) refused"),
         (f"(azure.BearerAuthorizer#WithAuthorization: {REFRESH}",) * 2,
         (f"https://h.example/a azure.BearerAuthorizer#WithAuthorization: {REFRESH}",)
         * 2,
         (
             "https://h.example/azure.BearerAuthorizer#planted: no",
-            "https://h.example/azure.BearerAuthorizer no",
+            "https://h.example/azure.BearerAuthorizer[REDACTED]",
         ),
         # "?token=" goes with its query, unless its value is elsewhere.
-        ("GET https://h.example/a?token=planted: 401", "GET https://h.example/a 401"),
+        ('Get "https://h.example/a?token=planted": x', 'Get "https://h.example/a": x'),
         ("https://h.example/a?token= planted", "https://h.example/a[REDACTED]"),
         # An address that is none: a part of a password can be in it.
         ("reading https://planted:x now", "reading https://[REDACTED]"),
-        ("https://[2001:db8::1]:443/x?planted", "https://[2001:db8::1]:443/x"),
+        (
+            "https://[2001:db8::1]:443/x?planted",
+            "https://[2001:db8::1]:443/x[REDACTED]",
+        ),
+        ("https://planted'x:y now", "https://[REDACTED]"),
         (
             'Get "https://[2001:db8::1]/v2/": refused (see https://[2001:db8::1]).',
             'Get "https://[2001:db8::1]/v2/": refused (see https://[2001:db8::1]).',
         ),
+        (r"{\"https://h.example:443\"}",) * 2,
         ("('https://h.example:443')", "('https://h.example:443')"),
         ("<https://h.example:443>", "<https://h.example:443>"),
+        ("see `https://h.example:443`", "see `https://h.example:443`"),
         ("x https://h.example: refused", "x https://h.example: refused"),
         ('said "no such host" twice', 'said "no such host" twice'),
         (
@@ -234,6 +235,9 @@ AUTH = "failed to authorize: failed to fetch"
 
 # As programs write them, with other names; where each one was reported.
 REAL = {
+    "containerd/containerd#7321": PULL
+    + 'failed to do request: Head "https://reg.example/v2/api/manifests/1?ns=docker.io": '
+    "dial tcp 192.0.2.7:443: connect: connection refused",
     "containerd/containerd#4950": PULL
     + f"{AUTH} oauth token: unexpected status: 401 Unauthorized",
     "Azure/AKS#4052": PULL
@@ -272,6 +276,13 @@ REAL = {
     "Azure/aks-engine#1146": VOLUME
     + "Unknown desc = (azure.BearerAuthorizer#WithAuthorization: Failed to refresh the "
     "Token for request to https://azure.example/a: StatusCode=400",
+    "Azure/secrets-store-csi-driver-provider-azure#743": VOLUME
+    + "Unknown desc = azure.BearerAuthorizer#WithAuthorization: Failed to refresh the "
+    "Token for request to https://azure.example/a/?api-version=2016-10-01: StatusCode=400",
+    "kubernetes-sigs/azurefile-csi-driver#2870": VOLUME
+    + "Internal desc = volume(shop#data#share) mount //data.example/share failed",
+    "kubernetes-csi/csi-driver-smb#852": VOLUME
+    + 'Internal desc = volume(smb.example/a#pvc-1##) mount "//smb.example/a" failed',
     "kubernetes-sigs/azurefile-csi-driver#1390": VOLUME
     + "Internal desc = storage.FileSharesClient#Create: Failure responding to request: "
     "StatusCode=400",
@@ -289,11 +300,64 @@ REAL = {
 }
 
 
+# What goes from them: queries, and what follows the first "#" of a volume's name.
+NAMED = (
+    "?scope=a%3Apull:",
+    "?ns=docker.io",
+    "?api-version=2016-10-01:",
+    "#data#share",
+    "#pvc-1##",
+)
+
+
 @pytest.mark.parametrize("report", REAL)
 def test_a_text_that_holds_no_secret_says_the_same(report):
     text = REAL[report].replace(DIGEST, "sha256:[REDACTED_BLOB]")
-    text = text.replace("?scope=a%3Apull:", "")
+    for name in NAMED:
+        text = text.replace(name, "")
     assert message(REAL[report]) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Nearly a form that says where a query ends.
+        'Get "https://h.example/a?b=c" planted',
+        'Get "https://h.example/a?b=c":planted',
+        'Get "https://h.example/a?b=c d": planted',
+        r'Get "https://h.example/a?b=c\": planted',
+        r'Get \"https://h.example/a?b=c": planted',
+        'Get "https://h.example/a?b#c": planted',
+        'Get "https://h.example/a#c": planted',
+        'Get "https://h.example/a%3Fb?c": planted',
+        'Get "https://h.example/a%23b?c": planted',
+        # What cannot be read before a query stops the text first.
+        "https://planted$x/a?b",
+        'Get "ftp://h.example/a?b=c": planted',
+        'at "https://h.example/a?b=c": planted',
+        'budget "https://h.example/a?b=c": planted',
+        "Get https://h.example/a?scope=b planted",
+        "Get https://h.example/a?scope=b:planted",
+        "Get https://h.example/a?scope=b&sig=c: planted",
+        "Get https://h.example/a?sig=c&scope=b: planted",
+        'Get https://h.example/a?scope="b: planted',
+        "at https://h.example/a?scope=b: planted",
+        "volume(a#b#c) planted",
+        "desc = volume(a#b c) planted",
+        "desc = volume(a#b?c) planted",
+        "desc = volume(a#b#c): planted",
+        "x/a.Client#Get: planted",
+        "a.client#Get: planted",
+        "a.Client#get: planted",
+        "a.Client#Get planted",
+        # One that says it does not vouch for the next one.
+        'Get "https://h.example/a?b=c": see https://h.example/a?b=c: planted',
+        "Get https://h.example/a?scope=b: is it there? planted",
+    ],
+)
+def test_a_query_takes_the_rest_of_the_text(text):
+    left = message(text)
+    assert left.endswith("[REDACTED]") and "planted" not in left
 
 
 def test_what_can_be_no_secret_is_no_way_out():
@@ -332,6 +396,10 @@ FAILED_VOLUME = 'MountVolume.SetUp failed for volume "media" : '
             'MountVolume.SetUp failed for volume "[REDACTED_BLOB]" : ',
         ),
         ("planted@sha256:5000/x", ""),
+        # An account alone, too: nothing tells it from the end of a password.
+        ("User 'app@shop.example' cannot get disks", ""),
+        (FAILED_VOLUME + "no role for app@shop.example, denied", FAILED_VOLUME),
+        ('user "app@shop.example" is denied', ""),
     ],
 )
 def test_a_text_with_a_user_or_a_password_keeps_its_beginning_only(text, left):
@@ -342,32 +410,19 @@ def test_a_text_with_a_user_or_a_password_keeps_its_beginning_only(text, left):
     "text, left",
     [
         (
-            "User 'app@shop.example' cannot get disks",
-            "User [REDACTED] cannot get disks",
-        ),
-        ("no role for app@shop.example, denied", "no role for [REDACTED], denied"),
-        ("(app@shop.example) <a.b+c@h.example>.", "[REDACTED] [REDACTED]."),
-        ('user "app@shop.example", denied', "user [REDACTED], denied"),
-        (
-            'Error 403: "x" (user app@shop.example may not)',
-            'Error 403: "x" (user [REDACTED] may not)',
-        ),
-        ("(so: user app@shop.example may not)", "(so: user [REDACTED] may not)"),
-        ("can't find app@shop.example now", "can't find [REDACTED] now"),
-        (r"\"x\" for app@shop.example now", r"\"x\" for [REDACTED] now"),
-        # No user comes before these.
-        (
             f'image "reg/x@{DIGEST}" is gone',
             'image "reg/x@sha256:[REDACTED_BLOB]" is gone',
         ),
         ("mounting 192.0.2.7@tcp:/share: no", "mounting 192.0.2.7@tcp:/share: no"),
     ],
 )
-def test_the_name_of_an_account_goes_alone(text, left):
+def test_an_at_sign_that_no_user_comes_before_takes_nothing(text, left):
     assert message(text) == left
 
 
 LEAKS = [
+    'Failed to apply default image tag "reg/x(1)?filter=(a) sig=planted": couldn\'t '
+    'parse image name "reg/x(1)?filter=(a) sig=planted": invalid reference format',
     "(https://files.example/resource?filter=(active)&sig=planted)",
     '"https://files.example/x? sig=planted"',
     '"https://files.example/Client#planted"',
@@ -601,6 +656,8 @@ def test_a_token_that_says_what_it_is_goes(token):
         f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}",
         f"reg.example/shop/api:xapp-2026-12-23-build-{COMMIT}{COMMIT[:24]}",
         f"reg.example/shop/api:npm_{COMMIT}_amd64",
+        f"reg.example/shop/api:glpat-2026-12-23-{COMMIT}",
+        f"reg.example/shop/api:glpat-2026-12-23-{COMMIT[::-1]}",
     ]
     + [
         f"reg.example/shop/api:{prefix}{words}{COMMIT}"
@@ -624,6 +681,13 @@ def test_a_long_text_loses_the_word_it_was_cut_in():
 
 def test_a_long_text_takes_no_time():
     begun = time.monotonic()
+    # What runs before a text is cut reads it whole, whatever it repeats.
+    for piece in (*string.printable, '\\"', "a@", "a.", "a ", '"a', "@a.", "args: ["):
+        text = piece * (200_000 // len(piece))
+        message(text)
+        message("Mounting command: " + text)
+        texts.config_message(text)
+        image_name(text)
     for piece in ("/", ".", "a://", "://,", "a@", "password=", "options:(", " '", '"'):
         text = piece * (1_000_000 // len(piece))
         message(text)
@@ -637,7 +701,9 @@ def test_a_long_text_takes_no_time():
 
 @pytest.mark.parametrize(
     "piece",
-    ["a", "a b ", "a.-", "pass", "-pass", "token-", "x-token.", "token= "]
+    ["\\", '\\"', "a@", "#a ", 'Get "https://h?', "Get https://h?scope=a&"]
+    + ["desc = volume(a#", "a.Client#A: ", COMMIT + " ", '://h"']
+    + ["a", "a b ", "a.-", "pass", "-pass", "token-", "x-token.", "token= "]
     + ["pass='a' ", 'pass="a" ', "secret -v ", "--password x ", "pass    "]
     + [
         '"x?a" ',

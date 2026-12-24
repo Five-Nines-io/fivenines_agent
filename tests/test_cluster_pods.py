@@ -288,13 +288,15 @@ def stopped(state, at=None, **more):
     ],
 )
 def test_image(reason):
-    text = f'failed to do request: Head "https://registry.example.com/v2?a={PLANTED}"'
+    text = (
+        f'failed: Head "https://registry.example.com/v2?a={PLANTED}": dial tcp: refused'
+    )
     assert problem_of(status=stopped(waiting(reason, text))) == problem(
         "image",
         "app",
         reason,
         ago(2),
-        message='failed to do request: Head "https://registry.example.com/v2"',
+        message='failed: Head "https://registry.example.com/v2": dial tcp: refused',
     )
 
 

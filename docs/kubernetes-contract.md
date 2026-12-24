@@ -206,11 +206,12 @@ can hold the last lines of its log, so it is never read. ConfigMaps and Secrets 
   push it cannot read, and keeps the rest. A section that lost a row that way is treated as cut. A section whose own shape is
   wrong counts as absent.
 - Two free texts exist, `problem.message` and `warnings.message`, each only for the reasons listed below; for any other the schema
-  holds them to null. Before it cuts them, the agent removes the queries of their URLs, and tokens; and it keeps nothing of
-  what follows `password=` or the like, to the end of the text, but for a few phrases of errors it knows
-  (`token: unexpected status`), nor of a text with a user name or a password in an address, but for a beginning it knows
-  (`Failed to pull image`). A token is a long run without a break, or what a known service's prefix begins: a name or a tag
-  made of words joined by `-` or `_` stays.
+  holds them to null. Before it cuts them, the agent removes tokens, and keeps nothing of what follows these, to the end of the
+  text: a `?` or a `#`, which begin the query of a URL, but in a few forms that say where it ends (`Get "https://...?...": `);
+  and `password=` or the like, but for a few phrases of errors it knows (`token: unexpected status`). Of a text with an `@` it
+  keeps only a beginning it knows (`Failed to pull image`), since a password can stand before it; a mail address does the same,
+  and only the `@` of a digest and of a Lustre server's network do not. A token is a long run without a break, or what a known
+  service's prefix begins: a name or a tag made of words joined by `-` or `_` stays.
 - `images` are cleaned the same way: a workload can be created with a URL as its image, password included. A commit's id
   (40 or 64 hexadecimal digits) in a tag stays, though it looks like a long token: it says which version runs. Behind what
   begins a known service's tokens, only one of 40 digits does: some of these tokens are 64 hexadecimal digits.

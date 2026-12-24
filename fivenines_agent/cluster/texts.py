@@ -82,35 +82,31 @@ _NO_USER_RE = re.compile(
     r"|(?<![^\s\"'])(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|fs-[0-9a-f]+\.fsx\.[\w.-]+)"
     r"@(?:tcp|o2ib)[0-9]*:(?=[/\s])"
 )
-# A mail address that is a word of its own: an account, in a refusal. No label
-# ends one: "bob@h.example.password: x".
-_MAIL = rf"[\w.%+-]+@[\w-]+(?:\.[\w-]+)*\.(?![\w-]*(?i:{_LABEL}))[\w-]+"
-_WRAPPED = rf"'{_MAIL}'|\({_MAIL}\)|<{_MAIL}>"
-_WORD_ENDS = r"(?=[.,;:]?(?!\S))"
-_MAIL_RE = re.compile(rf"(?<!\S)(?:{_MAIL}|\"{_MAIL}\"|{_WRAPPED}){_WORD_ENDS}")
-_QUOTED_MAIL_RE = re.compile(rf"(?<!\S)\"{_MAIL}\"{_WORD_ENDS}")
-_WRAPPED_MAIL_RE = re.compile(rf"(?<!\S)(?:{_WRAPPED}){_WORD_ENDS}")
-# It is no account when it only ends what was opened before it, which can be an
-# address with a blank in its password: "bob:my password@h.example ". A quote
-# opens where a word begins, or stuck to what follows it, but in "can't". In
-# parentheses, only behind a ":" as in that address, "(user bob@h.example ...)"
-# being an account, or where they hold the name of an image.
-_QUOTES = (re.compile(r'(?<!\\)"'), re.compile(r'\\+"'))
-_OPEN_USER_RE = re.compile(
-    r"""(?:(?<![^\s(\[{=:,])\\*["'`]|(?:["`]|(?<![A-Za-z])'|'(?=[^\s"'`:]+:\S))(?=[^\s.,;:)\]}>]))"""
-    r"""[^'"`]*@|\((?:[^():]|:(?=\s))*:(?=\S)[^()]*@|repository name \([^()]*@"""
+# "?" and "#", escaped or not: a query or a fragment begins there, and the rest of
+# the text goes with it. Nothing tells its end but in the forms below, a closed
+# list, each one met in public reports. There the named part alone goes, or none:
+# - what a client asked for, quoted: 'Get "https://h/v2/x?ns=y": dial tcp: ...';
+# - the same without quotes, when the query has no other parameters than these:
+#   'GET request to https://h/token?scope=x&service=h: 403 Forbidden';
+# - the name Azure's and Samba's drivers give a volume: "volume(group#account#x) ";
+# - the name Azure's programs give a call: "azure.BearerAuthorizer#WithAuthorization: ".
+_PATH = r"""https?://(?:[^\s"'`\\?#%]|%(?!3F|23))*+"""
+_PARAMETER = r"(?:scope|service|api-version)=[\w.%:/+-]*?"
+_QUERY_RE = re.compile(
+    rf"""\b(?:Get|Head)\ (?P<quote>\\*")"""
+    rf"""{_PATH}(?P<quoted>\?[^\s"'`\\?#]*)(?P=quote):\s"""
+    rf"""|\b(?:Get|request\ to)\ """
+    rf"""{_PATH}(?P<bare>\?{_PARAMETER}(?:&{_PARAMETER})*:)\s"""
+    r"""|\bdesc\ =\ volume\([^\s()"'`?#%]*(?P<volume>\#[^\s()"'`?%]*)\)\s"""
+    r"""|(?<![^\s\\"'(])[\w.]++(?-i:(?:(?<=Client)|(?<=Authorizer))\#[A-Z][A-Za-z]*):\s"""
+    r"""|(?P<rest>[?\#]|%(?:3F|23))""",
+    re.IGNORECASE | re.VERBOSE,
 )
-# "?" and "#", escaped or not: a query or a fragment begins there, before a blank
-# too. But not in the name Azure's own programs give a call:
-# "azure.BearerAuthorizer#WithAuthorization: ".
-_QUERY_RE = re.compile(r"[?#]|%(?:3F|23)", re.IGNORECASE)
-_CALL_RE = re.compile(r"""[\\"'(]*[\w.]+(?:Client|Authorizer)#[A-Z][A-Za-z]*:\s""")
-# What can be open before one, and what closes it.
-_OPENING_RE = re.compile(r"""\\*["'`]|\(""")
-_HOST_RE = re.compile(r"://([^\s\"'`\\/?#]*)")
+_HOST_RE = re.compile(r"://([^\s/?#]*)")
 # What can be read as a host and its port, and what closes the words around it.
-_AUTHORITY_RE = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[\w.-]*+)(?::[0-9]*)?[:,;.)>}]*")
-_BLANK_RE = re.compile(r"\s|\Z")
+_AUTHORITY_RE = re.compile(
+    r"""(?:\[[0-9A-Fa-f:.]+\]|[\w.-]*+)(?::[0-9]*)?[\\"'`:,;.)>}]*"""
+)
 
 # An ordinary image: its digest is no token.
 _IMAGE_RE = re.compile(
@@ -119,6 +115,7 @@ _IMAGE_RE = re.compile(
 )
 # A commit's id, as a tag: it reads as a token, and says which version runs.
 _COMMIT_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}([0-9a-f]{24})?(?![0-9A-Za-z])")
+_SHA1_RE = re.compile(r"(?<![0-9A-Za-z])([0-9a-f]{40})(?![0-9A-Za-z])")
 
 # What the kubelet says of a container it cannot configure, when it names an
 # object and not what the container holds: another of its texts quotes the path
@@ -134,9 +131,7 @@ _CONFIG_RE = re.compile(
 # enough each that no name of an image reads as one.
 _TOKEN_RE = re.compile(
     r"(?<![0-9A-Za-z])"
-    # Not a commit's id behind a few short words, "glpat-rotator-<commit>": none
-    # of these tokens is 40 hexadecimal digits, and the words cannot hold one.
-    r"(?!(?:[0-9A-Za-z]{1,8}[-_.]){1,3}[0-9a-f]{40}(?![0-9A-Za-z]))(?:"
+    r"(?:"
     # GitHub; what follows a dot is a part of the longest ones.
     r"gh[oprsu]_[0-9A-Za-z_]{30,}[\w.-]*|github_pat_[0-9A-Za-z_]{30,}"
     # GitLab; "glagent-kubernetes-controller-RC1" names an image.
@@ -186,71 +181,21 @@ _WARNING_REASONS = frozenset(
 )
 
 
-def _names_a_user(text):
-    """Whether an "@" of `text` can come after a user name or a password."""
-    text = _NO_USER_RE.sub("", _QUOTED_MAIL_RE.sub('""', text))
-    if any("@" in "".join(quote.split(text)[1::2]) for quote in _QUOTES):
-        return True
-    text = _WRAPPED_MAIL_RE.sub("", text)
-    return "@" in _MAIL_RE.sub("", text) or bool(_OPEN_USER_RE.search(text))
-
-
-def _query_end(text, start, head):
-    """Where the query read from `start`, behind `head` in its word, ends; None
-    when nothing tells."""
-    if not text[start : start + 1].strip():
-        # A blank: a query cut in two, or the end of a sentence.
-        return None if text[start:].strip() else len(text)
-    opened = _OPENING_RE.findall(head)
-    if not opened:
-        # One opened in a word before: a parenthesis, a plain quote, an escaped
-        # one, or the last quote of any kind if it is where one opens a word. The
-        # wrong one of two finds no end.
-        escaped = text.count('\\"', 0, start)
-        parts = text.count("(", 0, start) - text.count(")", 0, start)
-        if parts > 0 or text.rfind("(", 0, start) > text.rfind(")", 0, start):
-            opened = ["("]
-        elif (text.count('"', 0, start) - escaped) % 2:
-            opened = ['"']
-        elif escaped % 2:
-            opened = ['\\"']
-        else:
-            last = max(text.rfind(quote, 0, start) for quote in "\"'`")
-            before = text[:last].rstrip("\\") if last >= 0 else "x"
-            if not before[-1:].strip(" \n\t([{=:,\"'`"):
-                opened = [text[len(before) : last + 1]]
-    if not opened:
-        end = _BLANK_RE.search(text, start).start()
-        cut = end < len(text) and text[end - 1] in "&=;"
-        return None if cut or _OPENING_RE.search(text, start, end) else end
-    mark = ")" if opened[-1] == "(" else opened[-1]
-    # A quote in it closes nothing for sure.
-    closed = re.compile(
-        rf"[^\s\"'`]*?(?<!\\)(?={re.escape(mark)}[.,;:)\]}}>]*(?:\s|\Z))"
-    )
-    found = closed.match(text, start)
-    return found and found.end()
-
-
 def _without_secrets(text):
     """`text` without the queries of its addresses, up to the first word that
     announces a secret, or the first address that cannot be read."""
-    gone, at, stop = [], 0, len(text)
+    gone, stop = [], len(text)
     for host in _HOST_RE.finditer(text):
         if not _AUTHORITY_RE.fullmatch(host[1]):
             stop = host.start(1)
             break
-    while (query := _QUERY_RE.search(text, at, stop)) is not None:
-        head = re.split(r"\s", text[at : query.start()])[-1]
-        if query[0] == "#" and _CALL_RE.match(text, query.start() - len(head)):
-            at = query.end()
-            continue
-        end = _query_end(text, query.end(), head)
-        if end is None:
-            stop = query.start()
+    for query in _QUERY_RE.finditer(text):
+        if query["rest"]:
+            stop = min(stop, query.start())
             break
-        gone.append((query.start(), end))
-        at = end
+        gone += [
+            query.span(name) for name in ("quoted", "bare", "volume") if query[name]
+        ]
     for label in _ASSIGNED_RE.finditer(text):
         # "?token=x" went with its query, its value included.
         if not any(a <= label.start() and label.end() < b for a, b in gone):
@@ -264,11 +209,18 @@ def _without_secrets(text):
     return "".join(kept) + (_REDACTED if stop < len(text) else "")
 
 
+def _without_tokens(text):
+    """`text` without the tokens a known prefix begins. A commit's id is a part of
+    none: what stands before it, and behind, is looked at alone."""
+    parts = _SHA1_RE.split(text)
+    parts[::2] = [_TOKEN_RE.sub(_REDACTED, part) for part in parts[::2]]
+    return "".join(parts)
+
+
 def _redact(text):
     """Without tokens: those that say what they are, then those that look like
     one. What no secret can be is not read as the value of the word before."""
-    text = _TOKEN_RE.sub(_REDACTED, text)
-    return "".join(map(redact, _PHRASE_START_RE.split(text)))
+    return "".join(map(redact, _PHRASE_START_RE.split(_without_tokens(text))))
 
 
 def message(value):
@@ -277,7 +229,7 @@ def message(value):
         return None
     value = _ARGS_RE.sub(f"args: [{_REDACTED}", _without_mount(value))
     value = _OPTIONS_RE.sub(f"options:({_REDACTED})", value)
-    if _names_a_user(value):
+    if "@" in _NO_USER_RE.sub("", value):
         # A password can hold anything, and the text can say it again anywhere.
         known = _BEGINNING_RE.match(value)
         known = known[0] if known and "@" not in known[0] else ""
@@ -286,7 +238,7 @@ def message(value):
         # Without its last word: half a token no longer looks like one.
         value = value[:_READ_MAX]
         value = value[: len(value) - len(re.split(r"\s", value)[-1])]
-    value = _without_secrets(_MAIL_RE.sub(_REDACTED, value))
+    value = _without_secrets(value)
     return clean(_redact(value), MESSAGE_MAX)
 
 
@@ -315,7 +267,7 @@ def image_name(value):
     if len(value) > _READ_MAX:
         return _REDACTED
     known = len(value) <= STRING_MAX and _IMAGE_RE.fullmatch(value)
-    if known and not _TOKEN_RE.search(value):
+    if known and _without_tokens(value) == value:
         # Piece by piece: a long path is no token.
         *path, last = value.partition("@")[0].split("/")
         name, colon, tag = last.partition(":")
