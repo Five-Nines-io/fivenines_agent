@@ -2593,7 +2593,7 @@ def test_check_suite_is_bounded_by_the_run(monkeypatch):
     monkeypatch.setattr(apt_state, "_bounded_fetch", fetch)
     monkeypatch.setattr(apt_state, "_ca_bundle", lambda settings: "/ca")
     apt_state.check_suite(URL, 1000, {}, NOW, run_deadline=time.monotonic() + 1)
-    assert seen and seen[0] <= 1
+    assert seen and seen[0] <= 1 + 1e-6  # (now + 1) - now is rounded
     # The run's time ran out, not the repository's: budget, never timeout.
     assert apt_state.check_suite(
         URL, 1000, {}, NOW, run_deadline=time.monotonic() - 1

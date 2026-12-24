@@ -399,7 +399,8 @@ def test_one_deadline_for_headers_and_page():
 
     started = time.monotonic()
     assert read_from(trickle, timeout=1) == failed("timeout")
-    assert 1 <= time.monotonic() - started < 3
+    # (1e-6: (started + 1) - started is rounded.)
+    assert 1 - 1e-6 <= time.monotonic() - started < 3
 
     def silent(connection):
         connection.recv(1)
