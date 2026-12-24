@@ -1,0 +1,112 @@
+# Fivenines agent for Kubernetes
+
+One pod that reads the state of the cluster it runs in and sends it to
+[Fivenines](https://fivenines.io). It opens no port, changes nothing in the
+cluster but its own Secret, may read no Secret, ConfigMap or log, and sends no
+environment variable, argument, annotation or label. What it sends, and the
+rights it has, are in
+[the contract](https://github.com/Five-Nines-io/fivenines_agent/blob/main/docs/kubernetes-contract.md),
+sections 4 and 6.
+
+## Install
+
+With Helm 3.14 or later, and the enrollment key of the page that adds a cluster:
+
+    helm install fivenines-agent oci://ghcr.io/five-nines-io/charts/fivenines-agent \
+      --namespace fivenines --create-namespace --set enrollmentKey=KEY
+
+The key only serves to enroll. The agent then keeps the cluster's identity in the Secret
+`fivenines-agent`, which no upgrade touches and `helm uninstall` leaves: installed
+again under the same release name, it is the same cluster.
+
+The key stays valid after that. It is still in your shell's history, in the
+Secret `fivenines-key` and in Helm's history: `helm get values` and `helm get
+manifest` show it to whoever can read the Secrets of the namespace. Helm also
+prints it with `helm template`, `--dry-run` and `--debug`. So do `helm install`,
+`helm upgrade` and `helm status` with `-o json` or `-o yaml`, even when the key is
+not given again. `existingKeySecret` keeps it out of Helm.
+
+The key may be the one that your servers enroll with too. Revoke it only when
+nothing else is to enroll with it: an agent that loses its Secret then needs a
+new key.
+
+Give the agent a namespace of its own: whoever can create a pod there can run it
+with the agent's account, and read all that the agent may read.
+
+To remove everything, `helm uninstall` first, then the Secret that it leaves:
+
+    helm uninstall fivenines-agent --namespace fivenines
+    kubectl --namespace fivenines delete secret fivenines-agent
+
+The namespace stays. Delete it only if it holds nothing else: everything in it
+goes with it, your other applications and their volume claims included. Do it
+after `helm uninstall`, since the agent's rights on the cluster are not in it.
+
+One cluster has one agent: the names are fixed, and a second release in the same
+cluster is refused.
+
+## Upgrade
+
+    helm upgrade fivenines-agent oci://ghcr.io/five-nines-io/charts/fivenines-agent \
+      --namespace fivenines --reset-then-reuse-values
+
+Keep that option whenever you give a value: without it, Helm forgets all the
+others. An agent that loses `apiUrl` no longer writes to your own server but to
+fivenines.io, with the cluster's secret and the names of what runs in it.
+
+To replace the key you gave before by a Secret of yours, add
+`--set existingKeySecret=NAME --set enrollmentKey=` to that command. The earlier
+revisions in Helm's history still hold the key.
+
+## Settings
+
+`values.yaml` explains each one. Those that some clusters need:
+
+| Setting | When |
+| --- | --- |
+| `existingKeySecret` | The key is in a Secret of your own, in the field `key`. |
+| `apiUrl`, `apiCa` | You run your own Fivenines server; its certificate authority, in PEM. |
+| `httpsProxy` | The cluster reaches the Internet through a proxy. Whoever can read the Deployment reads it: rather a proxy without a password. Give a password in a file, with `-f`: Helm repeats a command line that it cannot read. |
+| `kubeletInsecureSkipVerify` | The kubelets sign their own certificate (kubeadm's default) and you want disk usage. Without it, CPU and memory come from metrics-server. The agent's token then goes to whatever answers at a node's address. With it, one can read all that the agent may read, such as the pods and the environment variables written in them, and read or change the Secret that keeps the cluster's secret. |
+| `podSecurityContext.fsGroup=null` | OpenShift, which chooses the group itself. |
+
+An upgrade that replaces the objects (`--force` in Helm 3, `Replace=true` in Argo
+CD) erases what the agent keeps. It then enrolls again, which needs the key, and
+is the same cluster still.
+
+## From a registry of your own
+
+Copy the image with its digest, then name the copy:
+
+    skopeo copy --all --preserve-digests \
+      docker://ghcr.io/five-nines-io/fivenines-kubernetes-agent:VERSION \
+      docker://registry.example.com/fivenines-kubernetes-agent:VERSION
+
+    --set image.repository=registry.example.com/fivenines-kubernetes-agent
+
+VERSION is the chart's. The chart names the image by its digest too, so the
+cluster runs the bytes that were released or nothing. A copy that has another
+digest (`docker pull` then `docker push` makes one, of one architecture) needs
+`--set image.digest=none`: the tag of your registry is then all that says which
+image runs.
+
+## Without Helm
+
+https://releases.fivenines.io/latest/kubernetes.yaml is the same thing for
+`kubectl`: its first lines say how. Each release keeps its own, under
+`https://releases.fivenines.io/vVERSION/kubernetes.yaml`. For a registry of your
+own, change its one `image:` line.
+
+The image and the chart carry a build provenance attestation. This file has
+none, and is not in the release's signed `SHA256SUMS`.
+
+## Check the chart
+
+This tells whether a release of this repository made it. Install the version you
+checked, with `--version VERSION`:
+
+    gh attestation verify oci://ghcr.io/five-nines-io/charts/fivenines-agent:VERSION \
+      --repo Five-Nines-io/fivenines_agent \
+      --signer-workflow Five-Nines-io/fivenines_agent/.github/workflows/build-release.yml \
+      --source-ref refs/tags/vVERSION \
+      --deny-self-hosted-runners

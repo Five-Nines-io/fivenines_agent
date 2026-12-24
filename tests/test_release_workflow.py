@@ -21,6 +21,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build-release.yml"
@@ -398,9 +399,9 @@ sys.exit(int(os.environ.get("FAKE_GIT_STATUS", "0")))
 def test_highest_release_tag(tmp_path, ref, listing, status, highest, latest):
     steps = [
         _step(_job(j), "Find the highest release tag")
-        for j in ("release", "sync-to-r2")
+        for j in ("release", "sync-to-r2", "publish-kubernetes-manifest")
     ]
-    assert _step_script(steps[0]) == _step_script(steps[1])
+    assert len({_step_script(step) for step in steps}) == 1
     assert all(re.search(r"(?m)^        id: highest$", step) for step in steps)
     stubs = _stub(tmp_path / "stubs", "git", _FAKE_GIT)
     (tmp_path / "ls-remote").write_text(listing)
@@ -475,7 +476,7 @@ args, opts, i = [], {}, 2
 while i < len(sys.argv):
     a = sys.argv[i]
     if a in VALUED:
-        opts[a] = sys.argv[i + 1]
+        opts.setdefault(a, []).append(sys.argv[i + 1])
         i += 2
         continue
     if a.startswith("-"):
@@ -494,11 +495,17 @@ def files(d):
     for base, _, names in os.walk(d):
         out += [os.path.relpath(os.path.join(base, n), d) for n in names]
     return sorted(out)
+def matches(name, option):
+    # A pattern that starts with "/" is of the top directory alone, another one
+    # of any.
+    return any(fnmatch.fnmatch("/" + name, p) if p[0] == "/"
+               else fnmatch.fnmatch(name.rpartition("/")[2], p)
+               for p in opts[option])
 def keep(name):
     if "--include" in opts:
-        return fnmatch.fnmatch(name, opts["--include"])
+        return matches(name, "--include")
     if "--exclude" in opts:
-        return not fnmatch.fnmatch(name, opts["--exclude"])
+        return not matches(name, "--exclude")
     return True
 verb = sys.argv[1]
 if verb == "lsf":
@@ -512,8 +519,9 @@ elif verb == "copyto":
 elif verb == "check":
     assert opts.get("--one-way") and opts.get("--download")
     src, dst = path(args[0]), path(args[1])
-    bad = [n for n in files(src) if not os.path.isfile(os.path.join(dst, n))
-           or not filecmp.cmp(os.path.join(src, n), os.path.join(dst, n), shallow=False)]
+    bad = [n for n in files(src) if keep(n) and (
+           not os.path.isfile(os.path.join(dst, n))
+           or not filecmp.cmp(os.path.join(src, n), os.path.join(dst, n), shallow=False))]
     sys.exit(1 if bad else 0)
 elif verb in ("copy", "sync"):
     src, dst = path(args[0]), path(args[1])
@@ -539,7 +547,11 @@ else:
 def _tree(directory):
     if not directory.is_dir():
         return None
-    return {p.name: p.read_bytes() for p in directory.iterdir()}
+    return {
+        p.relative_to(directory).as_posix(): p.read_bytes()
+        for p in directory.rglob("*")
+        if p.is_file()
+    }
 
 
 # Value: protects=a sync to R2 cut short can be run again and completes the very same set, while a prefix holding anything else is refused, and v<tag>/ and latest/ always carry the same signature; fails_when=a non-empty prefix is refused outright (no resume), a prefix holding another or an extra file is completed, a failed listing reads as empty, a second valid signature of the same manifest replaces the published one or reaches latest/ beside it, an unverifiable one is accepted, or an older tag writes latest/; why_new=an interrupted sync could never be rerun, and the listing's errors were read as "empty"; seam=a fake rclone over a local tree (its flags pinned to those of the rclone the job installs); no_claim=R2's own listing or hashing
@@ -555,6 +567,9 @@ def _tree(directory):
         ("bad-signature", False),
         ("other-file", False),
         ("extra-file", False),
+        ("manifest-there", True),
+        ("manifest-there-and-extra", False),
+        ("manifest-below", False),
         ("listing-fails", False),
     ],
 )
@@ -574,6 +589,10 @@ def test_sync_to_r2_resumes_only_the_signed_set(tmp_path, case, accepted):
     latest.mkdir(parents=True)
     (latest / "fivenines-agent-linux-amd64.tar.gz").write_bytes(b"older agent")
     (latest / "SHA256SUMS").write_text("older manifest\n")
+    # The Kubernetes agent's, which its own job puts there; the sync still
+    # takes away any other file it does not know.
+    (latest / "kubernetes.yaml").write_text("older manifest of the agent\n")
+    (latest / "gone.sh").write_text("#!/bin/sh\n")
     old_latest = _tree(latest)
     prefix.mkdir()
     if case == "partial":
@@ -591,6 +610,15 @@ def test_sync_to_r2_resumes_only_the_signed_set(tmp_path, case, accepted):
     elif case == "extra-file":
         shutil.copy(release / "VERSION", prefix)
         (prefix / "extra.sh").write_text("#!/bin/sh\n")
+    elif case.startswith("manifest-there"):
+        # What publish-kubernetes-manifest left: the job runs again.
+        shutil.copytree(release, prefix, dirs_exist_ok=True)
+        (prefix / "kubernetes.yaml").write_text("the agent's manifest\n")
+        if case.endswith("extra"):
+            (prefix / "extra.sh").write_text("#!/bin/sh\n")
+    elif case == "manifest-below":
+        (prefix / "below").mkdir()
+        (prefix / "below/kubernetes.yaml").write_text("somebody's\n")
     before = _tree(prefix)
     runner = tmp_path / "runner"
     runner.mkdir()
@@ -619,11 +647,13 @@ def test_sync_to_r2_resumes_only_the_signed_set(tmp_path, case, accepted):
     published = _tree(release)
     if case == "other-signature":
         published["SHA256SUMS.sig"] = other_signature
-    assert _tree(prefix) == published
+    there = {name: before[name] for name in before if name == "kubernetes.yaml"}
+    assert _tree(prefix) == published | there
     if case == "not-latest":
         assert _tree(latest) == old_latest
     else:
-        assert _tree(latest) == published
+        kept = {"kubernetes.yaml": old_latest["kubernetes.yaml"]}
+        assert _tree(latest) == published | kept
     calls = (r2 / "calls").read_text().splitlines()
     latest_calls = [c for c in calls if "/latest/" in c]
     if case == "not-latest":
@@ -999,6 +1029,9 @@ _PUBLISHING = {
     "windows-e2e",
     "sync-to-r2",
     "publish-kubernetes-image",
+    "package-kubernetes-install",
+    "publish-kubernetes-chart",
+    "publish-kubernetes-manifest",
 }
 
 
@@ -1118,7 +1151,9 @@ def test_every_job_that_waits_for_none_says_when_it_runs():
         if name == "linux-checks" or name in _PUBLISHING:
             continue
         rule = re.findall(r"(?m)^    if: (.*)$", head)
-        if name in _QUICK or "\n    needs:" in head:
+        waits = set(_needs(head)) if "\n    needs:" in head else set()
+        # What waits for jobs that a draft runs is not skipped with them.
+        if name in _QUICK or waits - _QUICK:
             assert rule == [], name
         else:
             assert rule in (["*whole"], ["&whole >-"]), name
@@ -1361,3 +1396,422 @@ def test_the_real_updater_parts_hold_every_step():
         assert commands and all(c.endswith(".tar.gz") for c in commands), commands
     vm = (REPO_ROOT / "ci" / "test-selinux-vm.sh").read_text(encoding="utf-8")
     assert re.findall(r"(?m)^  run_updater_steps ([a-z]+) ", vm) == ["system", "user"]
+
+
+# --- the Kubernetes agent: its image, then what installs it -------------------
+
+_KUBERNETES = {
+    "kubernetes-image",
+    "kubernetes-install",
+    "publish-kubernetes-image",
+    "package-kubernetes-install",
+    "publish-kubernetes-chart",
+    "publish-kubernetes-manifest",
+}
+_ON_A_TAG = "startsWith(github.ref, 'refs/tags/v')"
+_INSTALL = {
+    "package-kubernetes-install",
+    "publish-kubernetes-chart",
+    "publish-kubernetes-manifest",
+}
+_PUBLISHED = "needs.publish-kubernetes-image.outputs.published == 'true'"
+
+
+def _parsed():
+    """The jobs as GitHub reads them."""
+    return yaml.safe_load(_workflow())["jobs"]
+
+
+def _reached(name):
+    """Every job that `name` waits for, however far."""
+    jobs, found, left = _parsed(), set(), [name]
+    while left:
+        needs = jobs[left.pop()].get("needs", [])
+        assert isinstance(needs, list)
+        left += set(needs) - found
+        found |= set(needs)
+    return found
+
+
+def test_the_host_agents_release_waits_for_no_job_of_the_kubernetes_agent():
+    assert _KUBERNETES == {name for name in _jobs() if "kubernetes" in name}
+    for name in ("release", "sync-to-r2", "pre-release"):
+        assert _reached(name) and not _reached(name) & _KUBERNETES, name
+
+
+def test_nothing_that_installs_an_image_is_published_before_it():
+    """A chart or a manifest whose image is not there, or that nobody can
+    download, breaks every installation: the image's job ends with a download
+    without an account (tests/test_kubernetes_image.py)."""
+    jobs = _parsed()
+    writes = {
+        name
+        for name in jobs
+        if re.search(
+            r"publish-chart|kubernetes-manifest\.sh install", _code(_job(name))
+        )
+    }
+    assert writes == {"publish-kubernetes-chart", "publish-kubernetes-manifest"}
+    image = jobs["publish-kubernetes-image"]
+    assert image["uses"] == "./.github/workflows/kubernetes-image-publish.yml"
+    for name in writes:
+        assert "publish-kubernetes-image" in _reached(name)
+        # On the way there, a job that failed or was skipped stops the next
+        # one: no status function says otherwise.
+        for each in (_reached(name) & _PUBLISHING & _KUBERNETES) | {name}:
+            rule = f"{_ON_A_TAG} && {_PUBLISHED}" if each in _INSTALL else _ON_A_TAG
+            assert jobs[each]["if"] == rule, each
+            assert "continue-on-error" not in _job(each), each
+    # And the clusters of this run have installed it.
+    assert set(jobs["package-kubernetes-install"]["needs"]) == {
+        "kubernetes-install",
+        "publish-kubernetes-image",
+    }
+    # Nobody else writes that file to R2, nor takes it away.
+    named = [
+        line.split()[:2]
+        for line in _code(_job("sync-to-r2")).splitlines()
+        if "kubernetes" in line
+    ]
+    assert named == [["if", "!"], ["rclone", "sync"]]
+
+
+def _install_jobs(published, **others):
+    """How each of the three jobs ends after publish-kubernetes-image, given as
+    (result, outputs). As GitHub decides (its documentation, "needs" and "status
+    check functions"): a job whose `if` names no status function is skipped
+    unless all that it needs went well, and an output that nobody set is empty."""
+    jobs = _parsed()
+    ended = {name: ("success", {}) for name in jobs if name not in _INSTALL}
+    ended["publish-kubernetes-image"] = published
+    ended.update({name: (result, {}) for name, result in others.items()})
+    for name in sorted(_INSTALL):  # each after those of the three it needs
+        job = jobs[name]
+        needs = {each: ended[each] for each in job["needs"]}
+        assert not re.search(r"(always|failure|cancelled|success)\(", job["if"])
+
+        def output(found):
+            return repr(needs[found[1]][1].get(found[2], ""))
+
+        rule = re.sub(r"needs\.([\w-]+)\.outputs\.(\w+)", output, job["if"])
+        runs = all(result == "success" for result, _outputs in needs.values())
+        runs = runs and _value(rule, {"github.ref": "refs/tags/v1.2.3"})
+        ended[name] = ("success" if runs else "skipped", {})
+    return {ended[name][0] for name in _INSTALL}
+
+
+_DIGEST = "sha256:" + "0" * 64
+
+
+@pytest.mark.parametrize(
+    "result, outputs",
+    [
+        # kubernetes/publish says no: its job is skipped, the workflow is green.
+        ("success", {}),
+        # The package is private, as GitHub makes the first: all is done but the
+        # last step.
+        ("failure", {"name": "it", "digest": _DIGEST}),
+        # The job that reads kubernetes/publish failed itself.
+        ("failure", {}),
+        # The release failed.
+        ("skipped", {}),
+        # What GitHub never says, and what one of the two readings would let go.
+        ("success", {"name": "it", "digest": _DIGEST}),
+        ("failure", {"name": "it", "digest": _DIGEST, "published": "true"}),
+    ],
+)
+def test_nothing_installs_an_image_that_was_not_published(result, outputs):
+    assert _install_jobs((result, outputs)) == {"skipped"}
+
+
+def test_a_published_image_is_followed_by_its_chart_and_its_manifest():
+    published = ("success", {"name": "it", "digest": _DIGEST, "published": "true"})
+    assert _install_jobs(published) == {"success"}
+    # Unless a cluster could not install it.
+    assert _install_jobs(published, **{"kubernetes-install": "failure"}) == {"skipped"}
+
+
+def test_the_clusters_install_it_whatever_the_lock_says():
+    """They publish on a registry of their own machine."""
+    assert "publish-kubernetes-image" not in _reached("kubernetes-install")
+    called = RELEASE_WORKFLOW.parent / "kubernetes-install.yml"
+    text = _job("kubernetes-install") + called.read_text(encoding="utf-8")
+    assert "outputs.published" not in text and "kubernetes/publish" not in text
+
+
+@_RUNS_BASH
+@pytest.mark.parametrize("digest", ["", "sha256:", _DIGEST + "\n"])
+def test_no_chart_is_made_without_the_digest_of_an_image(tmp_path, digest):
+    """`published` without one: refused, before Helm does anything."""
+    (tmp_path / "ci").mkdir()
+    chart = REPO_ROOT / "ci/kubernetes-chart.sh"
+    (tmp_path / "ci/kubernetes-chart.sh").write_bytes(chart.read_bytes())
+    (tmp_path / "ci/kubernetes-cluster.sh").write_text("exit 0\n")
+    make = _parsed()["package-kubernetes-install"]["steps"][1]
+    done = subprocess.run(
+        ["bash", "-e", "-c", make["run"]],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_REF_NAME": "v1.2.3",
+            "IMAGE": "ghcr.io/us/it",
+            "DIGEST": digest,
+        },
+    )
+    assert done.returncode == 1
+    assert "is not the digest of an image" in done.stdout
+    assert not (tmp_path / "install").exists()
+
+
+def test_an_older_manifest_never_replaces_a_newer_one_in_latest():
+    """The job is stopped before the run of a tag made since it looked for one
+    gets here: at least 23 minutes measured, from the tag to the start of
+    `release` alone, with v1.24.8 to v1.24.13. Should a release ever be faster
+    than this limit, the job needs a concurrency group of its own, never
+    r2-latest."""
+    job = _parsed()["publish-kubernetes-manifest"]
+    assert job["timeout-minutes"] <= 15 < 23
+    assert "release" in _reached("publish-kubernetes-manifest")
+
+
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "ref, git, status, said",
+    [
+        ("v1.24.7", 0, 0, ""),
+        ("v1.24.6", 0, 1, "::error::v1.24.7 was tagged meanwhile. Once its run"),
+        ("v1.24.7", 128, 128, ""),
+    ],
+)
+def test_a_tag_made_while_latest_was_written_is_said(tmp_path, ref, git, status, said):
+    (tmp_path / "ls-remote").write_text(_LS_REMOTE)
+    work = tmp_path / "work"
+    work.mkdir()
+    done = _run_step(
+        "publish-kubernetes-manifest",
+        "Look again for a higher tag",
+        work,
+        {
+            "FAKE_LS_REMOTE": str(tmp_path / "ls-remote"),
+            "FAKE_GIT_STATUS": str(git),
+            "GITHUB_REF_NAME": ref,
+        },
+        _stub(tmp_path / "stubs", "git", _FAKE_GIT),
+    )
+    assert done.returncode == status, done.stdout + done.stderr
+    assert done.stdout.startswith(said) and bool(done.stdout) == bool(said)
+
+
+def test_the_sync_to_latest_leaves_the_manifest_of_the_kubernetes_agent():
+    # At the top alone, and written so: a pattern without its "/" would keep a
+    # file of that name in any directory.
+    script = _code(_step_script(_step(_job("sync-to-r2"), "Sync to R2")))
+    [line] = [line for line in script.splitlines() if "rclone sync" in line]
+    assert re.findall(r"--exclude '([^']*)'", line) == [
+        "SHA256SUMS*",
+        "/kubernetes.yaml",
+    ]
+    [line] = [line for line in script.splitlines() if "rclone check" in line]
+    assert re.findall(r"--exclude '([^']*)'", line) == ["/kubernetes.yaml"]
+
+
+def test_each_job_of_the_kubernetes_agent_has_the_rights_it_needs():
+    jobs = _parsed()
+    read = {"contents": "read"}
+    ours = {
+        **read,
+        "packages": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    r2 = {
+        "CLOUDFLARE_ACCOUNT_ID",
+        "CLOUDFLARE_R2_ACCESS_KEY_ID",
+        "CLOUDFLARE_R2_SECRET_ACCESS_KEY",
+        "R2_BUCKET_NAME",
+    }
+    for name, rights, environment, secrets in (
+        ("package-kubernetes-install", read, None, set()),
+        ("publish-kubernetes-chart", ours, None, {"GITHUB_TOKEN"}),
+        ("publish-kubernetes-manifest", read, "release", r2),
+    ):
+        job = jobs[name]
+        assert job["permissions"] == rights, name
+        assert job.get("environment", {}).get("name") == environment, name
+        assert set(re.findall(r"secrets\.(\w+)", json.dumps(job))) == secrets, name
+    # What the two publish is one artifact, which the first made: another run of
+    # Helm would not give the same bytes.
+    made = "actions/upload-artifact@"
+    for name in ("publish-kubernetes-chart", "publish-kubernetes-manifest"):
+        steps = jobs[name]["steps"]
+        [taken] = [s for s in steps if "download-artifact@" in s.get("uses", "")]
+        assert taken["with"] == {"name": "kubernetes-install", "path": "install"}
+        assert "kubernetes-chart.sh" not in _job(name) and made not in _job(name)
+    [kept] = [
+        step
+        for step in jobs["package-kubernetes-install"]["steps"]
+        if made in step.get("uses", "")
+    ]
+    assert kept["with"]["name"] == "kubernetes-install"
+    # It gives the same bytes when it runs again, so it may send them again. An
+    # image built again has others.
+    assert kept["with"]["overwrite"] is True
+    image = RELEASE_WORKFLOW.parent / "kubernetes-image.yml"
+    assert "overwrite" not in image.read_text(encoding="utf-8")
+    # Of three tags at once, none is given up for the next.
+    group = jobs["publish-kubernetes-chart"]["concurrency"]["group"]
+    assert group == "kubernetes-chart-${{ github.ref }}"
+
+
+def test_the_chart_and_the_manifest_name_the_image_that_was_published():
+    jobs = _parsed()
+    make = jobs["package-kubernetes-install"]["steps"][1]
+    outputs = "${{ needs.publish-kubernetes-image.outputs.%s }}"
+    assert make["env"] == {"IMAGE": outputs % "name", "DIGEST": outputs % "digest"}
+    assert (
+        'kubernetes-chart.sh release "$IMAGE" "${GITHUB_REF_NAME#v}" "$DIGEST" install\n'
+        in make["run"]
+    )
+    path = RELEASE_WORKFLOW.parent / "kubernetes-image-publish.yml"
+    called = yaml.safe_load(path.read_text(encoding="utf-8"))
+    publish = called["jobs"]["publish"]
+    # YAML reads the key "on" as true.
+    assert set(called[True]) == {"workflow_call"}
+    given = called[True]["workflow_call"]["outputs"]
+    assert {name: it["value"] for name, it in given.items()} == {
+        name: "${{ jobs.publish.outputs.%s }}" % name
+        for name in ("published", "name", "digest")
+    }
+    assert publish["outputs"] == {
+        "published": "${{ steps.anybody.outputs.published }}",
+        "name": "${{ env.IMAGE }}",
+        "digest": "${{ steps.publish.outputs.digest }}",
+    }
+
+
+def test_the_chart_is_published_as_the_image_is():
+    steps = _parsed()["publish-kubernetes-chart"]["steps"]
+    publish, attest, public = steps[-3:]
+    assert publish["id"] == "publish"
+    assert (
+        'kubernetes_image.py publish-chart "$CHART" "$version" '
+        '"install/fivenines-agent-$version.tgz"' in publish["run"]
+    )
+    digest = "${{ steps.publish.outputs.digest }}"
+    assert attest["with"]["subject-digest"] == digest
+    assert attest["with"]["subject-name"] == "${{ env.CHART }}"
+    # Last, as somebody without an account.
+    assert public["env"] == {"DIGEST": digest}
+    assert public["run"] == 'python3 ci/kubernetes_image.py public "$CHART" "$DIGEST"'
+    assert not any("if" in step for step in steps)
+
+
+def test_the_manifest_goes_to_its_version_then_to_latest_when_it_is_the_highest():
+    job = _parsed()["publish-kubernetes-manifest"]
+    steps = job["steps"]
+    # The version's directory is the release's first: sync-to-r2 refuses one
+    # that holds a file it does not know.
+    assert set(job["needs"]) == {
+        "publish-kubernetes-image",
+        "package-kubernetes-install",
+        "sync-to-r2",
+    }
+    # One right after the other: what the job knows of the tags is a moment old.
+    version, highest, latest, again = steps[-4:]
+    script = "sh ci/kubernetes-manifest.sh install"
+    assert version["run"] == script + ' "$GITHUB_REF_NAME"'
+    # Asked when it writes, not when the release was made: this job can run
+    # again when a newer one is there.
+    assert highest["id"] == "highest" and "git ls-remote" in highest["run"]
+    assert latest["run"] == script + " latest"
+    assert latest["if"] == "steps.highest.outputs.latest == 'true'"
+    assert again["name"] == "Look again for a higher tag"
+    assert again["if"] == latest["if"]
+    assert [step for step in steps if "if" in step] == [latest, again]
+    # The rclone of sync-to-r2, with its digest.
+    theirs = {step["name"]: step for step in _parsed()["sync-to-r2"]["steps"]}
+    for step in steps:
+        if "rclone" in step["name"]:
+            assert step == theirs[step["name"]]
+    assert sum("rclone" in step["name"] for step in steps) == 2
+
+
+_FAKE_CURL = r"""import os, shutil, sys
+out, url = sys.argv[sys.argv.index("-o") + 1], sys.argv[-1]
+root, stale = os.environ["FAKE_R2"], os.path.join(os.environ["FAKE_R2"], "stale")
+with open(os.path.join(root, "calls"), "a") as log:
+    log.write("curl " + url + "\n")
+assert "-u" not in sys.argv and "-H" not in sys.argv
+start = "https://releases.fivenines.io/"
+assert url.startswith(start)
+left = int(open(stale).read()) if os.path.exists(stale) else 0
+if left:
+    open(stale, "w").write(str(left - 1))
+    open(out, "w").write("what was there before\n")
+else:
+    shutil.copyfile(os.path.join(root, "bucket", url[len(start):]), out)
+"""
+
+
+def _publish_manifest(tmp_path, place, text="the manifest\n", stale=0):
+    made = tmp_path / "install"
+    made.mkdir(exist_ok=True)
+    (made / "kubernetes.yaml").write_text(text)
+    # The chart is in the same directory, and stays out of the bucket.
+    (made / "fivenines-agent-1.24.7.tgz").write_text("the chart")
+    r2 = tmp_path / "r2"
+    r2.mkdir(exist_ok=True)
+    (r2 / "stale").write_text(str(stale))
+    stubs = _stub(tmp_path / "stubs", "rclone", _FAKE_RCLONE)
+    _stub(stubs, "curl", _FAKE_CURL)
+    done = subprocess.run(
+        ["sh", str(REPO_ROOT / "ci/kubernetes-manifest.sh"), str(made), place],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": str(stubs) + os.pathsep + os.environ["PATH"],
+            "FAKE_R2": str(r2),
+            "BUCKET": "bucket",
+            "PAUSES": "0 0",
+        },
+    )
+    return done, _tree(r2 / "bucket" / place)
+
+
+@_RUNS_BASH
+def test_a_published_manifest_is_never_replaced_but_the_latest(tmp_path):
+    first = {"kubernetes.yaml": b"the manifest\n"}
+    for place in ("v1.24.7", "latest"):
+        done, there = _publish_manifest(tmp_path, place)
+        assert done.returncode == 0, done.stderr
+        assert there == first
+        # The job runs again, with the same artifact.
+        done, there = _publish_manifest(tmp_path, place)
+        assert done.returncode == 0 and there == first
+    done, there = _publish_manifest(tmp_path, "v1.24.7", "another\n")
+    assert done.returncode != 0 and there == first
+    assert "immutable file modified" in done.stderr
+    done, there = _publish_manifest(tmp_path, "latest", "another\n")
+    assert done.returncode == 0 and there == {"kubernetes.yaml": b"another\n"}
+    calls = (tmp_path / "r2/calls").read_text().splitlines()
+    copies = [call for call in calls if call.startswith("copy")]
+    # "rclone copyto --immutable" replaces the file (v1.75.1).
+    assert all(call.startswith("copy ") for call in copies)
+    for call in copies:
+        latest = "/latest/" in call
+        assert ("--immutable" in call) != latest
+        assert ("no-cache, must-revalidate" in call) == latest
+
+
+@_RUNS_BASH
+@pytest.mark.parametrize("stale, passed", [(0, True), (2, True), (3, False)])
+def test_a_manifest_that_is_not_what_was_published_fails(tmp_path, stale, passed):
+    done, _there = _publish_manifest(tmp_path, "latest", stale=stale)
+    assert (done.returncode == 0) is passed
+    assert ("::error::" in done.stdout) is not passed
+    calls = (tmp_path / "r2/calls").read_text().splitlines()
+    read = "curl https://releases.fivenines.io/latest/kubernetes.yaml"
+    assert calls.count(read) == min(stale + 1, 3)

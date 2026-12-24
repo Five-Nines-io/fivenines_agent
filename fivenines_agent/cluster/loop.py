@@ -2,7 +2,7 @@
 enrolls it or pushes its state, and does what the answer says
 (docs/kubernetes-contract.md, section 1).
 
-    turn: secret known? -- no --> the file is empty --> enroll with the key
+    turn: secret known? -- no --> there is none ----> enroll with the key
               |                                              |
               +-- a copy (409) --> enroll with the secret ---+
               |                                              v

@@ -1,0 +1,41 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Helm repeats the value that a pattern refuses: none on what can be a secret. The templates refuse those, in words.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {"type": "object"},
+    "enrollmentKey": {"type": "string"},
+    "existingKeySecret": {"type": "string"},
+    "clusterName": {"type": "string"},
+    "apiUrl": {"type": "string"},
+    "apiCa": {"type": "string"},
+    "httpsProxy": {"type": "string"},
+    "kubeletInsecureSkipVerify": {"type": "boolean"},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^(none|sha256:[0-9a-f]{64})?$"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {"name": {"type": "string"}}
+      }
+    },
+    "resources": {"type": "object"},
+    "nodeSelector": {"type": "object"},
+    "tolerations": {"type": "array", "items": {"type": "object"}},
+    "affinity": {"type": "object"},
+    "priorityClassName": {"type": "string"},
+    "podSecurityContext": {"type": "object"}
+  }
+}

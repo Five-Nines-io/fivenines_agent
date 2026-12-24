@@ -3,6 +3,10 @@
 It reads it as a mounted file and writes it with a `patch` on its name, the
 only right its Role gives. The API answers a patch with the whole Secret: that
 answer is never logged, and neither is the text of any exception met here.
+
+What installs the agent makes that Secret with MARK alone, and never carries the
+field `secret`: `kubectl apply` and `helm upgrade` put back the fields that they
+carry, so an empty one would erase the cluster's secret each time.
 """
 
 import base64
@@ -15,6 +19,9 @@ import uuid
 from fivenines_agent.cluster.api import read_token
 from fivenines_agent.cluster.door import CONNECT_TIMEOUT, SECRET, NoAnswer, send
 
+# A field, and what it holds: this Secret is the agent's. With it, no `secret`
+# means that the cluster has none yet; without it, that something is wrong.
+MARK, MARKED = "kept_for", "fivenines-agent"
 MAX_FILE_BYTES = 4096
 # A Secret holds 1 MiB at most, a third more in base64.
 MAX_ANSWER_BYTES = 2 * 1024 * 1024
@@ -44,6 +51,10 @@ def read_file(path):
     return data.decode("ascii").strip()
 
 
+def _encoded(text):
+    return base64.b64encode(text.encode("ascii")).decode("ascii")
+
+
 class Vault:
     def __init__(self, settings):
         self._dir = settings.secret_dir
@@ -58,11 +69,13 @@ class Vault:
         self._version = None
 
     def read(self):
-        """The cluster's secret, None when the file is there and empty: only
-        that says that this cluster has none."""
+        """The cluster's secret, None when it has none: the file is there and
+        empty, or is not there and MARK is."""
         try:
             secret = read_file(os.path.join(self._dir, "secret"))
         except (OSError, ValueError) as e:
+            if isinstance(e, FileNotFoundError) and self._marked():
+                return None
             raise VaultError(
                 f"Cannot read the cluster's secret in {self._dir} "
                 f"({type(e).__name__}): not enrolling, since there may be one"
@@ -72,6 +85,12 @@ class Vault:
                 f"What {self._dir} holds is not a cluster's secret: not enrolling"
             )
         return secret or None
+
+    def _marked(self):
+        try:
+            return read_file(os.path.join(self._dir, MARK)) == MARKED
+        except (OSError, ValueError):
+            return False
 
     def uid(self):
         """The cluster's uid as kept beside its secret, None without one."""
@@ -86,10 +105,10 @@ class Vault:
         and return the secret it already holds, or None: the mounted file
         follows the API a minute or more late."""
         kept = self._try(now, time.monotonic() + timeout)
-        if "secret" not in kept:
+        if "secret" not in kept and kept.get(MARK) != _encoded(MARKED):
             raise VaultError(
-                f"The Secret {self._name} has no field `secret`: not enrolling, "
-                "since only an empty one says that this cluster has none"
+                f"The Secret {self._name} has no field `secret`, and no "
+                f"`{MARK}: {MARKED}` that says it is the agent's: not enrolling"
             )
         return self._secret_of(kept)
 
@@ -150,10 +169,7 @@ class Vault:
         left = deadline - time.monotonic()
         if left <= CONNECT_TIMEOUT:
             raise VaultError(self._cannot("the API takes too long to answer"))
-        data = {
-            key: base64.b64encode(value.encode("ascii")).decode("ascii")
-            for key, value in values.items()
-        }
+        data = {key: _encoded(value) for key, value in values.items()}
         body = {"data": data}
         if version is not None:
             body["metadata"] = {"resourceVersion": version}

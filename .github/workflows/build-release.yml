@@ -813,6 +813,9 @@ jobs:
             ci/check-glibc-floor.sh \
             ci/check-min-version.sh \
             ci/requirements/compile.sh \
+            ci/kubernetes-chart.sh \
+            ci/kubernetes-cluster.sh \
+            ci/kubernetes-manifest.sh \
             fivenines_updater.sh \
             fivenines-agent-updater.openrc \
             ci/bundle-updater.sh \
@@ -1273,6 +1276,13 @@ jobs:
   kubernetes-image:
     uses: ./.github/workflows/kubernetes-image.yml
 
+  # Its chart and its manifest, installed on real clusters with that image.
+  # The image's job runs on a draft, so this one says when it does.
+  kubernetes-install:
+    needs: [kubernetes-image]
+    if: *whole
+    uses: ./.github/workflows/kubernetes-install.yml
+
   # The one check to require on a pull request. A name of its own for every
   # other run: a pull request that leaves draft keeps its commit, so with one
   # name the draft's green check, or that of a push to its feature/** branch
@@ -1291,7 +1301,7 @@ jobs:
       && (github.event_name == 'pull_request' && 'Linux checks' ||
       'Linux checks (no pull request)') || 'Linux checks (tests only)'
       }}
-    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-own-server, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc, kubernetes-image]
+    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-own-server, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc, kubernetes-image, kubernetes-install]
     # Also when a job failed or the run was cancelled: a skipped check counts
     # as passed. All but a draft's cancelled run: the pull request made ready
     # before its tests ended would keep that red beside the whole run's check.
@@ -2144,10 +2154,10 @@ jobs:
       # that command-line flag, so RCLONE_VERSION became `--version=v1.75.1`
       # and `rclone version` aborted -- which stopped the v1.19.1 R2 sync.
       - name: Install rclone
-        env:
+        env: &pinned-rclone
           PINNED_RCLONE_VERSION: 'v1.75.1'
           PINNED_RCLONE_SHA256: '982b5aa772841168f8e380f139e9e787b2a105403e32b94da8676a0e1c0a13ab'
-        run: |
+        run: &install-rclone |
           ZIP="rclone-${PINNED_RCLONE_VERSION}-linux-amd64.zip"
           curl -fsSL -o "$RUNNER_TEMP/$ZIP" "https://downloads.rclone.org/${PINNED_RCLONE_VERSION}/${ZIP}"
           echo "${PINNED_RCLONE_SHA256}  $RUNNER_TEMP/$ZIP" | sha256sum -c -
@@ -2156,7 +2166,7 @@ jobs:
           rclone version
 
       - name: Configure rclone for R2
-        run: |
+        run: &configure-rclone |
           mkdir -p ~/.config/rclone
           cat > ~/.config/rclone/rclone.conf << EOF
           [r2]
@@ -2213,7 +2223,12 @@ jobs:
                 echo "::warning::Keeping the SHA256SUMS.sig already published under ${VERSION}/ (same manifest, verified), not the release job's."
               fi
             fi
-            if ! rclone check "r2:${BUCKET}/${VERSION}/" r2-upload/release/ --one-way --download --s3-no-check-bucket; then
+            # /kubernetes.yaml, that name alone: publish-kubernetes-manifest
+            # writes it after this job, so it is there when this one runs again.
+            # It is not in the signed set, nor signed: that job reads it back
+            # from its public address and compares the bytes. Any other name
+            # that the set does not hold is refused.
+            if ! rclone check "r2:${BUCKET}/${VERSION}/" r2-upload/release/ --exclude '/kubernetes.yaml' --one-way --download --s3-no-check-bucket; then
               echo "::error::r2:${VERSION}/ holds files that are not this release's signed set. Published versions are write-once: tag a new version."
               exit 1
             fi
@@ -2234,7 +2249,9 @@ jobs:
           # The manifest and its signature last: until they land, latest/
           # still names the previous release, and an installer that meets the
           # new files under it refuses them rather than mixing releases.
-          rclone sync r2-upload/release/ "r2:${BUCKET}/latest/" --exclude 'SHA256SUMS*' --s3-no-check-bucket --verbose --header-upload "Cache-Control: no-cache, must-revalidate"
+          # /kubernetes.yaml, that name alone, for the reason given at "rclone
+          # check": this would erase it.
+          rclone sync r2-upload/release/ "r2:${BUCKET}/latest/" --exclude 'SHA256SUMS*' --exclude '/kubernetes.yaml' --s3-no-check-bucket --verbose --header-upload "Cache-Control: no-cache, must-revalidate"
           rclone copy r2-upload/release/ "r2:${BUCKET}/latest/" --include 'SHA256SUMS*' --s3-no-check-bucket --verbose --header-upload "Cache-Control: no-cache, must-revalidate"
 
           echo "Files synced to R2:"
@@ -2266,3 +2283,197 @@ jobs:
       id-token: write
       attestations: write
     uses: ./.github/workflows/kubernetes-image-publish.yml
+
+  # How people install it, once its image is there and anybody can download it,
+  # which `published` says and nothing else does: while kubernetes/publish says
+  # no, the job above ends well and publishes nothing. These three jobs are
+  # skipped then, not failed. The chart and the manifest name the image by its
+  # version and its digest, and are not made without one. When something here
+  # fails, "Re-run failed jobs" tries again with the same bytes, and until then
+  # `latest` and the newest chart are the previous version's, which work.
+  package-kubernetes-install:
+    needs: [kubernetes-install, publish-kubernetes-image]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.publish-kubernetes-image.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Refuses a tag that is not a release version.
+      - name: Make the chart and the manifest
+        env:
+          IMAGE: ${{ needs.publish-kubernetes-image.outputs.name }}
+          DIGEST: ${{ needs.publish-kubernetes-image.outputs.digest }}
+        run: |
+          HELM="$RUNNER_TEMP/helm"
+          export HELM
+          sh ci/kubernetes-cluster.sh helm v4.3.3 "$HELM"
+          sh ci/kubernetes-chart.sh release "$IMAGE" "${GITHUB_REF_NAME#v}" "$DIGEST" install
+
+      # Not named fivenines-agent-*: the release takes every such artifact.
+      - name: Keep them for the two jobs that publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kubernetes-install
+          path: install/
+          # When this job runs again. The same commit, the same digest of the
+          # image and the same Helm give the same bytes. Not to be copied to
+          # kubernetes-image.yml: an image built again has other bytes.
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-kubernetes-chart:
+    needs: [publish-kubernetes-image, package-kubernetes-install]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.publish-kubernetes-image.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One for each tag: of three in one group, GitHub cancels the second.
+    concurrency:
+      group: kubernetes-chart-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      CHART: ghcr.io/five-nines-io/charts/fivenines-agent
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the chart
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kubernetes-install
+          path: install
+
+      - name: Log in to the registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Refuses a version that is already there with other bytes.
+      - name: Publish the chart
+        id: publish
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          python3 ci/kubernetes_image.py publish-chart "$CHART" "$version" "install/fivenines-agent-$version.tgz"
+
+      - name: Attest where it was made
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.CHART }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # Last: GitHub makes a new package private, and somebody has to make it
+      # public, once.
+      - name: Download it as anybody would
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: python3 ci/kubernetes_image.py public "$CHART" "$DIGEST"
+
+  # It does not wait for the chart. It waits for sync-to-r2: when somebody runs
+  # that one again, to put this version back in latest/, GitHub runs this one
+  # after it, which is what sets latest/kubernetes.yaml.
+  publish-kubernetes-manifest:
+    needs: [publish-kubernetes-image, package-kubernetes-install, sync-to-r2]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.publish-kubernetes-image.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    # Two tags cannot write latest/ in the wrong order: this one looks for a
+    # higher tag right before it writes, and is stopped before the run of a tag
+    # made since then gets here. That run takes longer: from its tag to the
+    # start of `release` alone, at least 23 minutes measured (v1.24.8 to
+    # v1.24.13). Should that fall under this limit, give this job a concurrency
+    # group of its own, the same for all tags. Never r2-latest: it would cancel
+    # a sync of the host agent that waits there.
+    timeout-minutes: 15
+    # For the R2 credentials alone.
+    environment:
+      name: release
+      url: https://releases.fivenines.io/${{ github.ref_name }}/kubernetes.yaml
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kubernetes-install
+          path: install
+
+      - name: Install rclone
+        env: *pinned-rclone
+        run: *install-rclone
+
+      - name: Configure rclone for R2
+        run: *configure-rclone
+
+      - name: Publish the version
+        env:
+          BUCKET: ${{ secrets.R2_BUCKET_NAME }}
+        run: sh ci/kubernetes-manifest.sh install "$GITHUB_REF_NAME"
+
+      # The rule of sync-to-r2, asked now: this job can run again days later,
+      # when a newer release is the latest.
+      - name: Find the highest release tag
+        id: highest
+        run: |
+          set -o pipefail
+          if ! REFS=$(git ls-remote --tags --refs origin 'refs/tags/v*'); then
+            echo "::error::Could not list the v* tags of origin."
+            exit 1
+          fi
+          RELEASES=$(printf '%s\n' "$REFS" \
+            | sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/||p' \
+            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
+            | sort -V)
+          HIGHEST=$(printf '%s\n' "$RELEASES" | tail -n 1)
+          if [ -z "$HIGHEST" ]; then
+            echo "::error::origin lists no vMAJOR.MINOR.PATCH tag."
+            exit 1
+          fi
+          if ! grep -qxF -- "$GITHUB_REF_NAME" <<< "$RELEASES"; then
+            echo "::error::origin lists no release tag ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" = "$HIGHEST" ]; then
+            LATEST=true
+          else
+            LATEST=false
+          fi
+          echo "Highest release tag: ${HIGHEST}. ${GITHUB_REF_NAME} becomes the latest release: ${LATEST}."
+          {
+            echo "tag=${HIGHEST}"
+            echo "latest=${LATEST}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish it as the latest
+        if: steps.highest.outputs.latest == 'true'
+        env:
+          BUCKET: ${{ secrets.R2_BUCKET_NAME }}
+        run: sh ci/kubernetes-manifest.sh install latest
+
+      # Not always a fault: a tag may be made during the minute this takes.
+      - name: Look again for a higher tag
+        if: steps.highest.outputs.latest == 'true'
+        run: |
+          set -o pipefail
+          now=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/||' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+          [ "$now" = "$GITHUB_REF_NAME" ] || { echo "::error::$now was tagged meanwhile. Once its run is over, latest/kubernetes.yaml must be its own: if it is not, run its job publish-kubernetes-manifest again."; exit 1; }

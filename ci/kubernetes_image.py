@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks and publishes the image of the Kubernetes agent (kubernetes/image/).
+"""Checks and publishes the image of the Kubernetes agent (kubernetes/image/),
+and publishes its chart (kubernetes/chart/).
 
     kubernetes_image.py check ARCHIVE ARCH
         what an image's OCI archive holds and how it starts; exits 1 with each
@@ -8,6 +9,8 @@
         that its list of components (SPDX JSON) names those that matter
     kubernetes_image.py publish NAME VERSION ARCHIVE ARCHIVE
         puts one archive per architecture under NAME:VERSION, with skopeo
+    kubernetes_image.py publish-chart NAME VERSION FILE
+        puts the chart that Helm packaged in FILE under NAME:VERSION
     kubernetes_image.py public NAME DIGEST
         that anybody can download it, without an account
 
@@ -640,6 +643,28 @@ def _published(name, wanted):
     return there
 
 
+def _publish(name, wanted, directory, digest):
+    """Puts the layout `directory` under NAME:VERSION, unless other bytes are
+    there."""
+    there = _published(name, wanted)
+    if there == digest:
+        try:
+            return _download(name, digest)
+        except Refused:
+            pass  # said already; the registry gets the same bytes again
+    elif there is None:
+        print(f"The registry answered that it has no {wanted}", file=sys.stderr)
+    else:
+        raise Refused(f"{name}:{wanted} is already published, as {there}")
+    try:
+        _push(name, wanted, directory)
+        if (now := _digest(name, wanted)) != digest:
+            raise Refused(f"{name}:{wanted} is {now} after the push of {digest}")
+        _download(name, digest)
+    except Refused as e:
+        raise Unproven(e) from None
+
+
 def publish(name, wanted, *paths):
     """The digest of NAME:VERSION, and of the image of each architecture.
 
@@ -655,26 +680,43 @@ def publish(name, wanted, *paths):
             raise Refused(f"{archive.path} is version {archive.version}, not {wanted}")
     with tempfile.TemporaryDirectory() as directory:
         digest = layout(archives, Path(directory))
-        done = {"digest": digest, **{it.arch: it.entry["digest"] for it in archives}}
-        there = _published(name, wanted)
-        if there == digest:
-            try:
-                _download(name, digest)
-                return done
-            except Refused:
-                pass  # said already; the registry gets the same bytes again
-        elif there is None:
-            print(f"The registry answered that it has no {wanted}", file=sys.stderr)
-        else:
-            raise Refused(f"{name}:{wanted} is already published, as {there}")
-        try:
-            _push(name, wanted, directory)
-            if (now := _digest(name, wanted)) != digest:
-                raise Refused(f"{name}:{wanted} is {now} after the push of {digest}")
-            _download(name, digest)
-        except Refused as e:
-            raise Unproven(e) from None
-    return done
+        _publish(name, wanted, directory, digest)
+    return {"digest": digest, **{it.arch: it.entry["digest"] for it in archives}}
+
+
+CHART = "application/vnd.cncf.helm."
+
+
+def publish_chart(name, wanted, path):
+    """The digest of the chart NAME:VERSION, stored as `helm push` stores one:
+    Helm itself writes the date in it, so no two pushes are the same."""
+    chart = name.rpartition("/")[2]
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            text = tar.extractfile(f"{chart}/Chart.yaml").read().decode("utf-8")
+        said = dict(re.findall(r'(?m)^(\w+): "?([^"\n]*)"?$', text))
+        keys = ("apiVersion", "appVersion", "name", "version")
+        config = {key: said[key] for key in keys}
+    # AttributeError: it is there, and no file.
+    except (LookupError, AttributeError, ValueError, tarfile.TarError, EOFError) as e:
+        raise Damaged(f"{path} is no chart: {type(e).__name__}") from None
+    if (said["name"], said["version"]) != (chart, wanted):
+        raise Refused(f"{path} is {said['name']} {said['version']}, not {wanted}")
+    config = json.dumps(config).encode("ascii")
+    data = Path(path).read_bytes()
+    kind = "application/vnd.oci.image.manifest.v1+json"
+    manifest = {
+        "schemaVersion": 2,
+        "mediaType": kind,
+        "config": _descriptor(config, CHART + "config.v1+json"),
+        "layers": [_descriptor(data, CHART + "chart.content.v1.tar+gzip")],
+        "annotations": {LABEL + "source": SOURCE, LABEL + "version": wanted},
+    }
+    manifest = json.dumps(manifest).encode("ascii")
+    with tempfile.TemporaryDirectory() as directory:
+        digest = _write(Path(directory), [data, config, manifest], kind)
+        _publish(name, wanted, directory, digest)
+    return {"digest": digest}
 
 
 def public(name, digest):
@@ -698,11 +740,12 @@ def main(what, *args):
         return components(*args)
     if what == "public":
         return public(*args)
-    if what != "publish":
+    publishes = {"publish": publish, "publish-chart": publish_chart}
+    if what not in publishes:
         print(__doc__.partition("\n\nA version")[0], file=sys.stderr)
         return 2
     try:
-        digests = publish(*args)
+        digests = publishes[what](*args)
     except Refused as e:
         known = "This version was not pushed"
         if isinstance(e, Unproven):

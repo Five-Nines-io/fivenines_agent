@@ -79,6 +79,34 @@ def test_a_client_that_says_nothing_is_let_go(kubernetes, monkeypatch):
         assert silent.recv(1) == b""
 
 
+def _handshake(running):
+    """A client that is over the handshake and says nothing."""
+    context = ssl.create_default_context(cafile=running.directory / "ca.crt")
+    raw = socket.create_connection(("127.0.0.1", running.port), 10)
+    return context.wrap_socket(raw, server_hostname="127.0.0.1")
+
+
+def test_a_client_that_stops_after_the_handshake_holds_nobody(directory):
+    running = KubernetesApi(directory)
+    # So that the end waits for the thread of each connection.
+    running._server.daemon_threads = False
+    running.__enter__()
+    with _handshake(running) as silent:
+        with client(running.server, budget=5) as reader:
+            assert reader.get("/version")
+        end = threading.Thread(target=running.__exit__, daemon=True)
+        end.start()
+        end.join(10)
+        assert not end.is_alive()
+        assert silent.recv(1) == b""
+
+
+def test_a_client_that_stops_after_the_handshake_is_let_go(kubernetes, monkeypatch):
+    monkeypatch.setattr(kubernetes_api, "IDLE", 0.1)
+    with _handshake(kubernetes) as silent:
+        assert silent.recv(1) == b""
+
+
 def test_the_token_is_read_again_at_each_call(directory, tmp_path):
     for name in ("ca.crt", "server.pem", "token"):
         (tmp_path / name).write_bytes((directory / name).read_bytes())

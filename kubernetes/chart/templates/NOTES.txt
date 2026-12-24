@@ -1,0 +1,15 @@
+The agent starts in the namespace {{ .Release.Namespace }}. The cluster appears in Fivenines within a few minutes.
+
+  kubectl -n {{ .Release.Namespace }} logs deployment/fivenines-agent
+{{- if ne .Release.Namespace "fivenines" }}
+
+The commands of our pages say "-n fivenines": change it to "-n {{ .Release.Namespace }}".
+{{- end }}
+{{- if .Values.kubeletInsecureSkipVerify }}
+
+The certificates of the kubelets are not checked: the agent's token goes to whatever answers at a node's address. With it, one can read all that the agent may read, such as the pods and the environment variables written in them, and read or change the Secret that keeps the cluster's secret.
+{{- end }}
+
+"helm uninstall" keeps the Secret "fivenines-agent": installed again under the same release name, the cluster is the same one. To remove everything, delete that Secret after "helm uninstall":
+
+  kubectl -n {{ .Release.Namespace }} delete secret fivenines-agent

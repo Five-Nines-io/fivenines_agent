@@ -967,8 +967,8 @@ running, and a failure after the stop that left the previous agent in place
 starts it again. A published version is never rewritten: `v<version>/` on R2
 and the GitHub release's assets are written once. A publication cut short can
 be run again: it only completes the same signed set, byte for byte, and
-refuses anything else. The GitHub release stays a draft until all its assets
-are there. `latest/`, and GitHub's latest release, follow the highest
+never replaces a file by another. The GitHub release stays a draft until all
+its assets are there. `latest/`, and GitHub's latest release, follow the highest
 `vMAJOR.MINOR.PATCH` tag. The agent tarballs store their files as owned by
 root (0:0).
 
@@ -983,11 +983,11 @@ grep ' fivenines-agent-linux-amd64.tar.gz$' SHA256SUMS | sha256sum -c -
 # fivenines-agent-linux-amd64.tar.gz: OK
 ```
 
-`SHA256SUMS` covers everything published at that location -- the four Linux
+`SHA256SUMS` covers the files it lists, and vouches for no other: the four Linux
 tarballs, both Synology `.spk` packages, the Windows MSI, the startup
 definitions (`fivenines-agent.service`, `fivenines-agent.openrc`,
 `fivenines_script.sh`), the install, update and uninstall scripts (shell and
-PowerShell) and `VERSION` -- so the `grep`
+PowerShell), `VERSION` and `MIN_VERSION`. So the `grep`
 narrows the check to the one file you downloaded. `sha256sum -c SHA256SUMS` without it reports every file
 you did not download as missing.
 

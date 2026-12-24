@@ -1,0 +1,19 @@
+{{- if .Values.apiCa }}
+{{- if contains "PRIVATE KEY-----" .Values.apiCa }}
+{{- fail "apiCa holds a private key. Give the certificate alone, in PEM: --set-file apiCa=ca.pem" }}
+{{- else if contains "TRUSTED CERTIFICATE-----" .Values.apiCa }}
+{{- fail "apiCa holds a TRUSTED CERTIFICATE, which the agent does not read. Write it as an ordinary one, one certificate at a time: openssl x509 -in ca.pem -out plain.pem" }}
+{{- else if not (contains "-----BEGIN CERTIFICATE-----" .Values.apiCa) }}
+{{- fail "apiCa holds no certificate. Give what is in the file, in PEM: --set-file apiCa=ca.pem" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fivenines-agent-ca
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "fivenines.labels" . | nindent 4 }}
+data:
+  ca.crt: |2
+    {{- .Values.apiCa | nindent 4 }}
+{{- end }}

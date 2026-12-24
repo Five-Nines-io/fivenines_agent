@@ -1,0 +1,12 @@
+apiVersion: v2
+name: fivenines-agent
+description: The Fivenines agent for one Kubernetes cluster. It reads the cluster through its API and never writes to your workloads.
+type: application
+home: https://fivenines.io
+sources:
+  - https://github.com/Five-Nines-io/fivenines_agent
+# Both are the agent's version, which ci/kubernetes-chart.sh writes when it
+# packages the chart. In the repository they name no release, nor any image.
+version: 0.0.0
+appVersion: 0.0.0
+kubeVersion: ">=1.25.0-0"

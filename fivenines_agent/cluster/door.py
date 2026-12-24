@@ -20,7 +20,8 @@ from fivenines_agent.cluster.fit import pieces
 from fivenines_agent.server_address import certificate_hint
 
 MINUTE = 60
-QUARTER = 15 * MINUTE
+# Until a person decides something in Fivenines, and then looks at the page.
+PERSON = 5 * MINUTE
 HOUR = 60 * MINUTE
 DAY = 24 * HOUR
 
@@ -243,6 +244,7 @@ def _fields(body, credential):
     return ", ".join(known) or "no field named"
 
 
+_AGAIN = f"asking again every {PERSON // MINUTE} minutes"
 _VERIFYING = Order(
     MINUTE,
     "Another agent reports for this cluster, or did a moment ago: the server "
@@ -250,21 +252,21 @@ _VERIFYING = Order(
     "info",
 )
 _PENDING = Order(
-    QUARTER,
+    PERSON,
     "This cluster looks like a copy of another one: somebody has to accept it "
-    "in Fivenines; asking again every 15 minutes",
+    f"in Fivenines; {_AGAIN}",
     "warn",
 )
 # What reads the same in both calls.
 _REFUSALS = {
     400: Order(MINUTE, "The server could not read what the agent sent (bad_json)"),
     402: Order(
-        QUARTER,
-        "The Fivenines subscription is not active; asking again every 15 minutes",
+        PERSON,
+        f"The Fivenines subscription is not active; {_AGAIN}",
     ),
     403: Order(
-        QUARTER,
-        "This cluster is disabled in Fivenines; asking again every 15 minutes",
+        PERSON,
+        f"This cluster is disabled in Fivenines; {_AGAIN}",
     ),
     410: Order(
         DAY, "This cluster is ignored in Fivenines; asking again once a day", "warn"
@@ -360,9 +362,8 @@ def _collect_order(status, body):
         )
     if status == 403 and body.get("error") == "no_room":
         return Order(
-            QUARTER,
-            "The Fivenines plan has no room left for this cluster; asking again "
-            "every 15 minutes",
+            PERSON,
+            f"The Fivenines plan has no room left for this cluster; {_AGAIN}",
         )
     if status == 409:
         return Order(

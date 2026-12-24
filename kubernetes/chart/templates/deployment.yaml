@@ -1,0 +1,130 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fivenines-agent
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "fivenines.labels" . | nindent 4 }}
+spec:
+  # One agent for a cluster, never two at once, not even during an update.
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fivenines-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fivenines-agent
+      {{- with .Values.apiCa }}
+      annotations:
+        # The agent reads it once, at start.
+        checksum/authorities: {{ sha256sum . | quote }}
+      {{- end }}
+    spec:
+      serviceAccountName: fivenines-agent
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: agent
+          image: {{ include "fivenines.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  # Written out: a server-side apply conflicts without it.
+                  apiVersion: v1
+                  fieldPath: spec.nodeName
+            - name: CHART_VERSION
+              value: {{ .Chart.Version | quote }}
+            {{- with .Values.clusterName }}
+            - name: CLUSTER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.apiUrl }}
+            - name: API_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.apiCa }}
+            - name: API_CA_FILE
+              value: /etc/fivenines/ca/ca.crt
+            {{- end }}
+            {{- with .Values.httpsProxy }}
+            - name: HTTPS_PROXY
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.kubeletInsecureSkipVerify }}
+            - name: KUBELET_INSECURE_SKIP_VERIFY
+              value: "true"
+            {{- end }}
+          # The loop touches a file at least every 30 seconds while it waits, and
+          # within two minutes during its longest turn.
+          livenessProbe:
+            exec:
+              command: [python3.11, -m, fivenines_agent.cluster.alive]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: key
+              mountPath: /etc/fivenines/key
+              readOnly: true
+            - name: secret
+              mountPath: /etc/fivenines/secret
+              readOnly: true
+            {{- if .Values.apiCa }}
+            - name: authorities
+              mountPath: /etc/fivenines/ca
+              readOnly: true
+            {{- end }}
+            - name: run
+              mountPath: /run/fivenines
+      volumes:
+        # Not required to start: the agent says that the key is missing, and
+        # looks again each minute. Once enrolled it needs none.
+        - name: key
+          secret:
+            secretName: {{ include "fivenines.keySecret" . | quote }}
+            optional: true
+            # The rest of a Secret of yours is not the agent's to read.
+            items:
+              - {key: key, path: key}
+        - name: secret
+          secret:
+            secretName: fivenines-agent
+        {{- if .Values.apiCa }}
+        - name: authorities
+          configMap:
+            name: fivenines-agent-ca
+        {{- end }}
+        - name: run
+          emptyDir:
+            sizeLimit: 1Mi
+      nodeSelector:
+        {{- toYaml .Values.nodeSelector | nindent 8 }}
+      tolerations:
+        {{- toYaml .Values.tolerations | nindent 8 }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

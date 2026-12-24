@@ -1,0 +1,82 @@
+# The enrollment key of the page that adds a cluster. The agent enrolls with it,
+# then keeps a secret of its own, in the Secret "fivenines-agent". The key stays
+# valid, in the Secret "fivenines-key" and in Helm's history. It may be the one
+# that your servers enroll with too. Revoke it only when nothing else is to
+# enroll with it: an agent that loses its Secret then needs a new key.
+# One of the two is required.
+enrollmentKey: ""
+# A Secret of this namespace that holds it in its field "key", other than
+# "fivenines-agent". The chart makes none then, and the key is not in Helm's
+# history.
+existingKeySecret: ""
+
+# What the cluster is called at first. It can be renamed on its page.
+clusterName: ""
+
+# Your own Fivenines server, "https://monitoring.example.com". Empty: fivenines.io.
+apiUrl: ""
+# The authorities its certificate is checked against, when no public one signed
+# it, in PEM: --set-file apiCa=ca.pem
+apiCa: ""
+# A proxy for the calls to the Fivenines server, "http://proxy.example.com:3128".
+# The cluster's own API is never asked through it. Whoever can read the
+# Deployment reads it: rather a proxy without a password. Give a password in a
+# file, with "-f": Helm repeats a command line that it cannot read.
+httpsProxy: ""
+
+# Read the kubelets whose certificate the cluster's own authority did not sign,
+# as kubeadm sets them up by default. The agent's token then goes to whatever
+# answers at a node's address. With it, one can read all that the agent may read,
+# such as the pods and the environment variables written in them, and read or
+# change the Secret that keeps the cluster's secret. Without this setting, these
+# nodes have CPU and memory from metrics-server, and no disk.
+kubeletInsecureSkipVerify: false
+
+image:
+  # Your own copy of it: the README says how to make one.
+  repository: ghcr.io/five-nines-io/fivenines-kubernetes-agent
+  # Empty: the version of the chart. Another one stays when the chart is
+  # upgraded, and has no digest unless you give it.
+  tag: ""
+  # Empty: the digest the chart was released with. "none": the tag alone, for a
+  # copy that has another digest. Or your copy's, "sha256:...".
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# No limit on the CPU: a reading that is slowed down is a reading cut short.
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector:
+  kubernetes.io/os: linux
+# A cluster can have control plane nodes only.
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+# The image is made for these two architectures. What you give is added to this,
+# but for nodeSelectorTerms of your own, which replace these: repeat the
+# architectures there if your cluster has others. "null" removes the rule, "{}"
+# does not.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/arch
+              operator: In
+              values: [amd64, arm64]
+priorityClassName: ""
+
+# OpenShift chooses the group by itself: --set podSecurityContext.fsGroup=null
+podSecurityContext:
+  # The user of the image, so that it reads the files mounted in the pod.
+  fsGroup: 65532
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault

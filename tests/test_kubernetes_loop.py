@@ -39,6 +39,7 @@ from tests import kubernetes_objects as k
 from tests.kubernetes_stub import ANSWERS, KubernetesStub, load
 from tests.test_cluster_reading import one_of_each
 
+
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "example-key-planted"
 TOKEN = "pod-token-planted"
@@ -47,7 +48,7 @@ OTHER = "another-secret-planted-0123456789abcdef"
 UID = "bd460f79-2c89-52a5-bd2c-7a2e19412317"
 START = 1_798_020_000  # the wall clock at monotonic 0
 WHEN = "2026-12-23T10:16:40Z"
-MINUTE, QUARTER, HOUR, DAY = 60, 900, 3600, 86400
+MINUTE, PERSON, HOUR, DAY = 60, 300, 3600, 86400
 
 
 class Done(BaseException):
@@ -82,7 +83,8 @@ class Api:
 
     def __init__(self, mounted):
         self.mounted = mounted
-        self.data = {"secret": ""}
+        # As the chart and the manifest make it.
+        self.data = {"kept_for": base64.b64encode(b"fivenines-agent").decode()}
         self.status = 200
         self.only_tries = False  # any other write is refused
         self.raw = None  # answered as it is
@@ -145,7 +147,7 @@ class Api:
         return 200, json.dumps(secret).encode()
 
     def held(self):
-        return base64.b64decode(self.data["secret"]).decode()
+        return base64.b64decode(self.data.get("secret", "")).decode()
 
     def put(self, secret):
         self.data["secret"] = base64.b64encode(secret.encode()).decode()
@@ -763,7 +765,7 @@ def test_a_401_that_is_not_the_servers_writes_over_nothing(world, refusal):
 
 
 def test_a_secret_found_long_after_an_enroll_is_tried_at_once(world):
-    """The write failed at first, and a copy is asked about each 15 minutes."""
+    """The write failed at first, and a copy is asked about each 5 minutes."""
     world.hold()
     world.stub.answer("collect", "409_copy", times=1)
     world.stub.add_cluster(OTHER)
@@ -921,12 +923,18 @@ def test_two_tries_never_write_the_same_thing(world):
     assert len({fields["tried_at"] for fields in world.api.submitted}) == 3
 
 
-def test_a_secret_without_its_field_is_not_an_empty_one(world):
-    """The mounted file still shows it empty."""
-    del world.api.data["secret"]
+@pytest.mark.parametrize("mark", [None, "fivenines", ""])
+def test_a_secret_that_is_not_the_agents_is_not_an_empty_one(world, mark):
+    """The mounted files still show the one that was there."""
+    del world.api.data["kept_for"]
+    if mark is not None:
+        world.api.data["kept_for"] = base64.b64encode(mark.encode()).decode()
     assert world.run(61) == []
     assert len(texts(world)) == 1
-    assert "has no field `secret`: not enrolling" in texts(world)[0]
+    assert (
+        "has no field `secret`, and no `kept_for: fivenines-agent`" in texts(world)[0]
+    )
+    assert "not enrolling" in texts(world)[0]
     world.api.put("")
     assert world.run(1)[0] == (0, "enroll")
 
@@ -1015,11 +1023,14 @@ def test_a_restart_with_the_secret_filled_never_uses_the_key(world):
     assert world.api.requests == []
 
 
-def test_a_restart_before_the_mounted_file_follows(world):
-    """The container restarts right after it enrolled: its file is still empty,
-    and the answer to the write says what the Secret holds."""
+@pytest.mark.parametrize("shown", [None, ""])
+def test_a_restart_before_the_mounted_file_follows(world, shown):
+    """The container restarts right after it enrolled: its files still show no
+    secret, and the answer to the write says what the Secret holds."""
     world.hold()
-    (world.api.mounted / "secret").write_text("")
+    (world.api.mounted / "secret").unlink()
+    if shown is not None:
+        (world.api.mounted / "secret").write_text(shown)
     assert world.run(1) == [(0, "collect")]
     assert world.calls[-1][2] == OLD
     assert texts(world)[0] == "The Secret already holds a secret: not enrolling"
@@ -1055,20 +1066,48 @@ def test_a_blank_secret_is_an_empty_one(world):
         (lambda path: path.write_text("not a secret"), "not a cluster's secret"),
     ],
 )
-def test_a_secret_that_cannot_be_read_is_not_an_empty_one(world, spoil, why):
-    spoil(world.api.mounted / "secret")
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_secret_that_cannot_be_read_is_not_an_empty_one(world, spoil, why, marked):
+    path = world.api.mounted / "secret"
+    path.write_text("")
+    if why == "FileNotFoundError" or not marked:
+        (world.api.mounted / "kept_for").unlink()
+    spoil(path)
     assert world.run(61) == []
     assert world.reads == [] and world.api.requests == []
     assert len(texts(world)) == 1
     assert why in texts(world)[0] and "not enrolling" in texts(world)[0]
 
 
-def test_it_enrolls_once_the_file_is_there(world):
-    path = world.api.mounted / "secret"
-    path.unlink()
-    world.run(1)
-    path.write_text("")
+@pytest.mark.parametrize("mark", ["fivenines", "", "fivenines-agent-2", "\u00e9"])
+def test_no_secret_beside_another_mark_is_not_an_empty_one(world, mark):
+    (world.api.mounted / "kept_for").write_text(mark, encoding="utf-8")
+    assert world.run(1) == [] and world.api.requests == []
+    assert "not enrolling" in texts(world)[0]
+
+
+@pytest.mark.parametrize(
+    "name, holds", [("secret", ""), ("kept_for", "fivenines-agent")]
+)
+def test_it_enrolls_once_the_files_are_there(world, name, holds):
+    """An empty `secret`, made by hand, is enough by itself."""
+    (world.api.mounted / "kept_for").unlink()
+    assert world.run(1) == []
+    if name == "secret":
+        world.api.data = {"secret": ""}
+    (world.api.mounted / name).write_text(holds)
     assert world.run(1)[0] == (0, "enroll")
+    assert world.api.held() == world.loop._secret
+
+
+def test_a_mark_made_by_hand_with_a_line_break_is_not_ours(world):
+    """The mounted file and the API hold the same bytes."""
+    mark = "fivenines-agent\n"
+    (world.api.mounted / "kept_for").write_text(mark)
+    world.api.data = {"kept_for": base64.b64encode(mark.encode()).decode()}
+    assert "enroll" not in [call for _, call in world.run(61)]
+    assert "secret" not in world.api.data
+    assert "not enrolling" in texts(world)[0]
 
 
 @pytest.mark.parametrize("key", [None, "", "two words", "line\nbreak"])
@@ -1090,13 +1129,13 @@ def test_no_enrollment_without_a_key(world, key):
         ("collect_200_stored", MINUTE, "stores"),
         ("collect_200_already_stored", MINUTE, "stores"),
         ("collect_200_superseded", MINUTE, "newer agent"),
-        ("collect_202_pending", QUARTER, "accept it"),
+        ("collect_202_pending", PERSON, "accept it"),
         ("202_verifying", MINUTE, "Another agent"),
         ("400_bad_json", MINUTE, "bad_json"),
         ("401_unauthorized", HOUR, "will not enroll again by itself"),
-        ("402_subscription_inactive", QUARTER, "subscription"),
-        ("403_disabled", QUARTER, "disabled"),
-        ("collect_403_no_room", QUARTER, "no room"),
+        ("402_subscription_inactive", PERSON, "subscription"),
+        ("403_disabled", PERSON, "disabled"),
+        ("collect_403_no_room", PERSON, "no room"),
         ("410_ignored", DAY, "ignored"),
         ("413_too_large", MINUTE, "8 MB"),
         ("422_invalid", MINUTE, "(invalid): /"),
@@ -1106,8 +1145,8 @@ def test_no_enrollment_without_a_key(world, key):
         ({"http_status": 500}, MINUTE, "HTTP 500"),
         ({"http_status": 404, "body": "<html>"}, MINUTE, "HTTP 404"),
         ({"http_status": 201}, MINUTE, "HTTP 201"),
-        ({"http_status": 403, "body": "<html>"}, QUARTER, "disabled"),
-        ({"http_status": 202, "body": "cut {"}, QUARTER, "accept it"),
+        ({"http_status": 403, "body": "<html>"}, PERSON, "disabled"),
+        ({"http_status": 202, "body": "cut {"}, PERSON, "accept it"),
         ({"http_status": 200, "body": "[" * 5000}, MINUTE, "stores"),
         ({"http_status": 200, "body": "a" * 70000}, MINUTE, "stores"),
     ],
@@ -1117,6 +1156,7 @@ def test_an_answer_to_a_push(world, answer, wait, why):
     world.stub.answer("collect", answer, times=1)
     assert world.run(wait + 1) == [(0, "collect"), (wait, "collect")]
     assert why in texts(world)[0]
+    assert ("every 5 minutes" in texts(world)[0]) == (wait == PERSON)
     # Asking again is another push, never the same one.
     first, second = [r["body"] for r in world.stub.requests]
     assert (first["agent"]["seq"], second["agent"]["seq"]) == (1, 2)
@@ -1131,8 +1171,8 @@ def test_an_answer_to_a_push(world, answer, wait, why):
     [
         ("202_verifying", MINUTE),
         ("400_bad_json", MINUTE),
-        ("402_subscription_inactive", QUARTER),
-        ("403_disabled", QUARTER),
+        ("402_subscription_inactive", PERSON),
+        ("403_disabled", PERSON),
         ("410_ignored", DAY),
         ("413_too_large", MINUTE),
         ("422_invalid", MINUTE),
@@ -1326,10 +1366,13 @@ def test_a_401_stops_the_pushes_for_good(world):
     world.api.put("")
     world.api.sync()
     assert world.run(HOUR + 1) == [(0, "collect"), (HOUR, "collect")]
+    del world.api.data["secret"]
+    (world.api.mounted / "secret").unlink()
+    assert world.run(HOUR + 1) == [(0, "collect"), (HOUR, "collect")]
 
 
 def test_after_a_401_another_secret_is_used_at_once(world):
-    """Its file cannot be read for a while before it holds the other one."""
+    """Its file is not there, then cannot be read, before it holds the other."""
     world.hold()
     world.stub.revoke()
     world.stub.add_cluster(OTHER)
@@ -1338,8 +1381,10 @@ def test_after_a_401_another_secret_is_used_at_once(world):
     def replace(seconds):
         sleep(seconds)
         since = world.clock.now - begin
-        if 120 <= since < 180:
+        if 60 <= since < 120:
             file.unlink(missing_ok=True)
+        elif 120 <= since < 180:
+            file.write_bytes(b"\xff")
         elif since >= 180 and world.api.held() == OLD:
             world.api.put(OTHER)
             world.api.sync()
@@ -1430,15 +1475,15 @@ def test_a_secret_put_back_after_its_own_401_is_not_used(world):
     assert [credential for _, _, credential in world.calls[-len(calls) :]] == [OTHER]
 
 
-def test_a_copy_enrolls_with_its_secret_then_asks_each_quarter(world):
+def test_a_copy_enrolls_with_its_secret_then_asks_every_five_minutes(world):
     world.hold()
     world.stub.answer("collect", "409_copy", times=1)
-    calls = world.run(60 + 2 * QUARTER + 1)
+    calls = world.run(60 + 2 * PERSON + 1)
     assert calls == [
         (0, "collect"),
         (60, "enroll"),
-        (60 + QUARTER, "collect"),
-        (60 + 2 * QUARTER, "collect"),
+        (60 + PERSON, "collect"),
+        (60 + 2 * PERSON, "collect"),
     ]
     assert world.last_body("enroll")["reason"] == "copy"
     assert world.calls[1][2] == OLD
@@ -1476,8 +1521,8 @@ def test_a_copy_that_was_deleted_never_takes_the_originals_secret_again(world):
     assert calls == [
         (0, "collect"),
         (60, "enroll"),
-        (60 + QUARTER, "collect"),
-        (60 + QUARTER + HOUR, "collect"),
+        (60 + PERSON, "collect"),
+        (60 + PERSON + HOUR, "collect"),
     ]
     assert OLD not in [credential for *_, credential in world.calls[2:]]
     assert world.api.held() == OLD
@@ -1900,14 +1945,14 @@ def test_no_answer_at_all(answer):
             door.send("POST", url, KEY, b"", {}, 10, 1000)
 
 
-BARE = {400: 60, 402: QUARTER, 403: QUARTER, 410: DAY, 413: 60, 422: 60}
+BARE = {400: 60, 402: PERSON, 403: PERSON, 410: DAY, 413: 60, 422: 60}
 
 
 @pytest.mark.parametrize(
     "call, status, wait",
     [(call, *row) for call in ("enroll", "collect") for row in BARE.items()]
     + [("enroll", 200, 60), ("enroll", 202, 60), ("enroll", 401, HOUR)]
-    + [("collect", 200, 60), ("collect", 202, QUARTER), ("collect", 401, HOUR)]
+    + [("collect", 200, 60), ("collect", 202, PERSON), ("collect", 401, HOUR)]
     + [("enroll", 503, 60), ("collect", 503, 60)],
 )
 def test_what_a_status_orders_without_a_body(call, status, wait):
