@@ -4012,6 +4012,10 @@ remove_user_installation() {
     for name in $3; do
       rm -f -- "${1:?}/${name:?}" || rc=1
     done
+    # A link when the updater made it, never a file of the user own.
+    if [ -L "$1/current.fivenines-back" ]; then
+      rm -f -- "$1/current.fivenines-back" || rc=1
+    fi
     for agent_dir in "$1"/fivenines-agent-* "$1/releases" "$1/updater"; do
       case "$agent_dir" in
         "$1/releases" | "$1/updater")
