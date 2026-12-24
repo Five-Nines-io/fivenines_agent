@@ -49,6 +49,7 @@ sed -e "s/@LANG@/$lang/g" \
     -e "s/@COMPUTER_NAME@/KAGSRV/g" \
     "$here/autounattend.xml.in" > "$payload/autounattend.xml"
 cp "$here/common.ps1" "$here/stage1.ps1" "$here/stage2.ps1" "$payload/fivenines-dc/"
+cp "$repo/ci/windows-agent-running.ps1" "$payload/fivenines-dc/"
 cp "$repo/fivenines_setup.ps1" "$repo/fivenines_update.ps1" "$repo/fivenines_uninstall.ps1" "$payload/fivenines-dc/"
 cp "$new_msi" "$payload/fivenines-dc/new.msi"
 cp "$old_msi" "$payload/fivenines-dc/old.msi"
