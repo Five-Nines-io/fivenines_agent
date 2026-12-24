@@ -301,8 +301,9 @@ def _is_right(stub, version):
             there = [it["metadata"]["name"] for it in stub.cluster.lists[name]]
             _same(name, rows, there)
     assert first["agent"]["run_id"] == second["agent"]["run_id"]
-    # What each node and each pod uses. A read that is cut goes on at the next
-    # one: two reach every kubelet.
+    # What each node and each pod uses: that the image can ask a kubelet, not
+    # that each figure is read right, which is for test_cluster_usage.py. A read
+    # that is cut goes on at the next one: two reach every kubelet.
     said = {"nodes": {}, "pods": {}}
     for summary in stub.cluster.summaries.values():
         node = summary["node"]
@@ -312,10 +313,15 @@ def _is_right(stub, version):
             millis = container["cpu"]["usageNanoCores"] // 10**6
             said["pods"][pod["podRef"]["name"]] = millis
     for name, uses in said.items():
-        rows = [row for body in (first, second) for row in body[name]["items"]]
-        usage = {(row["name"], (row["usage"] or {}).get("cpu_millis")) for row in rows}
-        known = [it for it in usage if it[1] is not None]
-        _same(f"what the {name} use", known, list(uses.items()))
+        known = set()
+        for body in (first, second):
+            rows = [row for row in body[name]["items"] if row["usage"]]
+            its = {(row["name"], row["usage"]["cpu_millis"]) for row in rows}
+            its = {(row, millis) for row, millis in its if millis is not None}
+            # Not once and never again.
+            assert its, f"push {body['agent']['seq']} measures none of the {name}"
+            known |= its
+        _same(f"what the {name} use", known, uses.items())
 
 
 def run(start, directory, version, largest=False):

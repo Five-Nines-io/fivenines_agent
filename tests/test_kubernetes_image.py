@@ -911,6 +911,10 @@ def test_the_program_enrolls_and_pushes_twice(tmp_path, monkeypatch):
         row["usage"] = {**right, "cpu_millis": right["cpu_millis"] + 1}
         with pytest.raises(AssertionError, match=f"what the {name} use: 2, "):
             is_right(stub, version)
+        for nothing in (None, {**right, "cpu_millis": None}):
+            row["usage"] = nothing
+            with pytest.raises(AssertionError, match=f"push 2 measures none .*{name}"):
+                is_right(stub, version)
         row["usage"] = right
     is_right(stub, version)
     lost = second["body"]["pods"]["items"].pop()
