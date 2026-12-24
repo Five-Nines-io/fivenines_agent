@@ -182,7 +182,9 @@ def test_each_failure_of_the_contract(name, exporters, cert, monkeypatch):
     elif error == "not_node_exporter":
         answer = ok(b"# TYPE pg_up gauge\npg_up 1\n")
     elif error == "too_large":
-        answer = ok(b"node_load1 1\n" * 700_000)
+        # Long lines: the size counts, and 700,000 short ones take most of the
+        # test's 5 seconds where the coverage is measured.
+        answer = ok(b"node_load1 1\n" + (b"# " + b"x" * 1_000 + b"\n") * 9_000)
     elif error == "tls_error":
         changes["scheme"] = "https"
         certificate_file = cert[0]
