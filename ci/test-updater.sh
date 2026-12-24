@@ -1425,8 +1425,13 @@ else
     # the one in place, whatever its mode.
     check "what waits beside the unit is its owner's alone" "[ \"\$(stat -c %a '$UNIT.fivenines-back')\" = 600 ]"
     rm -f "$CFG/update_request"
+    : > "$SBX/refuse_disk_tries"
     run_updater
-    check "the next run clears it, the try not counted" \
+    check "the next run clears it, even when the try cannot be taken back" \
+        "grep -q '^phase=closed' '$STATE/journal' && back_on_1701 && last_is 1.72.0 failed interrupted && [ \"\$(tries_of 1.72.0)\" = '1 -' ] && [ \"\$(restarts)\" = '$RESTARTS' ]"
+    rm -f "$SBX/refuse_disk_tries"
+    run_updater
+    check "the run after that takes the try back, and changes nothing else" \
         "back_on_1701 && last_is 1.72.0 failed interrupted && [ -z \"\$(tries_of 1.72.0)\" ] && [ \"\$(restarts)\" = '$RESTARTS' ]"
 
     # What was prepared is used only while it is this switch's.

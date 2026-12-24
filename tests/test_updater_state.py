@@ -132,6 +132,182 @@ def test_a_switch_that_met_a_full_disk_makes_room_before_it_puts_its_count_back(
     assert refused.index("discard_staged") < refused.index("forget_switch")
 
 
+def _counted_switches(tmp_path, before, script):
+    """The updater's own functions around the count of a version's switches,
+    BEFORE of them ended on a full disk, all else a stub. REFUSED names the
+    records that cannot be written."""
+    names = "valid_uint field_of kv replace_line state_write disk_tries refuse_for_disk"
+    names += " clear_disk_tries counted_switch count_switch forget_switch run_switch"
+    names += " journal_load journal_save last_record finish_rolled_back reconcile"
+    names += " finish_commit"
+    done = "recover_replaced drop_way_back discard_staged write_status end_switch_hold"
+    done += " load_release_policy switch_back_off mark_committed raise_high_water"
+    done += " clear_failed clear_backoff seed_min_version write_release_record"
+    done += " prune_releases back_off_doubling room_for_switch hold_user_signals"
+    fails = "release_dir_of legacy_launcher valid_release_dir start_user_agent"
+    return _sh(
+        "\n".join(
+            [
+                f"STATE_DIR={tmp_path} TARGET=1.2.3 STAGED_DIR=1.2.3-x REQ_RETRY=r-2",
+                "J_MODE=update J_TARGET=1.2.3 J_DIR=1.2.3-x J_FROM=1.2.2 MODE=run",
+                f"J_TRIES={before} J_FINISHED=0 J_REASON=interrupted J_RESULT=failed",
+                f"cd {tmp_path}; : > disk_tries",
+                f"[ {before} = 0 ] || echo '1.2.3 {before} r-1' > disk_tries",
+                "CLOCK=1; now() { echo $CLOCK; }; live_version() { echo 1.2.2; }",
+                'live_target() { echo /live; }; log() { echo "$*" >&2; }',
+                *(f"{name}() {{ :; }}" for name in done.split()),
+                *(f"{name}() {{ return 1; }}" for name in fails.split()),
+                *(_function(name) for name in names.split()),
+                _function("state_write").replace("state_write()", "really_write()"),
+                'state_write() { case " $REFUSED " in *" $1 "*) return 1 ;; esac',
+                'echo "$1" >> written; really_write "$@"; }',
+                *script,
+            ]
+        )
+    )
+
+
+# How a counted switch ends otherwise than on a full disk, and the journal's
+# phase then: cut short (its count written), or failed in this very run.
+ENDS = [
+    ("J_PHASE=staged", "closed"),
+    ("J_PHASE=restarted", "closed"),
+    ("J_PHASE=rolled_back", "rolled_back"),
+    ("J_PHASE=committed", "committed"),
+    ("code=2", "closed"),
+    ("code=3", "closed"),
+]
+
+
+def _ends(how, refused):
+    if how.startswith("J_PHASE"):
+        run = f"REFUSED={refused}; journal_save; reconcile"
+        return f"count_switch; {how}; {{ {run}; }} > /dev/null"
+    fails = f"switch_to_target() {{ REFUSED={refused}; return $code; }}"
+    return f"J_TRIES=; {how}; {fails}; run_switch > /dev/null"
+
+
+@pytest.mark.parametrize("before", [0, 4])
+@pytest.mark.parametrize("how, phase", ENDS)
+def test_a_switch_something_else_ended_is_not_counted(tmp_path, how, phase, before):
+    result = _counted_switches(
+        tmp_path,
+        before,
+        [_ends(how, ""), "cat disk_tries; kv journal phase; kv journal tries"],
+    )
+    # With the retry nonce of the request that counted it.
+    kept = [f"1.2.3 {before} r-2"] if before and phase != "committed" else []
+    assert result.stdout.splitlines() == [*kept, phase, ""], result.stderr
+
+
+@pytest.mark.parametrize("before", [0, 4])
+@pytest.mark.parametrize("how, phase", ENDS)
+def test_a_try_that_cannot_be_taken_back_is_by_the_next_run(
+    tmp_path, how, phase, before
+):
+    """The record of the counts alone cannot be written: the transaction ends
+    all the same, its operator is told, and the next run that can puts the
+    count back, once."""
+    result = _counted_switches(
+        tmp_path,
+        before,
+        [
+            _ends(how, "disk_tries"),
+            # A run later, still refused.
+            "CLOCK=2; reconcile; echo $?",
+            "cat disk_tries; kv last at; kv journal phase; kv journal tries",
+            # Then written again, but for the journal; then it too.
+            "REFUSED=journal; reconcile; echo $?; cat disk_tries",
+            "REFUSED=; reconcile; echo $?; cat disk_tries",
+            "kv journal phase; kv journal tries",
+            ": > written; reconcile; echo $?; cat written",
+        ],
+    )
+    owed = 0 if phase == "committed" else before
+    kept = [f"1.2.3 {owed} r-2"] if owed else []
+    assert result.stdout.splitlines() == [
+        *("0", f"1.2.3 {before + 1} r-2", "1", phase, str(owed)),
+        *("0", *kept),
+        *("0", *kept, phase, ""),
+        "0",
+    ], result.stderr
+    assert f"tries of 1.2.3 back to {owed}" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "mode, owed, refused, starts, left",
+    [
+        # Neither could this one be counted.
+        ("update", "2", "disk_tries", False, 2),
+        ("switch", "2", "disk_tries", False, 2),
+        # An installer's is not, and its journal replaces that debt.
+        ("install", "2", "disk_tries", True, 3),
+        ("no-service", "2", "disk_tries", True, 3),
+        # Written again since the start of this run.
+        ("update", "2", "", True, 2),
+        # No debt: a damaged record, a count that did not move, none.
+        ("update", "x1", "", True, 3),
+        ("update", "3", "", True, 3),
+        ("update", "", "", True, 3),
+    ],
+)
+def test_a_switch_starts_once_the_try_before_it_is_settled(
+    tmp_path, mode, owed, refused, starts, left
+):
+    result = _counted_switches(
+        tmp_path,
+        3,
+        [
+            f"J_MODE={mode} J_TRIES={owed} J_PHASE=closed; journal_save",
+            f"REFUSED={refused}",
+            "switch_to_target() { echo started; return 2; }",
+            "run_switch; kv last reason; REFUSED=; reconcile",
+            "field_of disk_tries 1.2.3 2",
+        ],
+    )
+    assert result.stdout.splitlines() == [
+        *(["started"] if starts else []),
+        *("disk_space", str(left)),
+    ], result.stderr
+
+
+def test_a_count_that_never_moved_asks_for_no_write(tmp_path):
+    """The run died before it could count its switch, that record refused."""
+    result = _counted_switches(
+        tmp_path,
+        2,
+        [
+            "J_PHASE=staged; journal_save; REFUSED=disk_tries; reconcile; echo $?",
+            "cat disk_tries; kv journal phase; kv journal tries",
+        ],
+    )
+    assert result.stdout.splitlines() == ["0", "1.2.3 2 r-1", "closed", ""]
+
+
+def test_a_try_a_full_disk_ended_is_never_taken_back(tmp_path):
+    names = "valid_uint field_of kv replace_line state_write disk_tries forget_switch"
+    names += " clear_disk_tries counted_switch count_switch set_aside_for_disk"
+    names += " journal_load journal_save last_record finish_rolled_back reconcile"
+    result = _sh(
+        "\n".join(
+            [
+                f"STATE_DIR={tmp_path} TARGET=1.2.3 REQ_RETRY= DISK_TRIES_MAX=5",
+                "J_MODE=update J_TARGET=1.2.3 J_FROM=1.2.2 J_FINISHED=0",
+                "J_REASON=disk_space J_RESULT=failed J_PHASE=rolled_back J_TRIES=2",
+                *(
+                    f"{name}() {{ :; }}"
+                    for name in "recover_replaced drop_way_back back_off_doubling log now".split()
+                ),
+                *(_function(name) for name in names.split()),
+                f"echo '1.2.3 2 -' > {tmp_path}/disk_tries",
+                "count_switch; journal_save; reconcile; echo $?; reconcile; echo $?",
+                f"cat {tmp_path}/disk_tries; kv {tmp_path}/journal finished",
+            ]
+        )
+    )
+    assert result.stdout.splitlines() == ["0", "0", "1.2.3 3 -", "1"], result.stderr
+
+
 def _switch_until_the_journal(tmp_path, brings, refuses=False):
     """switch_to_target from its start to its first journal write, which
     stands for the switch here: nothing live has changed before it."""

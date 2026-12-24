@@ -1190,15 +1190,23 @@ count_switch() {
     replace_line disk_tries "$TARGET" "$TARGET $((J_TRIES + 1)) ${REQ_RETRY:--}"
 }
 
-# The count as it was before this switch: the same however often a run that
-# cannot close the transaction comes back here.
+# The count as it was before this switch, however often a run comes back here,
+# and J_TRIES empty: nothing left to put back. Refused, it keeps its value,
+# which the closing journal records: the transaction ends all the same, and
+# the next run puts the count back before anything else (reconcile).
 forget_switch() {
     valid_uint "$J_TRIES" || return 0
-    if [ "$J_TRIES" -gt 0 ]; then
-        replace_line disk_tries "$J_TARGET" "$J_TARGET $J_TRIES $(field_of disk_tries "$J_TARGET" 3)" || true
-    else
-        clear_disk_tries "$J_TARGET" || true
+    if [ "$(disk_tries "$J_TARGET")" -gt "$J_TRIES" ]; then
+        if [ "$J_TRIES" -gt 0 ]; then
+            replace_line disk_tries "$J_TARGET" "$J_TARGET $J_TRIES $(field_of disk_tries "$J_TARGET" 3)"
+        else
+            clear_disk_tries "$J_TARGET"
+        fi || {
+            log "could not write ${STATE_DIR}/disk_tries: the next run puts the tries of ${J_TARGET} back to ${J_TRIES}"
+            return 0
+        }
     fi
+    J_TRIES=""
 }
 
 # DISK_TRIES_MAX switches to version $1 ended on a full disk: not tried again
@@ -3067,7 +3075,8 @@ finish_rolled_back() {
     last_record "$J_TARGET" "$J_FROM" "${J_RESULT:-rolled_back}" "$J_REASON" || return 1
     if [ "$J_REASON" = "disk_space" ] && counted_switch; then
         # Tried again by itself, less and less often, once there is room
-        # (room_for_switch), DISK_TRIES_MAX times in all.
+        # (room_for_switch), DISK_TRIES_MAX times in all: this one counts.
+        J_TRIES=""
         if set_aside_for_disk "$J_TARGET"; then
             say_set_aside "$J_TARGET"
         else
@@ -3100,7 +3109,8 @@ finish_commit() {
     raise_high_water "$J_TARGET" || return 1
     clear_failed "$J_TARGET" || return 1
     clear_backoff "$J_TARGET" || return 1
-    clear_disk_tries "$J_TARGET" || return 1
+    J_TRIES=0
+    forget_switch
     drop_way_back
     fc_rel="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater"
     fc_active=$(kv "${STATE_DIR}/updater_version" version)
@@ -3417,6 +3427,11 @@ reconcile_roll_back() {
 reconcile() {
     recover_replaced
     journal_load
+    if valid_uint "$J_TRIES" && { [ "$J_PHASE" = "closed" ] || [ "$J_FINISHED" = "1" ]; }; then
+        # The try an ended switch could not take back.
+        forget_switch
+        [ -n "$J_TRIES" ] || journal_save || true
+    fi
     case "$J_PHASE" in
         "" | closed) return 0 ;;
         staged)
@@ -3536,7 +3551,10 @@ refuse_for_disk() {
 
 # Move to version TARGET (release dir STAGED_DIR, staged or committed).
 run_switch() {
-    if counted_switch && ! room_for_switch; then
+    # A try of an earlier switch still to take back: once more now, else this
+    # one could not be counted either.
+    forget_switch
+    if counted_switch && { ! room_for_switch || valid_uint "$J_TRIES"; }; then
         refuse_for_disk
         return 1
     fi
@@ -3583,7 +3601,7 @@ run_switch() {
         log "switching to ${J_TARGET} failed before anything changed"
         drop_way_back
         discard_staged
-        # Once that made room. Still refused, it stays one too high: closed anyway.
+        # Once that made room.
         forget_switch
         rs_live=$(release_dir_of "$J_FROM_LINK")
         if [ -n "$rs_live" ]; then
