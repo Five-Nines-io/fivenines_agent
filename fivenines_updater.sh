@@ -1970,7 +1970,10 @@ prepare_way_back() {
     if [ -n "$J_FROM_LINK" ]; then
         make_link "$J_FROM_LINK" "${LAUNCHER}.fivenines-back" || return 1
     fi
-    if [ "$J_UNIT_SAVED" = "1" ]; then
+    # The definition, when the release brings another one: a directory that
+    # takes no file (immutable, read-only) refuses no other switch.
+    pwb_unit="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater/${RELEASE_UNIT}"
+    if [ "$J_UNIT_SAVED" = "1" ] && [ -f "$pwb_unit" ] && ! same_content "$pwb_unit" "$AGENT_UNIT"; then
         # Not executable until it is in place: OpenRC takes any executable
         # file in its directory for a service.
         copy_file "${STATE_DIR}/previous-unit" "${AGENT_UNIT}.fivenines-back" 644 || return 1
@@ -2621,6 +2624,11 @@ await_health() {
             H_VERDICT=crash_loop
             ah_decided=1
         fi
+        # Before the lock's last check: this write may take seconds.
+        if [ -z "$ah_decided" ] && [ -n "$ah_watch" ] && [ -z "$AH_NO_ROOM" ] && agent_out_of_room; then
+            AH_NO_ROOM=1
+            log "the agent's account has no room to write in ${AGENT_CONFIG_DIR}"
+        fi
         # Checked after the pass too when it decided: a commit or a rollback
         # is never made without the lock.
         if ! keep_lock; then
@@ -2629,10 +2637,6 @@ await_health() {
         fi
         if [ -n "$ah_decided" ]; then
             return 0
-        fi
-        if [ -n "$ah_watch" ] && [ -z "$AH_NO_ROOM" ] && agent_out_of_room; then
-            AH_NO_ROOM=1
-            log "the agent's account has no room to write in ${AGENT_CONFIG_DIR}"
         fi
         ah_up=$(uptime_s)
         if [ "$INIT" = "user" ] && valid_uint "$ah_up"; then

@@ -8,13 +8,18 @@ orphans.
 import os
 import re
 import subprocess
+import sys
 
 import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="runs a shell script")
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 with open(os.path.join(_ROOT, "fivenines_updater.sh")) as _f:
     UPDATER = _f.read()
+with open(os.path.join(_ROOT, "fivenines_uninstall.sh")) as _f:
+    UNINSTALLER = _f.read()
 
 
 def test_the_list_names_every_record_written():
@@ -37,8 +42,8 @@ ROOM_DIRS = {
 }
 
 
-def _function(name):
-    return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", UPDATER, re.M | re.S).group(0)
+def _function(name, script=UPDATER):
+    return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S).group(0)
 
 
 def _sh(script):
@@ -104,3 +109,92 @@ def test_a_switch_that_met_a_full_disk_makes_room_before_it_puts_its_count_back(
     refused = _function("run_switch").split('if [ "$rs_rc" -eq 2 ]; then\n')[1]
     refused = refused.split("        return 1\n")[0]
     assert refused.index("discard_staged") < refused.index("forget_switch")
+
+
+def _switch_until_the_journal(tmp_path, brings, refuses=False):
+    """switch_to_target from its start to its first journal write, which
+    stands for the switch here: nothing live has changed before it."""
+    state, release = tmp_path / "state", tmp_path / "r/x/agent/updater"
+    units = tmp_path / "units"
+    for directory in (state, release, units):
+        directory.mkdir(parents=True)
+    (units / "agent.service").write_text("unit A")
+    (release / "agent.service").write_text(brings)
+    if refuses:
+        units.chmod(0o555)
+        if os.access(units, os.W_OK):
+            pytest.skip("this account writes in any directory")
+    result = _sh(
+        "\n".join(
+            [
+                f"STATE_DIR={state} RELEASES_DIR={tmp_path / 'r'} J_DIR=x",
+                f"AGENT_UNIT={units / 'agent.service'} RELEASE_UNIT=agent.service",
+                f"BINARY_NAME=agent LAUNCHER={tmp_path / 'agent'} USER_MODE=1",
+                "read_progress() { :; }; live_target() { echo /r/old; }",
+                "swap_launcher() { echo switched; }",
+                'journal_save() { echo "$J_PHASE"; return 1; }',
+                'compute_sha256() { sha256sum < "$1"; }',
+                _function("same_content"),
+                _function("copy_file"),
+                _function("make_link"),
+                _function("drop_way_back"),
+                _function("prepare_way_back"),
+                _function("switch_to_target"),
+                "switch_to_target",
+            ]
+        )
+    )
+    units.chmod(0o755)
+    assert result.returncode == 2
+    assert (units / "agent.service").read_text() == "unit A"
+    return result.stdout, (units / "agent.service.fivenines-back").exists()
+
+
+@pytest.mark.parametrize("brings, prepared", [("unit A", False), ("unit B", True)])
+def test_the_way_back_of_the_unit_is_for_a_release_that_changes_it(
+    tmp_path, brings, prepared
+):
+    assert _switch_until_the_journal(tmp_path, brings) == ("switching\n", prepared)
+
+
+@pytest.mark.parametrize("brings, reached", [("unit A", "switching\n"), ("unit B", "")])
+def test_a_unit_directory_that_takes_no_file_stops_only_a_switch_that_changes_the_unit(
+    tmp_path, brings, reached
+):
+    """It stops before the journal: nothing to roll back, nothing changed."""
+    switched = _switch_until_the_journal(tmp_path, brings, refuses=True)
+    assert switched == (reached, False)
+
+
+def test_nothing_that_takes_time_follows_the_last_check_of_the_lock():
+    """The agent's room is probed by a write, which may take seconds."""
+    loop = _function("await_health").split("while :; do\n")[1]
+    assert loop.count("agent_out_of_room") == 1
+    assert loop.index("agent_out_of_room") < loop.rindex("if ! keep_lock; then")
+
+
+@pytest.mark.parametrize("made", ["link", "directory"])
+def test_the_uninstaller_removes_the_way_back_only_when_it_is_a_link(tmp_path, made):
+    way_back = tmp_path / "fivenines_agent.fivenines-back"
+    if made == "link":
+        way_back.symlink_to("/nowhere")
+    else:
+        way_back.mkdir()
+        (way_back / "notes").write_text("the operator's")
+    result = _sh(
+        "\n".join(
+            [
+                'chown() { :; }; id() { return 1; }; step_failed() { echo "$1"; }',
+                'remove_as_owner() { rm -rf "$1"; }',
+                _function("remove_agent_entries", UNINSTALLER),
+                f"remove_agent_entries {tmp_path}",
+            ]
+        )
+    )
+    assert (result.returncode, result.stderr) == (0, ""), result.stdout
+    if made == "link":
+        assert not os.path.lexists(way_back)
+        assert result.stdout.endswith("itself is left in place, empty.\n")
+    else:
+        assert (way_back / "notes").read_text() == "the operator's"
+        assert result.stdout.endswith("else it holds: fivenines_agent.fivenines-back\n")

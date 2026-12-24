@@ -540,8 +540,14 @@ remove_agent_entries() {
     "$rae_dir"/fivenines-agent-alpine-arm64 "$rae_dir"/release_version \
     "$rae_dir"/release_version.fivenines-new "$rae_dir"/run_agent.sh \
     "$rae_dir"/.fivenines-old.?????? "$rae_dir"/.fivenines-new.??????; do
-    # The two holders are directories install_agent_tree made (mktemp -d).
+    # The two holders are directories install_agent_tree made (mktemp -d);
+    # the way back is a link.
     case "${rae_entry##*/}" in
+      fivenines_agent.fivenines-back)
+        if [ ! -L "$rae_entry" ]; then
+          continue
+        fi
+        ;;
       .fivenines-old.* | .fivenines-new.*)
         if [ -L "$rae_entry" ] || [ ! -d "$rae_entry" ]; then
           continue
