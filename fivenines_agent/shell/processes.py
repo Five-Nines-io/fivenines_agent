@@ -29,10 +29,12 @@ GONE = (FileNotFoundError, ProcessLookupError)
 # In systemd's own hierarchy: the one that it names, or on newer machines the only one.
 NAMED = re.compile(rb"^[0-9]+:name=systemd:(.*)$", re.MULTILINE)
 UNIFIED = re.compile(rb"^0::(.*)$", re.MULTILINE)
-# The unit of a session, and those of logins, where `sudo -i` and `su -` go. The root of
-# all is no unit: a dead one is shown there, and one whose first thread ended.
+# The unit of a session, and that of a login, where `sudo -i` and `su -` go: what a user's
+# own manager holds, a container of theirs, is not in one. The root of all is no unit: a
+# dead one is shown there, and one whose first thread ended.
 OURS = re.compile(
-    rb"/((?:[^/]+\.slice/)*fivenines-shell@[^/]+\.service(?:/.*)?|user\.slice(?:/.*)?)?"
+    rb"/((?:[^/]+\.slice/)*fivenines-shell@[^/]+\.service(?:/.*)?"
+    rb"|user\.slice/user-[0-9]+\.slice/session-[^/]+\.scope(?:/.*)?)?"
 )
 
 
@@ -66,7 +68,7 @@ def _place_of(pid: int | str) -> bytes:
 
 def ends_with_sessions(pid: int) -> bool:
     """Whether it is where a session puts what it starts, or where this program is. If
-    not, root has put it in another unit. An error of `GONE`: it ended."""
+    not, it was put in another unit. An error of `GONE`: it ended."""
     place = _place_of(pid)
     return OURS.fullmatch(place) is not None or place == _place_of("self")
 

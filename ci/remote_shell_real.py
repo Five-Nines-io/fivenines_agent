@@ -13,7 +13,6 @@ This program plays the agent, as its account, with the relay, the page and the
 server that stores of the tests behind it. PYTHON needs `cryptography`.
 """
 
-import contextlib
 import os
 import pathlib
 import pwd
@@ -326,20 +325,11 @@ def a_program_that_is_killed():
     print("=== the program itself is killed", flush=True)
     agent = session()
     starts_what_stays(agent)
-    # With the logins, as after `sudo -i`: only the audit's number tells it.
-    away = "sudo -n systemd-run --scope --slice=user.slice setsid sleep 1001"
-    runs(agent, f"({away} > /dev/null 2>&1 &)")
     unit = instances()[0]
-
-    def escaped():
-        found = []
-        for pid in said("pgrep", "-fx", "(/usr/bin/)?sleep 1001").split():
-            with contextlib.suppress(OSError):  # it ended meanwhile
-                if unit not in pathlib.Path(f"/proc/{pid}/cgroup").read_text():
-                    found.append(pid)
-        return found
-
-    wait_for(escaped)
+    # In a login of root's: only the audit's number tells it.
+    runs(agent, "(sudo -n -i setsid sleep 1001 > /dev/null 2>&1 &)")
+    wait_for(lambda: _sleeps(1001))
+    says_where_logins_are(1001)
     os.kill(int(show("MainPID", unit)), signal.SIGKILL)
     agent.end()
     wait_for(lambda: not instances(), 30)
@@ -356,6 +346,30 @@ def a_program_that_is_killed():
     leaves_nothing("after a kill")
 
 
+def _sleeps(number):
+    return said("pgrep", "-fx", f"sleep {number}")
+
+
+def _in_time(number):
+    try:
+        wait_for(lambda: _sleeps(number))
+    except TimeoutError:
+        return False
+    return True
+
+
+def _place_of(number):
+    return pathlib.Path(f"/proc/{_sleeps(number)}/cgroup").read_text()
+
+
+def says_where_logins_are(number):
+    place = _place_of(number)
+    if re.search(r"/user\.slice/user-0\.slice/session-[^/]+\.scope$", place, re.M):
+        print("    `sudo -i` has a unit of its own", flush=True)
+    else:
+        print(f"    NO pam_systemd here, `sudo -i` stays: {place}", flush=True)
+
+
 # As Proxmox starts a virtual machine: the one that asks systemd for a scope waits until
 # it is in it, then starts the machine and ends.
 START_MACHINE = """#!/bin/sh
@@ -370,19 +384,19 @@ WITHOUT_A_UNIT = """#!/bin/sh
 setsid sleep $1 > /dev/null 2>&1 < /dev/null &
 """
 MACHINES, CONTROLS = ("2001", "2002"), ("3001", "3002")
+# A container that another user starts without root, in a unit of their own manager.
+BOB, CONTAINER = "fivenines-bob", "2003"
+AS_BOB = f"sudo -n -i -u {BOB} systemd-run --user --scope"
 
 
-def _sleeps(number):
-    return said("pgrep", "-fx", f"sleep {number}")
-
-
-def _place_of(number):
-    return pathlib.Path(f"/proc/{_sleeps(number)}/cgroup").read_text()
+def _has_managers():
+    """Before 238 the manager of a user cannot take a process of another unit."""
+    return int(said("systemctl", "--version").split()[1].split(".")[0]) >= 238
 
 
 def starts_machines(agent):
-    """One with `sudo`, one in the login of root that `sudo -i` opens, and the same
-    without a unit of their own."""
+    """One with `sudo`, one in the login of root that `sudo -i` opens, the same without a
+    unit of their own, and a container of another user."""
     for name, text in ("machine", START_MACHINE), ("control", WITHOUT_A_UNIT):
         write(pathlib.Path(f"/var/tmp/start_{name}"), text, 0o755)
     for name, numbers in ("machine", MACHINES), ("control", CONTROLS):
@@ -391,21 +405,35 @@ def starts_machines(agent):
             wait_for(lambda: _sleeps(number))
     for number in MACHINES:
         assert "/qemu.slice/" in _place_of(number), _place_of(number)
-    login = "/user.slice/" in _place_of(CONTROLS[1])
-    print(f"    `sudo -i` is {'' if login else 'not '}in user.slice", flush=True)
+    says_where_logins_are(CONTROLS[1])
+    if not _has_managers():
+        print("SKIP: a container of another user: systemd is too old", flush=True)
+        return
+    if not said("getent", "passwd", BOB):
+        subprocess.run(["useradd", "-m", "-s", "/bin/bash", BOB], check=True)
+        # Their manager stays when their login ends, as such containers need.
+        subprocess.run(["loginctl", "enable-linger", BOB], check=True)
+        manager = f"user@{pwd.getpwnam(BOB).pw_uid}.service"
+        wait_for(lambda: show("ActiveState", manager) == "active", 60)
+    seen = runs(agent, f"{AS_BOB} /var/tmp/start_control {CONTAINER} 2>&1")
+    check("a container of another user has started", _in_time(CONTAINER), seen)
+    place = _place_of(CONTAINER)
+    assert "/user@" in place, place
 
 
 def machines_go_on(what):
     try:
-        for number in MACHINES:
+        for number in (*MACHINES, CONTAINER)[: 3 if _has_managers() else 2]:
             pid = _sleeps(number)
             state = pid and said("ps", "-o", "stat=", "-p", pid)
-            check(f"{what}: a virtual machine goes on", state[:1] == "S", state)
+            whose = "container of a user" if number == CONTAINER else "virtual machine"
+            check(f"{what}: a {whose} goes on", state[:1] == "S", state)
         left = [number for number in CONTROLS if _sleeps(number)]
         check(f"{what}: what has no unit of its own ended", not left, left)
     finally:
         for number in MACHINES:
             said("systemctl", "kill", "-s", "KILL", f"fivenines-test-{number}.scope")
+        said("pkill", "-KILL", "-fx", f"sleep {CONTAINER}")
 
 
 def a_virtual_machine():

@@ -402,7 +402,18 @@ SESSION_UNIT = "/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@0
         (f"12:pids:/\n1:name=systemd:{SCOPE}\n0::/", False),
         ("0::/system.slice/run-r12.scope", False),
         ("0::/system.slice/run-r12.scope (deleted)", False),
-        ("0::/user.slices", False),
+        ("0::/user.slice/user-0.slice/session-c1.scope/below", True),
+        ("0::/user.slice", False),
+        ("0::/user.slice/user-1000.slice", False),
+        # The manager of a user, with what it holds: a container of theirs.
+        ("0::/user.slice/user-1000.slice/user@1000.service/init.scope", False),
+        ("0::/user.slice/user-1000.slice/user@1000.service/app.slice/r.scope", False),
+        (
+            "0::/user.slice/user-1000.slice/user@1000.service/session-4.scope",
+            False,
+        ),
+        ("0::/user.slice/session-4.scope", False),
+        ("0::/user.slices/user-0.slice/session-4.scope", False),
         # A container has its own systemd, and it gives the same names.
         (f"0::/lxc/100/ns{SESSION_UNIT}.service", False),
         ("0::/lxc/100/ns/user.slice/user-0.slice/session-1.scope", False),
