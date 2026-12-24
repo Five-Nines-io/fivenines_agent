@@ -47,6 +47,8 @@ class World:
 
     def wait(self, timeout):
         self.waits.append(timeout)
+        # A loop that no longer moves on fails, it does not hang.
+        assert len(self.waits) < 10_000 * len(self.starts)
         # A wait that short still takes some time.
         self.now += max(timeout - self.wakes_early, 0.00005)
         return self.stopped
@@ -61,6 +63,8 @@ class World:
         def collect_from(data, start):
             on_tick(len(self.starts))
             self.starts.append(start)
+            # The last one, whatever becomes of its payload.
+            self.stopped = len(self.starts) >= ticks
             self.real_starts.append(self.now)
             collect_metrics(data, start)
 
@@ -81,7 +85,6 @@ class World:
             if isinstance(payload, QueuedPayload):
                 assert payload.waiting_since == self.starts[-1]
                 self.ends.append(self.now)
-                self.stopped = len(self.starts) == ticks
 
         agent._collect_metrics = collect_from
         agent.health_records = MagicMock()
@@ -103,6 +106,8 @@ class World:
             with pytest.raises(SystemExit) as stopped:
                 agent.run()
         assert stopped.value.code == 0
+        assert len(self.starts) == ticks
+        assert len(self.ends) == ticks - (self.unpackable is not None)
         return gaps(self.starts)
 
 
@@ -183,9 +188,9 @@ def test_a_clock_set_forward_or_back_moves_no_tick(jump):
     assert world.run(5, set_the_clock) == pytest.approx([60.0] * 4)
 
 
-def test_a_payload_that_cannot_be_packed_keeps_the_rhythm():
+@pytest.mark.parametrize("lost", [2, 4])
+def test_a_payload_that_cannot_be_packed_keeps_the_rhythm(lost):
     world = World(interval=60, collecting=1.0, packing=2.0)
-    world.unpackable = 2
+    world.unpackable = lost
+    # That tick's payload is lost, not its turn: run() counts both.
     assert world.run(4) == pytest.approx([60.0] * 3)
-    # The second tick's payload is lost, not its turn.
-    assert len(world.ends) == 3

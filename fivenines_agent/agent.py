@@ -1143,8 +1143,8 @@ class Agent:
 
     def _wait_interval(self, start):
         """Sleep until one interval after `start`, the tick's own, or until
-        shutdown, and never less than 0.1s. The packing of the payload, which
-        running_time leaves out, is a part of the tick.
+        shutdown, with a rest of 0.1s when less than that is left. The packing
+        of the payload, which running_time leaves out, is a part of the tick.
 
         It ends on the comparison the SNMP polls, the checks and the
         node_exporter reads make between two starts, `now - start >= interval`:

@@ -282,7 +282,11 @@ def test_a_page_shorter_than_it_said_is_cut():
         (b"SSH-2.0-OpenSSH_9.6\r\n", "not_node_exporter"),
         # Closed without a byte.
         (b"", "http_error"),
-        (ok(b"node_load1 1\n" * 700_000), "too_large"),
+        # Long lines: it is the size that counts, and short ones take seconds.
+        (
+            ok(b"node_load1 1\n" + (b"# " + b"x" * 1_000 + b"\n") * 9_000),
+            "too_large",
+        ),
     ],
     ids=lambda value: value if isinstance(value, str) else "",
 )
@@ -523,24 +527,66 @@ def test_a_server_that_wants_a_certificate_of_ours(cert, trusted):
     assert server.requests == []
 
 
-# Python 3.11.0 to 3.11.2 (Debian 12's) makes OpenSSL 3 take a connection closed
-# without TLS's own goodbye for one that ended well, so that nothing is left to
-# see. The agent's binaries carry a later one.
-@pytest.mark.skipif(
-    bool(
-        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).options
-        & getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
-    ),
-    reason="this Python hides a TLS connection cut short",
-)
-def test_a_page_cut_inside_tls(cert, trusted):
+class SslThatHidesACut:
+    """The ssl module as Python 3.11.0 to 3.11.2 (Debian 12's) has it: every
+    context made takes a connection closed without TLS's own goodbye for one
+    that ended well."""
+
+    def __getattr__(self, name):
+        return getattr(ssl, name)
+
+    @staticmethod
+    def _hiding(context):
+        context.options |= getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+        return context
+
+    def create_default_context(self, **how):
+        return self._hiding(ssl.create_default_context(**how))
+
+    def SSLContext(self, protocol):
+        return self._hiding(ssl.SSLContext(protocol))
+
+
+@pytest.mark.parametrize("verify", [True, False])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_page_cut_inside_tls(cert, trusted, monkeypatch, hidden, verify):
+    if hidden:
+        monkeypatch.setattr(reading, "ssl", SslThatHidesACut())
+
     def cut(connection):
         connection.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + PAGE)
         # Closed without TLS's own goodbye.
         raise OSError
 
     with ExporterServer(cut, cert[0]) as server:
-        assert read(server.port, scheme="https") == failed("http_error")
+        answer = read(server.port, scheme="https", verify_ssl=verify)
+    assert answer == failed("http_error")
+
+
+@pytest.mark.parametrize(
+    "kind, reason, error",
+    [
+        # How those same Pythons name a cut: no SSLEOFError.
+        (ssl.SSLError, "UNEXPECTED_EOF_WHILE_READING", "http_error"),
+        # OpenSSL 1.1.1 gives no such reason.
+        (ssl.SSLEOFError, None, "http_error"),
+        (ssl.SSLZeroReturnError, None, "http_error"),
+        (ssl.SSLError, "TLSV13_ALERT_CERTIFICATE_REQUIRED", "tls_error"),
+        (ssl.SSLError, None, "tls_error"),
+    ],
+)
+def test_what_tls_says_once_it_is_set_up(
+    cert, trusted, monkeypatch, kind, reason, error
+):
+    def get(_sock, _target):
+        said = kind(1, "said by OpenSSL")
+        if reason is not None:
+            said.reason = reason
+        raise said
+
+    monkeypatch.setattr(reading, "_get", get)
+    with ExporterServer(b"", cert[0]) as server:
+        assert read(server.port, scheme="https") == failed(error)
 
 
 def test_authorities_that_cannot_be_loaded_are_our_trouble(monkeypatch):
