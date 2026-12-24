@@ -231,6 +231,24 @@ def test_a_paused_deployment_scaled_to_0():
     assert (row["desired"], row["paused"]) == (0, True)
 
 
+@pytest.mark.parametrize(
+    "images",
+    [
+        ["reg.example/xapp-controller:1", "reg.example/xapp-monitoring:1"],
+        ["reg.example/api:xapp-2026-12-23", "reg.example/api:xapp-2026-12-24"],
+        [f"reg.example/api:npm_{commit * 5}" for commit in ("0a1b2c3d", "4e5f6a7b")],
+        [
+            f"reg.example/api:glpat-rotator-{commit * 5}"
+            for commit in ("0a1b2c3d", "4e5f6a7b")
+        ],
+    ],
+)
+def test_two_images_that_begin_as_a_token_does_stay_two(images):
+    containers = [k.container(image=image) for image in images]
+    item = k.deployment(spec={"template": k.template(*containers)})
+    assert made("deployment", item)["images"] == images
+
+
 def test_images_are_listed_once_and_five_at_most():
     images = ["a:1", "a:1", "", "b", "c", "d", "e", "f"]
     containers = [k.container(image=image) for image in images]
@@ -239,9 +257,13 @@ def test_images_are_listed_once_and_five_at_most():
 
 
 def test_an_image_loses_what_is_not_its_name():
-    image = f"https://shop:{PLANTED}@registry.example.com/app:1"
-    item = k.deployment(spec={"template": k.template(k.container(image=image))})
-    assert made("deployment", item)["images"] == ["https://registry.example.com/app:1"]
+    address = "https://registry.example.com/app:1"
+    for image, left in (
+        (f"{address}?sig={PLANTED}", address),
+        (f"https://shop:{PLANTED}@registry.example.com/app:1", "[REDACTED]"),
+    ):
+        item = k.deployment(spec={"template": k.template(k.container(image=image))})
+        assert made("deployment", item)["images"] == [left]
 
 
 @pytest.mark.parametrize(
@@ -287,6 +309,19 @@ def test_a_statefulset_whose_last_copy_does_not_start(strategy, ready, rollout):
         status={"updatedReplicas": 3, "readyReplicas": ready, **revisions},
     )
     assert made("statefulset", item)["rollout"] == rollout
+
+
+@pytest.mark.parametrize("kind", ["statefulset", "daemonset"])
+@pytest.mark.parametrize(
+    "strategy, rollout", [("RollingUpdate", "progressing"), ("OnDelete", None)]
+)
+def test_a_version_that_kubernetes_has_not_seen_yet(kind, strategy, rollout):
+    """The counters are those of the version before it."""
+    item = getattr(k, kind)(
+        metadata={"generation": 2}, spec={"updateStrategy": {"type": strategy}}
+    )
+    row = made(kind, item)
+    assert (row["settled"], row["rollout"]) == (False, rollout)
 
 
 @pytest.mark.parametrize(

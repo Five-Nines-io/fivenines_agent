@@ -130,8 +130,9 @@ def test_socket_show_stat_success(monkeypatch):
     assert "BACKEND" in out
     assert bytes(sock.sent) == b"show stat\n"
     assert sock.connect_addr == "/run/haproxy/admin.sock"
-    # Each recv's timeout is the remaining wall-clock budget: >0 and <= _TIMEOUT.
-    assert sock.timeout is not None and 0 < sock.timeout <= haproxy._TIMEOUT
+    # Each recv's timeout is the remaining wall-clock budget: >0 and <= _TIMEOUT
+    # (1e-6: a clock that did not move between two reads gives back a rounded 5).
+    assert sock.timeout is not None and 0 < sock.timeout <= haproxy._TIMEOUT + 1e-6
     assert sock.closed
 
 

@@ -147,7 +147,6 @@ class Vault:
         return the Secret's data after it. VaultError too when the API answers
         200 without them: an admission webhook can change what is written, and
         a secret lost that way is missed at the next start only."""
-        self._version = None
         left = deadline - time.monotonic()
         if left <= CONNECT_TIMEOUT:
             raise VaultError(self._cannot("the API takes too long to answer"))
@@ -162,6 +161,9 @@ class Vault:
             token = read_token(os.path.join(self._account, "token"))
         except (OSError, ValueError):
             raise VaultError("Cannot read the service account's token") from None
+        # Once it is sent, only its answer says which version is there; a write
+        # that was not leaves the one that is known to the next.
+        self._version = None
         try:
             status, _headers, raw = send(
                 "PATCH",

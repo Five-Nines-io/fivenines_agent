@@ -167,8 +167,8 @@ class Loop:
         self._refused = False  # the last answer to it was a 401
         self._copy = False  # the next call enrolls as a copy
         # The secrets that got a 401, and no answer that knows them since, or
-        # gave way to another one. The mounted file can still hold one of them, which nobody put
-        # there since.
+        # gave way to another one. The mounted file can still hold one of them,
+        # which nobody put there since.
         self._spent = set()
         # The secret the server gave last, when another one found in the Secret
         # serves instead: another agent can have put it there, already replaced.

@@ -105,7 +105,7 @@ def test_run_enqueues_precompressed_payload(mock_ps, mock_cm, mock_dr, mock_sis)
     # Everything landing in the payload must be JSON-serializable.
     agent.permissions.get_reasons.return_value = {}
 
-    def stop_loop(_running_time):
+    def stop_loop(_start):
         agent_module.exit_event.set()
 
     agent._wait_interval = stop_loop
@@ -161,7 +161,7 @@ def test_run_dumps_payload_only_at_debug_level(
     agent._systemd_force_resend = False
     agent.permissions.get_reasons.return_value = {}
 
-    def stop_loop(_running_time):
+    def stop_loop(_start):
         agent_module.exit_event.set()
 
     agent._wait_interval = stop_loop
@@ -199,7 +199,7 @@ def test_run_survives_unserializable_payload(mock_ps, mock_cm, mock_dr, mock_sis
 
     mock_cm.side_effect = poison
 
-    def stop_loop(_running_time):
+    def stop_loop(_start):
         agent_module.exit_event.set()
 
     agent._wait_interval = stop_loop
@@ -216,6 +216,64 @@ def test_run_survives_unserializable_payload(mock_ps, mock_cm, mock_dr, mock_sis
 
     payload_calls = [c for c in agent.queue.put.call_args_list if c.args[0] is not None]
     assert payload_calls == []  # tick dropped, nothing enqueued
+
+
+@pytest.mark.parametrize("payload_too", [True, False])
+@patch("fivenines_agent.agent.systemd_inventory_sync", return_value=True)
+@patch("fivenines_agent.agent.dry_run", return_value=False)
+@patch("fivenines_agent.agent.collect_metrics")
+@patch("fivenines_agent.agent.packages_sync")
+def test_a_payload_the_debug_log_cannot_show_costs_that_line_alone(
+    mock_ps, mock_cm, mock_dr, mock_sis, capsys, monkeypatch, payload_too
+):
+    agent = make_agent()
+    agent.synchronizer.get_config.return_value = agent.config
+
+    if payload_too:
+
+        def collect(config, data, telemetry=None, permissions=None):
+            data["bad"] = object()  # not JSON-serializable
+
+        mock_cm.side_effect = collect
+    else:
+        dumps = MagicMock(side_effect=RecursionError("too deep"))
+        monkeypatch.setattr(agent_module, "json", MagicMock(dumps=dumps))
+    agent._wait_interval = lambda _start: agent_module.exit_event.set()
+    agent_module.exit_event.clear()
+    with patch.object(agent_module, "systemd_watchdog", None), patch(
+        "fivenines_agent.debug.log_level", return_value="debug"
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            agent.run()
+    assert exc_info.value.code == 0
+    assert "Payload not shown: " in capsys.readouterr().out
+    puts = [c.args[0] for c in agent.queue.put.call_args_list]
+    queued = [p for p in puts if isinstance(p, QueuedPayload)]
+    assert len(queued) == (0 if payload_too else 1)
+
+
+@patch("fivenines_agent.agent.systemd_inventory_sync", return_value=True)
+@patch("fivenines_agent.agent.dry_run", return_value=True)
+@patch("fivenines_agent.agent.collect_metrics")
+@patch("fivenines_agent.agent.packages_sync")
+def test_a_dry_run_that_cannot_show_its_payload_fails(
+    mock_ps, mock_cm, mock_dr, mock_sis, capsys
+):
+    # It is there to print it, and ci/test-distro.sh reads its exit code.
+    def collect(config, data, telemetry=None, permissions=None):
+        data["bad"] = object()  # not JSON-serializable
+
+    mock_cm.side_effect = collect
+    agent = make_agent()
+    agent.synchronizer.get_config.return_value = agent.config
+    agent_module.exit_event.clear()
+    with patch.object(agent_module, "systemd_watchdog", None), patch(
+        "fivenines_agent.debug.log_level", return_value="debug"
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            agent.run()
+    assert exc_info.value.code == 1
+    assert "Payload not shown" not in capsys.readouterr().out
 
 
 @patch("fivenines_agent.agent.systemd_inventory_sync", return_value=True)
@@ -239,7 +297,7 @@ def test_run_queues_a_non_finite_value_as_null(mock_ps, mock_cm, mock_dr, mock_s
 
     mock_cm.side_effect = collect
 
-    def stop_loop(_running_time):
+    def stop_loop(_start):
         agent_module.exit_event.set()
 
     agent._wait_interval = stop_loop
@@ -428,7 +486,8 @@ def test_run_exits_non_zero_when_stdout_fails_during_the_crash(
     agent.synchronizer.stop.assert_called_once_with()
     # Joined under the shared shutdown bound (#284), never without one.
     (timeout,) = agent.synchronizer.join.call_args.args
-    assert 0 < timeout <= agent_module.shutdown.JOIN_TIMEOUT
+    # (1e-6: (now + timeout) - now is rounded.)
+    assert 0 < timeout <= agent_module.shutdown.JOIN_TIMEOUT + 1e-6
     agent.queue.put.assert_called_with(None)
 
 
@@ -446,20 +505,30 @@ class _FakeExitEvent:
 
     def wait(self, timeout):
         self.waits.append(timeout)
-        self.clock[0] += timeout
+        # A real wait ends a little after its time, never on it to the last bit.
+        self.clock[0] += timeout + 1e-9
         return self.stop_after is not None and self.clock[0] >= self.stop_after
 
 
-def _wait_under_fake_clock(agent, running_time, stop_after=None):
-    clock = [0.0]
+def _wait_under_fake_clock(
+    agent, running_time, stop_after=None, logging=0.0, feeding=0.0
+):
+    clock = [float(running_time)]
     event = _FakeExitEvent(clock, stop_after)
+
+    def feed():
+        event.waits.append("feed")
+        clock[0] += feeding
+
     if agent._watchdog is not None:
-        agent._watchdog.notify.side_effect = lambda: event.waits.append("feed")
+        agent._watchdog.notify.side_effect = feed
     with patch.object(agent_module, "exit_event", event), patch.object(
         agent_module.time, "monotonic", lambda: clock[0]
+    ), patch.object(
+        agent_module, "log", lambda *_: clock.append(clock.pop() + logging)
     ):
-        agent._wait_interval(running_time)
-    return event.waits, clock[0]
+        agent._wait_interval(0.0)
+    return event.waits, clock[0] - running_time
 
 
 # Value: protects=#392: an interval of 90s or more is slept in slices of
@@ -488,7 +557,34 @@ def test_a_short_interval_is_one_wait_after_a_feed():
     agent.config = {"enabled": True, "interval": 5}
     agent._watchdog = MagicMock()
     events, _ = _wait_under_fake_clock(agent, 10.0)
-    assert events == ["feed", 0.1]
+    assert events == ["feed", pytest.approx(0.1)]
+
+
+@pytest.mark.parametrize("interval", [7, 100])
+def test_the_time_a_feed_takes_counts_in_the_interval(interval):
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": interval}
+    agent._watchdog = MagicMock()
+    events, slept = _wait_under_fake_clock(agent, 1.0, feeding=0.025)
+    assert slept == pytest.approx(interval - 1.0)
+    assert events[0::2] == ["feed"] * len(events[1::2])
+
+
+def test_a_feed_longer_than_what_is_left_is_followed_by_no_wait():
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": 5}
+    agent._watchdog = MagicMock()
+    events, slept = _wait_under_fake_clock(agent, 10.0, feeding=0.2)
+    assert events == ["feed"]
+    assert slept == pytest.approx(0.2)
+
+
+def test_what_the_wait_itself_logs_counts_in_the_interval():
+    agent = make_agent()
+    agent.config = {"enabled": True, "interval": 20}
+    events, slept = _wait_under_fake_clock(agent, 1.0, logging=0.005)
+    assert slept == pytest.approx(19.0)
+    assert events == [pytest.approx(19.0 - 2 * 0.005)]
 
 
 def test_a_shutdown_ends_the_sliced_wait():
@@ -504,8 +600,8 @@ def test_the_sliced_wait_works_without_a_watchdog():
     agent = make_agent()
     agent.config = {"enabled": True, "interval": 100}
     waits, slept = _wait_under_fake_clock(agent, 0)
-    assert waits == [30, 30, 30, 10]
-    assert slept == 100
+    assert waits == pytest.approx([30, 30, 30, 10])
+    assert slept == pytest.approx(100)
 
 
 # Value: protects=the watchdog is fed after the config fetch and between the

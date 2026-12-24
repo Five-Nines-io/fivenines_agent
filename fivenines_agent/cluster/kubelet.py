@@ -254,8 +254,9 @@ def _reduced(answer, name, certificate_end):
     node = obj(obj(answer).get("node"))
     if not node:
         raise ReadError("bad_json", "not a summary")
-    if node.get("nodeName") not in (None, name):
-        # Its address went from one machine to another.
+    if node.get("nodeName") != name:
+        # Its address went from one machine to another. A kubelet always names
+        # its node: what does not is something else.
         raise _AnotherNode
     disk, runtime = obj(node.get("fs")), obj(node.get("runtime"))
     image_disk = obj(runtime.get("imageFs"))
