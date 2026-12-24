@@ -343,8 +343,7 @@ def test_a_list_of_components_names_those_that_matter(tmp_path, capsys):
 # Publishing it
 
 
-SKOPEO = """#!{python}
-# A registry in a directory: a file for each tag, and one for each blob. What is
+SKOPEO = """# A registry in a directory: a file for each tag, and one for each blob. What is
 # in fail-WHAT is said that many times instead of doing WHAT; with "killed", it
 # says nothing.
 import hashlib, json, os, pathlib, sys
@@ -353,11 +352,11 @@ args = [arg for arg in sys.argv[1:] if not arg.startswith("--") and arg != "10m"
 what = "pull" if args[-1].startswith("dir:") else args[0]
 with open(here / "calls", "a") as calls:
     calls.write(what + " " + " ".join(sys.argv[1:]) + "\\n")
-fail = here / f"fail-{{what}}"
+fail = here / f"fail-{what}"
 if fail.exists():
     said, _, times = fail.read_text().partition("|")
     if int(times or 1) > 1:
-        fail.write_text(f"{{said}}|{{int(times) - 1}}")
+        fail.write_text(f"{said}|{int(times) - 1}")
     else:
         fail.unlink()
     if said == "killed":
@@ -389,7 +388,7 @@ if what == "list-tags":
         tags = ["0.0.1"]
     if (here / "stale").exists():
         tags.remove("1.2.3")
-    print(json.dumps({{"Repository": "it", "Tags": tags}}, indent=4))
+    print(json.dumps({"Repository": "it", "Tags": tags}, indent=4))
 elif what == "pull":
     if (here / "private").exists() and "--src-no-creds" in sys.argv:
         sys.exit("requested access to the resource is denied")
@@ -526,8 +525,11 @@ def registry(tmp_path, monkeypatch, certificate):
     (directory / "it:0.0.1").write_text("another version")
     skopeo = tmp_path / "bin/skopeo"
     skopeo.parent.mkdir()
-    skopeo.write_text(SKOPEO.format(python=sys.executable))
+    # Not after a #!, where a space would cut the path of this Python.
+    skopeo.write_text('#!/bin/sh\nexec "$PYTHON" "$0.py" "$@"\n')
     skopeo.chmod(0o755)
+    (tmp_path / "bin/skopeo.py").write_text(SKOPEO)
+    monkeypatch.setenv("PYTHON", sys.executable)
     monkeypatch.setenv("PATH", f"{skopeo.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("REGISTRY", str(directory))
     monkeypatch.setenv("SSL_CERT_FILE", str(certificate / "ca.crt"))
@@ -1028,6 +1030,7 @@ def test_a_registry_of_this_machine_has_no_certificate(tmp_path, registry):
 DOCKER = """#!/bin/sh
 echo "$*" >> "$LOG"
 case "$*" in *"${DOWN:-nothing is down}"*) exit 1 ;; esac
+eval "${THEN:-}"
 case "$1" in run) cat "$LOG" ;; esac
 while [ $# -gt 0 ]; do
   case "$1" in --buildkitd-config) cat "$2" ;; esac
@@ -1122,6 +1125,35 @@ def test_what_is_not_our_fault_says_so(tmp_path):
 
 
 @posix
+@pytest.mark.parametrize(
+    "what, during, then, status",
+    [
+        ("build", "nothing", "", 0),
+        ("build", "buildx build", "exit 1", 1),
+        ("build", "buildx build", "kill -TERM $PPID", 143),
+        ("load", "nothing", "", 0),
+        ("load", "copy", "exit 3", 3),
+        ("load", "load", "kill -INT $PPID", 130),
+        ("load", "load", "kill -HUP $PPID", 129),
+    ],
+)
+def test_nothing_temporary_is_left(tmp_path, what, during, then, status):
+    """However it ends, with the status that says so."""
+    temporary = tmp_path / "a tmp"
+    temporary.mkdir()
+    skopeo = tmp_path / "skopeo"
+    skopeo.write_text('#!/bin/sh\nexec "${0%skopeo}docker" "$@"\n')
+    skopeo.chmod(0o755)
+    there = 'ls "$TMPDIR" >> "$LOG"'
+    then = f'{there}; case "$*" in "{during}"*) {then} ;; esac'
+    options = {"TMPDIR": str(temporary), "THEN": then}
+    found, _out, calls = _shell(tmp_path, what, "it.tar", "name", **options)
+    assert found == status
+    # It lasted as long as the last command that can need it.
+    assert calls[-1].startswith("tmp.") and list(temporary.iterdir()) == []
+
+
+@posix
 def test_the_components_are_listed_without_a_network(tmp_path):
     (tmp_path / "it.tar").write_text("")
     out = tmp_path / "it.json"
@@ -1139,10 +1171,11 @@ def test_a_container_nobody_can_look_at_is_removed(
     tmp_path, monkeypatch, fails, status
 ):
     """Docker answers too late: with a container, or with none to remove."""
-    log = tmp_path / "log"
+    log = tmp_path / "a log"
+    monkeypatch.setenv("LOG", str(log))
     docker = tmp_path / "docker"
     docker.write_text(
-        f'#!/bin/sh\necho "$*" >> {log}\n[ "$1" != rm ] || exit {status}\n'
+        f'#!/bin/sh\necho "$*" >> "$LOG"\n[ "$1" != rm ] || exit {status}\n'
         f'[ "$1" != {fails} ] || exec sleep 20\n'
     )
     docker.chmod(0o755)
@@ -1200,11 +1233,14 @@ def test_only_its_own_container_is_removed(tmp_path, monkeypatch):
 @posix
 def test_a_probe_that_takes_too_long_is_killed(tmp_path, monkeypatch):
     mounts = [tmp_path / name for name in ("account", "key", "secret")]
-    pid = tmp_path / "pid"
-    command = ["sh", "-c", f"echo $$ > {pid}; exec sleep 60"]
+    pid = tmp_path / "a pid"
+    command = ["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", str(pid)]
     agent = kubernetes_image.Process(command, {}, dict(enumerate(mounts)))
     try:
+        end = time.monotonic() + 20
         while not pid.exists() or not pid.read_text():
+            assert agent.running(), f"it ended without its PID: {agent.log()}"
+            assert time.monotonic() < end, "it did not write its PID in 20 seconds"
             time.sleep(0.01)
         assert int(pid.read_text()) == agent.agent.pid
         monkeypatch.setattr(kubernetes_image, "PROBE_LIMIT", 1)

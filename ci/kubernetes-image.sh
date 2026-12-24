@@ -24,6 +24,14 @@ MIRROR=mirror.gcr.io
 PAUSES=${PAUSES-15 30 60}
 NOT_OURS="The agent is not at fault: run the job again."
 
+# What is temporary, removed however this ends, with the same exit status. After a
+# signal, the trap of EXIT runs because the signal's own trap exits.
+work=
+trap '[ -z "$work" ] || rm -rf "$work" || :' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 usage() {
   sed -n '5,11s/^# *//p' "$0" >&2
   exit 2
@@ -68,11 +76,11 @@ case $what in
     [ "$#" -eq 2 ] || usage
     version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
     [ -n "$version" ] || { echo "::error::pyproject.toml says no version"; exit 1; }
-    config=$(mktemp)
-    printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$MIRROR" > "$config"
+    work=$(mktemp -d)
+    printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$MIRROR" > "$work/buildkitd.toml"
     pull "$BUILDKIT"
     docker buildx create --name kubernetes-image --driver docker-container \
-      --driver-opt "image=$found" --buildkitd-config "$config" --bootstrap
+      --driver-opt "image=$found" --buildkitd-config "$work/buildkitd.toml" --bootstrap
     if ! again build "$1" "$2" "$version"; then
       echo "::error::The image could not be built. When the log above says that a download failed: $NOT_OURS"
       exit 1
@@ -90,9 +98,9 @@ case $what in
   load)
     [ "$#" -eq 2 ] || usage
     # Not every Docker reads an OCI archive.
-    directory=$(mktemp -d)
-    skopeo copy "oci-archive:$1" "docker-archive:$directory/image.tar:$2"
-    docker load -i "$directory/image.tar"
+    work=$(mktemp -d)
+    skopeo copy "oci-archive:$1" "docker-archive:$work/image.tar:$2"
+    docker load -i "$work/image.tar"
     ;;
   registry)
     pull "$REGISTRY"

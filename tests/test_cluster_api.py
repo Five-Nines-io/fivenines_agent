@@ -2,6 +2,8 @@
 
 import gc
 import json
+import socket
+import ssl
 import threading
 import time
 import weakref
@@ -151,6 +153,33 @@ def test_the_certificate_is_checked_against_the_clusters_ca(kubernetes, tmp_path
     unreachable = {"status": "unreachable", "error": "tls_error"}
     assert failure(server) == ("tls_error", "SSLError", unreachable)
     assert kubernetes.requests == []
+
+
+@pytest.mark.parametrize(
+    "address, code",
+    [
+        ("127.0.0.1", None),
+        ("192.0.2.77", 64),  # X509_V_ERR_IP_ADDRESS_MISMATCH
+        ("another CA", 20),  # X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY
+    ],
+)
+def test_the_certificates_have_no_other_fault(tmp_path, address, code):
+    """The checks of Python 3.13, whatever the one that runs this: what is
+    refused in these tests is for the reason they name."""
+    known = code == 20
+    certificates(tmp_path, *[] if known else [address])
+    with KubernetesApi(tmp_path) as running:
+        if known:
+            certificates(tmp_path)
+        context = ssl.create_default_context(cafile=tmp_path / "ca.crt")
+        context.verify_flags |= ssl.VERIFY_X509_STRICT
+        found = None
+        with socket.create_connection(("127.0.0.1", running.port), 10) as here:
+            try:
+                context.wrap_socket(here, server_hostname="127.0.0.1").close()
+            except ssl.SSLCertVerificationError as e:
+                found = e.verify_code
+        assert found == code
 
 
 def test_without_the_clusters_ca_nothing_is_sent(kubernetes, tmp_path):

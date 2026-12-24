@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlsplit
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from fivenines_agent.cluster import kubelet
 from fivenines_agent.cluster.api import ApiServer
@@ -29,8 +29,24 @@ def uid(name):
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
 
 
+def _key_usage(*allowed):
+    names = (
+        "digital_signature",
+        "content_commitment",
+        "key_encipherment",
+        "data_encipherment",
+        "key_agreement",
+        "key_cert_sign",
+        "crl_sign",
+        "encipher_only",
+        "decipher_only",
+    )
+    return x509.KeyUsage(**{name: name in allowed for name in names})
+
+
 def certificates(directory, *addresses):
-    """A CA and a server certificate for `addresses`, in `directory`."""
+    """A CA and a server certificate for `addresses`, in `directory`, with all
+    that Python checks from 3.13 on (VERIFY_X509_STRICT)."""
     ca_key, key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example-ca")])
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example-api")])
@@ -45,8 +61,11 @@ def certificates(directory, *addresses):
             not_valid_before=start,
             not_valid_after=CERTIFICATE_END,
         )
-        for extension in extensions:
-            builder = builder.add_extension(extension, critical=False)
+        by = x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key())
+        its = x509.SubjectKeyIdentifier.from_public_key(public_key)
+        for extension in (*extensions, its, by):
+            critical = isinstance(extension, (x509.BasicConstraints, x509.KeyUsage))
+            builder = builder.add_extension(extension, critical)
         return builder.sign(ca_key, hashes.SHA256()).public_bytes(
             serialization.Encoding.PEM
         )
@@ -56,6 +75,7 @@ def certificates(directory, *addresses):
             ca_name,
             ca_key.public_key(),
             x509.BasicConstraints(ca=True, path_length=None),
+            _key_usage("key_cert_sign", "crl_sign"),
         )
     )
     names = [
@@ -67,7 +87,14 @@ def certificates(directory, *addresses):
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         )
-        + certificate(name, key.public_key(), x509.SubjectAlternativeName(names))
+        + certificate(
+            name,
+            key.public_key(),
+            x509.BasicConstraints(ca=False, path_length=None),
+            _key_usage("digital_signature"),
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            x509.SubjectAlternativeName(names),
+        )
     )
     (directory / "token").write_text(TOKEN + "\n", encoding="ascii")
 
