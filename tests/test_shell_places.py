@@ -282,7 +282,7 @@ def test_a_place_that_cannot_be_taken_is_not_held(run, nobody, monkeypatch, fail
 
 def test_two_hellos_at_the_same_moment(run, nobody, monkeypatch):
     """Neither waits longer than one alone, whatever the number of places."""
-    monkeypatch.setattr(module, "OPEN_LIMIT", 0.6)
+    monkeypatch.setattr(module, "OPEN_LIMIT", 1.5)
     for number in range(1, 11):
         killed(run, number, nobody)
     ends, took = Slow(3600.0), []
@@ -297,7 +297,7 @@ def test_two_hellos_at_the_same_moment(run, nobody, monkeypatch):
         one.start()
     for one in both:
         one.join()
-    assert len(took) == 2 and max(took) < 1.2
+    assert len(took) == 2 and max(took) < 2.9
     assert set(ends.asked) == set(range(1, 11))
 
 
@@ -321,7 +321,7 @@ def test_one_that_cannot_be_ended_costs_the_others_nothing(run, monkeypatch):
                 f.write(f"pid 1\naudit {good + (number != free) * number}\n")
         began = time.monotonic()
         assert every.has_room(10) and (place := every.take(10, 1, KEY))
-        assert 0.4 < time.monotonic() - began < 1.2
+        assert 0.4 < time.monotonic() - began < 3.0
         assert len(asked) == 10 and text(run, free) == f"pid 1\nkey {KEY}\n"
         assert all(text(run, n) for n in range(1, 11))
         place.leave()

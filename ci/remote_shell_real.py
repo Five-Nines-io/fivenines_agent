@@ -546,7 +546,7 @@ def a_login_below_another_unit():
     away = f"systemd-run --scope --unit={unit} setsid {script}"
     runs(agent, f"(sudo -n {away} > /dev/null 2>&1 &)")
     try:
-        wait_for(lambda: _sleeps(4001))
+        wait_for(lambda: _sleeps(4001), 60)
         print(f"    it is in {_place_of(4001).splitlines()[-1]}", flush=True)
         agent.type("close")
         agent.end()

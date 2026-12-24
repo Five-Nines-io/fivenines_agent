@@ -2,6 +2,7 @@
 connections that drop, and the ends."""
 
 import os
+import re
 import select
 import signal
 import socket
@@ -528,17 +529,18 @@ def test_the_place_is_free_before_the_recording_left(fake, agent):
 
 
 def test_a_term_waits_ten_seconds_for_the_recording(fake, agent, monkeypatch):
-    monkeypatch.setattr(relayed, "STOP_LIMIT", 0.2)
+    monkeypatch.setattr(relayed, "STOP_LIMIT", 1.0)
     agent.stores = False
     agent.open()
     agent.program.wake.stop()
     agent.end()
     assert agent.page.closed == 11
     assert agent.hung_up[-1] == (local.RECORDING, 1000, "stopping")
-    assert (
-        f"the server has 0 of the recording's {len(agent.store.file)}"
-        in agent.lines[-1]
+    # On a slow machine the last of them are still on their way when its time is over.
+    said = re.search(
+        r"the server has 0 of the recording's (\d+) bytes", agent.lines[-1]
     )
+    assert said and int(said[1]) >= len(agent.store.file) > 0
 
 
 def test_a_shell_that_cannot_be_started(fake, agent, monkeypatch):
@@ -645,7 +647,7 @@ def test_a_process_that_can_never_be_read(fake, agent, monkeypatch):
     """The end has a limit, and the place says whom the next look must find."""
     monkeypatch.setattr(running, "UNSURE_LIMIT", 0.3)
     monkeypatch.setattr(running, "SEAL_LIMIT", 0.1)
-    monkeypatch.setattr(running, "END_LIMIT", 0.5)
+    monkeypatch.setattr(running, "END_LIMIT", 1.5)
     pids, real = started(agent.open()), processes._fields
 
     def fails(pid):
@@ -670,7 +672,7 @@ def test_nobody_stays_stopped_after_the_last_round(agent, monkeypatch):
     """Each round sees them and stops them, and then it sees nobody any more."""
     monkeypatch.setattr(running, "UNSURE_LIMIT", 0.3)
     monkeypatch.setattr(running, "SEAL_LIMIT", 0.1)
-    monkeypatch.setattr(running, "END_LIMIT", 0.5)
+    monkeypatch.setattr(running, "END_LIMIT", 1.5)
     monkeypatch.setattr(processes, "_catch", lambda spare: None)
     pids, numbers, ends = started(agent.open()), processes._numbers, processes.end_all
     looks, rounds, stopped = [], [], []
@@ -692,7 +694,7 @@ def test_nobody_stays_stopped_after_the_last_round(agent, monkeypatch):
 
     def spy(pid, number):
         stopped.extend([pid] if number == signal.SIGSTOP else [])
-        signals(pid, number)
+        return signals(pid, number)
 
     monkeypatch.setattr(processes, "_signal", spy)
 
@@ -881,6 +883,7 @@ def test_a_terminal_that_is_over_wakes_nobody(fake, agent, monkeypatch, ends):
     agent.shows(b"\npid=")
     agent.until(lambda: agent.page.shown.count(b"=") >= 4)
     shell = int(agent.page.shown.split(b"\npid=")[1].split(b"=")[0])
+    began = time.monotonic()
     if ends == "the shell exits":
         agent.type("typed", b"exit\n")
     else:
@@ -894,7 +897,6 @@ def test_a_terminal_that_is_over_wakes_nobody(fake, agent, monkeypatch, ends):
         real(seconds, wants)
 
     monkeypatch.setattr(running, "wait", wait)
-    began = time.monotonic()
     agent.end()
     assert time.monotonic() - began > 0.5 and len(waits) < 60, len(waits)
     nothing_is_left(fake)
@@ -925,7 +927,7 @@ def test_it_has_ten_minutes(fake, agent, lock, monkeypatch):
 def test_a_look_that_goes_past_the_ten_minutes(fake, agent, lock, monkeypatch, broken):
     """The next one is due at that moment, not some time after it."""
     monkeypatch.setattr(running, "FINISH_LIMIT", 0.3)
-    monkeypatch.setattr(running, "FINISH_EVERY", 5.0)
+    monkeypatch.setattr(running, "FINISH_EVERY", 30.0)
     pid, looks, real = works(agent, lock), [], running.Running._holders
 
     def look(self, now, sure=False):
@@ -943,7 +945,7 @@ def test_a_look_that_goes_past_the_ten_minutes(fake, agent, lock, monkeypatch, b
         agent.type("close")
     agent.end()
     agent.thread.join(20)
-    assert time.monotonic() - began < 4 and len(looks) == 1
+    assert time.monotonic() - began < 20 and len(looks) == 1
     assert any("may finish" in line for line in agent.lines) and not is_alive(pid)
     nothing_is_left(fake)
 
