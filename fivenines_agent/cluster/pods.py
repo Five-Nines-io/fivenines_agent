@@ -143,12 +143,17 @@ def pod(item, now, loops):
         "last_oom": kill
         and {"container": kill[1], "finished_at": values.moment(kill[0])},
     }
-    problem = _problem(item, row, now, loops.get(keys["uid"]))
-    if problem and problem["since"]:
-        # A node's clock can be ahead of this one: nothing began in the future.
-        problem["since"] = min(problem["since"], values.moment(now))
-    row["problem"] = problem
+    row["problem"] = _problem(item, row, now, loops.get(keys["uid"]))
     return row
+
+
+def hold(row, now):
+    """Hold the date of the row's problem to what can be: a node's clock can be
+    ahead of this one, and nothing began in the future, nor before its pod."""
+    problem = row["problem"]
+    if problem and problem["since"]:
+        since = min(problem["since"], values.moment(now))
+        problem["since"] = max(since, row["created_at"] or since)
 
 
 def _deleting_since(meta):

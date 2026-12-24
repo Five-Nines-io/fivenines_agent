@@ -633,6 +633,20 @@ def test_a_token_that_says_what_it_is_goes(token):
     assert token[4:16] not in image_name(f"reg.example/{token}/app:1")
 
 
+def test_what_only_looks_like_words_is_a_token():
+    for token in (
+        "glpat-Kubernetes-controller-x",
+        "glpat-kubernetes-1controller-x",
+        "glpat-kubernetes--controller-x",
+        "glpat-kubernetes-c0ntroller-xy",
+        # Slack's old ones can end with ten digits.
+        "xoxo-123456-234567-345678-0123456789",
+        # GitLab's for incoming mail have no capital.
+        "glimt-" + "abcdefghijklmnopqrstuvwx9",
+    ):
+        assert message(f"{token} refused") == "[REDACTED] refused"
+
+
 @pytest.mark.parametrize(
     "image",
     [
@@ -643,6 +657,12 @@ def test_a_token_that_says_what_it_is_goes(token):
         f"reg.example/shop/api:glagent-collector-{COMMIT}",
         f"reg.example/ops/glagent-kubernetes-controller:{COMMIT}",
         "reg.example/glance-api-ubuntu-jammy-with-a-long-tag:2026.1",
+        # Made of words, whatever they begin with.
+        f"reg.example/glpat-kubernetes-controller:{COMMIT}",
+        f"reg.example/glpat-kubernetes-controller:{COMMIT[::-1]}",
+        f"reg.example/hvs.release-controller-of-shop:v1.2@{DIGEST}",
+        "reg.example/shop/api:glpat-kubernetes-amd64-rc1",
+        f"reg.example/shop/api:hvs.release-of-the-shop-2026-12-23-{COMMIT}",
         "reg.example/hf_transformers_text_generation_inference:3",
         "reg.example/npm_proxy_cache_of_the_whole_company_x86:1",
         "reg.example/team/gho_st-writer:release-2026-12-23-build-1234567",
@@ -920,13 +940,30 @@ def test_any_other_config_text_stays(text):
         # A commit's id is no token; any other long run may be one.
         (f"reg.example/x:main-{COMMIT}",) * 2,
         ("reg.example/x:" + "aB3" * 20, "reg.example/x:[REDACTED_BLOB]"),
-        (f"reg.example/{COMMIT}:1", "reg.[REDACTED_BLOB]:1"),
-        (f"reg.example:5000/{COMMIT}/x:1", "reg.example:[REDACTED_BLOB]:1"),
-        (f"{COMMIT}/x:{COMMIT}", "[REDACTED_BLOB]:[REDACTED_BLOB]"),
+        (f"reg.example/{COMMIT}:1", "reg.example/[REDACTED_BLOB]:1"),
+        (f"reg.example:5000/{COMMIT}/x:1", "reg.example:5000/[REDACTED_BLOB]/x:1"),
+        # What tells two versions apart stays, whatever goes from the name.
+        (f"{COMMIT}/x:{COMMIT}", f"[REDACTED_BLOB]/x:{COMMIT}"),
+        (
+            f"reg/glpat-{RUN[:20]}:a-{COMMIT}{COMMIT[:24]}-{COMMIT}",
+            f"reg/[REDACTED]:a-{COMMIT}{COMMIT[:24]}-{COMMIT}",
+        ),
+        (f"reg/glpat-{RUN[:20]}@{DIGEST}", f"reg/[REDACTED]@{DIGEST}"),
+        (f"reg/x:glpat-{RUN[:20]}-{COMMIT}", f"reg/x:[REDACTED]{COMMIT}"),
+        (f"reg/x:{COMMIT}-{RUN}", f"reg/x:{COMMIT}-[REDACTED_BLOB]"),
+        (f"reg/{RUN}/{RUN}:1", "reg/[REDACTED_BLOB]/[REDACTED_BLOB]:1"),
+        (f"reg/x:v{COMMIT}", "reg/x:[REDACTED_BLOB]"),
+        (f"reg/x:{COMMIT}v", "reg/x:[REDACTED_BLOB]"),
+        # After a word that announces a secret, nothing does.
+        ("secret:5000/shop/x:1", "secret=[REDACTED]"),
+        ("reg/password:planted", "reg/password=[REDACTED]"),
+        ("password:planted/planted:1", "password=[REDACTED]"),
+        (f"password:planted/x:{COMMIT}", "password=[REDACTED]"),
         # A password can hold what ends a scheme.
         ("shop:planted://x@reg.example/x", "[REDACTED]"),
         ("app?sig=planted", "app"),
         ("a/" * 200, "[REDACTED_BLOB]"),
+        ("a/" * 200 + "x:1", "[REDACTED_BLOB]:1"),
         ("", None),
         (None, None),
     ],

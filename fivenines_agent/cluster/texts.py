@@ -114,7 +114,9 @@ _IMAGE_RE = re.compile(
     r"(@sha(256|512):[0-9a-f]{64,128})?"
 )
 # A commit's id, as a tag: it reads as a token, and says which version runs.
-_COMMIT_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}([0-9a-f]{24})?(?![0-9A-Za-z])")
+_COMMIT_RE = re.compile(
+    r"(?<![0-9A-Za-z])([0-9a-f]{40}(?:[0-9a-f]{24})?)(?![0-9A-Za-z])"
+)
 _SHA1_RE = re.compile(r"(?<![0-9A-Za-z])([0-9a-f]{40})(?![0-9A-Za-z])")
 
 # What the kubelet says of a container it cannot configure, when it names an
@@ -127,8 +129,7 @@ _CONFIG_RE = re.compile(
     r"|container's runAsUser breaks non-root policy "
 )
 
-# The tokens that say what they are, by what services put before them. Long
-# enough each that no name of an image reads as one.
+# The tokens that say what they are, by what services put before them.
 _TOKEN_RE = re.compile(
     r"(?<![0-9A-Za-z])"
     r"(?:"
@@ -159,6 +160,12 @@ _TOKEN_RE = re.compile(
     r"|SG\.[\w-]{16,}\.[\w-]{16,}"  # SendGrid
     r")"
 )
+
+# A name made of words is no token, whatever it begins with:
+# "glpat-kubernetes-controller-v2". A random one is made so about once in a
+# million at most, but for two kinds: Slack's old ones, whose last part can be
+# ten digits, and GitLab's for incoming mail, made without a capital.
+_WORDS_RE = re.compile(r"(?!xox|glimt-)(?:(?:[a-z]++[0-9]*+|[0-9]++)(?:[-_.]|\Z))+")
 
 PULL_FAILED = "Failed to pull image "
 # How a text begins that says what failed, when the rest of it cannot be shown.
@@ -213,8 +220,12 @@ def _without_tokens(text):
     """`text` without the tokens a known prefix begins. A commit's id is a part of
     none: what stands before it, and behind, is looked at alone."""
     parts = _SHA1_RE.split(text)
-    parts[::2] = [_TOKEN_RE.sub(_REDACTED, part) for part in parts[::2]]
+    parts[::2] = [_TOKEN_RE.sub(_token, part) for part in parts[::2]]
     return "".join(parts)
+
+
+def _token(match):
+    return match[0] if _WORDS_RE.fullmatch(match[0]) else _REDACTED
 
 
 def _redact(text):
@@ -266,14 +277,19 @@ def image_name(value):
         return None
     if len(value) > _READ_MAX:
         return _REDACTED
-    known = len(value) <= STRING_MAX and _IMAGE_RE.fullmatch(value)
-    if known and _without_tokens(value) == value:
-        # Piece by piece: a long path is no token.
-        *path, last = value.partition("@")[0].split("/")
+    if len(value) <= STRING_MAX and _IMAGE_RE.fullmatch(value):
+        # Piece by piece: a long path is no token, and what tells two versions
+        # apart stays whatever goes from the name.
+        image, at, digest = value.partition("@")
+        *path, last = _without_tokens(image).split("/")
         name, colon, tag = last.partition(":")
-        pieces = " ".join([*path, name + colon + _COMMIT_RE.sub("", tag)])
-        if redact(pieces) == pieces:
-            return value
+        first, *rest = _COMMIT_RE.split(tag)
+        rest[1::2] = map(redact, rest[1::2])
+        pieces = [*map(redact, path), redact(name + colon + first) + "".join(rest)]
+        cleaned = "/".join(pieces) + at + digest
+        if "=" not in cleaned:
+            return clean(cleaned, STRING_MAX)
+        # "password:x/y": what follows such a word goes, to the end.
     if "@" in _NO_USER_RE.sub("", value):
         return _REDACTED
     # One address, whatever it holds.

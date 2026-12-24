@@ -21,6 +21,7 @@ from tests.test_cluster_rows import checked
 
 def row_of(item, loops=()):
     row = pods.pod(item, NOW, dict(loops))
+    pods.hold(row, NOW)
     if isinstance(row["owner"], pods.Via):
         row["owner"] = {**row["owner"]._asdict(), "name": None}
     return checked("pod", row)
@@ -347,6 +348,21 @@ def test_nothing_began_in_the_future():
     """The clock of a node can be ahead of this pod's."""
     item = k.pod(status=stopped(waiting("ImagePullBackOff"), at=ago(-3)))
     assert row_of(item)["problem"]["since"] == ago(0)
+
+
+@pytest.mark.parametrize("created, since", [(-1, -1), (0, 0), (1, 0), (None, 0)])
+def test_nothing_began_before_its_pod(created, since):
+    """Made, by the API server's clock, after the time of the reading."""
+    made = {"creationTimestamp": None if created is None else ago(seconds=created)}
+    status = stopped(waiting("ImagePullBackOff"), at=ago(seconds=-3))
+    found = problem_of(metadata=made, status=status)
+    assert found["since"] == ago(seconds=since)
+
+
+def test_a_problem_that_nothing_dates():
+    status = stopped(waiting("ImagePullBackOff"), at="yesterday")
+    found = problem_of(metadata={"creationTimestamp": None}, status=status)
+    assert found["since"] is None
 
 
 def test_a_loop_whose_last_end_is_not_known():

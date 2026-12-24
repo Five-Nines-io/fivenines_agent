@@ -400,7 +400,7 @@ class _Pass:
 
     def _finish_pods(self):
         """Name each pod's workload, and remember since when pods loop."""
-        loops = self._between
+        loops, now = self._between, _now()
         for row in self._sections["pods"]["items"]:
             owner = row["owner"]
             if isinstance(owner, pods.Via):
@@ -408,7 +408,10 @@ class _Pass:
                 key = (row["namespace"], owner.uid)
                 row["owner"] = self._owners[owner.kind].get(key, gone)
             if row["problem"] and row["problem"]["code"] == "crash_loop":
+                # As Kubernetes dates it: held to this clock, it would keep the
+                # date of a clock that was late once.
                 loops[row["uid"]] = row["problem"]["since"]
+            pods.hold(row, now)
         self._reader.loops = loops
 
     def _replicasets(self, items, _kept):
