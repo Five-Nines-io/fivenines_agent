@@ -4,9 +4,11 @@
 # throwaway container:
 #
 #   gcc -static -O2 -o fake-agent ci/fake-agent.c
-#   docker run --rm -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
+#   docker run --rm --tmpfs /home/fivenines-test:exec,mode=755,size=512m,nr_inodes=10000 \
+#     -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
 #     debian:12 sh /src/ci/test-updater-user.sh /fake-agent
 #
+# The home is a small file system of its own, which one section fills.
 # As root it installs the tools and makes the user, then runs itself as that
 # user. Everything the user installers make lives where they put it
 # ($HOME/.local/fivenines, $HOME/.config/fivenines_agent); the updater, the
@@ -71,6 +73,8 @@ if [ "$(id -u)" -eq 0 ]; then
         else
             adduser -D -s /bin/sh "$TEST_USER"
         fi
+        # A home that was there before the account (--tmpfs) is root's.
+        chown "$TEST_USER" "/home/$TEST_USER"
     fi
     cp "$FAKE_BIN" /tmp/fake-agent-user
     chmod 755 /tmp/fake-agent-user
@@ -86,6 +90,8 @@ cd "$HOME" || exit 2
 SBX="$HOME/sbx"
 INST="$HOME/.local/fivenines"
 CFG="$HOME/.config/fivenines_agent"
+# What the last run printed.
+RUN_LOG="$SBX/last.log"
 PASS=0
 FAIL=0
 
@@ -97,8 +103,8 @@ pass() {
 fail() {
     FAIL=$((FAIL + 1))
     echo "FAIL: $1"
-    if [ -f "$SBX/last.log" ]; then
-        sed 's/^/    | /' "$SBX/last.log"
+    if [ -f "$RUN_LOG" ]; then
+        sed 's/^/    | /' "$RUN_LOG"
     fi
     echo "    agents: $(agent_pids | tr '\n' ' ')"
 }
@@ -176,9 +182,12 @@ kill_agents() {
 trap 'kill "$HTTP_PID" 2> /dev/null; kill_agents' EXIT
 sleep 1
 
-# The updater with its key, mirrors and timings replaced, and a crash hook:
-# journal_save kills the run once the file crash_at_<phase> exists.
+# The updater with its key, mirrors and timings replaced, and two hooks:
+# journal_save kills the run once the file crash_at_<phase> exists, and fills
+# the file system of the home once full_at_<phase> does: not a block nor an
+# inode left, which the user's own next writes prove ($FULL_PROOF).
 UPDATER="$SBX/updater.sh"
+FULL_PROOF=/tmp/fivenines-test-full.$$
 replace_key() {
     awk -v pub="$KEYS/test.pub" '
         /^release_signing_pubkey\(\) \{/ {
@@ -214,6 +223,21 @@ journal_save() {
         rm -f "$SBX/crash_at_\${J_PHASE}"
         kill -9 \$\$
     fi
+    if [ -f "$SBX/full_at_\${J_PHASE}" ]; then
+        rm -f "$SBX/full_at_\${J_PHASE}"
+        mkdir "$SBX/filler"
+        dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+        dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
+        : > "$SBX/filler/one"
+        dd if=/dev/zero of="$SBX/filler/one" bs=4096 count=1 2> "$FULL_PROOF"
+        (
+            fi=0
+            while : > "$SBX/filler/\$fi"; do
+                fi=\$((fi + 1))
+            done
+        ) 2>> "$FULL_PROOF"
+    fi
+    return 0
 }
 
 updater_main "\$@"
@@ -312,7 +336,7 @@ run_updater() {
     if [ "$#" -eq 0 ]; then
         set -- --once
     fi
-    timeout 180 sh "$INST/fivenines_updater.sh" "$@" > "$SBX/last.log" 2>&1 < /dev/null
+    timeout 180 sh "$INST/fivenines_updater.sh" "$@" > "$RUN_LOG" 2>&1 < /dev/null
 }
 
 status_of() {
@@ -784,7 +808,55 @@ rc=$?
 unset FIVENINES_ALLOW_DOWNGRADE
 check "the user's own downgrade below it: installed with a warning, the floor stays" "[ $rc -eq 0 ] && live_is 1.49.0 && grep -q 'older than 1.50.0' '$SBX/last.log' && floor_is 1.50.0"
 
+echo "=== a full disk while a release is judged ==="
+# The whole installation is on the home's file system: the updater's records,
+# the agent's and the release trees.
+tries_of() {
+    sed -n "s/^$1 //p" "$INST/updater/disk_tries" 2> /dev/null
+}
+no_way_back() {
+    [ ! -L "$INST/current.fivenines-back" ]
+}
+# A tick every 10 s, two needed: the first one alone is there when the disk
+# fills.
+make_release 1.52.0 slow
+if [ "$(stat -c '%d' "$HOME")" = "$(stat -c '%d' /)" ] || [ "$(df -Pk "$HOME" | awk 'NR == 2 { print $2 }')" -gt 1048576 ]; then
+    fail "$HOME is not a small file system of its own: nothing here fills another one"
+else
+    RUN_LOG=$(mktemp)
+    : > "$SBX/full_at_restarted"
+    request 1.52.0
+    run_updater
+    check "the disk was full: not a block, not an inode" "[ \"\$(grep -c 'No space left on device' '$FULL_PROOF')\" = 2 ]"
+    check "a healthy release that could not report: put back, one agent" "live_is 1.49.0 && no_way_back"
+    check "the server reads failed (disk_space), never rolled_back" "last_is 1.52.0 failed disk_space"
+    check "the release is not held: not in the failed set, one try counted" "! grep -q '^1.52.0 ' '$INST/updater/failed' && [ \"\$(tries_of 1.52.0)\" = '1 -' ]"
+    run_updater
+    check "it is not tried again before its backoff" "last_is 1.52.0 failed disk_space && [ \"\$(tries_of 1.52.0)\" = '1 -' ] && ! grep -q 'rolled back' '$RUN_LOG'"
+    rm -f "$INST/updater/backoff"
+    PID_BEFORE=$(agent_pids)
+    run_updater
+    check "nor after it while the disk is full: the agent is left alone" "last_is 1.52.0 failed disk_space && [ \"\$(tries_of 1.52.0)\" = '1 -' ] && grep -q 'not enough room' '$RUN_LOG' && [ \"\$(agent_pids)\" = '$PID_BEFORE' ]"
+    rm -rf "$SBX/filler" "$INST/updater/backoff"
+    printf '1.52.0 4 -\n' > "$INST/updater/disk_tries"
+    # Full before the switch itself this time: its journal cannot be written.
+    : > "$SBX/full_at_switching"
+    run_updater
+    check "the fifth try on a full disk: said plainly, still the host's" "live_is 1.49.0 && last_is 1.52.0 failed disk_space && grep -q '1.52.0 is set aside: 5 tries, the disk full each time' '$RUN_LOG' && ! grep -q '^1.52.0 ' '$INST/updater/failed'"
+    rm -rf "$SBX/filler" "$INST/updater/backoff"
+    run_updater
+    check "with room again it is not tried by itself, the record left as it was" "live_is 1.49.0 && last_is 1.52.0 failed disk_space && grep -q 'is set aside' '$RUN_LOG' && [ \"\$(tries_of 1.52.0)\" = '5 -' ]"
+    request 1.52.0 after-the-disk
+    run_updater
+    check "a new retry nonce brings it back, its count gone" "live_is 1.52.0 && last_is 1.52.0 installed && [ -z \"\$(tries_of 1.52.0)\" ] && no_way_back"
+    rm -rf "$SBX/filler" "$SBX"/full_at_*
+    rm -f "$RUN_LOG" "$FULL_PROOF" "$CFG/update_request"
+    RUN_LOG="$SBX/last.log"
+fi
+
 echo "=== the uninstaller ==="
+# What a switch cut short can leave beside current goes too.
+ln -s /nowhere "$INST/current.fivenines-back"
 # An updater run by hand from the install directory (its command line
 # names the script without a directory) holds the lock: the uninstaller
 # ends it as the updater, never mistaking it for an installer.

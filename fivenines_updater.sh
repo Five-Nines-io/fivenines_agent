@@ -18,6 +18,9 @@
 #     accepted once verified; one at or below it only when it was committed
 #     healthy here and is still on disk; a version that failed here is refused
 #     until the server sends a new retry nonce, honoured at most once an hour;
+#   - a full disk is the host's failure, never the release's: room is measured
+#     before a switch, one it ends is rolled back and tried again later, and
+#     after DISK_TRIES_MAX of them the version waits for a new retry nonce;
 #   - a release states the oldest version the updaters still accept
 #     (MIN_VERSION, under the same signature); the highest one read here is
 #     kept in the state directory (min_version) and never goes down. A request
@@ -118,6 +121,16 @@ TARBALL_CAP=524288000
 # the download itself is capped at what is free there less DOWNLOAD_SPARE_KB.
 DOWNLOAD_ROOM_KB=307200
 DOWNLOAD_SPARE_KB=51200
+# Free space (KB) and inodes a switch needs in each directory it writes in
+# (room_for_switch), read before anything live changes: what the agent writes
+# while it is judged (progress and acked, its log or the journal's next 8 MB
+# or two), and what a rollback writes (this script's journal and records).
+SWITCH_ROOM_KB=20480
+SWITCH_ROOM_INODES=100
+# Switches to one version that each ended on a full disk, although the room
+# was there before: the version is then set aside (set_aside_for_disk), so a
+# release that fills the disk itself is never tried without end.
+DISK_TRIES_MAX=5
 SMALL_CAP=65536
 # A new retry nonce is honoured at most once an hour; a signature, hash or
 # VERSION refusal is retried after an hour; a failed download after a
@@ -930,6 +943,7 @@ journal_load() {
     J_RESULT=$(kv "$jf" result)
     J_REASON=$(kv "$jf" reason)
     J_SIGNED=$(kv "$jf" signed)
+    J_TRIES=$(kv "$jf" tries)
 }
 
 journal_save() {
@@ -948,6 +962,7 @@ finished=${J_FINISHED}
 result=${J_RESULT}
 reason=${J_REASON}
 signed=${J_SIGNED}
+tries=${J_TRIES}
 "
 }
 
@@ -1138,6 +1153,62 @@ set_backoff() {
 
 clear_backoff() {
     replace_line backoff "$1" ""
+}
+
+# The switches to version $1 that ended on a full disk, per version:
+# "<version> <count> <retry nonce>". Counted BEFORE each switch
+# (count_switch), since a full disk may refuse it after; put back when
+# something else ended the switch (forget_switch), gone once the version is
+# committed.
+disk_tries() {
+    dt_count=$(field_of disk_tries "$1" 2)
+    if valid_uint "$dt_count"; then
+        printf '%s' "$dt_count"
+    else
+        printf '0'
+    fi
+}
+
+clear_disk_tries() {
+    if [ "$(disk_tries "$1")" -gt 0 ]; then
+        replace_line disk_tries "$1" ""
+    fi
+}
+
+# A switch an installer asked for is the operator's: never counted.
+counted_switch() {
+    [ "$J_MODE" = "update" ] || [ "$J_MODE" = "switch" ]
+}
+
+# J_TRIES: the count before this switch, kept in its journal.
+count_switch() {
+    J_TRIES=""
+    counted_switch || return 0
+    J_TRIES=$(disk_tries "$TARGET")
+    replace_line disk_tries "$TARGET" "$TARGET $((J_TRIES + 1)) ${REQ_RETRY:--}"
+}
+
+# The count as it was before this switch: the same however often a run that
+# cannot close the transaction comes back here.
+forget_switch() {
+    valid_uint "$J_TRIES" || return 0
+    if [ "$J_TRIES" -gt 0 ]; then
+        replace_line disk_tries "$J_TARGET" "$J_TARGET $J_TRIES $(field_of disk_tries "$J_TARGET" 3)" || true
+    else
+        clear_disk_tries "$J_TARGET" || true
+    fi
+}
+
+# DISK_TRIES_MAX switches to version $1 ended on a full disk: not tried again
+# until the operator asks (--update-now, or a new retry nonce, its count then
+# at zero). Not in the failed set, and never reported as `failed_before`: the
+# server counts that against the release, and this is the host's disk.
+set_aside_for_disk() {
+    [ "$(disk_tries "$1")" -ge "$DISK_TRIES_MAX" ]
+}
+
+say_set_aside() {
+    log "${1} is set aside: $(disk_tries "$1") tries, the disk full each time. Make room, then ask for it again (Retry on the host's page, or --update-now)"
 }
 
 # A failed switch backs its version off, unless an installer asked for it
@@ -1827,31 +1898,46 @@ place_file() {
         return 0
     fi
     pf_tmp="${2}.fivenines-new"
-    rm -f "$pf_tmp"
-    if ! cp "$1" "$pf_tmp" || ! chmod "$3" "$pf_tmp" \
-        || { [ "$USER_MODE" != "1" ] && ! chown 0:0 "$pf_tmp"; }; then
-        rm -f "$pf_tmp"
-        return 1
-    fi
-    if [ "$USER_MODE" != "1" ] && command -v restorecon > /dev/null 2>&1; then
-        restorecon "$pf_tmp" > /dev/null 2>&1 || true
-    fi
+    copy_file "$1" "$pf_tmp" "$3" || return 1
     if ! mv -f "$pf_tmp" "$2"; then
         rm -f "$pf_tmp"
         return 1
     fi
 }
 
-# Point the launcher at $1, atomically: a link at a temp name, renamed over.
-swap_launcher() {
-    sl_tmp="${LAUNCHER}.fivenines-new"
-    rm -f "$sl_tmp"
-    if ! ln -s "$1" "$sl_tmp"; then
+# A copy of $1 at the temporary name $2, mode $3 and label set; none is left
+# when it fails.
+copy_file() {
+    rm -f "$2"
+    if ! cp "$1" "$2" || ! chmod "$3" "$2" \
+        || { [ "$USER_MODE" != "1" ] && ! chown 0:0 "$2"; }; then
+        rm -f "$2"
         return 1
     fi
     if [ "$USER_MODE" != "1" ] && command -v restorecon > /dev/null 2>&1; then
-        restorecon "$sl_tmp" > /dev/null 2>&1 || true
+        restorecon "$2" > /dev/null 2>&1 || true
     fi
+}
+
+# Point the launcher at $1, atomically: a link at a temp name, renamed over.
+swap_launcher() {
+    make_link "$1" "${LAUNCHER}.fivenines-new" && land_launcher "$1" "${LAUNCHER}.fivenines-new"
+}
+
+# A link to $1 at name $2, its label set.
+make_link() {
+    rm -f "$2"
+    if ! ln -s "$1" "$2"; then
+        return 1
+    fi
+    if [ "$USER_MODE" != "1" ] && command -v restorecon > /dev/null 2>&1; then
+        restorecon "$2" > /dev/null 2>&1 || true
+    fi
+}
+
+# Rename link $2, which names $1, over the launcher.
+land_launcher() {
+    sl_tmp=$2
     if mv -T "$sl_tmp" "$LAUNCHER" 2> /dev/null; then
         LAST_LAUNCHER="$1"
         return 0
@@ -1869,6 +1955,57 @@ swap_launcher() {
     mv -f "$sl_tmp" "$LAUNCHER" || return 1
     # What this run last pointed the launcher at (keep_lock).
     LAST_LAUNCHER="$1"
+}
+
+# The way back of a switch, prepared before anything live changes: the
+# previous launcher link and the saved startup definition, each beside the
+# file it replaces (one file system, root's directory), so that a rollback
+# on a full disk is two renames, which need much less room than new files.
+# Nothing here says that there is something to roll back (the journal alone
+# does), and each is used only while it holds what this switch saved
+# (restore_launcher, restore_unit): what an earlier switch left is not
+# taken for it, and goes at the next one.
+prepare_way_back() {
+    drop_way_back
+    if [ -n "$J_FROM_LINK" ]; then
+        make_link "$J_FROM_LINK" "${LAUNCHER}.fivenines-back" || return 1
+    fi
+    if [ "$J_UNIT_SAVED" = "1" ]; then
+        # Not executable until it is in place: OpenRC takes any executable
+        # file in its directory for a service.
+        copy_file "${STATE_DIR}/previous-unit" "${AGENT_UNIT}.fivenines-back" 644 || return 1
+    fi
+}
+
+drop_way_back() {
+    rm -f "${LAUNCHER}.fivenines-back"
+    if [ -n "$AGENT_UNIT" ]; then
+        rm -f "${AGENT_UNIT}.fivenines-back"
+    fi
+}
+
+# The launcher names $1 again: by the prepared link, else a new one.
+restore_launcher() {
+    if [ "$(readlink "${LAUNCHER}.fivenines-back" 2> /dev/null)" = "$1" ] \
+        && land_launcher "$1" "${LAUNCHER}.fivenines-back"; then
+        return 0
+    fi
+    swap_launcher "$1"
+}
+
+# The saved startup definition in place again, with mode $1: the prepared
+# copy, else a new one.
+restore_unit() {
+    ru_saved="${STATE_DIR}/previous-unit"
+    ru_back="${AGENT_UNIT}.fivenines-back"
+    if [ -f "$AGENT_UNIT" ] && [ ! -L "$AGENT_UNIT" ] && same_content "$ru_saved" "$AGENT_UNIT"; then
+        return 0
+    fi
+    if [ -f "$ru_back" ] && [ ! -L "$ru_back" ] && same_content "$ru_saved" "$ru_back" \
+        && chmod "$1" "$ru_back" && mv -f "$ru_back" "$AGENT_UNIT"; then
+        return 0
+    fi
+    place_file "$ru_saved" "$AGENT_UNIT" "$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -2390,6 +2527,46 @@ health_timeout() {
     printf '%s' "$ht"
 }
 
+# Is there room for a switch (SWITCH_ROOM_KB, SWITCH_ROOM_INODES), as the
+# agent's account counts it (df's Available leaves out the blocks root alone
+# may use), in each directory it writes in? A free space that cannot be read
+# is none (the downloads' rule); a file system that counts no inodes (btrfs)
+# is read on its space alone.
+room_for_switch() {
+    for rfs_dir in "$AGENT_CONFIG_DIR" "$STATE_DIR" "$INSTALL_DIR" "${AGENT_UNIT%/*}"; do
+        if [ -z "$rfs_dir" ]; then
+            continue
+        fi
+        rfs_free=$(df -Pk "$rfs_dir" 2> /dev/null | awk 'NR == 2 { print $4 }')
+        if ! valid_uint "$rfs_free" || [ "$rfs_free" -lt "$SWITCH_ROOM_KB" ]; then
+            log "not enough room in ${rfs_dir} to change the release: ${rfs_free:-unknown} KB free, ${SWITCH_ROOM_KB} needed"
+            return 1
+        fi
+        rfs_nodes=$(LC_ALL=C stat -f -c '%c %d' "$rfs_dir" 2> /dev/null)
+        if valid_uint "${rfs_nodes%% *}" && [ "${rfs_nodes%% *}" -gt 0 ] \
+            && valid_uint "${rfs_nodes##* }" && [ "${rfs_nodes##* }" -lt "$SWITCH_ROOM_INODES" ]; then
+            log "not enough inodes in ${rfs_dir} to change the release: ${rfs_nodes##* } free, ${SWITCH_ROOM_INODES} needed"
+            return 1
+        fi
+    done
+}
+
+# Does the agent's account find no room (blocks, inodes or quota) where the
+# agent writes its records? Proved by a write made there as that account,
+# never by the agent's silence; what else could refuse it (a read-only file
+# system, permissions) proves nothing. The file has the name of a temporary
+# one of the agent's, which the uninstallers know.
+agent_out_of_room() {
+    # shellcheck disable=SC2016 # expanded by the agent's shell
+    aor=$(as_agent timeout 10 sh -c \
+        'umask 077; f="$1/.progress.fivenines-tmp.$2"; dd if=/dev/zero of="$f" bs=4096 count=1; rm -f "$f"' \
+        sh "$AGENT_CONFIG_DIR" "$(printf '%08x' "$$")" 2>&1)
+    case "$aor" in
+        *"No space left on device"* | *"uota exceeded"*) return 0 ;;
+    esac
+    return 1
+}
+
 # Wait for release dir $1 (or, with $2 = at, the launcher target $1) to
 # report: H_VERDICT healthy / unconfirmed / answer / timeout / crash_loop.
 # $3 = local: progress alone, one tick (a rollback's wait: the version that
@@ -2400,7 +2577,11 @@ health_timeout() {
 # (watch_main_process): those that never reported in a window this run opened
 # only (SW_RESTARTED), not in a transaction a later run resumes; none in a
 # rollback's wait, which one report ends.
+# AH_NO_ROOM: the agent's account had no room for its records at some point
+# of the window (agent_out_of_room). Kept once seen: the window is the time a
+# version gets to report, and this one did not have all of it.
 await_health() {
+    AH_NO_ROOM=""
     ah_seen=""
     ah_count=0
     ah_ends=0
@@ -2446,6 +2627,10 @@ await_health() {
         fi
         if [ -n "$ah_decided" ]; then
             return 0
+        fi
+        if [ -n "$ah_watch" ] && [ -z "$AH_NO_ROOM" ] && agent_out_of_room; then
+            AH_NO_ROOM=1
+            log "the agent's account has no room to write in ${AGENT_CONFIG_DIR}"
         fi
         ah_up=$(uptime_s)
         if [ "$INIT" = "user" ] && valid_uint "$ah_up"; then
@@ -2684,6 +2869,7 @@ switch_to_target() {
             return 2
         fi
     fi
+    prepare_way_back || return 2
     J_PHASE=switching
     journal_save || return 2
     if [ "$INIT" = "user" ] && [ "$J_MODE" != "no-service" ]; then
@@ -2733,14 +2919,14 @@ switch_to_target() {
 # restart, wait for its progress (bounded, local only: an API outage never
 # stalls a rollback). The transaction stays open (1) until the previous
 # installation is back in place: the next run tries again. An interrupted
-# switch is `failed`, the release not held against; anything else is
-# `rolled_back`, the release in the failed set.
+# switch, or one the host's full disk ended, is `failed`, the release not
+# held against; anything else is `rolled_back`, the release in the failed
+# set.
 roll_back() {
-    if [ "$J_REASON" = "interrupted" ]; then
-        J_RESULT=failed
-    else
-        J_RESULT=rolled_back
-    fi
+    case "$J_REASON" in
+        interrupted | disk_space) J_RESULT=failed ;;
+        *) J_RESULT=rolled_back ;;
+    esac
     J_PHASE=rolling_back
     J_FINISHED=0
     # The previous installation goes back even when the journal cannot be
@@ -2749,15 +2935,15 @@ roll_back() {
     journal_save || log "could not write the journal: rolling back all the same"
     rb_ok=1
     if [ -n "$J_FROM_LINK" ] && [ "$(live_target)" != "$J_FROM_LINK" ]; then
-        swap_launcher "$J_FROM_LINK" || {
+        restore_launcher "$J_FROM_LINK" || {
             log "could not restore the launcher"
             rb_ok=0
         }
     fi
     if [ "$J_UNIT_SAVED" = "1" ] && [ -f "${STATE_DIR}/previous-unit" ] && [ -n "$AGENT_UNIT" ]; then
         case "$INIT" in
-            systemd) place_file "${STATE_DIR}/previous-unit" "$AGENT_UNIT" 644 || rb_ok=0 ;;
-            openrc) place_file "${STATE_DIR}/previous-unit" "$AGENT_UNIT" 755 || rb_ok=0 ;;
+            systemd) restore_unit 644 || rb_ok=0 ;;
+            openrc) restore_unit 755 || rb_ok=0 ;;
         esac
         if [ "$rb_ok" != "1" ]; then
             log "could not restore the agent's startup definition"
@@ -2783,37 +2969,53 @@ roll_back() {
         # have replaced it.
         load_release_policy "$rb_dir"
     fi
+    rb_restarted=""
     if [ "$J_MODE" != "no-service" ] && [ "${RB_NO_RESTART:-0}" != "1" ]; then
         if ! restart_agent; then
             log "the previous version's service did not restart: the next run tries again"
             return 1
         fi
-        if [ -n "$J_FROM_LINK" ]; then
-            start_health_window "$HEALTH_MIN"
-            if [ -n "$rb_dir" ]; then
-                await_health "$rb_dir" "" local
-            else
-                await_health "$J_FROM_LINK" at local
-            fi
-            if [ "$H_VERDICT" != "healthy" ]; then
-                log "the previous version did not report progress after the rollback"
-            fi
+        rb_restarted=1
+    fi
+    # The rejected tree goes (neither live nor committed) once nothing runs
+    # from it, and before what follows writes: on a full disk, the room it
+    # frees lets the previous agent report and the records be written.
+    STAGED_DIR="$J_DIR"
+    discard_staged
+    if [ -n "$rb_restarted" ] && [ -n "$J_FROM_LINK" ]; then
+        start_health_window "$HEALTH_MIN"
+        if [ -n "$rb_dir" ]; then
+            await_health "$rb_dir" "" local
+        else
+            await_health "$J_FROM_LINK" at local
+        fi
+        if [ "$H_VERDICT" != "healthy" ]; then
+            log "the previous version did not report progress after the rollback"
         fi
     fi
     # The records last: the previous installation already runs.
     if [ -n "$J_TARGET" ] && [ "$J_RESULT" = "rolled_back" ]; then
         mark_failed "$J_TARGET" "$J_RETRY" || return 1
     fi
-    # The rejected tree goes (neither live nor committed).
-    STAGED_DIR="$J_DIR"
-    discard_staged
     J_PHASE=rolled_back
     journal_save || return 1
     finish_rolled_back
 }
 
 finish_rolled_back() {
+    drop_way_back
     last_record "$J_TARGET" "$J_FROM" "${J_RESULT:-rolled_back}" "$J_REASON" || return 1
+    if [ "$J_REASON" = "disk_space" ] && counted_switch; then
+        # Tried again by itself, less and less often, once there is room
+        # (room_for_switch), DISK_TRIES_MAX times in all.
+        if set_aside_for_disk "$J_TARGET"; then
+            say_set_aside "$J_TARGET"
+        else
+            back_off_doubling "$J_TARGET" "$REFUSAL_BACKOFF" || true
+        fi
+    else
+        forget_switch
+    fi
     J_FINISHED=1
     if ! journal_save; then
         J_FINISHED=0
@@ -2838,6 +3040,8 @@ finish_commit() {
     raise_high_water "$J_TARGET" || return 1
     clear_failed "$J_TARGET" || return 1
     clear_backoff "$J_TARGET" || return 1
+    clear_disk_tries "$J_TARGET" || return 1
+    drop_way_back
     fc_rel="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater"
     fc_active=$(kv "${STATE_DIR}/updater_version" version)
     if [ -f "${fc_rel}/fivenines_updater.sh" ] \
@@ -3108,10 +3312,25 @@ judge_target() {
             ;;
         answer) J_REASON=api_error ;;
         crash_loop) J_REASON=crash_loop ;;
-        *) J_REASON=health_timeout ;;
+        *)
+            J_REASON=health_timeout
+            if [ -n "$AH_NO_ROOM" ]; then
+                # It could not report: the host's disk, not the release.
+                J_REASON=disk_space
+            fi
+            ;;
     esac
     roll_back || true
     return 1
+}
+
+# Why a switch never reached its judgement: the host's full disk when the
+# agent's account has no room now, else an interruption.
+switch_cut_short() {
+    J_REASON=interrupted
+    if agent_out_of_room; then
+        J_REASON=disk_space
+    fi
 }
 
 # A rollback reconcile resumes. Under an installer (which stopped the agent,
@@ -3168,13 +3387,15 @@ reconcile() {
                     return 1
                 fi
             fi
+            drop_way_back
+            forget_switch
             last_record "$J_TARGET" "$J_FROM" failed interrupted
             J_PHASE=closed
             journal_save || return 1
             ;;
         switching)
             log "an update to ${J_TARGET} was interrupted while switching: rolling back"
-            J_REASON=interrupted
+            switch_cut_short
             reconcile_roll_back || return 1
             ;;
         restarted)
@@ -3190,11 +3411,11 @@ reconcile() {
                 return $?
             fi
             if [ -n "$J_FROM_LINK" ] && [ "$(live_target)" = "$J_FROM_LINK" ]; then
-                # A rollback that could not write its journal put the
-                # previous installation back: finished now (its restart
-                # included), never held against the release.
+                # A rollback that could not write its journal (a full disk)
+                # put the previous installation back: finished now (its
+                # restart included), never held against the release.
                 log "an update to ${J_TARGET} was rolled back without its journal: finishing the rollback"
-                J_REASON=interrupted
+                J_REASON=disk_space
                 reconcile_roll_back
                 return $?
             fi
@@ -3202,6 +3423,8 @@ reconcile() {
                 # Someone else changed the installation since, or an installer
                 # replaces a first install now: left alone, never held
                 # against the release.
+                drop_way_back
+                forget_switch
                 last_record "$J_TARGET" "$J_FROM" failed interrupted
                 J_PHASE=closed
                 journal_save || return 1
@@ -3238,6 +3461,15 @@ reconcile() {
 
 # Move to version TARGET (release dir STAGED_DIR, staged or committed).
 run_switch() {
+    if counted_switch && { ! room_for_switch || ! count_switch; }; then
+        # Nothing live changed. Whoever asked: --update-now skips the
+        # backoff, never this.
+        discard_staged
+        back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN" || true
+        log "update to ${TARGET}: failed (disk_space)"
+        last_record "$TARGET" "$(live_version)" failed disk_space
+        return 1
+    fi
     J_TARGET="$TARGET"
     J_DIR="$STAGED_DIR"
     J_FROM=$(live_version)
@@ -3251,6 +3483,7 @@ run_switch() {
     fi
     J_PHASE=staged
     if ! journal_save; then
+        forget_switch
         discard_staged
         switch_back_off
         return 1
@@ -3268,6 +3501,8 @@ run_switch() {
         # Nothing live changed (the host's disk): closed, the release not
         # held against.
         log "switching to ${J_TARGET} failed before anything changed"
+        forget_switch
+        drop_way_back
         discard_staged
         rs_live=$(release_dir_of "$J_FROM_LINK")
         if [ -n "$rs_live" ]; then
@@ -3286,6 +3521,8 @@ run_switch() {
         # (it waits for agent.lock), the release not held against.
         log "switching to ${J_TARGET} failed: the running agent did not exit"
         start_user_agent || log "the agent did not start"
+        forget_switch
+        drop_way_back
         discard_staged
         last_record "$J_TARGET" "$J_FROM" failed interrupted
         switch_back_off
@@ -3299,8 +3536,11 @@ run_switch() {
         # keeps failing (an immutable unit, a full /etc) would download and
         # restart hourly otherwise.
         log "switching to ${J_TARGET} failed"
-        switch_back_off
-        J_REASON=interrupted
+        switch_cut_short
+        if [ "$J_REASON" != "disk_space" ] || ! counted_switch; then
+            # Else backed off once rolled back (finish_rolled_back).
+            switch_back_off
+        fi
         roll_back || true
         end_switch_hold
         return 1
@@ -3336,6 +3576,11 @@ fetch_and_stage() {
     # root fill the disk (and its reserved blocks) with a tarball. What a
     # killed stage left goes first.
     remove_leftover_trees
+    if ! room_for_switch; then
+        FAIL_RESULT=failed
+        FAIL_REASON=disk_space
+        return 1
+    fi
     fs_free=$(df -Pk "$STATE_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')
     if ! valid_uint "$fs_free" || [ "$fs_free" -lt "$DOWNLOAD_ROOM_KB" ]; then
         log "not enough room in ${STATE_DIR} for the download"
@@ -3373,13 +3618,21 @@ handle_request() {
         refuse "$TARGET" "$hr_live" below_min_version
         return 1
     fi
-    if is_failed "$TARGET" && [ "$MODE" = "update-now" ]; then
-        # The operator asks for it: the failed mark goes.
-        clear_failed "$TARGET"
-        clear_backoff "$TARGET"
+    if [ "$MODE" = "update-now" ]; then
+        # The operator asks for it: the failed mark goes, and the count of
+        # the switches a full disk ended.
+        if is_failed "$TARGET"; then
+            clear_failed "$TARGET"
+            clear_backoff "$TARGET"
+        fi
+        clear_disk_tries "$TARGET"
     fi
-    if is_failed "$TARGET"; then
-        hr_nonce=$(failed_nonce "$TARGET")
+    if is_failed "$TARGET" || set_aside_for_disk "$TARGET"; then
+        if is_failed "$TARGET"; then
+            hr_nonce=$(failed_nonce "$TARGET")
+        else
+            hr_nonce=$(field_of disk_tries "$TARGET" 3)
+        fi
         hr_seen=$(kv "${STATE_DIR}/retry_seen" at)
         if [ -n "$REQ_RETRY" ] && [ "$REQ_RETRY" != "$hr_nonce" ] \
             && { ! valid_uint "$hr_seen" || [ "$(($(now) - hr_seen))" -ge "$RETRY_INTERVAL" ]; }; then
@@ -3388,7 +3641,14 @@ at=$(now)
 "
             clear_failed "$TARGET"
             clear_backoff "$TARGET"
+            clear_disk_tries "$TARGET"
             log "retrying ${TARGET} (new retry nonce)"
+        elif ! is_failed "$TARGET"; then
+            say_set_aside "$TARGET"
+            if [ "$(kv "${STATE_DIR}/last" version) $(kv "${STATE_DIR}/last" reason)" != "$TARGET disk_space" ]; then
+                last_record "$TARGET" "$hr_live" failed disk_space
+            fi
+            return 1
         else
             if failure_recorded "$TARGET"; then
                 # The agent may not have reported it yet: kept whole, its
@@ -4100,6 +4360,7 @@ install_tarball() {
     J_RETRY=""
     J_RESULT=""
     J_REASON=""
+    J_TRIES=""
     J_FINISHED=0
     if ! journal_save; then
         start_left_stopped
@@ -4238,6 +4499,7 @@ updater_main() {
     RECONCILE_LEFT_STOPPED=0
     FAIL_NO_VERSION=0
     J_SIGNED=1
+    J_TRIES=""
     case "${1:-}" in
         "" | --once) ;;
         --loop)

@@ -1221,6 +1221,14 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    API rejects what it sends, the updater puts the previous release back and
    restarts it. The release is then marked failed on this host.
 
+A full disk is not held against the release. The updater needs 300 MB free
+in `/var/lib/fivenines-updater` for a download, and 20 MB and 100 inodes
+wherever the agent and the updater write, or it changes nothing (`failed` /
+`disk_space` in the status). If the disk fills up while the new release
+starts, the updater puts the previous one back, says the same, and tries
+again later, at most 5 times. After that, make room, then use "Retry" on the
+host's page, or `--update-now` below.
+
 The two previous releases stay on disk. The updater runs from a systemd
 path unit (`fivenines-agent-updater.path`) and an hourly timer, or, on
 OpenRC, from the `fivenines-agent-updater` service. What it did last is

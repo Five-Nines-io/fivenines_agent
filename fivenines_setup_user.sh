@@ -2281,7 +2281,7 @@ SYSTEM_CONFIG_DIR="/etc/fivenines_agent"
 # What a user-level installation's directory holds (fivenines_setup.sh
 # removes the same after --from-user; ci/build-scripts.sh keeps the lines
 # equal): what check_agent_runs takes back when the agent cannot run here.
-USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
+USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new current.fivenines-back fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
 
 # as_root SCRIPT [ARG...]: run SCRIPT with sh through sudo, with the ARGs as
 # $1, $2... They are never pasted into SCRIPT, so a path is never parsed as

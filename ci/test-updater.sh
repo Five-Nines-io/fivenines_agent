@@ -3,9 +3,11 @@
 # systemctl, as root, in a throwaway container:
 #
 #   gcc -static -O2 -o fake-agent ci/fake-agent.c
-#   docker run --rm --cap-add SYS_PTRACE -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
+#   docker run --rm --cap-add SYS_PTRACE --tmpfs /sbx:exec,mode=755,size=512m,nr_inodes=10000 \
+#     -v "$PWD:/src:ro" -v "$PWD/fake-agent:/fake-agent:ro" \
 #     debian:12 sh /src/ci/test-updater.sh /fake-agent
 #
+# /sbx is a small file system of its own, which one section fills.
 # SYS_PTRACE: the updater knows the agent by /proc/PID/exe, which root reads
 # for another account's process only with it (a host's root has it, Docker's
 # does not). Everything lives under /sbx: a copy of the updater with its paths, its
@@ -18,8 +20,9 @@
 # owner, bad grammar), the local veto, a crash at each journal phase, the
 # setup lock, a failed download and its backoff, the move from the layout
 # before the updater, and the copy of a Proxmox VE node's Ceph configuration
-# each switch and rollback rewrites with the agent stopped (#410), and the
-# oldest accepted version, its daily read included (#497).
+# each switch and rollback rewrites with the agent stopped (#410), a disk that
+# fills up while a release is judged, and the oldest accepted version, its
+# daily read included (#497).
 set -u
 
 # With 1 or 2 after the binary, that half of the sections alone: CI runs the
@@ -54,6 +57,8 @@ fi
 
 SRC=${UPDATER_TEST_SRC:-$(cd "$(dirname "$0")/.." && pwd)}
 SBX=/sbx
+# What the last run printed.
+RUN_LOG="$SBX/last.log"
 PASS=0
 FAIL=0
 
@@ -65,8 +70,8 @@ pass() {
 fail() {
     FAIL=$((FAIL + 1))
     echo "FAIL: $1"
-    if [ -f "$SBX/last.log" ]; then
-        sed 's/^/    | /' "$SBX/last.log"
+    if [ -f "$RUN_LOG" ]; then
+        sed 's/^/    | /' "$RUN_LOG"
     fi
 }
 
@@ -180,9 +185,13 @@ UPDATER="$SBX/updater.sh"
 # journal_save kills the run once the file crash_at_<phase> exists. With an
 # argument, the health window lasts that many seconds; with a second one, a
 # process that ends without a report is a crash under that many (default 4).
-# Two more hooks: a kill right after the manifest check
-# (crash_after_manifest), and a request the agent writes while the latest
-# version is read (request_during_read).
+# More hooks: a kill right after the manifest check (crash_after_manifest) or
+# once the way back of a switch is prepared (crash_after_way_back), a request
+# the agent writes while the latest version is read (request_during_read), a
+# count of tries that cannot be written (refuse_disk_tries), and a file system
+# of the sandbox filled by the journal's phase (full_at_<phase>): not a block
+# nor an inode left, which root's own next writes prove ($FULL_PROOF).
+FULL_PROOF=/tmp/fivenines-test-full
 make_updater() {
     awk -v pub="$KEYS/test.pub" '
         /^release_signing_pubkey\(\) \{/ {
@@ -225,6 +234,8 @@ make_updater() {
         -e "s|^journal_save() {|journal_save_real() {|" \
         -e "s|^load_manifest() {|load_manifest_real() {|" \
         -e "s|^latest_version_hint() {|latest_version_hint_real() {|" \
+        -e "s|^prepare_way_back() {|prepare_way_back_real() {|" \
+        -e "s|^state_write() {|state_write_real() {|" \
         | sed '$d' > "$UPDATER"
     cat >> "$UPDATER" << EOF
 journal_save() {
@@ -233,6 +244,36 @@ journal_save() {
         rm -f "$SBX/crash_at_\${J_PHASE}"
         kill -9 \$\$
     fi
+    if [ -f "$SBX/full_at_\${J_PHASE}" ]; then
+        rm -f "$SBX/full_at_\${J_PHASE}"
+        mkdir "$SBX/filler"
+        dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+        dd if=/dev/zero bs=4096 >> "$SBX/filler/blocks" 2> /dev/null
+        : > "$SBX/filler/one"
+        dd if=/dev/zero of="$SBX/filler/one" bs=4096 count=1 2> "$FULL_PROOF"
+        (
+            fi=0
+            while : > "$SBX/filler/\$fi"; do
+                fi=\$((fi + 1))
+            done
+        ) 2>> "$FULL_PROOF"
+    fi
+    return 0
+}
+
+prepare_way_back() {
+    prepare_way_back_real || return 1
+    if [ -f "$SBX/crash_after_way_back" ]; then
+        rm -f "$SBX/crash_after_way_back"
+        kill -9 \$\$
+    fi
+}
+
+state_write() {
+    if [ "\$1" = disk_tries ] && [ -f "$SBX/refuse_disk_tries" ]; then
+        return 1
+    fi
+    state_write_real "\$@"
 }
 
 load_manifest() {
@@ -345,7 +386,8 @@ EOF
 reset_sandbox() {
     stop_supervisor
     sleep 0.3
-    rm -rf "$SBX"
+    # Itself a file system (--tmpfs): emptied, not removed.
+    rm -rf "$SBX" 2> /dev/null
     rm -f /run/fivenines_setup.lock /etc/fivenines_setup.lock
     mkdir -p "$SBX/etc/systemd/system" "$SBX/libexec" "$INSTALL" "$CFG"
     chmod 755 "$SBX" "$SBX/etc" "$SBX/opt" "$INSTALL"
@@ -428,7 +470,7 @@ request() {
 }
 
 run_updater() {
-    timeout 120 sh "$UPDATER" "$@" > "$SBX/last.log" 2>&1
+    timeout 120 sh "$UPDATER" "$@" > "$RUN_LOG" 2>&1
 }
 
 status_of() {
@@ -463,6 +505,11 @@ running_version() {
 LIVE=""
 live_is() {
     [ "$(live_version)" = "$1" ] && [ "$(running_version)" = "$1" ]
+}
+
+# The last attempt as the server reads it: version $1, result $2, reason $3.
+last_is() {
+    [ "$(status_of last_version)" = "$1" ] && [ "$(status_of last_result)" = "$2" ] && [ "$(status_of last_reason)" = "${3:-}" ]
 }
 
 # The titles under the marker number $1.
@@ -1121,6 +1168,141 @@ run_updater
 check "a failing release rolls back to the moved single binary" "[ \"\$(readlink '$INSTALL/fivenines_agent')\" = '$INSTALL/fivenines_agent.legacy' ] && [ \"\$(running_version)\" = 1.29.8 ] && [ \"\$(status_of last_result)\" = rolled_back ]"
 
 half 2
+echo "=== a full disk while a release is judged ==="
+tries_of() {
+    sed -n "s/^$1 //p" "$STATE/disk_tries" 2> /dev/null
+}
+UNIT="$SBX/etc/systemd/system/fivenines-agent.service"
+# 1.70.1 runs, with its own startup definition and nothing left of a switch.
+back_on_1701() {
+    live_is 1.70.1 && grep -q '# release 1.70.1' "$UNIT" && [ ! -e "$UNIT.fivenines-back" ] \
+        && [ ! -L "$INSTALL/fivenines_agent.fivenines-back" ]
+}
+# Fill the sandbox's file system but for $1 MB.
+leave_room() {
+    mkdir "$SBX/filler"
+    dd if=/dev/zero of="$SBX/filler/spare" bs=1048576 count="$1" 2> /dev/null
+    dd if=/dev/zero of="$SBX/filler/blocks" bs=1048576 2> /dev/null
+    rm -f "$SBX/filler/spare"
+}
+empty_disk() {
+    rm -rf "$SBX/filler" "$STATE/backoff"
+}
+restarts() {
+    grep -c '^systemctl restart fivenines-agent.service' "$SBX/systemctl.log"
+}
+reset_sandbox
+if [ "$(stat -c '%d' "$SBX")" = "$(stat -c '%d' /)" ] || [ "$(df -Pk "$SBX" | awk 'NR == 2 { print $2 }')" -gt 1048576 ]; then
+    fail "$SBX is not a small file system of its own: nothing here fills another one"
+else
+    RUN_LOG=/tmp/fivenines-test-run.log
+    # slow: a tick every 10 s, two needed; the first one alone is there when
+    # the disk fills.
+    for spec in "1.70.0 healthy" "1.70.1 healthy" "1.71.0 slow" "1.72.0 healthy" "1.73.0 hang"; do
+        # shellcheck disable=SC2086 # two words
+        make_release $spec
+    done
+    cp "$MIRROR/r2/v1.70.0/$BIN.tar.gz" "$SBX/a.tar.gz"
+    run_updater --install-tarball "$SBX/a.tar.gz" --version 1.70.0
+    request 1.70.1
+    run_updater
+    check "a committed switch leaves no count and nothing beside the live files" "back_on_1701 && ! grep -q . '$STATE/disk_tries'"
+
+    : > "$SBX/full_at_restarted"
+    request 1.71.0
+    run_updater
+    check "the disk was full for root too: not a block, not an inode" \
+        "[ \"\$(grep -c 'No space left on device' '$FULL_PROOF')\" = 2 ]"
+    check "a healthy release that could not report: put back by what was prepared" "back_on_1701 && grep -q 'no room to write in' '$RUN_LOG'"
+    check "the server reads failed (disk_space), never rolled_back" "last_is 1.71.0 failed disk_space"
+    check "the release is not held: not in the failed set, one try counted" "! grep -qs '^1.71.0 ' '$STATE/failed' && [ \"\$(tries_of 1.71.0)\" = '1 -' ]"
+    check "it waits for its backoff" "grep -q '^1.71.0 ' '$STATE/backoff'"
+    empty_disk
+
+    # A committed version still on disk needs no download: its room is
+    # measured all the same, and --update-now skips the wait, not the measure.
+    leave_room 10
+    RESTARTS=$(restarts)
+    run_updater --update-now 1.70.0
+    check "less than 20 MB left: no switch, even to a committed version asked for by root" \
+        "back_on_1701 && last_is 1.70.0 failed disk_space && grep -q 'not enough room in' '$RUN_LOG' && [ \"\$(restarts)\" = '$RESTARTS' ] && [ -z \"\$(tries_of 1.70.0)\" ]"
+    empty_disk
+    mkdir "$SBX/filler"
+    (
+        fi=0
+        while : > "$SBX/filler/$fi"; do
+            fi=$((fi + 1))
+        done
+    ) 2> /dev/null
+    rm -f "$SBX/filler/1"?
+    run_updater --update-now 1.70.0
+    check "nor with a few inodes left" \
+        "back_on_1701 && last_is 1.70.0 failed disk_space && grep -q 'not enough inodes in' '$RUN_LOG' && [ \"\$(restarts)\" = '$RESTARTS' ]"
+    empty_disk
+
+    # Room left, however little: a release that never reports is the
+    # release's failure.
+    printf 'hang\n' > "$(find "$INSTALL/releases" -path "*/1.70.0-*/FAKE_BEHAVIOR")"
+    leave_room 30
+    run_updater --update-now 1.70.0
+    check "a silent release on a nearly full disk is held: rolled back, health_timeout" \
+        "back_on_1701 && last_is 1.70.0 rolled_back health_timeout && grep -q '^1.70.0 ' '$STATE/failed' && [ -z \"\$(tries_of 1.70.0)\" ]"
+    empty_disk
+
+    printf '1.71.0 4 -\n' > "$STATE/disk_tries"
+    # Full before the switch itself this time: the new launcher cannot be
+    # made.
+    : > "$SBX/full_at_switching"
+    request 1.71.0
+    run_updater
+    check "the fifth try on a full disk: said plainly, still the host's" \
+        "back_on_1701 && last_is 1.71.0 failed disk_space && grep -q '1.71.0 is set aside: 5 tries, the disk full each time' '$RUN_LOG' && ! grep -q '^1.71.0 ' '$STATE/failed'"
+    empty_disk
+    sed -i 's/^at=.*/at=1700000000/' "$STATE/last"
+    RESTARTS=$(restarts)
+    run_updater
+    check "with room again it is not tried by itself, the record left as it was" \
+        "back_on_1701 && last_is 1.71.0 failed disk_space && [ \"\$(status_of last_at)\" = 1700000000 ] && [ \"\$(tries_of 1.71.0)\" = '5 -' ] && [ \"\$(restarts)\" = '$RESTARTS' ]"
+
+    : > "$SBX/refuse_disk_tries"
+    request 1.72.0
+    run_updater
+    check "no switch when its try cannot be counted first" \
+        "back_on_1701 && last_is 1.72.0 failed disk_space && [ \"\$(restarts)\" = '$RESTARTS' ]"
+    rm -f "$SBX/refuse_disk_tries" "$STATE/backoff"
+
+    # A run cut between the way back and the switch: nothing to roll back,
+    # and nothing says there is.
+    : > "$SBX/crash_after_way_back"
+    run_updater
+    check "cut once the way back is prepared: the journal says staged, the live installation as it was" \
+        "grep -q '^phase=staged' '$STATE/journal' && [ -L '$INSTALL/fivenines_agent.fivenines-back' ] && [ -f '$UNIT.fivenines-back' ] && live_is 1.70.1"
+    check "what waits beside the unit is no service to OpenRC" "[ ! -x '$UNIT.fivenines-back' ]"
+    rm -f "$CFG/update_request"
+    run_updater
+    check "the next run clears it, the try not counted" \
+        "back_on_1701 && last_is 1.72.0 failed interrupted && [ -z \"\$(tries_of 1.72.0)\" ] && [ \"\$(restarts)\" = '$RESTARTS' ]"
+
+    # What was prepared is used only while it is this switch's.
+    : > "$SBX/crash_at_restarted"
+    request 1.73.0
+    run_updater
+    rm -f "$INSTALL/fivenines_agent.fivenines-back" "$CFG/update_request"
+    ln -s /nowhere "$INSTALL/fivenines_agent.fivenines-back"
+    printf '# release 0.0.1\n' > "$UNIT.fivenines-back"
+    run_updater
+    check "another switch's way back is not used: rolled back to what this one replaced" \
+        "back_on_1701 && last_is 1.73.0 rolled_back health_timeout && [ -z \"\$(tries_of 1.73.0)\" ]"
+
+    run_updater --update-now 1.71.0
+    check "--update-now brings the one set aside back, its count gone" \
+        "live_is 1.71.0 && last_is 1.71.0 installed && [ -z \"\$(tries_of 1.71.0)\" ]"
+    empty_disk
+    rm -f "$RUN_LOG" "$FULL_PROOF"
+    RUN_LOG="$SBX/last.log"
+fi
+
+half 2
 echo "=== the oldest accepted version (MIN_VERSION, #497) ==="
 FLOOR="$STATE/min_version"
 CONTRACT="$SRC/tests/fixtures/min_version_contract.json"
@@ -1128,9 +1310,6 @@ contract() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["l
 # Is the recorded floor $1, as the contract writes it, byte for byte?
 floor_is() {
     printf 'version=%s\n' "$1" | cmp -s - "$FLOOR"
-}
-last_is() {
-    [ "$(status_of last_version)" = "$1" ] && [ "$(status_of last_result)" = "$2" ] && [ "$(status_of last_reason)" = "${3:-}" ]
 }
 # What the mirrors were asked since the mark, without the queries' noise.
 mirror_mark() { MIRROR_MARK=$(wc -l < "$HTTP_LOG"); }
