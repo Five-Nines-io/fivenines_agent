@@ -487,7 +487,7 @@ def test_a_virtual_machine_goes_on(scopes, monkeypatch, stays):
     kernel.keep_descendants()
     spare, signals, real = processes.children(), [], processes._signal
     monkeypatch.setattr(
-        processes, "_signal", lambda *a: (signals.append(a[0]), real(*a))
+        processes, "_signal", lambda *a: signals.append(a[0]) or real(*a)
     )
     code = f"(exec -a {PROGRAM} sleep 60) & {stays % MACHINE} & wait"
     child = subprocess.Popen(["bash", "-c", code], start_new_session=True)
@@ -609,7 +609,6 @@ def test_one_that_refuses_a_signal(monkeypatch):
         (5, signal.SIGSTOP),
         (7, signal.SIGSTOP),
         (5, signal.SIGKILL),
-        (5, signal.SIGCONT),
         (7, signal.SIGCONT),
     }
 
@@ -655,7 +654,9 @@ def test_very_many_are_asked_once_each(monkeypatch):
     monkeypatch.setattr(processes, "_catch", lambda spare: None)
     monkeypatch.setattr(processes, "_take_away", lambda pids: None)
     monkeypatch.setattr(processes, "_below", lambda spare: all_of_it)
-    monkeypatch.setattr(processes, "_signal", lambda *_: None)
+    monkeypatch.setattr(processes, "_signal", lambda *_: False)
+    # Nobody that was killed is read again.
+    monkeypatch.setattr(processes, "started_at", lambda pid: pytest.fail(str(pid)))
     assert processes.end_all(()) == 1000
     # The group whose number is of one of another unit is looked for in both.
     assert len(asked) == 1000 + 2 + 1
@@ -945,8 +946,7 @@ def test_no_group_is_signalled_while_one_cannot_be_read(monkeypatch):
         assert processes.end_all(()) > 0
         stopped = {pid for pid, number in signals if number == signal.SIGSTOP}
         killed = {pid for pid, number in signals if number == signal.SIGKILL}
-        woken = {pid for pid, number in signals if number == signal.SIGCONT}
-        assert stopped == killed == woken and len(signals) == 3 * len(killed)
+        assert stopped == killed and len(signals) == 2 * len(killed)
         return killed
 
     cannot.add(52)

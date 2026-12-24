@@ -203,12 +203,15 @@ def below() -> tuple[dict[int, int], bool]:
     return {pid: one.began for pid, one in found.items() if one.runs}, whole
 
 
-def _signal(pid: int, number: int) -> None:
-    """One that refuses it is still there at the next look, which says so."""
+def _signal(pid: int, number: int) -> bool:
+    """Whether it refuses: then it is still there at the next look, which says so."""
     try:
         os.kill(pid, number)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError:
         pass
+    except PermissionError:
+        return True
+    return False
 
 
 def has_ended(pid: int) -> bool:
@@ -408,9 +411,9 @@ def end_all(spare: Collection[int]) -> int:
             _signal(pid, signal.SIGSTOP)
             one = below.get(abs(pid)) or others.get(abs(pid))
             seen[pid] = one.began if one else None
-    for pid in found:
-        _signal(pid, signal.SIGKILL)
-    for pid in seen:
+    refuse = {pid for pid in found if _signal(pid, signal.SIGKILL)}
+    # Not one that was killed: there can be very many, and each is read again here.
+    for pid in seen.keys() - found | refuse:
         if not _is_another(abs(pid), seen[pid]):
             _signal(pid, signal.SIGCONT)
     _take_away(below)
