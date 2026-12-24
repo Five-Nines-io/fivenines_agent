@@ -20,6 +20,7 @@ from fivenines_agent.cluster import kubelet
 from fivenines_agent.cluster.api import ApiServer
 from fivenines_agent.cluster.reading import KUBE_SYSTEM, PATHS, VERSION_PATH
 
+HANDSHAKE = 10  # seconds
 TOKEN = "example.service-account.token"
 CERTIFICATE_END = datetime.datetime(2099, 9, 14, 8, 12, 29, tzinfo=datetime.UTC)
 
@@ -99,6 +100,28 @@ def certificates(directory, *addresses):
     (directory / "token").write_text(TOKEN + "\n", encoding="ascii")
 
 
+def over_tls(server, *certificate):
+    """Have `server` answer over TLS. The handshake of a connection is made on
+    the thread of that connection, in a limited time: a client that says nothing
+    holds neither the others nor the end of the server."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*certificate)
+    server.socket = context.wrap_socket(
+        server.socket, server_side=True, do_handshake_on_connect=False
+    )
+    answer = server.finish_request
+
+    def finish_request(request, address):
+        request.settimeout(HANDSHAKE)
+        request.do_handshake()
+        request.settimeout(None)
+        answer(request, address)
+
+    server.finish_request = finish_request
+    # Of a client that left, or that refused the certificate.
+    server.handle_error = lambda *_args: None
+
+
 class KubernetesApi:
     """A context manager. It is also the kubelet of any node made with
     `**its.kubelet`, and answers `summary` as such.
@@ -120,10 +143,7 @@ class KubernetesApi:
         self._server = ThreadingHTTPServer((address, 0), _Handler)
         self._server.daemon_threads = True
         self._server.api = self
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(directory / "server.pem")
-        self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
-        self._server.handle_error = lambda *_args: None
+        over_tls(self._server, directory / "server.pem")
         self._thread = threading.Thread(
             target=self._server.serve_forever, args=(0.02,), daemon=True
         )

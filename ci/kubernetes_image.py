@@ -22,8 +22,10 @@ Standard library only: the release publishes with the runner's own Python.
 """
 
 import ast
+import contextlib
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -33,6 +35,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import zlib
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode, urlsplit
 
@@ -108,7 +111,46 @@ def version():
     return project["tool"]["poetry"]["version"]
 
 
+# What others wrote
+
+
+def _has(value, shape):
+    """`shape` is a type, [the shape of each], or {key: shape} of the keys that
+    have to be there."""
+    if isinstance(shape, dict):
+        return type(value) is dict and all(
+            key in value and _has(value[key], its) for key, its in shape.items()
+        )
+    if isinstance(shape, list):
+        return type(value) is list and all(_has(each, *shape) for each in value)
+    return type(value) is shape  # True is no number
+
+
+def _parsed(data, shape):
+    """The JSON in `data`, None when it is not of that shape."""
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    return value if _has(value, shape) else None
+
+
+class Refused(Exception):
+    """The version was not pushed, or a step of it failed. The text says why, is
+    never empty, and holds no part of our account."""
+
+
+class Unproven(Refused):
+    """Its push was tried: it may be there, and was not proven whole."""
+
+
+class Damaged(Refused, ValueError):
+    """An archive that is not one image, whole."""
+
+
 # An image, from its archive
+
+BLOB = {"mediaType": str, "digest": str, "size": int}
 
 
 class Archive:
@@ -116,26 +158,48 @@ class Archive:
 
     def __init__(self, path):
         self.path = path
-        self._tar = tarfile.open(path)
-        (self.entry,) = json.load(self._tar.extractfile("index.json"))["manifests"]
-        self.manifest = json.loads(self.blob(self.entry["digest"]))
-        if "config" not in self.manifest:
-            raise ValueError(f"{path} holds more than one image")
-        self.config = json.loads(self.blob(self.manifest["config"]["digest"]))
+        try:
+            self._tar = tarfile.open(path)
+        except tarfile.TarError as e:
+            raise Damaged(f"{path} cannot be read: {type(e).__name__}") from None
+        index = self._json("index.json", self._read("index.json"), manifests=[BLOB])
+        if len(index["manifests"]) != 1:
+            raise Damaged(f"{path} does not hold one image")
+        (self.entry,) = index["manifests"]
+        digest = self.entry["digest"]
+        manifest = self.blob(digest)
+        if "config" not in self._json(digest, manifest):
+            raise Damaged(f"{path} holds more than one image")
+        self.manifest = self._json(digest, manifest, config=BLOB, layers=[BLOB])
+        digest = self.manifest["config"]["digest"]
+        shape = {"architecture": str, "os": str, "config": {}}
+        self.config = self._json(digest, self.blob(digest), **shape)
+        self.settings = self.config["config"]
+        self.labels = self.settings.get("Labels") or {}
+        if not _has(self.labels, {}):
+            raise Damaged(f"{path}: its labels are {self.labels}")
         self.arch = self.config["architecture"]
-        self.version = self.settings.get("Labels", {}).get(LABEL + "version")
+        self.version = self.labels.get(LABEL + "version")
 
-    @property
-    def settings(self):
-        return self.config["config"]
+    def _json(self, name, data, **shape):
+        value = _parsed(data, shape)
+        if value is None:
+            raise Damaged(f"{self.path}: {name} does not say what it should")
+        return value
 
-    def _open(self, digest):
-        return self._tar.extractfile("blobs/" + digest.replace(":", "/"))
+    def _read(self, name):
+        try:
+            return self._tar.extractfile(name).read()
+        # AttributeError: it is there, and no file.
+        except (KeyError, AttributeError, tarfile.TarError):
+            raise Damaged(f"{self.path}: {name} cannot be read") from None
 
     def blob(self, digest):
-        data = self._open(digest).read()
+        """All that is read from it goes through here, but index.json, whose
+        digest nothing says."""
+        data = self._read("blobs/" + digest.replace(":", "/"))
         if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError(f"{self.path}: {digest} is not what it says")
+            raise Damaged(f"{self.path}: {digest} is not what it says")
         return data
 
     def blobs(self):
@@ -149,10 +213,15 @@ class Archive:
         """(path, tar entry, first bytes) of every entry of every layer: what a
         later layer hides can still be pulled."""
         for layer in self.manifest["layers"]:
-            with tarfile.open(fileobj=self._open(layer["digest"]), mode="r:*") as tar:
-                for entry in tar:
-                    data = tar.extractfile(entry).read() if entry.isfile() else b""
-                    yield str(PurePosixPath("/", entry.name))[1:], entry, data
+            packed = io.BytesIO(self.blob(layer["digest"]))
+            try:
+                with tarfile.open(fileobj=packed, mode="r:*") as tar:
+                    for entry in tar:
+                        data = tar.extractfile(entry).read() if entry.isfile() else b""
+                        yield str(PurePosixPath("/", entry.name))[1:], entry, data
+            except (tarfile.TarError, EOFError, OSError, zlib.error) as e:
+                what = f"{layer['digest']} cannot be read: {type(e).__name__}"
+                raise Damaged(f"{self.path}: {what}") from None
 
     def size(self):
         """Bytes to download."""
@@ -219,20 +288,26 @@ def _faults_of_settings(archive, arch):
         if (settings.get(name) or None) != value:
             yield f"{name} is {settings.get(name)}"
     # Both come with the base image.
-    names = {each.partition("=")[0] for each in settings.get("Env") or ()}
+    env = settings.get("Env") or []
+    if not _has(env, [str]):
+        raise Damaged(f"{archive.path}: its environment is {env}")
+    names = {each.partition("=")[0] for each in env}
     if names != {"PATH", "SSL_CERT_FILE"}:
         yield f"it sets {', '.join(sorted(names))}"
     if archive.arch != arch:
         yield f"it is for {archive.arch}"
     if archive.version != version():
         yield f"its version is {archive.version}, the agent's {version()}"
-    if settings.get("Labels", {}).get(LABEL + "source") != SOURCE:
+    if archive.labels.get(LABEL + "source") != SOURCE:
         yield "it does not name its repository"
 
 
 def check(path, arch):
-    archive = Archive(path)
-    faults = [*_faults_of_settings(archive, arch), *_faults_of_files(archive)]
+    try:
+        archive = Archive(path)
+        faults = [*_faults_of_settings(archive, arch), *_faults_of_files(archive)]
+    except Damaged as e:
+        faults = [e]
     for fault in faults:
         print(f"::error::The {arch} image: {fault}")
     if not faults:
@@ -254,7 +329,11 @@ LISTED = {
 
 
 def components(path):
-    listed = json.loads(Path(path).read_text(encoding="utf-8"))["packages"]
+    listed = _parsed(Path(path).read_bytes(), {"packages": [{"name": str}]})
+    if listed is None:
+        print(f"::error::{path} is no list of components")
+        return 1
+    listed = listed["packages"]
     # The same name is spelled with either.
     names = {each["name"].replace("-", "_") for each in listed}
     missing = sorted(LISTED - names)
@@ -266,16 +345,6 @@ def components(path):
 
 
 # Publishing
-
-
-class Refused(Exception):
-    """The version was not pushed, or a step of it failed. The text says why, is
-    never empty, and holds no part of our account."""
-
-
-class Unproven(Refused):
-    """Its push was tried: it may be there, and was not proven whole."""
-
 
 TRIES, PAUSE = 4, 15
 # Seconds before a version that is absent is looked for again.
@@ -344,16 +413,16 @@ def _push(name, tag, directory):
 
 
 def _tags(name, *wanted):
-    """The registry's list, which has to name what is `wanted`."""
-    answer = _skopeo("list-tags", *_plain(name, "tls-verify"), f"docker://{name}")
-    try:
-        tags = json.loads(answer)["Tags"] or []
-    except (ValueError, LookupError, TypeError):
-        raise Refused("skopeo list-tags did not answer with a list") from None
+    """The registry's list, which has to name what is `wanted`. Without a tag,
+    skopeo writes [], never null."""
+    said = _skopeo("list-tags", *_plain(name, "tls-verify"), f"docker://{name}")
+    answer = _parsed(said, {"Tags": [str]})
+    if answer is None:
+        raise Refused("skopeo list-tags did not answer with a list")
     for tag in wanted:
-        if tag not in tags:
+        if tag not in answer["Tags"]:
             raise Refused(f"the list does not name {tag}")
-    return tags
+    return answer["Tags"]
 
 
 def _versions(name):
@@ -412,11 +481,13 @@ def _json(status, body):
 
 def _account(host):
     """The one the job logged in with, which skopeo pushes with too."""
-    try:
-        config = json.loads((Path.home() / ".docker/config.json").read_bytes())
-        return config["auths"][host]["auth"]
-    except (OSError, ValueError, LookupError, TypeError):
-        raise Refused(f"docker is not logged in to {host}") from None
+    config = None
+    with contextlib.suppress(OSError):
+        said = (Path.home() / ".docker/config.json").read_bytes()
+        config = _parsed(said, {"auths": {host: {"auth": str}}})
+    if not config or not (account := config["auths"][host]["auth"]):
+        raise Refused(f"docker is not logged in to {host}")
+    return account
 
 
 def _token(name, challenge):
@@ -433,7 +504,7 @@ def _token(name, challenge):
         f"{realm}?{urlencode(query)}", Authorization=f"Basic {_account(host)}"
     )
     match status, _json(status, body):
-        case 200, {"token": token}:
+        case 200, {"token": str(token)} if token:
             return token
     raise Refused(f"the registry gave no token: {status}")
 

@@ -15,6 +15,7 @@ import urllib3
 from fivenines_agent import http_body
 from fivenines_agent.cluster import api
 from fivenines_agent.cluster.api import ApiClient, ApiServer, ReadError
+from tests import kubernetes_api
 from tests.kubernetes_api import CERTIFICATE_END, TOKEN, KubernetesApi, certificates
 
 PODS = "/api/v1/pods"
@@ -56,6 +57,26 @@ def test_a_get_says_who_asks_and_reads_json(kubernetes):
     assert headers["Authorization"] == f"Bearer {TOKEN}"
     assert headers["Accept"] == "application/json"
     assert headers["User-Agent"].startswith("fivenines-kubernetes-agent/")
+
+
+def test_a_client_that_says_nothing_holds_nobody(directory):
+    """The server of these tests: its handshake is on the thread of the
+    connection, not on the one that takes them."""
+    running = KubernetesApi(directory)
+    running.__enter__()
+    with socket.create_connection(("127.0.0.1", running.port)):
+        with client(running.server, budget=5) as reader:
+            assert reader.get("/version")
+        end = threading.Thread(target=running.__exit__, daemon=True)
+        end.start()
+        end.join(10)
+        assert not end.is_alive()
+
+
+def test_a_client_that_says_nothing_is_let_go(kubernetes, monkeypatch):
+    monkeypatch.setattr(kubernetes_api, "HANDSHAKE", 0.1)
+    with socket.create_connection(("127.0.0.1", kubernetes.port), 10) as silent:
+        assert silent.recv(1) == b""
 
 
 def test_the_token_is_read_again_at_each_call(directory, tmp_path):

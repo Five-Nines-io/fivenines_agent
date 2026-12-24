@@ -6,6 +6,8 @@ GitHub alone builds the image; tests/kubernetes_image.py starts it there.
 """
 
 import base64
+import functools
+import gzip
 import hashlib
 import http.server
 import importlib.util
@@ -14,7 +16,6 @@ import json
 import os
 import re
 import runpy
-import ssl
 import stat
 import subprocess
 import sys
@@ -206,8 +207,35 @@ def _layer(files):
     return data.getvalue()
 
 
-def _archive(path, arch="amd64", version=None, hidden=None, omit=(), **changes):
-    """An OCI archive that is right, but for the changes."""
+def _put(tree, where, value):
+    """`tree`, with `value` at the path `where`."""
+    if not where:
+        return value
+    here = tree
+    for key in where[:-1]:
+        here = here[key]
+    here[where[-1]] = value
+    return tree
+
+
+def _archive(
+    path,
+    arch="amd64",
+    version=None,
+    hidden=None,
+    omit=(),
+    altered=(None, (), None),
+    layer=None,
+    **changes,
+):
+    """An OCI archive that is right, but for the changes. `altered` is (which of
+    its three texts, where in it, the value put there), `layer` the bytes of one
+    more layer."""
+    altered, where, value = altered
+
+    def written(what, tree):
+        return json.dumps(_put(tree, where, value) if what == altered else tree)
+
     ours, _packages = images.loaded()
     files = {images.PYTHON: b"\x7fELF", "usr/lib/libc.so.6": b"\x7fELF"}
     files["etc/passwd"] = b"nonroot:x:65532:65532::/home/nonroot:/sbin/nologin\n"
@@ -238,21 +266,19 @@ def _archive(path, arch="amd64", version=None, hidden=None, omit=(), **changes):
         },
         **changes,
     }
-    layers = [_layer(hidden or {}), _layer(files)]
+    layers = [_layer(hidden or {}), _layer(files), *([layer] if layer else [])]
+    config = {"architecture": arch, "os": "linux", "config": config}
+    config = written("config", config).encode()
     manifest = {
         "schemaVersion": 2,
-        "config": descriptor(
-            json.dumps(
-                {"architecture": arch, "os": "linux", "config": config}
-            ).encode(),
-            "config.v1+json",
-        ),
+        "config": descriptor(config, "config.v1+json"),
         "layers": [descriptor(layer, "layer.v1.tar+gzip") for layer in layers],
     }
-    entry = descriptor(json.dumps(manifest).encode(), "manifest.v1+json")
+    manifest = written("manifest", manifest).encode()
+    entry = descriptor(manifest, "manifest.v1+json")
     with tarfile.open(path, "w") as tar:
         parts = {f"blobs/sha256/{digest}": data for digest, data in blobs.items()}
-        parts["index.json"] = json.dumps({"manifests": [entry]}).encode()
+        parts["index.json"] = written("index", {"manifests": [entry]}).encode()
         for name, data in parts.items():
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -311,23 +337,141 @@ def test_an_image_with_anything_else_is_refused(tmp_path, capsys, changes, said)
     assert any(line.startswith("::error::") and said in line for line in lines), lines
 
 
-def test_an_archive_that_is_not_what_it_says(tmp_path):
-    archive = images.Archive(_archive(tmp_path / "it.tar"))
-    digest = archive.entry["digest"]
-    other = archive.manifest["config"]["digest"]
-    archive._open = lambda _digest, real=archive._open: real(other)
-    with pytest.raises(ValueError, match="is not what it says"):
-        archive.blob(digest)
-    with tarfile.open(tmp_path / "two.tar", "w") as tar:
-        data = b'{"manifests": []}'
-        digest = hashlib.sha256(data).hexdigest()
-        index = json.dumps({"manifests": [{"digest": f"sha256:{digest}"}]}).encode()
-        for name, part in (("index.json", index), (f"blobs/sha256/{digest}", data)):
-            info = tarfile.TarInfo(name)
-            info.size = len(part)
-            tar.addfile(info, io.BytesIO(part))
-    with pytest.raises(ValueError, match="more than one image"):
-        images.Archive(tmp_path / "two.tar")
+@pytest.fixture
+def loaded(monkeypatch):
+    """Worked out once, for the tests that make many archives."""
+    monkeypatch.setattr(images, "loaded", functools.cache(images.loaded))
+
+
+def _said(capsys, *args):
+    """What a command says of what it refuses."""
+    assert images.main(*args) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines and all(line.startswith("::error::") for line in lines), lines
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize("which", ["manifest", "config", "layer"])
+def test_one_byte_changed_is_seen(tmp_path, capsys, which):
+    path = Path(_archive(tmp_path / "it.tar"))
+    archive = images.Archive(path)
+    digest = {
+        "manifest": archive.entry,
+        "config": archive.manifest["config"],
+        "layer": archive.manifest["layers"][-1],
+    }[which]["digest"]
+    blob = archive.blob(digest)
+    data = path.read_bytes()
+    assert data.count(blob) == 1
+    # The last byte, which in a layer is padding: tar itself sees nothing.
+    last = data.index(blob) + len(blob) - 1
+    with path.open("r+b") as file:
+        file.seek(last)
+        file.write(bytes([data[last] ^ 1]))
+    assert f"{digest} is not what it says" in _said(capsys, "check", path, "amd64")
+
+
+WRONG = {
+    "number": 7,
+    "text": "x",
+    "list": [7],
+    "object": {"x": 7},
+    "null": None,
+    "true": True,
+}
+
+
+PLACES = [
+    ("index", ()),
+    ("index", ("manifests",)),
+    ("index", ("manifests", 0)),
+    ("index", ("manifests", 0, "digest")),
+    ("index", ("manifests", 0, "mediaType")),
+    ("index", ("manifests", 0, "size")),
+    ("manifest", ()),
+    ("manifest", ("config",)),
+    ("manifest", ("config", "digest")),
+    ("manifest", ("layers",)),
+    ("manifest", ("layers", 0)),
+    ("manifest", ("layers", 0, "digest")),
+    ("manifest", ("layers", 0, "size")),
+    ("config", ()),
+    ("config", ("architecture",)),
+    ("config", ("os",)),
+    ("config", ("config",)),
+    ("config", ("config", "Env")),
+    ("config", ("config", "Env", 0)),
+    ("config", ("config", "Labels")),
+    ("config", ("config", "Labels", images.LABEL + "version")),
+    ("config", ("config", "Labels", images.LABEL + "source")),
+]
+# Of the type they have to be, and nothing more is asked of them here.
+RIGHT = {("mediaType", "text"), ("os", "text"), ("size", "number")}
+
+
+@pytest.mark.parametrize(
+    "altered, where, value",
+    [
+        (altered, where, value)
+        for altered, where in PLACES
+        for value in WRONG
+        if (*where[-1:], value) not in RIGHT
+    ],
+)
+def test_a_value_of_another_type_is_refused(
+    tmp_path, capsys, loaded, altered, where, value
+):
+    archive = _archive(tmp_path / "it.tar", altered=(altered, where, WRONG[value]))
+    _said(capsys, "check", archive, "amd64")
+    assert "This version was not pushed: " in _said(
+        capsys, "publish", "localhost:1/us/it", "1.2.3", archive, archive
+    )
+
+
+def test_an_archive_that_does_not_hold_one_image(tmp_path, capsys):
+    def said(name):
+        return _said(capsys, "check", tmp_path / name, "amd64")
+
+    entries = [images._descriptor(b"{}", "an index")] * 2
+    for number, held in ((0, "one image"), (1, "more than one image"), (2, "one")):
+        path = tmp_path / f"{number}.tar"
+        index = json.dumps({"manifests": entries[:number]}).encode()
+        blob = f"blobs/{entries[0]['digest'].replace(':', '/')}"
+        path.write_bytes(_layer({"index.json": index, blob: b"{}"}))
+        assert held in said(path.name)
+    (tmp_path / "none.tar").write_bytes(_layer({"else": b""}))
+    assert "index.json cannot be read" in said("none.tar")
+    (tmp_path / "deep.tar").write_bytes(_layer({"index.json": b"[" * 200_000}))
+    assert "index.json does not say what it should" in said("deep.tar")
+    (tmp_path / "text.tar").write_bytes(b"an error page")
+    assert "text.tar cannot be read" in said("text.tar")
+    # A directory where a file has to be.
+    with tarfile.open(tmp_path / "directory.tar", "w") as tar:
+        info = tarfile.TarInfo("index.json")
+        info.type = tarfile.DIRTYPE
+        tar.addfile(info)
+    assert "index.json cannot be read" in said("directory.tar")
+
+
+def test_a_layer_that_cannot_be_read(tmp_path, capsys):
+    # Without the zeros at its end, so that it is read to its last byte.
+    # What it holds does not shrink, so that the damage is far from its start.
+    held = b"".join(hashlib.sha256(b"%d" % it).digest() for it in range(3200))
+    tar = _layer({"it": held})[: 512 + len(held)]
+    packed = gzip.compress(tar)
+    layers = (
+        b"no tar",
+        packed[:-400],
+        packed[:-8] + bytes(8),
+        packed[:50_000] + b"\xff" * 50_000,
+    )
+    assert (
+        images.main("check", _archive(tmp_path / "it.tar", layer=packed), "amd64") == 0
+    )
+    capsys.readouterr()
+    for number, layer in enumerate(layers):
+        archive = _archive(tmp_path / f"{number}.tar", layer=layer)
+        assert " cannot be read: " in _said(capsys, "check", archive, "amd64")
 
 
 def test_a_list_of_components_names_those_that_matter(tmp_path, capsys):
@@ -338,6 +482,15 @@ def test_a_list_of_components_names_those_that_matter(tmp_path, capsys):
     file.write_text(json.dumps({"packages": listed[1:]}))
     assert images.main("components", file) == 1
     assert "does not list certifi" in capsys.readouterr().out
+    for wrong in (None, [], {}, {"packages": None}, {"packages": {"name": "x"}}):
+        file.write_text(json.dumps(wrong))
+        assert "is no list of components" in _said(capsys, "components", file)
+    for name in WRONG.values():
+        if name != "x":
+            file.write_text(json.dumps({"packages": [*listed, {"name": name}]}))
+            assert "is no list of components" in _said(capsys, "components", file)
+    file.write_bytes(b"\xff an error page")
+    assert "is no list of components" in _said(capsys, "components", file)
 
 
 # Publishing it
@@ -480,11 +633,7 @@ class Registry:
         self.scheme, host = "http", "localhost"
         if certificate:
             self.scheme, host = "https", "127.0.0.1"
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(certificate)
-            self.server.socket = context.wrap_socket(
-                self.server.socket, server_side=True, do_handshake_on_connect=False
-            )
+            kubernetes_api.over_tls(self.server, certificate)
         self.host = f"{host}:{self.server.server_port}"
         self.name = f"{self.host}/us/it"
         self.realm = f"{self.scheme}://{self.host}/token"
@@ -770,12 +919,18 @@ def test_the_account_goes_to_the_registry_alone(
     assert registry.exchanges == [(f"Basic {ACCOUNT}", query)] * 3
 
 
+# JSON, where a text that is not empty has to be.
+NO_TEXT = (b"null", b'""', b"7", b"true", b'["x"]', b'{"x": "x"}')
+
+
 @posix
 @pytest.mark.parametrize(
     "token",
     [
         (403, json.dumps({"token": TOKEN}).encode("ascii")),
-        (200, b'{"token": null}'),
+        *((200, b'{"token": %s}' % it) for it in NO_TEXT),
+        (200, b"[7]"),
+        (200, b"null"),
         (200, PAGE),
         (200, json.dumps({"token": f"{TOKEN}\r\nother"}).encode("ascii")),
     ],
@@ -783,13 +938,18 @@ def test_the_account_goes_to_the_registry_alone(
 def test_without_a_token_nothing_is_known(registry, capsys, token):
     registry.token = token
     _is_not_pushed(registry, capsys)
-    assert registry.asked() == []
+    # Nothing was made of it: each question was the first, without a token.
+    assert all(given is None for _path, given in registry.reads)
 
 
 @posix
 def test_without_an_account_nothing_is_known(tmp_path, registry, capsys):
-    for auths in ({}, {registry.host: {}}, None):
+    given = [{registry.host: {"auth": json.loads(it)}} for it in NO_TEXT]
+    for auths in ({}, {registry.host: {}}, {registry.host: "x"}, "x", None, *given):
         _log_in(tmp_path, auths)
+        assert "docker is not logged in" in _is_not_pushed(registry, capsys)
+    for text in ("[7]", "{", ""):
+        (tmp_path / ".docker/config.json").write_text(text)
         assert "docker is not logged in" in _is_not_pushed(registry, capsys)
     (tmp_path / ".docker/config.json").unlink()
     assert "docker is not logged in" in _is_not_pushed(registry, capsys)
@@ -859,7 +1019,25 @@ def test_a_list_that_does_not_name_the_marker_proves_nothing(
 
 
 @posix
-@pytest.mark.parametrize("answer", ["", "[]", '{"Tag": []}', "null"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "",
+        "[]",
+        "null",
+        "{}",
+        '{"Tag": []}',
+        '{"Tags": null}',
+        '{"Tags": 7}',
+        '{"Tags": {"not-a-version": 7}}',
+        # In a text, `in` finds a part of it.
+        '{"Tags": "not-a-version"}',
+        '{"Tags": ["not-a-version", null]}',
+        '{"Tags": ["not-a-version", 7]}',
+        '{"Tags": ["not-a-version", ["1.2.3"]]}',
+        pytest.param("[" * 200_000, id="deep"),
+    ],
+)
 def test_a_list_that_is_none_proves_nothing(registry, capsys, answer):
     (registry / "garbled").write_text(answer)
     assert _publish(registry) == 1
@@ -1276,6 +1454,14 @@ def _job(text, name):
     return re.split(r"(?m)^  [\w-]+:\n", text.split(f"\n  {name}:\n")[1])[0]
 
 
+def _steps(text, job):
+    return _job(text, job).split("    steps:\n")[1].split("      - name: ")[1:]
+
+
+def _run(step):
+    return textwrap.dedent(step.split("        run: |\n")[1])
+
+
 def test_only_a_release_tag_publishes_the_image():
     """A pull request, a branch or a fork reaches neither the registry nor a
     token that can write to it."""
@@ -1291,8 +1477,16 @@ def test_only_a_release_tag_publishes_the_image():
     assert everywhere == [".github/workflows/kubernetes-image-publish.yml"]
     assert text.count(name) == 1 and ":latest" not in text
     # Reached by a call alone, and only for a tag, said on both sides.
-    assert re.search(r"(?m)^on:\n  workflow_call:\n\n", text)
-    assert text.count("    if: startsWith(github.ref, 'refs/tags/v')\n") == 1
+    called = text.split("\non:\n")[1].split("\npermissions: {}\n")[0]
+    assert re.findall(r"(?m)^ {,4}\S.*$", called) == [
+        "  workflow_call:",
+        "    outputs:",
+    ]
+    tag = "    if: startsWith(github.ref, 'refs/tags/v')"
+    assert re.findall(r"(?m)^    if: .*$", text) == [
+        tag,
+        f"{tag} && needs.allowed.outputs.publish == 'yes'",
+    ]
     callers = [
         path.name
         for path in WORKFLOWS.iterdir()
@@ -1307,7 +1501,7 @@ def test_only_a_release_tag_publishes_the_image():
     # A pre-release's tag, or v1.2.3-rc1, is no version.
     # Of three tags at once, none is given up for the next.
     assert "      group: kubernetes-image-publish-${{ github.ref }}\n" in text
-    assert "Refuse a tag" in text.split("    steps:\n")[1].split("- name: ")[1]
+    assert _steps(text, "publish")[0].startswith("Refuse a tag")
 
 
 @posix
@@ -1322,12 +1516,130 @@ def test_only_a_release_tag_publishes_the_image():
 )
 def test_a_tag_that_is_no_version_stops_the_publication(ref, status):
     text = _workflow("kubernetes-image-publish.yml")
-    first = text.split("    steps:\n")[1].split("      - name: ")[1]
-    script = textwrap.dedent(first.split("        run: |\n")[1])
     done = subprocess.run(
-        ["bash", "-e", "-c", script], env={**os.environ, "GITHUB_REF": ref}
+        ["bash", "-e", "-c", _run(_steps(text, "publish")[0])],
+        env={**os.environ, "GITHUB_REF": ref},
     )
     assert done.returncode == status
+
+
+@posix  # a checkout on Windows can write CRLF
+def test_the_lock_is_one_word():
+    assert (ROOT / "kubernetes/publish").read_bytes() in (b"no\n", b"yes\n")
+
+
+def test_nothing_is_published_before_both_readings():
+    """The first skips the job, the second stops it: before anything there is
+    downloaded, logs in, pushes or attests."""
+    text = _workflow("kubernetes-image-publish.yml")
+    assert re.findall(r"(?m)^  ([\w-]+):$", text.split("\njobs:\n")[1]) == [
+        "allowed",
+        "publish",
+    ]
+    first = _job(text, "allowed")
+    rights = first.split("    permissions:\n")[1].split("    outputs:\n")[0]
+    assert rights == "      contents: read\n"
+    checkout, read = _steps(text, "allowed")
+    assert "uses: actions/checkout@" in checkout and read.count("uses:") == 0
+    assert "publish: ${{ steps.read.outputs.publish }}\n" in first
+    assert "        id: read\n" in read
+    # The commit of the tag, which is what a checkout takes when told nothing.
+    assert "ref:" not in text
+    job = _job(text, "publish")
+    assert job.startswith("    needs: [allowed]\n")
+    names = [step.partition("\n")[0] for step in _steps(text, "publish")]
+    assert names[:4] == [
+        "Refuse a tag that is not a release version",
+        "Checkout code",
+        "Refuse without a yes",
+        "Download both images",
+    ]
+    # No step goes on after one that failed.
+    assert "always()" not in text and "failure()" not in text
+    assert " if: " not in "".join(_steps(text, "publish"))
+
+
+@posix
+@pytest.mark.parametrize(
+    "held, says",
+    [
+        (b"yes\n", None),
+        (b"no\n", "says no"),
+        (b"yes", "does not say yes"),
+        (b"yes \n", "does not say yes"),
+        (b" yes\n", "does not say yes"),
+        (b"YES\n", "does not say yes"),
+        (b"", "does not say yes"),
+        (None, "does not say yes"),
+        (b"yes\nyes\n", "does not say yes"),
+        (b"no\nyes\n", "does not say yes"),
+        (b"yes\n\n", "does not say yes"),
+        (b"yes\r\n", "does not say yes"),
+        (b"\xef\xbb\xbfyes\n", "does not say yes"),
+    ],
+)
+def test_the_image_goes_on_a_yes_alone(tmp_path, held, says):
+    text = _workflow("kubernetes-image-publish.yml")
+    (tmp_path / "kubernetes").mkdir()
+    if held is not None:
+        (tmp_path / "kubernetes/publish").write_bytes(held)
+    output, summary = tmp_path / "output", tmp_path / "summary"
+
+    def run(step):
+        output.write_text("")
+        summary.write_text("")
+        return subprocess.run(
+            ["bash", "-e", "-c", _run(step)],
+            env={
+                **os.environ,
+                "GITHUB_REF_NAME": "v1.2.3",
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(summary),
+            },
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+
+    # Never red: a no is an answer.
+    assert run(_steps(text, "allowed")[1]).returncode == 0
+    assert output.read_text() == ("" if says else "publish=yes\n")
+    said = (
+        f"Nothing of Kubernetes was published: kubernetes/publish {says} in v1.2.3.\n"
+    )
+    assert summary.read_text() == (said if says else "")
+    # Red: the job should not be there.
+    done = run(_steps(text, "publish")[2])
+    assert done.returncode == (1 if says else 0)
+    assert done.stdout.startswith("::error::") == bool(says)
+
+
+@posix
+@pytest.mark.parametrize("status", [0, 1])
+def test_the_caller_is_told_that_it_is_published(tmp_path, status):
+    """Once the last step went well: a job that is skipped or fails says
+    nothing."""
+    text = _workflow("kubernetes-image-publish.yml")
+    assert "        value: ${{ jobs.publish.outputs.published }}\n" in text
+    job = _job(text, "publish")
+    assert "      published: ${{ steps.anybody.outputs.published }}\n" in job
+    last = _steps(text, "publish")[-1]
+    assert "        id: anybody\n" in last and text.count("published=true") == 1
+    (tmp_path / "python3").write_text(f"#!/bin/sh\nexit {status}\n")
+    (tmp_path / "python3").chmod(0o755)
+    output = tmp_path / "output"
+    output.write_text("")
+    done = subprocess.run(
+        ["bash", "-e", "-c", _run(last)],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_OUTPUT": str(output),
+            "IMAGE": "it",
+            "DIGEST": "sha256:0",
+        },
+    )
+    assert done.returncode == status
+    assert output.read_text() == ("" if status else "published=true\n")
 
 
 def test_the_workflow_that_builds_the_image_cannot_publish_it():
@@ -1434,7 +1746,7 @@ def test_what_is_published_is_attested():
     # Then, last of all, as somebody without an account.
     last = text.split("      - name: ")[-1]
     assert "DIGEST: ${{ steps.publish.outputs.digest }}" in last
-    assert 'run: python3 ci/kubernetes_image.py public "$IMAGE" "$DIGEST"\n' in last
+    assert 'python3 ci/kubernetes_image.py public "$IMAGE" "$DIGEST"\n' in last
     assert " if: " not in last and "continue-on-error" not in text
 
 
