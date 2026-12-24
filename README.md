@@ -2852,9 +2852,12 @@ A refused unit is reported once, at error level, rather than on every tick:
 counts, and for each fingerprint one *representative excerpt*, capped at 500
 characters and redacted first. The redaction pass masks PEM private-key headers,
 JWTs, AWS access keys, `Bearer` tokens, passwords embedded in connection strings
-(`scheme://user:pass@host`), generic `password=` / `secret=` / `token=` /
-`api_key=` / `authorization=` assignments, Ceph keyring material
-(`key = AQ...`), email addresses, and any opaque base64/hex run of 38
+(`scheme://user:pass@host`) and the same password wherever the text repeats it,
+generic `password=` / `secret=` / `token=` / `api_key=` / `authorization=`
+assignments (also `=>`, a quoted value whole; `passphrase`, `PGPASSWORD` and
+`DB_PASS` are read too), tokens known by their prefix (GitHub, GitLab, Slack,
+Stripe and others) without a label, Ceph keyring material (`key = AQ...`),
+email addresses, and any opaque base64/hex run of 38
 characters or more (key bodies, session blobs, hashes -- 38 is the exact
 length of a cephx key's base64 body, so one can never slip under it). The
 same redaction is applied to the journal tails collected by

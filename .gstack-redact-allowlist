@@ -60,3 +60,9 @@ glpat-Kubernetes-controller-x
 glpat-kubernetes-1controller-x
 glpat-kubernetes--controller-x
 glpat-kubernetes-c0ntroller-xy
+# made-up connection strings proving that redact() masks a URL's password
+# wherever the text repeats it (tests/test_logs.py, and a comment of
+# fivenines_agent/logs.py); no real credential
+postgres://app:%s@db:5432
+postgres://postgres:postgres@postgres
+postgres://[REDACTED]:[REDACTED]@postgres

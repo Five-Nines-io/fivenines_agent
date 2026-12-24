@@ -2365,8 +2365,10 @@ def test_log_safe_bounds_input_before_redact():
     error body; redact() must see a PREFIX-BOUNDED string (like the wire path),
     never an unbounded customer blob, or it is a CPU/mem sink on the watchdog
     loop. Assert redact() is handed at most scrub.ERROR_PRE_REDACT_MAX_LEN chars.
-    (_log_safe is the shared scrub.log_safe, so redact is patched there.)"""
-    with patch.object(scrub_module, "redact", side_effect=lambda t: t) as m:
+    (_log_safe is the shared scrub.log_safe, so redact_excerpt is patched there.)"""
+    with patch.object(
+        scrub_module, "redact_excerpt", side_effect=lambda t, *_, **__: t
+    ) as m:
         proxmox_module._log_safe("z" * 100000)
     assert len(m.call_args[0][0]) == scrub_module.ERROR_PRE_REDACT_MAX_LEN
 
