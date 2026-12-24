@@ -944,6 +944,7 @@ journal_load() {
     J_REASON=$(kv "$jf" reason)
     J_SIGNED=$(kv "$jf" signed)
     J_TRIES=$(kv "$jf" tries)
+    J_REOPENED=$(kv "$jf" reopened)
 }
 
 journal_save() {
@@ -963,6 +964,7 @@ result=${J_RESULT}
 reason=${J_REASON}
 signed=${J_SIGNED}
 tries=${J_TRIES}
+reopened=${J_REOPENED}
 "
 }
 
@@ -2839,11 +2841,48 @@ agent_process_running() {
 # The transaction.
 
 # Begin the health window now: deadline on the uptime clock (an NTP step does
-# not move it; a reboot restarts it). $1: its length (default: health_timeout).
+# not move it; a reboot opens it again, once: window_to_reopen). $1: its
+# length (default: health_timeout).
 start_health_window() {
     J_BOOT=$(boot_id)
     J_TIMEOUT=${1:-$(health_timeout)}
     J_DEADLINE=$(($(uptime_s) + J_TIMEOUT))
+}
+
+# May the run that resumes a switch open the health window again? The window
+# was cut short by a reboot, or it ended while no run watched and the agent
+# started too recently to have made its reports: one look would hold a
+# release that had no time against it. Once per switch (J_REOPENED, kept in
+# the journal): an agent that crashes in a loop, or a host that reboots in a
+# loop, still ends in a rollback. On the same boot an agent must run (one the
+# init system is starting again gets a few seconds to appear).
+window_to_reopen() {
+    [ -z "$J_REOPENED" ] || return 1
+    [ "$J_BOOT" = "$(boot_id)" ] || return 0
+    wtr_now=$(uptime_s)
+    if ! valid_uint "$wtr_now" || ! valid_uint "$J_DEADLINE" || [ "$wtr_now" -lt "$J_DEADLINE" ]; then
+        return 1
+    fi
+    wtr_looks=0
+    service_main_process
+    while [ -n "$SM_ENDED" ] && [ "$wtr_looks" -lt 3 ]; do
+        sleep "$HEALTH_POLL"
+        wtr_looks=$((wtr_looks + 1))
+        service_main_process
+    done
+    read_progress || true
+    # From its start to the last tick asked of it.
+    wtr_time=$((P_INTERVAL * ($(required_ticks "$P_INTERVAL") - 1) + TICK_MARGIN))
+    # A user agent has no service: the installation's own processes.
+    for wtr_pid in ${SM_PID:-$(own_agent_pids)}; do
+        agent_process_of "$wtr_pid" "$J_DIR" || continue
+        wtr_start=$(proc_start "$wtr_pid")
+        # In clock ticks, 100 a second on every architecture the agent has.
+        if valid_uint "$wtr_start" && [ "$(($(uptime_s) - wtr_start / 100))" -lt "$wtr_time" ]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 # Switch the live installation to release directory J_DIR: journal first.
@@ -3430,10 +3469,17 @@ reconcile() {
                 journal_save || return 1
                 return 0
             fi
-            if [ "$J_BOOT" != "$(boot_id)" ]; then
-                # A reboot restarts the health window.
+            if window_to_reopen; then
+                log "the health window of ${J_TARGET} ended before its agent had the time to report: opened again, once"
                 read_progress || true
                 start_health_window
+                J_REOPENED=1
+                journal_save || return 1
+            elif [ "$J_BOOT" != "$(boot_id)" ]; then
+                # Rebooted again: that window is over (its deadline is on
+                # another boot's clock), what the agent wrote since decides.
+                J_BOOT=$(boot_id)
+                J_DEADLINE=$(uptime_s)
                 journal_save || return 1
             fi
             judge_target || true
@@ -3476,6 +3522,7 @@ run_switch() {
     J_RETRY="$REQ_RETRY"
     J_RESULT=""
     J_REASON=""
+    J_REOPENED=""
     J_FINISHED=0
     if [ -z "$(live_target)" ] && ! legacy_launcher && [ "$J_MODE" != "no-service" ]; then
         # Nothing ran before: nothing to roll back to.
@@ -4410,6 +4457,7 @@ install_tarball() {
     J_RESULT=""
     J_REASON=""
     J_TRIES=""
+    J_REOPENED=""
     J_FINISHED=0
     if ! journal_save; then
         start_left_stopped
@@ -4552,6 +4600,7 @@ updater_main() {
     FAIL_NO_VERSION=0
     J_SIGNED=1
     J_TRIES=""
+    J_REOPENED=""
     case "${1:-}" in
         "" | --once) ;;
         --loop)

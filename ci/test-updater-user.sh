@@ -863,6 +863,67 @@ else
     RUN_LOG="$SBX/last.log"
 fi
 
+echo "=== the health window opened again for a run that resumes too late, once ==="
+# A tick every 10 s, two needed: right after its restart an agent has made
+# one report at most, which a single look would hold against the release.
+for spec in "1.53.0 slow" "1.53.1 slow" "1.53.2 slow" "1.53.3 crash" "1.53.4 healthy"; do
+    # shellcheck disable=SC2086 # two words
+    make_release $spec
+done
+resumed_late() {
+    # The window ended long ago, on this boot, and no run watched.
+    sed -i 's/^deadline_uptime=.*/deadline_uptime=1/' "$INST/updater/journal"
+}
+rebooted() {
+    # The window belongs to another boot, whose clock was far ahead.
+    sed -i -e 's/^boot_id=.*/boot_id=another/' -e 's/^deadline_uptime=.*/deadline_uptime=99999999/' "$INST/updater/journal"
+}
+# cut_at_restarted VERSION: the run that switches to it dies in its window.
+cut_at_restarted() {
+    : > "$SBX/crash_at_restarted"
+    request "$1"
+    run_updater
+    rm -f "$CFG/update_request"
+}
+reopened() {
+    grep -q 'opened again, once' "$SBX/last.log" && grep -qx 'reopened=1' "$INST/updater/journal"
+}
+cut_at_restarted 1.53.0
+resumed_late
+sh "$INST/stop.sh" > /dev/null 2>&1
+sh "$INST/start.sh" > /dev/null 2>&1
+run_updater
+check "resumed after the window, the agent just started: opened again, installed" "live_is 1.53.0 && reopened && [ \"\$(status_of last_result)\" = installed ]"
+cut_at_restarted 1.53.1
+rebooted
+sh "$INST/stop.sh" > /dev/null 2>&1
+sh "$INST/start.sh" > /dev/null 2>&1
+run_updater
+check "a reboot in the window: opened again, installed" "live_is 1.53.1 && reopened && [ \"\$(status_of last_result)\" = installed ]"
+# Cut in its second window too, then rebooted again: there is no third one.
+cut_at_restarted 1.53.2
+rebooted
+: > "$SBX/crash_at_restarted"
+run_updater
+check "the second window is noted before it is waited for" "live_is 1.53.2 && grep -q '^phase=restarted' '$INST/updater/journal' && grep -qx 'reopened=1' '$INST/updater/journal'"
+rebooted
+sh "$INST/stop.sh" > /dev/null 2>&1
+sh "$INST/start.sh" > /dev/null 2>&1
+WINDOW_START=$(date +%s)
+run_updater
+WINDOW_TOOK=$(($(date +%s) - WINDOW_START))
+check "a second reboot: no third window, rolled back (${WINDOW_TOOK} s)" "live_is 1.53.1 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.53.2 rolled_back health_timeout' ] && grep -q '^1.53.2 ' '$INST/updater/failed' && [ $WINDOW_TOOK -lt 18 ]"
+# A release that dies at every start gets the second window, and its end.
+cut_at_restarted 1.53.3
+resumed_late
+run_updater
+check "a release that keeps dying: rolled back at the end of the second window at the latest" "live_is 1.53.1 && [ \"\$(status_of last_version) \$(status_of last_result)\" = '1.53.3 rolled_back' ] && grep -q '^1.53.3 ' '$INST/updater/failed'"
+cut_at_restarted 1.53.4
+resumed_late
+sh "$INST/stop.sh" > /dev/null 2>&1
+run_updater
+check "no agent runs: no second window, rolled back" "live_is 1.53.1 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.53.4 rolled_back health_timeout' ]"
+
 echo "=== the uninstaller ==="
 # What a switch cut short can leave beside current goes too.
 ln -s /nowhere "$INST/current.fivenines-back"
