@@ -3565,9 +3565,10 @@ run_switch() {
         # Nothing live changed (the host's disk): closed, the release not
         # held against.
         log "switching to ${J_TARGET} failed before anything changed"
-        forget_switch
         drop_way_back
         discard_staged
+        # Once that made room. Still refused, it stays one too high: closed anyway.
+        forget_switch
         rs_live=$(release_dir_of "$J_FROM_LINK")
         if [ -n "$rs_live" ]; then
             load_release_policy "$rs_live"
@@ -3635,17 +3636,18 @@ fetch_and_stage() {
         return 1
     }
     TXN_END=$(($(now) + TXN_DEADLINE))
-    # Room for the download before it starts: a request must never make
-    # root fill the disk (and its reserved blocks) with a tarball. What a
-    # killed stage left goes first. The manifest too: with room for it but
-    # not for the key beside it, a sound signature would not verify, and
-    # `signature` is held against the release.
+    # What a killed stage left goes first. Room before the manifest: with
+    # some for it but none for the key beside it, a sound signature would not
+    # verify, and `signature` is held against the release.
     remove_leftover_trees
     if ! room_for_switch; then
         FAIL_RESULT=failed
         FAIL_REASON=disk_space
         return 1
     fi
+    load_manifest || return 1
+    # Room for the download right before it starts: a request must never make
+    # root fill the disk (and its reserved blocks) with a tarball.
     fs_free=$(df -Pk "$STATE_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')
     if ! valid_uint "$fs_free" || [ "$fs_free" -lt "$DOWNLOAD_ROOM_KB" ]; then
         log "not enough room in ${STATE_DIR} for the download"
@@ -3653,7 +3655,6 @@ fetch_and_stage() {
         FAIL_REASON=disk_space
         return 1
     fi
-    load_manifest || return 1
     fs_cap=$(((fs_free - DOWNLOAD_SPARE_KB) * 1024))
     if [ "$fs_cap" -gt "$TARBALL_CAP" ]; then
         fs_cap="$TARBALL_CAP"
