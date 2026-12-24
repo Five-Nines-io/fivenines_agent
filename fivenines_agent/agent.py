@@ -7,7 +7,6 @@ import signal
 import sys
 import time
 import traceback
-from threading import Event
 
 import psutil
 
@@ -65,6 +64,7 @@ from fivenines_agent.permissions import get_permissions, print_capabilities_bann
 from fivenines_agent.ping import tcp_ping
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.server_address import load_env_file
+from fivenines_agent.signal_flag import SignalFlag
 from fivenines_agent.synchronization_queue import SynchronizationQueue
 from fivenines_agent.synchronizer import QueuedPayload, Synchronizer, serialize_payload
 from fivenines_agent.systemd import (
@@ -90,9 +90,9 @@ CONFIG_DIR = config_dir()
 load_env_file(env_file())
 
 # Exit event for safe shutdown
-exit_event = Event()
+exit_event = SignalFlag()
 # Event to signal permission refresh needed
-refresh_permissions_event = Event()
+refresh_permissions_event = SignalFlag()
 
 # Sentinel for "no permissions_recheck_token observed yet", so the first
 # observation (including a real token already set when the agent restarts)
@@ -257,12 +257,13 @@ _DRY_RUN_CONFIG = {
 }
 
 
+# A handler only sets its flag. It runs in the middle of anything, a print()
+# included, and its own could wait for ever on a full pipe.
 def _on_exit_signal(signum, frame):
     exit_event.set()
 
 
 def _on_sighup(signum, frame):
-    log("Received SIGHUP - will refresh capabilities", "info")
     refresh_permissions_event.set()
 
 
@@ -560,7 +561,7 @@ class Agent:
                 # any log level -- real CPU on hosts with many processes/
                 # containers/units, discarded immediately.
                 if debug_enabled():
-                    log(json.dumps(data, indent=2), "debug")
+                    self._show_payload(data)
                 # Exit immediately in dry-run
                 if dry_run():
                     exit_event.set()
@@ -598,7 +599,7 @@ class Agent:
                             self.health_records.tick_completed(
                                 self._collection_interval(self.config)
                             )
-                    self._wait_interval(running_time)
+                    self._wait_interval(start)
             exit_code = 0
 
         except BaseException as e:
@@ -926,6 +927,7 @@ class Agent:
         config) so it stays responsive even when the backend is unreachable."""
         if refresh_permissions_event.is_set():
             refresh_permissions_event.clear()
+            log("Received SIGHUP - will refresh capabilities", "info")
             self.permissions.force_refresh()
             # capabilities/reasons/pending are republished by
             # _apply_config_driven_refresh, which always runs later this same
@@ -1141,28 +1143,53 @@ class Agent:
             pending.append("windows_update")
         return list(dict.fromkeys(pending))
 
-    def _wait_interval(self, running_time):
-        """Sleep the rest of the interval, or until shutdown.
+    @staticmethod
+    def _show_payload(data):
+        """Log the whole payload. One that cannot be written as JSON costs this
+        line alone: whether it leaves is serialize_payload's to say. A dry run
+        is there to print it, and fails on it."""
+        try:
+            log(json.dumps(data, indent=2), "debug")
+        except Exception as e:
+            if dry_run():
+                raise
+            log(f"Payload not shown: {log_safe(e)}", "debug")
+
+    def _wait_interval(self, start):
+        """Sleep until one interval after `start`, the tick's own, or until
+        shutdown, with a rest of 0.1s when less than that is left. The packing
+        of the payload, which running_time leaves out, is a part of the tick.
+
+        It ends on the comparison the SNMP polls, the checks and the
+        node_exporter reads make between two starts, `now - start >= interval`:
+        start + interval, as a float, can be the last bit short of it, and each
+        of them would lose a whole turn. The next start comes a little later
+        still, by what the loop does before it takes it (the config, a
+        permission refresh, a capture request).
 
         In slices of at most WATCHDOG_FEED_PERIOD, feeding the systemd
         watchdog before each (#392): the unit's WatchdogSec=90 killed an agent
         whose interval left more than 90s to sleep, every tick. The feed
         before the first slice also covers the tick's last synchronous send,
-        whose attempt can run past the ladder's budget.
+        whose attempt can run past the ladder's budget. A feed that takes all
+        that was left is followed by no wait.
         """
-        log(f"Running time: {running_time:.3f}s", "debug")
         interval = self._collection_interval(self.config)
-        sleep_time = max(interval - running_time, 0.1)
+        ended = time.monotonic()
+        sleep_time = max(interval - (ended - start), 0.1)
+        log(f"Running time: {ended - start:.3f}s", "debug")
         log(f"Sleeping time: {sleep_time * 1000:.0f} ms", "debug")
-        deadline = time.monotonic() + sleep_time
-        remaining = sleep_time
-        while True:
+
+        def left():
+            now = time.monotonic()
+            return max(interval - (now - start), 0.1 - (now - ended))
+
+        while left() > 0:
             if self._watchdog is not None:
                 self._watchdog.notify()
-            if exit_event.wait(min(remaining, WATCHDOG_FEED_PERIOD)):
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            # Read again: the feed takes time too.
+            remaining = left()
+            if remaining <= 0 or exit_event.wait(min(remaining, WATCHDOG_FEED_PERIOD)):
                 return
 
     @staticmethod

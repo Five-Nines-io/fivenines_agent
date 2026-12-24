@@ -540,9 +540,9 @@ class PermissionProbe:
 
         The gap probe is what makes a late-arriving capability (libvirtd coming
         up, sudoers granted) appear within ~GAP_PROBE_BACKOFF_MAX (2 minutes)
-        worst case instead of waiting for the 5-minute full-probe cycle; the
-        recheck token / SIGHUP force an immediate probe when the operator wants
-        instant detection.
+        worst case instead of waiting for the 5-minute full-probe cycle. An
+        operator who does not want to wait has the recheck token and SIGHUP:
+        either forces a full probe at the start of the next tick.
         """
         now = time.time()
         if now - self._last_probe_time >= REPROBE_INTERVAL:

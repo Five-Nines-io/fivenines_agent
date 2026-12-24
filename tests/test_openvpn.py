@@ -696,7 +696,7 @@ def test_connect_clamps_the_timeout_to_the_remaining_budget(monkeypatch):
     fake.connect = lambda _path: None
     monkeypatch.setattr(openvpn.socket, "socket", lambda *_a, **_k: fake)
     openvpn._connect("/run/openvpn-server/x.sock", time.monotonic() + 1)
-    assert 0 < fake.timeouts[0] <= 1
+    assert 0 < fake.timeouts[0] <= 1 + 1e-6  # (now + 1) - now is rounded
 
 
 def test_connect_gives_up_before_opening_a_socket_once_the_budget_is_spent(

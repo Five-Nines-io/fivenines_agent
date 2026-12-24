@@ -189,7 +189,8 @@ def test_cleanup_stops_the_worker_with_a_bounded_join():
         agent._cleanup(0)
     worker.stop.assert_called_once_with()
     (timeout,) = worker.join.call_args.args
-    assert 0 < timeout <= agent_module.shutdown.JOIN_TIMEOUT
+    # (1e-6: (now + timeout) - now is rounded.)
+    assert 0 < timeout <= agent_module.shutdown.JOIN_TIMEOUT + 1e-6
 
 
 def test_cleanup_without_a_worker():

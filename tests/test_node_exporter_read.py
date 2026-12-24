@@ -202,6 +202,100 @@ def test_a_page_in_chunks_and_one_that_ends_with_the_connection():
     assert read_from(old + PAGE[:-1]) == failed("http_error")
 
 
+@pytest.mark.parametrize("whole", [True, False])
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Transfer-Encoding: chunked ",
+        "Transfer-Encoding: gzip, chunked",
+        "Transfer-Encoding: chun",
+        "Transfer-Encoding:",
+        "Content-Length: {0}, {0}",
+        "Content-Length: -{0}",
+        "Content-Length:",
+        # The first is not read as chunks, so the second is not the page's.
+        "Transfer-Encoding: x\r\nContent-Length: {0}",
+        # Two that differ: a page cut at the first would pass for whole.
+        "Content-Length: 1\r\nContent-Length: {0}",
+        # A line that is no header, and all that follows it is not seen.
+        "Content-Length : {0}",
+        "Transfer-Encoding : chunked",
+        "X Powered: 1\r\nContent-Length: {0}",
+        "no header\r\nContent-Length: {0}",
+        "X: 1\r\r\nContent-Length: {0}",
+        "X: 1\r\r2\r\nContent-Length: {0}",
+        # A line passed over, alone: one that continues no other, or no name.
+        " Content-Length: {0}",
+        ": 1\r\nContent-Length: {0}",
+    ],
+)
+def test_a_page_whose_end_is_not_understood(header, whole):
+    """http.client passes over such a header: the page would end with the
+    connection, wherever it is cut."""
+    head = "HTTP/1.1 200 OK\r\n" + header.format(len(PAGE)) + "\r\n\r\n"
+    page = PAGE if whole else PAGE.split(b"\n")[0] + b"\n"
+    assert read_from(head.encode() + page) == failed("http_error")
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Transfer-Encoding: Chunked\r\nContent-Length: 1",
+        "Content-Length: {0} ",
+        "content-length: {0}\r\nContent-Length: {0}",
+        "Content-Length: {0}\r\nContent-Length: 0{0}",
+        # Old ways to write a header, which http.client reads.
+        "X:\r\n folded\r\nY: \xe9\r\nContent-Length: {0}",
+    ],
+)
+def test_a_page_whose_end_is_said_another_way(header):
+    head = "HTTP/1.1 200 OK\r\n" + header.format(len(PAGE)) + "\r\n\r\n"
+    page = PAGE
+    if "Chunked" in header:
+        page = b"%x\r\n%s\r\n0\r\n\r\n" % (len(PAGE), PAGE)
+    assert read_from(head.encode() + page).outcome == "scraped"
+
+
+def test_an_answer_cut_inside_its_headers():
+    answer = ok(PAGE)
+    length = answer.index(b"Content-Length: ")
+    # Its length is not all there, or not at all.
+    for cut in (len("Content-Length:"), len("Content-Length: 1")):
+        assert read_from(answer[: length + cut]) == failed("http_error")
+    head = b"HTTP/1.1 200 OK\r\n"
+    # In a header's name, which may be the length's.
+    assert read_from(head + b"Content-Ty") == failed("http_error")
+    # Nothing says that a page was to come.
+    assert read_from(head + b"Content-Type: te") == failed("not_node_exporter")
+
+
+@pytest.mark.parametrize("page", [b"node_load", b"<html>Hello</html>\n", PAGE])
+@pytest.mark.parametrize("line", [b"Bad header", b": 1"])
+def test_headers_not_read_whole_are_an_error_whatever_the_page(line, page):
+    head = b"HTTP/1.1 200 OK\r\n" + line + b"\r\nContent-Length: 100\r\n\r\n"
+    assert read_from(head + page) == failed("http_error")
+    # In chunks too, though they say where the page ends.
+    head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" + line + b"\r\n\r\n"
+    page = b"%x\r\n%s\r\n0\r\n\r\n" % (len(page), page)
+    assert read_from(head + page) == failed("http_error")
+
+
+def test_a_page_in_chunks_whose_last_line_is_not_ended():
+    def chunked(page):
+        head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        return read_from(head + b"%x\r\n%s\r\n0\r\n\r\n" % (len(page), page))
+
+    assert chunked(b"<html>Hello</html>") == failed("not_node_exporter")
+    assert chunked(b"node_load1 1\nnode_loa") == failed("http_error")
+
+
+def test_the_last_line_is_looked_at_on_the_last_piece_of_a_page():
+    # Longer than one read, and no read ends where a line does.
+    page = b"node_load1 1\n" * 20_000
+    assert read_from(ok(page)).outcome == "scraped"
+    assert read_from(ok(page + b"node_load5 0.")) == failed("http_error")
+
+
 @pytest.mark.parametrize(
     "size, error",
     [
@@ -254,11 +348,23 @@ def test_a_page_shorter_than_it_said_is_cut():
         (ok(b"go_goroutines 7\n"), "not_node_exporter"),
         (ok(b""), "not_node_exporter"),
         (ok(b"<html>Hello</html>\n"), "not_node_exporter"),
+        # A web page need not end its last line; a page of an exporter does.
+        (ok(b"<html>Hello</html>"), "not_node_exporter"),
+        (b"HTTP/1.0 200 OK\r\n\r\n<html>Hello</html>", "not_node_exporter"),
+        (ok(b"go_goroutines 7\nnode_load1 1\nnode_load5 0."), "http_error"),
+        (b"HTTP/1.0 200 OK\r\n\r\nnode_load1 1\nnode_loa", "http_error"),
+        (ok(b"node_load1 1"), "http_error"),
+        # Shorter than it said: nobody knows what the rest was.
+        (ok(b"<html>Hello</html>")[:-3], "http_error"),
         (ok(b"node_exporter is temporarily unavailable\n"), "not_node_exporter"),
         (b"SSH-2.0-OpenSSH_9.6\r\n", "not_node_exporter"),
         # Closed without a byte.
         (b"", "http_error"),
-        (ok(b"node_load1 1\n" * 700_000), "too_large"),
+        # Long lines: it is the size that counts, and short ones take seconds.
+        (
+            ok(b"node_load1 1\n" + (b"# " + b"x" * 1_000 + b"\n") * 9_000),
+            "too_large",
+        ),
     ],
     ids=lambda value: value if isinstance(value, str) else "",
 )
@@ -293,7 +399,8 @@ def test_one_deadline_for_headers_and_page():
 
     started = time.monotonic()
     assert read_from(trickle, timeout=1) == failed("timeout")
-    assert 1 <= time.monotonic() - started < 3
+    # (1e-6: (started + 1) - started is rounded.)
+    assert 1 - 1e-6 <= time.monotonic() - started < 3
 
     def silent(connection):
         connection.recv(1)
@@ -499,14 +606,88 @@ def test_a_server_that_wants_a_certificate_of_ours(cert, trusted):
     assert server.requests == []
 
 
-def test_a_page_cut_inside_tls(cert, trusted):
+class SslThatHidesACut:
+    """The ssl module as Python 3.11.0 to 3.11.2 (Debian 12's) has it: every
+    context made takes a connection closed without TLS's own goodbye for one
+    that ended well."""
+
+    def __getattr__(self, name):
+        return getattr(ssl, name)
+
+    @staticmethod
+    def _hiding(context):
+        context.options |= getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+        return context
+
+    def create_default_context(self, **how):
+        return self._hiding(ssl.create_default_context(**how))
+
+    def SSLContext(self, protocol):
+        return self._hiding(ssl.SSLContext(protocol))
+
+
+CHUNKED = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n" % (
+    len(PAGE),
+    PAGE,
+)
+
+
+@pytest.mark.parametrize(
+    "sent, outcome",
+    [
+        (b"HTTP/1.0 200 OK\r\n\r\n" + PAGE, failed("http_error")),
+        (CHUNKED + b"0", failed("http_error")),
+        (CHUNKED + b"0\r\n", failed("http_error")),
+        (CHUNKED + b"0\r\nExpires: 0\r\n", failed("http_error")),
+        # The whole page is there.
+        (CHUNKED + b"0\r\n\r\n", None),
+    ],
+)
+@pytest.mark.parametrize("verify", [True, False])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_page_cut_inside_tls(
+    cert, trusted, monkeypatch, hidden, verify, sent, outcome
+):
+    if hidden:
+        monkeypatch.setattr(reading, "ssl", SslThatHidesACut())
+
     def cut(connection):
-        connection.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + PAGE)
+        connection.sendall(sent)
         # Closed without TLS's own goodbye.
         raise OSError
 
     with ExporterServer(cut, cert[0]) as server:
-        assert read(server.port, scheme="https") == failed("http_error")
+        answer = read(server.port, scheme="https", verify_ssl=verify)
+    if outcome is None:
+        assert answer.outcome == "scraped"
+    else:
+        assert answer == outcome
+
+
+@pytest.mark.parametrize(
+    "kind, reason, error",
+    [
+        # How those same Pythons name a cut: no SSLEOFError.
+        (ssl.SSLError, "UNEXPECTED_EOF_WHILE_READING", "http_error"),
+        # OpenSSL 1.1.1 gives no such reason.
+        (ssl.SSLEOFError, None, "http_error"),
+        (ssl.SSLZeroReturnError, None, "http_error"),
+        (ssl.SSLError, "TLSV13_ALERT_CERTIFICATE_REQUIRED", "tls_error"),
+        (ssl.SSLError, None, "tls_error"),
+    ],
+)
+def test_what_tls_says_once_it_is_set_up(
+    cert, trusted, monkeypatch, kind, reason, error
+):
+    def get(_sock, _target):
+        said = kind(1, "said by OpenSSL")
+        if reason is not None:
+            said.reason = reason
+        raise said
+
+    monkeypatch.setattr(reading, "_get", get)
+    with ExporterServer(b"", cert[0]) as server:
+        assert read(server.port, scheme="https") == failed(error)
 
 
 def test_authorities_that_cannot_be_loaded_are_our_trouble(monkeypatch):
@@ -537,6 +718,11 @@ def test_authorities_that_cannot_be_loaded_are_our_trouble(monkeypatch):
         "64:ff9b::169.254.169.254",
         "64:ff9b::e000:1",
         "2002:a9fe:a9fe::1",
+        # A loopback carried to another machine, not this one's own.
+        "64:ff9b::7f00:1",
+        "64:ff9b::127.8.9.10",
+        "2002:7f00:1::1",
+        "::ffff:127.0.0.1",
         "fe80::1",
         "224.0.0.1",
         "240.0.0.1",
