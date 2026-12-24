@@ -3,6 +3,7 @@ back, and the three calls of the kernel."""
 
 import errno
 import os
+import resource
 import signal
 import socket
 import subprocess
@@ -132,16 +133,21 @@ def test_the_new_process_gives_up_everything_in_order(fake, monkeypatch):
         "open",
         "_wait_for_the_word",
         "closerange",
+        "pthread_sigmask",
         "setgroups",
         "setresgid",
         "setresuid",  # nothing of root is left from here on
+        "keep_memory",  # but the memory
         "umask",
         "chdir",
+        "pthread_sigmask",
         "execve",
         "_exit",
     ]
     named = {c[0]: c[1:] for c in rest}
-    assert named["pthread_sigmask"] == (signal.SIG_SETMASK, [])
+    masks = [c[1:] for c in rest if c[0] == "pthread_sigmask"]
+    none, every = (signal.SIG_SETMASK, []), (signal.SIG_BLOCK, signal.valid_signals())
+    assert masks == [none, every, none]
     assert named["enter_network"] == (9,) and named["open"][0] == "/proc/self/loginuid"
     assert named["setgroups"] == ([1500, 4],)
     assert named["setresgid"] == named["setresuid"] == (1500, 1500, 1500)
@@ -193,6 +199,7 @@ def recorded(monkeypatch, **fails):
     note(os, "_exit", Left())
     note(terminal.fcntl, "ioctl")
     note(terminal.kernel, "enter_network")
+    note(terminal.kernel, "keep_memory")
     note(signal, "signal")
     note(signal, "pthread_sigmask")
     note(terminal, "_wait_for_the_word")
@@ -256,6 +263,67 @@ def as_we_are(fake, monkeypatch):
     for name in ("_give", "_become", "_name_in_the_audit"):
         monkeypatch.setattr(terminal, name, lambda *_: None)
     return ran
+
+
+def in_the_window(monkeypatch, as_we_are, does):
+    """`does` in the new process, once it has changed its account. The shell says in
+    `ran` what it got: the signals that wait, who owns its files in /proc, root when the
+    memory is kept, and who owns those of a program that it starts."""
+    with open(os.path.join(os.path.dirname(as_we_are), ".profile"), "w") as f:
+        # It reads its own line without starting anything: while it does it blocks all.
+        f.write(
+            f"exec > {as_we_are}\nwhile read -r name value; do case $name in "
+            "SigBlk:) echo $value ;; esac; done < /proc/$$/status\n"
+            "stat -c %u /proc/$$/environ; sh -c 'stat -c %u /proc/$$/environ; :'; exit\n"
+        )
+    monkeypatch.setattr(terminal, "_become", lambda *_: kernel.keep_memory())
+    parent, real = os.getpid(), os.chdir
+
+    def chdir(path):
+        if os.getpid() != parent:
+            does()
+        real(path)
+
+    monkeypatch.setattr(os, "chdir", chdir)
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root owns every file of /proc then")
+def test_the_memory_is_kept_until_the_shell_runs(fake, as_we_are, monkeypatch):
+    """Then nothing of that is left: its programs leave cores as anywhere."""
+    seen = fake.path("run/seen")
+
+    def look():
+        with open(seen, "w") as f, open("/proc/self/status") as status:
+            blocked = next(x for x in status if x.startswith("SigBlk"))
+            f.write(f"{os.stat('/proc/self/environ').st_uid} {blocked.split()[1]}")
+
+    in_the_window(monkeypatch, as_we_are, look)
+    ends(terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, same))
+    with open(seen) as f:
+        owner, blocked = f.read().split()
+    waiting = {n for n in signal.valid_signals() if int(blocked, 16) >> (n - 1) & 1}
+    assert owner == "0"
+    assert waiting == signal.valid_signals() - {signal.SIGKILL, signal.SIGSTOP}
+    with open(as_we_are) as f:
+        got = f.read().split()
+    assert got == ["0" * 16, str(os.getuid()), str(os.getuid())]
+
+
+@pytest.mark.parametrize("number", [signal.SIGABRT, signal.SIGQUIT])
+def test_a_signal_before_the_shell_runs(fake, as_we_are, monkeypatch, number):
+    """It ends the new process, and leaves no core of what the program knew."""
+    limits = resource.getrlimit(resource.RLIMIT_CORE)
+
+    def told():
+        resource.setrlimit(resource.RLIMIT_CORE, (limits[1], limits[1]))
+        os.kill(os.getpid(), number)
+
+    in_the_window(monkeypatch, as_we_are, told)
+    shown = terminal.start_shell(fake.machine, "shell-seb", (80, 24), None, same)
+    _, status = os.waitpid(shown.pid, 0)
+    shown.close()
+    assert os.WTERMSIG(status) == number and not os.WCOREDUMP(status)
+    assert not os.path.exists(as_we_are)
 
 
 def ends(shown):

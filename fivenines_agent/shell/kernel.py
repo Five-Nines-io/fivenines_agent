@@ -7,6 +7,7 @@ import signal
 import time
 from collections.abc import Callable
 
+PR_SET_DUMPABLE = 4
 PR_SET_CHILD_SUBREAPER = 36
 CLONE_NEWNET = 0x40000000
 PIDFD_SEND_SIGNAL, PIDFD_OPEN = 424, 434  # on every processor
@@ -44,6 +45,12 @@ def keep_descendants() -> None:
     machine's first process: what a session started stays below us."""
     answer = _libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
     _check("prctl", answer)
+
+
+def keep_memory() -> None:
+    """Nobody but root reads the memory of this process, and a signal leaves no core
+    of it, until it runs another program."""
+    _check("prctl", _libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0))
 
 
 def leave_network() -> int:

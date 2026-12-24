@@ -300,6 +300,8 @@ def put_back(monkeypatch):
     os.umask(mask)
     signal.signal(signal.SIGTERM, term)
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def test_serve(fake, put_back):
@@ -312,6 +314,8 @@ def test_serve(fake, put_back):
     assert isinstance(sys.meta_path[0], rehearse.NoMoreImports)
     assert signal.getsignal(signal.SIGTERM).__name__ == "stop"
     assert signal.getsignal(signal.SIGCHLD).__name__ == "child"
+    for number in (signal.SIGHUP, signal.SIGINT):  # a TERM is how it is stopped
+        assert signal.getsignal(number) == signal.SIG_IGN
     with pytest.raises(ImportError, match="no import is allowed"):
         importlib.import_module("this")
     assert lines[-1] == "a late import was refused: this"

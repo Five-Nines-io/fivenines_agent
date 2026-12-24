@@ -93,9 +93,12 @@ def _wait_for_the_word(gate: int) -> None:
 
 
 def _become(account: pwd.struct_passwd, groups: list[int]) -> None:
+    """The memory is still that of the program that was root. It is not the account's
+    to read: the kernel may allow it with the change of account, so right after it."""
     os.setgroups(groups)
     os.setresgid(account.pw_gid, account.pw_gid, account.pw_gid)
     os.setresuid(account.pw_uid, account.pw_uid, account.pw_uid)
+    kernel.keep_memory()
 
 
 def _run_shell(
@@ -118,6 +121,9 @@ def _run_shell(
         _name_in_the_audit(account)
         _wait_for_the_word(gate)
         os.closerange(3, 1024)  # each is closed by the exec too
+        # The account can signal it from here on. A signal waits until the memory is
+        # kept.
+        signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
         _become(account, groups)
         os.umask(0o022)
         try:
@@ -127,6 +133,7 @@ def _run_shell(
         shell = variables["SHELL"]
         # With "-" before its name it is a login shell.
         name = "-" + os.path.basename(shell)
+        signal.pthread_sigmask(signal.SIG_SETMASK, [])  # the shell inherits it
         os.execve(shell, [name], variables)  # nosec B606  # the account's own shell
     except BaseException as error:
         text = f"[fivenines] The shell cannot start: {error}\r\n"

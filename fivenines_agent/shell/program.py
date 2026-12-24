@@ -135,6 +135,9 @@ def serve(
     if os.geteuid() != machine.root:
         say("this runs as root, started by fivenines-shell.socket")
         return 1
+    # A TERM is how it is told to stop. These would end it without a last word.
+    for number in (signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, signal.SIG_IGN)
     os.chdir("/")
     os.umask(0o077)
     try:
