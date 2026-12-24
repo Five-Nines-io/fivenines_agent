@@ -88,10 +88,11 @@ def test_a_program_that_only_acts_as_root(fake, lock, tmp_path, monkeypatch, whe
     is root's all the same: with `stay_setuid`, sudo leaves the person's number to a
     package manager. Where that is not known for sure, root must run it."""
     person, root = os.getuid() + 1, os.getuid()
+    is_on(monkeypatch, lock, PART)
     found = os.stat(lock)
     at = lock if where == "in its files" else str(tmp_path / "other")
     with worker(at) as child:
-        disk = found.st_dev if where == "here" else os.makedev(0, 44)
+        disk = PART if where == "here" else MOUNTED
         table(fake, (WRITES, child.pid, disk, found.st_ino))
         mounts(monkeypatch)
         for numbers in ([person, root, root, root], [root] * 4, [person] * 4):
@@ -111,6 +112,7 @@ def test_a_program_that_only_acts_as_root(fake, lock, tmp_path, monkeypatch, whe
 
 def test_very_many_locks_on_a_file_with_that_number(fake, lock, monkeypatch):
     """A person can have one for each byte of it. The mounts are read once a look."""
+    is_on(monkeypatch, lock, PART)
     number, asked = os.stat(lock).st_ino, []
     rows = [(WRITES, 2**22 + n, os.makedev(0, 45), number) for n in range(1, 500)]
     table(fake, *rows)
@@ -369,6 +371,22 @@ def test_who_is_named_for_a_lock(fake, lock, tmp_path):
         open(str(tmp_path / "other.go"), "w").close()
 
 
+PART, MOUNTED = os.makedev(0, 37), os.makedev(0, 44)  # of one btrfs
+
+
+def is_on(monkeypatch, lock, disk, real=os.stat):
+    """Whatever disk the tests have, `stat` gives this one for what is beside `lock`."""
+    here = real(lock).st_dev
+
+    def stat(*arguments, **more):
+        found = real(*arguments, **more)
+        if found.st_dev != here:
+            return found
+        return os.stat_result((*found[:2], disk, *found[3:]))
+
+    monkeypatch.setattr(packages.os, "stat", stat)
+
+
 def mounts(monkeypatch, id_says=b"mnt_id:\t7\n", row=b"7 1 0:44 / / - btrfs x\n"):
     """As a system says where a file is; `row` is None when it does not answer."""
 
@@ -396,12 +414,27 @@ def mounts(monkeypatch, id_says=b"mnt_id:\t7\n", row=b"7 1 0:44 / / - btrfs x\n"
     ],
 )
 def test_a_disk_that_has_two_numbers(fake, lock, tmp_path, monkeypatch, says, counts):
+    is_on(monkeypatch, lock, PART)
     with worker(str(tmp_path / "other")) as child:
-        table(fake, (WRITES, child.pid, os.makedev(0, 44), os.stat(lock).st_ino))
+        table(fake, (WRITES, child.pid, MOUNTED, os.stat(lock).st_ino))
         mounts(monkeypatch, **says)
         assert held(fake.machine) == ({child.pid: lock} if counts else {})
         monkeypatch.undo()
         open(str(tmp_path / "other.go"), "w").close()
+
+
+def test_a_disk_that_is_a_device(fake, lock, monkeypatch):
+    """It has one number, and the mounts are not asked."""
+    disk, number = os.makedev(252, 0), os.stat(lock).st_ino
+    is_on(monkeypatch, lock, disk)
+    monkeypatch.setattr(packages, "_disk_of", lambda _: pytest.fail("it was asked"))
+    with worker(lock) as child:
+        for row, one in ((disk, {child.pid: lock}), (MOUNTED, {})):
+            table(fake, (WRITES, child.pid, row, number))
+            assert held(fake.machine) == one
+            assert held(fake.machine, sure=True) == {child.pid: lock}  # by its files
+        monkeypatch.undo()
+        open(lock + ".go", "w").close()
 
 
 def test_a_file_with_the_same_number_on_another_disk(fake, lock, tmp_path):
