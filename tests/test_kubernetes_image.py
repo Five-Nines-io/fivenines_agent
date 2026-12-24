@@ -135,8 +135,9 @@ def test_the_agent_gets_its_version(tmp_path, monkeypatch):
     assert not (app / "bin").exists()
     assert len(list((app / "__pycache__").glob("module.*.pyc"))) == 1
     found = subprocess.run(
-        [sys.executable, "-c", "import importlib.metadata as m, sys;"
-         "sys.path[:] = [sys.argv[1], *sys.path];"
+        # Without the packages of this machine, where the agent has a version too.
+        [sys.executable, "-I", "-S", "-c", "import importlib.metadata as m, sys;"
+         "sys.path.insert(0, sys.argv[1]);"
          "print(m.version('fivenines_agent'))", app],
         capture_output=True, text=True, cwd=tmp_path,
     )  # fmt: skip
@@ -509,7 +510,10 @@ def test_a_push_that_fails_or_lies_fails_the_job(
 ):
     (registry / "fail-copy").write_text("no room")
     assert _publish(tmp_path) == 1
-    assert "the push failed: no room" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "the push failed: no room" in said
+    # Whoever reads this needs to know which of GitHub's two buttons works.
+    assert '"Re-run failed jobs" tries again; "Re-run all jobs" cannot' in said
     monkeypatch.setattr(images, "published", lambda *_args: None)
     assert _publish(tmp_path) == 1
     assert "is None after the push of sha256:" in capsys.readouterr().out
@@ -707,6 +711,9 @@ def test_the_workflow_that_builds_the_image_cannot_publish_it():
     assert re.findall(r"\bNAME: (\S+)", text) == ["localhost:5000/rehearsal"]
     published = re.findall(r"kubernetes_image\.py publish (\S+)", text)
     assert published == ['"$NAME"'] * 2
+    # Docker takes the layers of the platform it is told, no other's.
+    pull = 'docker pull --platform "linux/$arch" "$NAME@$digest"'
+    assert f"for arch in amd64 arm64; do\n            {pull}\n" in text
     # A fork's pull request and a draft build it too.
     assert " if: " not in text
     job = _job(_workflow("build-release.yml"), "kubernetes-image")
@@ -886,7 +893,8 @@ def test_the_program_enrolls_and_pushes_twice(tmp_path, monkeypatch):
     assert re.fullmatch(r"\d+ MiB at rest, \d+ MiB at most", figures)
     ((stub, version),) = seen
     is_right(stub, version)
-    # And it sees what goes wrong: a push that is not stored, a row that is lost.
+    # And it sees what goes wrong: a push that is not stored, the figures of
+    # another, a row that is lost.
     second = stub.requests[2]
     monkeypatch.setitem(second, "answer", "401_unauthorized")
     with pytest.raises(AssertionError, match="401_unauthorized"):
@@ -896,6 +904,15 @@ def test_the_program_enrolls_and_pushes_twice(tmp_path, monkeypatch):
     with pytest.raises(AssertionError, match="401_unauthorized"):
         is_right(stub, version)
     stub.requests.pop()
-    del second["body"]["pods"]["items"][-1]
-    with pytest.raises(AssertionError, match="'pods': "):
+    for name in ("nodes", "pods"):
+        rows = second["body"][name]["items"]
+        row = next(row for row in rows if row["usage"])
+        right = row["usage"]
+        row["usage"] = {**right, "cpu_millis": right["cpu_millis"] + 1}
+        with pytest.raises(AssertionError, match=f"what the {name} use: 2, "):
+            is_right(stub, version)
+        row["usage"] = right
+    is_right(stub, version)
+    lost = second["body"]["pods"]["items"].pop()
+    with pytest.raises(AssertionError, match=f"pods: .*{lost['name']}"):
         is_right(stub, version)

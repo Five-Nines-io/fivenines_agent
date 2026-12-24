@@ -380,7 +380,11 @@ def main(what, *args):
     try:
         digests = publish(*args)
     except Refused as e:
-        print(f"::error::The image is not published: {e}")
+        print(
+            f'::error::The image is not published: {e}. For a release, "Re-run '
+            'failed jobs" tries again; "Re-run all jobs" cannot, since the '
+            "release is already out."
+        )
         return 1
     lines = "".join(f"{key}={value}\n" for key, value in digests.items())
     print(lines, end="")

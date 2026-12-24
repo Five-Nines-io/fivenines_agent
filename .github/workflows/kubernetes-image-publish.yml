@@ -2,8 +2,10 @@ name: Publish Kubernetes Image
 
 # Publishes the image that kubernetes-image.yml built and tested in this same
 # run. build-release.yml calls it for a v* tag alone, once the release is out:
-# a failure here takes nothing of the host agent's release down, and running
-# the failed job again is enough. No other file may write a package of this name.
+# a failure here takes nothing of the host agent's release down. "Re-run failed
+# jobs" then tries again; "Re-run all jobs" cannot: `release` refuses a tag that
+# is already out, and this workflow is skipped. No other file may write a package
+# of this name.
 on:
   workflow_call:
 

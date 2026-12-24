@@ -36,10 +36,12 @@ MEMORY = 256 * 1024 * 1024
 PROGRAM = "fivenines_agent.cluster"
 
 
-# {address: name} of 500 nodes, each at its own address of this machine.
+# {address: name} of 500 nodes, each at its own address of this machine. The
+# agent asks them in the order of these names, and its own node last.
 NODES = {
-    f"127.0.{n // 250}.{n % 250 + 1}": f"node-{n}" if n else NODE for n in range(500)
+    f"127.0.{n // 250}.{n % 250 + 1}": f"node-{n:03}" if n else NODE for n in range(500)
 }
+PODS_A_NODE = 110  # what a kubelet takes, unless it is told otherwise
 
 
 class _WithSecret(kubernetes_api._Handler):
@@ -61,40 +63,40 @@ class _WithSecret(kubernetes_api._Handler):
 
 
 def _of_its_node(handler):
-    """What the kubelet of the node at the address that was asked says: the
-    agent refuses one that names another node, or none."""
-    summary = handler.server.api.summary
-    node = NODES[handler.connection.getsockname()[0]]
-    body = json.dumps({**summary, "node": {**summary["node"], "nodeName": node}})
+    """What the kubelet at the address that was asked says."""
+    summaries = handler.server.api.summaries
+    body = json.dumps(summaries[handler.connection.getsockname()[0]]).encode("ascii")
     handler.send_response(200)
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
-    handler.wfile.write(body.encode("ascii"))
+    handler.wfile.write(body)
 
 
 def _fill(cluster):
-    """500 nodes, 110 pods in the answer of each, and 10,000 pods."""
+    """500 nodes and 10,000 pods, on as few nodes as they fit on: the longest
+    answers of a kubelet, one after the other. No two nodes use the same, nor
+    two pods."""
     k = kubernetes_objects
     names = list(NODES.values())
-    cluster.lists["nodes"].clear()
-    for address, name in NODES.items():
+    for name in ("nodes", "pods"):
+        cluster.lists[name].clear()
+    for n in range(10_000):
+        spec = {"nodeName": names[n // PODS_A_NODE]}
+        owner = {"ownerReferences": k.owned_by("ReplicaSet", f"set-{n // 10}")}
+        cluster.lists["pods"].append(k.pod(f"checkout-{n}", metadata=owner, spec=spec))
+    for n, (address, name) in enumerate(NODES.items()):
         its = cluster.kubelet
         its["status"]["addresses"][0]["address"] = address
         cluster.lists["nodes"].append(k.node(name, **its))
-    cluster.lists["pods"] = [
-        k.pod(
-            f"checkout-{n}",
-            metadata={"ownerReferences": k.owned_by("ReplicaSet", f"set-{n // 10}")},
-            spec={"nodeName": names[n % 500]},
-        )
-        for n in range(10_000)
-    ]
+        begin = n * PODS_A_NODE
+        pods = range(begin, min(begin + PODS_A_NODE, 10_000))
+        stats = [k.pod_stats(f"checkout-{pod}", k.used(pod, 2**26)) for pod in pods]
+        of_the_node = {"nodeName": name, **k.used(1000 + n, 3 * 2**30)}
+        cluster.summaries[address] = k.summary(*stats, **of_the_node)
     cluster.lists["replicasets"] = [
         k.replicaset(f"set-{n}", f"checkout-{n}") for n in range(1000)
     ]
     cluster.lists["deployments"] = [k.deployment(f"checkout-{n}") for n in range(1000)]
-    stats = [k.pod_stats(f"checkout-{n}", k.used(12, 2**26)) for n in range(110)]
-    cluster.summary = k.summary(*stats)
 
 
 @contextlib.contextmanager
@@ -123,7 +125,9 @@ def world(directory, largest=False):
         cluster._server.RequestHandlerClass = _WithSecret
         one_of_each(cluster)
         cluster.lists["nodes"] = [kubernetes_objects.node(**cluster.kubelet)]
-        cluster.summary = kubernetes_objects.summary()
+        pod = cluster.lists["pods"][0]["metadata"]["name"]
+        stats = kubernetes_objects.pod_stats(pod, kubernetes_objects.used(12, 2**26))
+        cluster.summaries = {"127.0.0.1": kubernetes_objects.summary(stats)}
         cluster.fail(kubelet.PATH, _of_its_node)
         if largest:
             _fill(cluster)
@@ -274,6 +278,12 @@ def _two_pushes(stub, agent):
 WHOLE = ("nodes", "deployments", "statefulsets", "daemonsets", "pods")
 
 
+def _same(what, found, wanted):
+    """Of two long lists, only what differs is said."""
+    wrong = sorted(set(found) ^ set(wanted))[:5]
+    assert not wrong and len(found) == len(wanted), f"{what}: {len(found)}, {wrong}"
+
+
 def _is_right(stub, version):
     """What our server and the cluster received, and what they answered."""
     assert stub.refused == []
@@ -286,18 +296,26 @@ def _is_right(stub, version):
         assert body["agent"]["seq"] == seq and body["agent"]["node"] == NODE
         found = {body[name]["status"] for name in kubernetes_stub.SECTIONS}
         assert found == {"ok"}, found
-        rows = {name: len(body[name]["items"]) for name in WHOLE}
-        assert rows == {name: len(stub.cluster.lists[name]) for name in WHOLE}, rows
-        assert body["nodes"]["items"][0]["usage"]["cpu_millis"] == 412
-    # A read that is cut goes on at the next one: two reach every kubelet.
-    measured = {
-        row["name"]
-        for body in (first, second)
-        for row in body["nodes"]["items"]
-        if (row["usage"] or {}).get("cpu_millis") == 412
-    }
-    assert len(measured) == len(stub.cluster.lists["nodes"]), len(measured)
+        for name in WHOLE:
+            rows = [row["name"] for row in body[name]["items"]]
+            there = [it["metadata"]["name"] for it in stub.cluster.lists[name]]
+            _same(name, rows, there)
     assert first["agent"]["run_id"] == second["agent"]["run_id"]
+    # What each node and each pod uses. A read that is cut goes on at the next
+    # one: two reach every kubelet.
+    said = {"nodes": {}, "pods": {}}
+    for summary in stub.cluster.summaries.values():
+        node = summary["node"]
+        said["nodes"][node["nodeName"]] = node["cpu"]["usageNanoCores"] // 10**6
+        for pod in summary["pods"]:
+            (container,) = pod["containers"]
+            millis = container["cpu"]["usageNanoCores"] // 10**6
+            said["pods"][pod["podRef"]["name"]] = millis
+    for name, uses in said.items():
+        rows = [row for body in (first, second) for row in body[name]["items"]]
+        usage = {(row["name"], (row["usage"] or {}).get("cpu_millis")) for row in rows}
+        known = [it for it in usage if it[1] is not None]
+        _same(f"what the {name} use", known, list(uses.items()))
 
 
 def run(start, directory, version, largest=False):

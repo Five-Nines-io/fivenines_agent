@@ -106,5 +106,8 @@ jobs:
           python3 ci/kubernetes_image.py publish "$NAME" "$version" image/amd64.tar image/arm64.tar | tee second
           grep '^digest=sha256:' first
           cmp first second
-          docker pull "$NAME@$(sed -n 's/^digest=//p' first)"
+          digest=$(sed -n 's/^digest=//p' first)
+          for arch in amd64 arm64; do
+            docker pull --platform "linux/$arch" "$NAME@$digest"
+          done
         shell: bash
