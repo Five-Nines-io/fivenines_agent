@@ -26,6 +26,9 @@ import json
 import re
 import subprocess
 import time
+from array import array
+from itertools import compress
+from urllib.parse import quote, unquote
 
 from fivenines_agent import journal_policy
 from fivenines_agent.debug import log
@@ -41,7 +44,8 @@ _DEFAULT_LINES = 1000
 _MAX_CAPTURE_LINES = 10000
 _MAX_FINGERPRINTS = 50
 _MAX_EXCERPT = 500
-REDACTION_VERSION = 1
+# Raise it when the rules change what is masked.
+REDACTION_VERSION = 2
 
 _SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
@@ -58,6 +62,21 @@ _CREDENTIAL_LABELS = (
 # linear; from each component, every component after it would be rescanned.
 _LABEL_PREFIX = r"(?:[A-Za-z0-9]*[_.-])*"
 _LABEL_START = r"(?<![A-Za-z0-9_.-])"
+# More labels, and the two-character assignments (Ruby and PHP hashes, `:=`).
+# _more_values and _MORE_KEYS read them, on the text as it was given, not the
+# rules, which read _CREDENTIAL_LABELS alone: a rule that took their values
+# would take the start of what the same or a later rule reads
+# (`passphrase: token: x`, `{"DB_PASS": "{\"token": "x"}`). `pass` needs a word
+# before it: `pass: 12 fail: 3` counts tests. nginx's directives (`proxy_pass`,
+# in lowercase and with no word before) name an address, not a secret; what
+# that address holds, the connection string rule reads.
+_ADDRESS_NAMES = ("proxy", "fastcgi", "uwsgi", "scgi", "grpc", "memcached")
+_MORE_LABELS = (
+    r"pgpassword|passphrase|rediscli_auth|(?<=[A-Za-z0-9][_-])(?!(?-i:(?:"
+    + "|".join(rf"(?<=\A{name}_)|(?<=[^A-Za-z0-9_-]{name}_)" for name in _ADDRESS_NAMES)
+    + r")pass\b))pass"
+)
+ARROW = r"(?:=>|:=)"
 # What a scheme's credentials never are: another scheme word (a client's
 # doubled prefix) or a label with its assignment (logfmt's
 # `authorization=basic password=x`) with a value, which the generic rule
@@ -77,6 +96,21 @@ _NOT_CREDENTIALS = (
 # then `=` or `:`. Every encoded `n`, `r` or `t` is matched case-sensitively
 # under the rules' `(?i)`: `\Temp` is a path, not an encoded tab.
 _BLANKS = r"\s*(?:\\+(?-i:[tnr])(?!\w)\s*)*"
+# What follows a value that ends there: closing brackets and separators, then a
+# blank, a quote, an encoded line end or the text's end, or the next field.
+_WHOLE = (
+    r"(?=[)}\],;]*(?:[\s\"']|\\+(?:[\"']|(?-i:[nrt]))|\Z)"
+    r"|[)}\]]*[,;]:?[\w.\-]+[=:])"
+)
+# Where a label of _MORE_LABELS may start: not at a counter or a score, such as
+# `spf_pass=1`, `"tests_pass": 42` or `SPF_PASS=-0.001`.
+NOT_A_COUNTER = "".join(
+    rf"(?!{name}\b(?:\\*[\"'])?{_BLANKS}(?:{ARROW}|[=:]){_BLANKS}(?:{value}){_WHOLE})"
+    for name, value in (
+        (r"(?-i:[a-z0-9_.\-]*[_-]pass)", r"\d{1,4}|true|false"),
+        (r"[a-z0-9_.\-]*[_-]pass", r"-\d{1,2}(?:\.\d{1,3})?|\d{1,2}\.\d{1,3}"),
+    )
+)
 # A quoted key is a member of a structure: its opening quote, behind 0, 1, 3
 # or 7 backslashes (JSON quoted 0 to 3 times), follows at most 12 blanks
 # after `{`, or after a comma that ends a value (a quote, a digit, `}`, `]`,
@@ -95,25 +129,29 @@ _KEY_CONTEXT = (
     )
     + ")"
 )
+
+
 # The lookahead first checks that an assignment follows the label, capturing
 # the label as group 1, then the first lookbehind the two characters every
 # shape ends with, so the others run only where both can match (a JSON list
 # of quoted labels, `["pwd", "pwd", ...]`, otherwise cost every lookbehind at
 # each of them); the label is then read again as the group it captured.
-_QUOTED_KEY = (
-    r"(?=("
-    + _LABEL_PREFIX
-    + r"(?:"
-    + _CREDENTIAL_LABELS
-    + r"))\b\\*[\"']"
-    + _BLANKS
-    + r"[=:])(?<=[{,\s\\][\"'])"
-    + _KEY_CONTEXT
-    + r"\1\\*[\"']"
-    + _BLANKS
-    + "[=:]"
-    + _BLANKS
-)
+def _quoted_key(labels, start):
+    """Regex for a quoted key and its assignment, for _quoted_member()."""
+    return (
+        start
+        + r"(?=("
+        + _LABEL_PREFIX
+        + r"(?:"
+        + labels
+        + r"))\b\\*[\"']"
+        + _BLANKS
+        + r"[=:])(?<=[{,\s\\][\"'])"
+        + _KEY_CONTEXT
+        + r"\1\\*[\"']"
+        + _BLANKS
+        + "[=:]"
+    )
 
 
 def _value_end(own):
@@ -142,8 +180,8 @@ _NOT_AN_ASSIGNMENT = r"=(?=[=\s\"'\\]|\Z)|:(?=\S)"
 # a 512 KiB quoted value), while a run of one character class saves none.
 
 
-def _rest_of_value(quote, other=""):
-    """Regex for the value in `quote` of a quoted key, opened with a bare
+def _rest_of_value(own, other, bare=False):
+    """Regex for the value in `own` quotes of a quoted key, opened with a bare
     quote, read WHOLE up to its closing quote: spaces and escaped quotes
     included. A run of backslashes and the character after it, a quote
     included, is one escape whatever the run's length, since a value written
@@ -154,15 +192,49 @@ def _rest_of_value(quote, other=""):
     `n` or `r`), an assignment (_NOT_AN_ASSIGNMENT), a line's end and the
     text's end, and fails elsewhere, after reading at most up to the next
     quote or line's end, which no earlier such read passed (each starts
-    after a quote), so it stays linear."""
-    q, o = quote, other
+    after a quote), so it stays linear.
+
+    `bare`: the value of a bare key (_QUOTED_VALUE), where `other` ends the
+    value only right after `=` or `:`, as the opening quote of a later field
+    (`can't`, `say "hi" now`), and which may hold an assignment when its
+    closing quote does not follow one (`path="`), so could not open a field."""
+    q, o = own, other
     plain = rf"[^{q}{o}\\\r\n=:]*"
-    escape = rf"\\+(?-i:[^\\{o}\r\nnr])"
-    return rf"{plain}(?:(?:{_NOT_AN_ASSIGNMENT}|{escape}){plain})*{q}" + _value_end(q)
+    escape = rf"\\+(?-i:[^\\{'' if bare else o}\r\nnr])"
+    inner = rf"|{_INNER_QUOTE}{o}" if bare else ""
+    whole = rf"{plain}(?:(?:{_NOT_AN_ASSIGNMENT}|{escape}{inner}){plain})*{q}"
+    if bare:
+        whole = (
+            rf"(?:{whole}|{plain}(?:(?:[=:]|{escape}{inner}){plain})*"
+            rf"{_INNER_QUOTE}{q})"
+        )
+    return whole + _value_end(q)
 
 
-def _escaped_value(quote, run, other=""):
-    """Regex for a value opened with a run of N backslashes and `quote`, N
+# What precedes a quote that opens no field.
+_INNER_QUOTE = r"(?<![=:])"
+
+
+def _cut_value(other, escaped=""):
+    """Regex for the value of a bare key whose quote does not close on its
+    line, or closes past a later field: its words up to a quote of its own,
+    the line's end (an encoded one too) or a later field, `name=` before a
+    value or `name:` before a blank or a quote, whatever is inside its first
+    word. `escaped`: the quotes a run of backslashes does not take with it.
+    Each word is read once more at most, by the lookahead, and the loops are
+    possessive: nothing after them could make them give a word back, and they
+    keep no state for one."""
+    plain = r"[^\s\"'\\]*"
+    word = (
+        rf"{plain}(?:(?:\\+(?-i:[^\\\snr{escaped}])|{_INNER_QUOTE}{other})"
+        rf"{plain})*+"
+    )
+    field = r"[\w.\-]+(?:=(?![=\s]|\Z)|:(?=[\s\"']))"
+    return rf"{word}(?:[^\S\r\n]++(?!{field}){word})*+"
+
+
+def _escaped_value(own, run, other, bare=False):
+    """Regex for a value opened with a run of N backslashes and `own`, N
     being 1, 3 or 7 (JSON quoted inside a string once, twice or three
     times), the run in group `run`, read WHOLE up to its closing quote
     (_value_end, where a backslash may also follow it as part of a shorter
@@ -183,28 +255,209 @@ def _escaped_value(quote, run, other=""):
     stops at the first of those, or at a run of N before a quote, which no
     earlier failed read of the same depth passed; with three depths, no
     character is read by more than three failed reads, so it stays linear
-    (any depth allowed, ever deeper reads rescanned the same text)."""
-    q, o = quote, other
+    (any depth allowed, ever deeper reads rescanned the same text). `bare` as
+    in _rest_of_value, a value that does not close being _cut_value's."""
+    q, o = own, other
     closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
     shallow = rf"(?!(?P={run}))\\*{q}"
     # an encoded `n`, `r` or `t` of the value's own depth: (N + 1) / 2
     # backslashes, 1, 2 or 4 (a longer run holds a literal backslash)
     line = rf"(?({run}_7)\\{{4}}|(?({run}_3)\\{{2}}|\\))"
     plain = rf"[^{q}{o}\\\r\n=:]*"
+    e = "" if bare else o
+    inner = rf"|{_INNER_QUOTE}{o}" if bare else ""
+    first = _FIRST_ESCAPED if bare else "(?=[A-Za-z0-9])"
+    cut = _cut_value(o, "\"'") if bare else r"[^\s\"'\\]*"
+    escape = rf"(?!{closing})(?!{shallow})\\+(?:{q}|(?!(?-i:[\\{e}\r\nnr])))"
+    whole = rf"{plain}(?:(?:{_NOT_AN_ASSIGNMENT}{inner}|{escape}){plain})*{closing}"
+    if bare:
+        whole = (
+            rf"(?:{whole}|{plain}(?:(?:[=:]{inner}|{escape}){plain})*"
+            rf"{_INNER_QUOTE}{closing})"
+        )
     return (
         rf"(?P<{run}>(?P<{run}_7>\\{{7}})|(?P<{run}_3>\\{{3}})|\\){q}"
-        rf"(?=[A-Za-z0-9])(?:{plain}(?:(?:{_NOT_AN_ASSIGNMENT}"
-        rf"|(?!{closing})(?!{shallow})\\+(?:{q}|(?!(?-i:[\\{o}\r\nnr])))){plain})*"
-        rf"{closing}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|{line}(?-i:[nrt])|\Z)"
-        rf"|[^\s\"'\\]*)"
+        rf"{first}(?:{whole}(?=[\s,;|)}}\]\"']|(?!(?P={run}))\\+[\"']|{line}(?-i:[nrt])|\Z)"
+        rf"|{cut})"
     )
 
+
+# How the value of a bare key starts, past its opening quote: a quote that a
+# blank, a separator or a bracket follows closes a string around the label
+# instead (`msg="missing password:" error=EIO`, `input("Password:")`), and so
+# does one before `.`, `+`, `-` or `:` with no word right after it (`Expected
+# "token:". Got ...`). Backslashes start a value, but for an encoded line end
+# or tab; past an escaped quote, only with a word right after them
+# (`password=\"\" x` is empty).
+_FIRST_PLAIN = r"[^\s\"'\\,;:|)}\]>.+\-]|[.+\-:]\w"
+_FIRST = rf"(?={_FIRST_PLAIN}|\\++(?!(?-i:[nrt])|\s|\Z))"
+_FIRST_ESCAPED = rf"(?={_FIRST_PLAIN}|\\+(?:[\"']|(?!(?-i:[nrt])))\w)"
+
+
+def _whole_quoted(name):
+    """Regex for a quoted value, whole or cut (_cut_value), as the value of a
+    bare key; `name` tells its groups from those of another pattern's."""
+    return "|".join(
+        rf"{own}{_FIRST}(?:{_rest_of_value(own, other, bare=True)}"
+        rf"|{_cut_value(other)})|{_escaped_value(own, run, other, bare=True)}"
+        for own, other, run in (('"', "'", name + "_dq"), ("'", '"', name + "_sq"))
+    )
+
+
+# The value of a bare key in quotes, whole, for the labels of the generic
+# assignment rule, which reads it up to its first blank or quote.
+_QUOTED_VALUE = re.compile(
+    r"(?i)"
+    + _LABEL_START
+    + _LABEL_PREFIX
+    + r"(?:"
+    + _CREDENTIAL_LABELS
+    + r")\b\s*[=:](?P<gap>\s*)(?P<value>"
+    + _whole_quoted("bare")
+    + ")"
+)
+
+
+def _quoted_member(labels, start=""):
+    """Regex for a quoted key among `labels`, `start` matching where it starts,
+    and its value (the `value` group, the blanks before it included): quoted,
+    also the first of a list, or a JSON number. A value opened with a bare
+    quote and not closed on its line is read up to its first blank or quote
+    only."""
+    return (
+        r"(?i)(?<=[{,\s\\][\"'])"
+        + _quoted_key(labels, start)
+        + r"(?P<value>"
+        + _BLANKS
+        + r"(?:\[\s*)?(?:\"(?:"
+        + _rest_of_value('"', "'")
+        + r"|[^\s\"']*)|'(?:"
+        + _rest_of_value("'", '"')
+        + r"|[^\s\"']*)|"
+        + _escaped_value('"', "key_dq", "'")
+        + "|"
+        + _escaped_value("'", "key_sq", '"')
+        + r"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.@%+-])))"
+    )
+
+
+# The other values: of _MORE_LABELS, and, for every label, bare or quoted, what
+# follows an ARROW (`:password=>"x"`, `'password' => 'x'`), also the first of a
+# list. A quoted key needs no _KEY_CONTEXT before an arrow: a quoted label
+# there is a key wherever it stands (`array('token' => 'x')`, the start of a
+# line), when before a `:` it can be prose. That one is _MORE_KEYS's. After a
+# `=` or a `:` (the `line` group) the value is on the same line: an empty
+# `DB_PASS=` ends there, and a blank or a quote follows the `:`
+# (`first-pass:v1` is an image, `db_pass:/data` a volume). `passphrase:` (the
+# `prompt` group) can be ssh's or gpg's prompt, with a message after it.
+_MORE_ASSIGNMENT = re.compile(
+    r"(?i)"
+    + _LABEL_START
+    + NOT_A_COUNTER
+    + _LABEL_PREFIX
+    + r"(?:(?:"
+    + _CREDENTIAL_LABELS
+    + "|"
+    + _MORE_LABELS
+    + r")\b(?:\\*[\"'])?"
+    + _BLANKS
+    + ARROW
+    + r"|(?P<line>(?P<prompt>passphrase\s*:)|(?:"
+    + _MORE_LABELS
+    + r")\b\s*[=:])(?:(?<==)|(?=[\s\"'\\])))(?P<gap>(?(line)[^\S\r\n]*|"
+    + _BLANKS
+    + r")(?:\[\s*)?)"
+)
+_MORE_KEYS = re.compile(_quoted_member(_MORE_LABELS, NOT_A_COUNTER))
+# The same keys, their value read whole as a bare key's (_rest_of_value): beside
+# _MORE_KEYS, which reads the other values.
+_MORE_WHOLE_KEYS = re.compile(
+    r"(?i)(?<=[{,\s\\][\"'])"
+    + _quoted_key(_MORE_LABELS, NOT_A_COUNTER)
+    + r"(?P<value>"
+    + _BLANKS
+    + r"(?:\[\s*)?(?:\""
+    + _rest_of_value('"', "'", bare=True)
+    + "|'"
+    + _rest_of_value("'", '"', bare=True)
+    + "))"
+)
+# Their values (_more_values): quoted, whole, or bare, as the generic rule
+# reads one, with the scheme before it on the same line.
+_MORE_QUOTED = re.compile(r"(?i)" + _whole_quoted("more"))
+_SCHEME = re.compile(r"(?i)(?:basic|bearer|negotiate|ntlm)[^\S\r\n]+(?=\"?'?[^\s\"'])")
+# An opening quote here is one _MORE_QUOTED refused: it opens a value only when
+# a word follows its punctuation, else it closes a message (`"passphrase:"}`).
+_BARE_VALUE = re.compile(r"(?:\\*[\"'](?=[^\s\"'\w\\]*\w))?[^\s\"']+")
+# A bare value alone on its line, or up to what closes it: a `,`, a `;`, a
+# bracket or a quote, _CLOSED being one of them inside its run
+# (`passphrase: x,user: y`). The only bare one read after a `prompt`.
+_ALONE = re.compile(r"[^\S\r\n]*(?:[\r\n,;)}\]]|\Z)|[\"']")
+_CLOSED = re.compile(r"[,;)}\]]")
+# How a value that is not a plain run may start: a quote, or a scheme.
+_VALUE_OPENERS = "\"'\\bBnN"
+# No value: a nil or a null that is the whole of it, up to a blank, a quote,
+# the text's end or the next field, closing brackets aside (`{:token=>nil}`);
+# `null.test` is one. Nor is a quote behind backslashes that opens none.
+_NO_VALUE = re.compile(r"(?i)(?:nil|null)" + _WHOLE + r"|\\+[\"'](?![^\s\"'\w\\]*\w)")
+# What a match of each holds, looked for first: most texts have none.
+_QUOTED_ASSIGNMENT = re.compile(r"[=:]\s*\\*[\"']")
+_MORE_HINTS = ("=>", ":=", "pass", "rediscli_auth")
+_OPENING_QUOTE = re.compile(r"\\*[\"']|")
+
+# Where a credential written bare may start: not inside a longer word; the
+# end of a percent escape (`%3A`) or of an encoded tab or line end is none.
+_WORD_START = r"(?:(?<![0-9A-Za-z])|(?<=%[0-9A-Fa-f][0-9A-Fa-f])|(?<=\\[nrt]))"
+_AT_WORD_START = re.compile(_WORD_START)
+
+# Tokens told by their own prefix, with no label: GitHub, GitLab, Docker,
+# Slack, npm, PyPI, Stripe, OpenAI and Anthropic, Hugging Face, HashiCorp
+# Vault, DigitalOcean, Shopify, Grafana, Google, AWS, SendGrid. The number is
+# the shortest rest masked after the prefix; the whole rest goes. A failed
+# read stops within that number of characters (SendGrid's, at the dot it needs,
+# which no other read of its kind passes), so a run of prefixes is not
+# rescanned. The first lookahead only saves time: the first letter of each.
+_KNOWN_TOKEN = re.compile(
+    r"(?=[ASdghnprswxy])" + _WORD_START + r"(?:gh[oprsu]_[0-9A-Za-z_]{30,}"
+    r"[\w\-]*(?:\.[\w\-]+)*"
+    r"|github_pat_[0-9A-Za-z_]{30,}"
+    r"|gl(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|soat|ffct)-"
+    r"[\w\-]{20,}(?:\.[\w\-]+)*"
+    # of one length, and not a name with a commit's id behind it
+    r"|glagent-(?![\w\-]{10}[0-9a-f]{40})[\w\-]{50}(?![\w\-])"
+    r"|dckr_[op]at_[\w\-]{20,}"
+    # a digit first, and no date: `xoxo-2026-12-23-build` is a version
+    r"|xox(?!o-[0-9]{4}-[0-9]{2}-[0-9]{2}-)[a-z]-(?=[0-9])"
+    r"(?:(?:[0-9A-Za-z]{1,19}-){1,4}[0-9A-Za-z]{20,}|(?:[0-9]+-){3}[0-9a-fA-F]{10,})"
+    r"[\w\-]*(?:\.[\w\-]+)*"
+    r"|xapp-[0-9]-[0-9A-Z]+-[0-9]+-[0-9A-Za-z]{20,}"
+    r"|npm_[0-9A-Za-z]{30,}"
+    r"|pypi-AgE[\w\-]{30,}"
+    r"|[rs]k_(?:live|test)_[0-9A-Za-z]{16,}"
+    r"|whsec_[0-9A-Za-z+/]{20,}=*"
+    r"|sk-(?:ant|proj|svcacct|admin|or)-[\w\-]{30,}"
+    r"|hf_[0-9A-Za-z]{30,}"
+    r"|hv[bsr]\.[\w\-]{20,}(?:\.[\w\-]+)*"
+    r"|do[opr]_v1_[0-9a-f]{40,}"
+    r"|shp(?:at|ca|pa|ss)_[0-9A-Fa-f]{32,}"
+    r"|gl(?:sa|c)_[\w+/]{32,}=*"
+    r"|AIza[\w\-]{35}(?![\w\-])"
+    r"|ya29\.[\w\-]{20,}(?:\.[\w\-]+)*"
+    r"|A[KS]IA[0-9A-Z]{16}(?![0-9A-Za-z])"
+    r"|SG\.[\w\-]{16,}\.[\w\-]{16,})",
+    re.ASCII,
+)
+
+
+# A name made of words, or a path of such names, is no token, whatever it
+# begins with (`hvs.release-controller-of-shop`).
+_WORDS = re.compile(r"(?!xox|glimt-)(?:(?:[a-z]++[0-9]*+|[0-9]++)(?:[-_./]|\Z))+")
 
 # password inside a connection string scheme://[user]:pass@host (read twice,
 # see _REDACTIONS)
 _CONNECTION_STRING = (
-    re.compile(r"\b(\w+://[^:@\s/]*:)[^\s/]+(@)"),
-    r"\1[REDACTED]\2",
+    re.compile(r"\b(\w+://[^:@\s/]*:)([^\s/]+)(@)"),
+    r"\1[REDACTED]\3",
 )
 
 
@@ -336,29 +589,14 @@ _REDACTIONS = [
     # Quoted keys, after every rule above, on what they left: it only adds
     # masking, so it never shows what they masked (the generic rule never
     # takes a quoted key: a quote stands between its label and the `=` or
-    # `:`). A quoted key (_QUOTED_KEY), also escaped in a JSON string, with a
+    # `:`). A quoted key (_quoted_key), also escaped in a JSON string, with a
     # quoted value, also the first of a list (`"Authorization": ["..."]`), or
     # a JSON number (`{"token":null}` keeps its null, and
     # `"token": 7@host.example` is the email rule's); a value opened with a
     # bare quote and not closed on its line is masked up to its first blank
     # or quote only, as a bare key's is. The label is group 1, captured by
-    # _QUOTED_KEY's lookahead.
-    (
-        re.compile(
-            r"(?i)(?<=[{,\s\\][\"'])"
-            + _QUOTED_KEY
-            + r"(?:\[\s*)?(?:\"(?:"
-            + _rest_of_value('"', "'")
-            + r"|[^\s\"']*)|'(?:"
-            + _rest_of_value("'", '"')
-            + r"|[^\s\"']*)|"
-            + _escaped_value('"', "key_dq", "'")
-            + "|"
-            + _escaped_value("'", "key_sq", '"')
-            + r"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.@%+-]))"
-        ),
-        r"\1=[REDACTED]",
-    ),
+    # _quoted_key's lookahead.
+    (re.compile(_quoted_member(_CREDENTIAL_LABELS)), r"\1=[REDACTED]"),
 ]
 
 # Fingerprint masking: collapse volatile tokens so the same error template hashes
@@ -387,79 +625,327 @@ _MASKS = [
 ]
 
 
+# The most distinct passwords the connection strings of one text may hold for
+# each to be searched in the rest of it: every one costs up to four searches
+# of that text. The text is all of what redact() was given, several lines
+# included (a stack trace, an API's error body). Far above what one message
+# holds (a list of servers in one connection string is one password, the
+# environment of a container a few); past it, the safe choice: the whole text
+# is masked.
+_MAX_URL_PASSWORDS = 64
+# The most places of one text where they are found or searched again from, for
+# the same reason and with the same choice past it.
+_MAX_PASSWORD_PLACES = 10000
+# From this length, a repeated password is masked inside a longer word too
+# (`app_<password>`, `<password>%0A`).
+_GLUED_PASSWORD_MIN = 8
+# A host of a connection string, after its `@` or the comma of a list
+# (`h1:5432,h2:5432`): a name, an IPv4 address, or an IPv6 one in its
+# brackets, a zone included; then its port, and the comma before the next.
+_HOST = re.compile(r"(\[[\w:.%\-]*\]|[\w.\-]*)(?::\d+)?(,?)")
+
+
+def _spellings(password):
+    """The forms a connection string's password can take elsewhere in a
+    text: as written there, percent-decoded, and percent-encoded, whole or
+    with the characters an URL may hold as they are."""
+    plain = unquote(password)
+    if len(plain) < 3 or plain in ("[REDACTED]", "REDACTED"):
+        return set()
+    encoded = {quote(plain, safe, errors="replace") for safe in ("", "$&+,;=")}
+    return {password, plain} | encoded
+
+
+def _fold_escapes(text):
+    """*text* with its percent escapes in capitals: `%3a` is `%3A`."""
+    return re.sub(r"%[0-9A-Fa-f]{2}", lambda match: match[0].upper(), text)
+
+
+def _hosts(text, start):
+    """The spans of the hosts of a connection string, the first at `start`."""
+    comma = True
+    while comma:
+        host = _HOST.match(text, start)
+        yield host.span(1)
+        start, comma = host.end(), host[2]
+
+
+def _stands_alone(text, start, end):
+    """Whether text[start:end] is no part of a longer word."""
+    if text[start].isalnum() and not _AT_WORD_START.match(text, start):
+        return False
+    glued = end < len(text) and text[end].isalnum()
+    return not (glued and text[end - 1].isalnum())
+
+
+def _occurrences(text, form):
+    """Where `form` stands in `text`, and whether it is masked there. The next
+    one is looked for after a masked one: of two that overlap, the first alone
+    is masked."""
+    start = text.find(form)
+    while start >= 0:
+        end = start + len(form)
+        masked = len(form) >= _GLUED_PASSWORD_MIN or _stands_alone(text, start, end)
+        yield start, end, masked
+        start = text.find(form, end if masked else start + 1)
+
+
+def _repeated_passwords(text):
+    """The spans of `text` that repeat the password of one of its connection
+    strings (an error can quote it alone, as the port or the host it took it
+    for), itself included. A password holding a raw `@` is also read up to
+    its first one, since either can end it. The scheme and the hosts of a
+    connection string stay as they are, even when they are the same word as
+    its password (`postgres://postgres:postgres@postgres/app`)."""
+    seen, forms = set(), set()
+    kept = bytearray(len(text))
+    for match in _CONNECTION_STRING[0].finditer(text):
+        scheme_end = text.index("://", match.start())
+        for start, end in ((match.start(), scheme_end), *_hosts(text, match.end())):
+            kept[start:end] = b"\1" * (end - start)
+        for password in (match[2], match[2].partition("@")[0]):
+            if password in seen:
+                continue
+            seen.add(password)
+            if len(seen) > _MAX_URL_PASSWORDS:
+                return [(0, len(text))]
+            forms |= _spellings(password)
+    spans, places = [], 0
+    folded = _fold_escapes(text)
+    for form in {_fold_escapes(form) for form in forms}:
+        for start, end, masked in _occurrences(folded, form):
+            places += 1
+            if places > _MAX_PASSWORD_PLACES:
+                return [(0, len(text))]
+            if masked and kept.find(1, start, end) < 0:
+                spans.append((start, end))
+    return spans
+
+
+def _values(pattern, text):
+    """The spans of the values `pattern` reads, the blanks before each
+    included, so that they read as one with the marker the generic rule leaves
+    for the `>` of an arrow, and the closing quote left out: `password="x"`
+    reads as it does with several words."""
+    spans = []
+    for match in pattern.finditer(text):
+        start, end = match.span("value")
+        opening = _OPENING_QUOTE.match(text, start)[0]
+        if opening and text.endswith(opening, start + len(opening), end):
+            end -= len(opening)
+        spans.append((match.start("gap"), end))
+    return spans
+
+
+def _more_values(text):
+    """The spans of the values of _MORE_ASSIGNMENT, each with the blanks before
+    it, as _values gives them. The next assignment is looked for after a
+    quoted value, but from the start of a bare one, which can hold it or only
+    its label (`token=>{:password => "x y"}`); a run of bare characters is
+    read once, whatever the assignments it holds, so this stays linear."""
+    spans, run_end, alone, hidden_end = [], 0, False, 0
+    match = _MORE_ASSIGNMENT.search(text)
+    while match:
+        start = after = match.end()
+        if start < hidden_end and text[start] not in _VALUE_OPENERS:
+            # inside a bare value, already masked up to its end
+            match = _MORE_ASSIGNMENT.search(text, start)
+            continue
+        quoted = _MORE_QUOTED.match(text, start)
+        if quoted:
+            after = quoted.end()
+            opening = _OPENING_QUOTE.match(text, start)[0]
+            closed = text.endswith(opening, start + len(opening), after)
+            spans.append((match.start("gap"), after - closed * len(opening)))
+        elif not _NO_VALUE.match(text, start):
+            scheme = _SCHEME.match(text, start)
+            bare = scheme.end() if scheme else start
+            if bare >= run_end:
+                run = _BARE_VALUE.match(text, bare)
+                run_end = run.end() if run else bare
+                alone = bool(
+                    run and (_CLOSED.search(run[0]) or _ALONE.match(text, run_end))
+                )
+            if max(bare, hidden_end) < run_end and (alone or not match["prompt"]):
+                spans.append((match.start("gap"), run_end))
+                hidden_end = run_end
+        match = _MORE_ASSIGNMENT.search(text, after)
+    return spans
+
+
+def _hidden_spans(text):
+    """What is masked of `text` besides what _REDACTIONS masks: the spans of
+    its quoted values, of _more_values, of _MORE_KEYS, of the known tokens and
+    of the repeated passwords. All are read on the text as it was given, so
+    that no rule takes a part of one first, and none changes what a rule
+    reads."""
+    spans = [
+        match.span()
+        for match in _KNOWN_TOKEN.finditer(text)
+        if not _WORDS.fullmatch(match[0])
+    ]
+    if _QUOTED_ASSIGNMENT.search(text):
+        spans += _values(_QUOTED_VALUE, text)
+    lowered = text.lower()
+    if any(hint in lowered for hint in _MORE_HINTS):
+        spans += _more_values(text)
+        for pattern in (_MORE_KEYS, _MORE_WHOLE_KEYS):
+            spans += [match.span("value") for match in pattern.finditer(text)]
+    if "://" in text:
+        spans += _repeated_passwords(text)
+    return spans
+
+
 def redact(text):
-    """Best-effort secret/PII redaction on a single log line."""
+    """Best-effort secret/PII redaction on a single log line: what
+    _REDACTIONS masks, and _hidden_spans."""
+    spans = _hidden_spans(text)
+    if spans:
+        return _redact_union(text, spans)[0]
+    return _rules_alone(text)
+
+
+def _rules_alone(text):
+    """What _REDACTIONS leave of *text*."""
     for pattern, repl in _REDACTIONS:
         text = pattern.sub(repl, text)
     return text
 
 
 _GROUP_REFERENCE = re.compile(r"\\(\d)")
+# What _redact_union knows of a character: shown, inside a span, a marker's.
+_SHOWN, _HIDDEN, _MARKER = 0, 1, 2
+_HIDDEN_RUN = re.compile(b"\1+")
 
 
-def redact_tracked(text):
+def redact_excerpt(text, limit, spans=None, escaped=False):
+    """The start of redact(text), at most *limit* characters: what _REDACTIONS
+    leave, cut there, and only then the _hidden_spans masked. A value masked
+    whole takes its place in the excerpt, so an excerpt ends at the same
+    character of *text* whatever the spans hide.
+
+    *spans* are masked too. *escaped* counts a character as scrub.log_safe
+    writes it."""
+    spans = _hidden_spans(text) + (spans or [])
+    if not spans:
+        return _rules_alone(text)[:limit]
+    return _redact_union(text, spans, limit, escaped)[0][:limit]
+
+
+def _fitting(text, limit, escaped):
+    """How many characters of *text* fit in *limit*, each counted as one, or,
+    when *escaped*, as long as the backslash escape of one past ASCII."""
+    if not escaped or text[:limit].isascii():
+        return limit
+    width = 0
+    for index, char in enumerate(text[:limit]):
+        width += len(char.encode("ascii", errors="backslashreplace"))
+        if width > limit:
+            return index
+    return limit
+
+
+def redact_tracked(text, spans=None):
     """redact(text), and the set of positions of *text* whose characters it
     drops, so a caller can hide the union of several readings of one text.
 
+    redact() is this same reading: _redact_union, or, for a text with no
+    _hidden_spans, _REDACTIONS alone, which _redact_union runs exactly as
+    redact() does (tested). A character is dropped when it does not reach the
+    text redact() returns, so what is dropped is exactly what it hides.
+
+    *spans* are read in place of the _hidden_spans: none leaves what
+    _REDACTIONS alone drop."""
+    if spans is None:
+        spans = _hidden_spans(text)
+    shown, origins = _redact_union(text, spans)
+    return shown, set(range(len(text))).difference(origins)
+
+
+def _redact_union(text, spans, limit=None, escaped=False):
+    """*text* with the UNION of what _REDACTIONS and *spans* mask, and the
+    positions in *text* of the characters it still shows: neither of the two
+    shows what the other hides.
+
     The rules run exactly as in redact(), in its order, each on the text the
     previous ones left, but every character carries the position it came
-    from in *text* (None for a marker's): a character a match consumes and
-    its replacement does not carry over (through a \\1 or \\2 group
-    reference, the only escapes a replacement here holds) is dropped; a
-    callable replacement returns the match as it is (nothing dropped) or a
-    literal (the whole match dropped). The rewritten text equals redact(text) (tested), so what is dropped is
-    exactly what redact() hides."""
-    origins = list(range(len(text)))
-    dropped = set()
+    from in *text* (-1 for a marker's): a character a match consumes and its
+    replacement does not carry over (through a \\1 or \\3 group reference,
+    the only escapes a replacement here holds) is dropped; a callable
+    replacement returns the match as it is (nothing dropped) or a literal
+    (the whole match dropped). Then every character left that comes from
+    inside a span is dropped too, a run of them read as [REDACTED], or as the
+    marker it touches; one marker is all that is left of a text hidden
+    whole.
+
+    *limit* and *escaped* are redact_excerpt's: what the rules leave is cut
+    there before the spans are masked."""
+    if text and (0, len(text)) in spans:
+        return "[REDACTED]", []
+    # One more item than positions: the one a marker's -1 reads.
+    states = bytearray(len(text)) + bytes([_MARKER])
+    painted = 0
+    for start, end in sorted(spans):
+        # each position once, however many spans hold it
+        start, end = max(start, painted), min(end, len(text))
+        painted = max(end, painted)
+        states[start:end] = bytes([_HIDDEN]) * (end - start)
+    # An array holds a position in 4 bytes, a list of integers in 36.
+    origins = array("i", range(len(text)))
     for pattern, replacement in _REDACTIONS:
-        out, out_origins, at = [], [], 0
+        out, out_origins, at = [], array("i"), 0
+        pieces = [] if callable(replacement) else _GROUP_REFERENCE.split(replacement)
         for match in pattern.finditer(text):
-            begin = match.start()
+            begin, end = match.span()
+            literal = replacement(match) if callable(replacement) else None
+            if literal == match[0]:
+                continue
             out.append(text[at:begin])
             out_origins.extend(origins[at:begin])
-            if callable(replacement):
-                literal = replacement(match)
-                at = match.end()
-                if literal == match.group(0):
-                    out.append(literal)
-                    out_origins.extend(origins[begin:at])
-                    continue
-                pieces = [literal]
-            else:
-                pieces = _GROUP_REFERENCE.split(replacement)
-            kept = set()
-            for index, piece in enumerate(pieces):
-                if not index % 2:
+            for index, piece in enumerate(pieces or [literal]):
+                if index % 2:
+                    start, stop = match.span(int(piece))
+                    out.append(text[start:stop])
+                    out_origins.extend(origins[start:stop])
+                else:
                     out.append(piece)
-                    out_origins.extend([None] * len(piece))
-                    continue
-                start, end = match.span(int(piece))
-                if start >= 0:
-                    out.append(text[start:end])
-                    out_origins.extend(origins[start:end])
-                    kept.update(range(start, end))
-            dropped.update(
-                origins[index]
-                for index in range(match.start(), match.end())
-                if index not in kept and origins[index] is not None
-            )
-            at = match.end()
-        out.append(text[at:])
-        out_origins.extend(origins[at:])
-        text, origins = "".join(out), out_origins
-    return text, dropped
+                    out_origins.extend(array("i", [-1]) * len(piece))
+            at = end
+        if at:
+            out.append(text[at:])
+            out_origins.extend(origins[at:])
+            text, origins = "".join(out), out_origins
+    if limit is not None:
+        kept = _fitting(text, limit, escaped)
+        text, origins = text[:kept], origins[:kept]
+    found = bytes(map(states.__getitem__, origins))
+    shown, at = [], 0
+    for run in _HIDDEN_RUN.finditer(found):
+        start, end = run.span()
+        shown.append(text[at:start])
+        # A replacement ends with its marker, but for the `@` it carries over.
+        marked = start and found[start - 1] == _MARKER
+        if not marked and not text.startswith("[REDACTED", end):
+            shown.append("[REDACTED]")
+        at = end
+    shown.append(text[at:])
+    return "".join(shown), compress(origins, map(_SHOWN.__eq__, found))
 
 
 def fingerprint(message):
     """Stable fingerprint of an error template.
 
-    Redact FIRST, then mask volatile tokens, then hash. Redacting first collapses
+    _REDACTIONS first, then mask volatile tokens, then hash. The rules collapse
     per-occurrence secrets/PII (emails, tokens, opaque blobs) to constant markers,
     so the same error template with different secret values fingerprints
     identically instead of fragmenting recurrence/top-N counts (which matters most
-    during an incident, when those values churn).
+    during an incident, when those values churn). Without the _hidden_spans:
+    which lines count as one, and so which make the top-N, does not depend on
+    them, and a line keeps the fingerprint the server knows it by. A value that
+    only those spans hide is hashed with the rest of the line: 12 characters of
+    the SHA-256 are returned.
     """
-    masked = redact(message)
+    masked = _rules_alone(message)
     for pattern, repl in _MASKS:
         masked = pattern.sub(repl, masked)
     return hashlib.sha256(masked.encode("utf-8")).hexdigest()[:12]
@@ -510,7 +996,7 @@ def build_digest(entries):
             "fp": fp,
             "count": groups[fp]["count"],
             "severity": groups[fp]["severity"],
-            "excerpt": redact(groups[fp]["message"])[:_MAX_EXCERPT],
+            "excerpt": redact_excerpt(groups[fp]["message"], _MAX_EXCERPT),
         }
         for fp in ranked[:_MAX_FINGERPRINTS]
     ]
@@ -725,7 +1211,7 @@ def _signals_for_unit(entries):
                 "fp": fp,
                 "count": groups[fp]["count"],
                 "severity": groups[fp]["severity"],
-                "sample": redact(groups[fp]["message"])[:_MAX_EXCERPT],
+                "sample": redact_excerpt(groups[fp]["message"], _MAX_EXCERPT),
             }
             for fp in ranked[:_TOP_FINGERPRINTS]
         ],

@@ -515,6 +515,9 @@ def test_parse_journalctl_tail_is_redacted():
     assert len(result) == 2
     assert "S3cretPass" not in result[0] and "[REDACTED]" in result[0]
     assert "sk_live_abc123" not in result[1]
+    long = 'DB_PASS="' + "ab cd " * 400 + '" the rest'
+    shown = _parse_journalctl_failed(json.dumps({"MESSAGE": long}))
+    assert shown == ["DB_PASS=[REDACTED]"]
 
 
 def test_parse_journalctl_missing_message_key():

@@ -19,7 +19,7 @@ blob would otherwise turn redact() into a CPU sink on the watchdog-bounded
 collection loop.
 """
 
-from fivenines_agent.logs import redact
+from fivenines_agent.logs import redact_excerpt
 
 # Cap on one shipped field (an id, a name, a job state).
 FIELD_MAX_LEN = 500
@@ -63,23 +63,26 @@ def scrub_str(value, max_len=FIELD_MAX_LEN):
 
 def scrub_message(message):
     """An error message for the wire: prefix-bounded, redacted, scrubbed."""
-    return scrub_str(redact(str(message)[:ERROR_PRE_REDACT_MAX_LEN]), ERROR_MAX_LEN)
+    bounded = str(message)[:ERROR_PRE_REDACT_MAX_LEN]
+    return scrub_str(redact_excerpt(bounded, ERROR_MAX_LEN), ERROR_MAX_LEN)
 
 
-def log_safe(value):
+def log_safe(value, max_len=ERROR_MAX_LEN, spans=None):
     """Make a customer-controlled value safe to interpolate into a log line:
     redact secrets (an API error body can echo a credential) and collapse
     control characters so a newline in a value cannot forge journal lines.
+    *spans* of the value are masked too (redact_excerpt).
     """
     bounded = str(value)[:ERROR_PRE_REDACT_MAX_LEN]
-    line = redact(bounded).translate(_LOG_CONTROL_TO_SPACE)
+    line = redact_excerpt(bounded, max_len, spans, escaped=True)
+    line = line.translate(_LOG_CONTROL_TO_SPACE)
     # print() raises on a character its stdout cannot encode -- a lone
     # surrogate (a JSON "\udc80" escape) on UTF-8, a U+FFFD or any CJK text
     # on a Windows service's cp1252 -- which sank the collector's tick until
     # start() and log() stopped letting it raise (#273). ASCII here is
     # defence in depth.
     line = line.encode("ascii", errors="backslashreplace").decode("ascii")
-    return line[:ERROR_MAX_LEN]
+    return line[:max_len]
 
 
 def as_int(value):

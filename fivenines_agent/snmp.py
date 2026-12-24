@@ -316,11 +316,11 @@ def _print_diagnostics(devices):
             # raise on a Windows (cp1252) stdout, losing the dry run's result.
             print(
                 "  {}  {}  {} interfaces  OK".format(
-                    device_id[:20], log_safe(sys_name)[:20], len(ifaces)
+                    device_id[:20], log_safe(sys_name, 20), len(ifaces)
                 )
             )
             for read_id, read in dev.get("reads", {}).items():
-                print("    {}  {}".format(log_safe(read_id)[:64], _read_summary(read)))
+                print("    {}  {}".format(log_safe(read_id, 64), _read_summary(read)))
     print("")
 
 
@@ -328,7 +328,7 @@ def _read_summary(read):
     """What one read returned, for the dry-run table."""
     error = read.get("error")
     if error is not None:
-        return "{}: {}".format(error["type"].upper(), log_safe(error["message"])[:80])
+        return "{}: {}".format(error["type"].upper(), log_safe(error["message"], 80))
     if "values" in read:
         values = read["values"]
         missing = sum(1 for value in values.values() if value is None)

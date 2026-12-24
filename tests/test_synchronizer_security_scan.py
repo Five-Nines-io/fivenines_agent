@@ -189,6 +189,18 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         (b'{"Api_Key" : "a b c", "n": 1}', True, '{"Api_Key[REDACTED], "n": 1}'),
         (b'{"secret":"abc def', True, '{"secret[REDACTED]'),
         (b"password='a b c' rest", True, "password[REDACTED] rest"),
+        # A key and its value joined by an arrow.
+        (b'{:password=>"a, b=c d"} x', True, "{:password[REDACTED]} x"),
+        (b"['token' => 'a, b=c d'] x", True, "['token[REDACTED]] x"),
+        # The labels redact() reads beside its rules' ones.
+        (b'{"DB_PASS": "a b"}', True, '{"DB_PASS":[REDACTED]}'),
+        (b"PGPASSWORD='a b' psql", True, "PGPASSWORD=[REDACTED]' psql"),
+        # The last component of a longer label.
+        (b'{"db_password":"one two=a"}', True, '{"db_password[REDACTED]}'),
+        (b'{"private_key":"one two=a"}', True, '{"private_key[REDACTED]}'),
+        (b'{"proxy_pass": "http://a"}', True, '{"proxy_pass": "http://a"}'),
+        (b"pass: 12 fail: 3 a => b", True, "pass: 12 fail: 3 a => b"),
+        (b'{"tests_pass": 42, "n": 1}', True, '{"tests_pass": 42, "n": 1}'),
         # A bare value, single quotes, and a quoted key redact() knows only
         # unquoted (cephx).
         (b'{"token":123456, "n": 1}', True, '{"token[REDACTED] "n": 1}'),
@@ -237,6 +249,17 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
             True,
             "ok Backend down",
         ),
+        # A value masked whole takes its own place in the excerpt.
+        (
+            b'DB_PASS="' + b"ab cd " * 40 + b'" the rest',
+            True,
+            "DB_PASS=[REDACTED]... (259 bytes)",
+        ),
+        (
+            b'{"private_key":"ab cd ef","error":"refused"}',
+            True,
+            '{"private_key[REDACTED],"error":"refused"}',
+        ),
         # One run cut by redact()'s bound: not shown, still marked cut.
         (b"A" * 2500, True, "(nothing to show in its first 4096 bytes, 2500 bytes)"),
     ],
@@ -255,6 +278,15 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         "spaced-value",
         "cut-value",
         "single-quoted-value",
+        "ruby-arrow",
+        "php-arrow",
+        "prefixed-pass",
+        "pgpassword",
+        "prefixed-password",
+        "private-key",
+        "nginx-directive",
+        "no-assignment",
+        "counter",
         "bare-value",
         "single-quoted-key",
         "quoted-cephx-key",
@@ -268,6 +300,8 @@ TOKEN = "12345678-1234-1234-1234-123456789abc"
         "escaped-json",
         "leading-blanks",
         "inner-blanks",
+        "value-in-its-place",
+        "longer-label",
         "clipped-before-redact",
     ],
 )

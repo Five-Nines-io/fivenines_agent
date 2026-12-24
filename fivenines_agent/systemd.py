@@ -54,7 +54,7 @@ from fivenines_agent.cgroup import detect_hierarchy, read_unit_resources
 from fivenines_agent.cgroup import reset_cache as cgroup_reset_cache
 from fivenines_agent.debug import debug, log
 from fivenines_agent.env import dry_run
-from fivenines_agent.logs import redact
+from fivenines_agent.logs import redact_excerpt
 from fivenines_agent.subprocess_utils import get_clean_env
 
 # Subprocess timeouts (seconds)
@@ -501,7 +501,7 @@ def _parse_journalctl_failed(stdout):
             # failure). Redact BEFORE truncating: truncating first could split
             # a token and let the remainder slip past the patterns.
             # Payload bound: journald's LineMax default is 48K per line.
-            messages.append(redact(msg)[:JOURNAL_MSG_MAX_CHARS])
+            messages.append(redact_excerpt(msg, JOURNAL_MSG_MAX_CHARS))
     return messages
 
 
