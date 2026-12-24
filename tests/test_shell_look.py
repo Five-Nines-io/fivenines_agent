@@ -420,7 +420,7 @@ def test_a_look_while_the_session_is_open_hands_it_on(monkeypatch, after, waits)
 def test_a_number_that_is_another_s_since(monkeypatch):
     world = World({}, {})
     put(monkeypatch, world)
-    unplaced = {APT: (FRONT, world.all[APT].began - 1.0)}
+    unplaced = {APT: (FRONT, world.all[APT].began - 1.0, True)}
     look = packages.holders(session(world)._machine, True, unplaced)
     assert look == ({}, None) and not unplaced
 

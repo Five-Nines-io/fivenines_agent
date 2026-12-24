@@ -82,17 +82,47 @@ def test_a_lock_that_whoever_can_read_can_take(fake, lock):
         open(lock + ".go", "w").close()
 
 
-def test_a_program_that_only_acts_as_root(fake, lock, monkeypatch):
-    """`su` and `sudo` do, before they know who asks."""
+@pytest.mark.parametrize("where", ["here", "perhaps here", "in its files"])
+def test_a_program_that_only_acts_as_root(fake, lock, tmp_path, monkeypatch, where):
+    """`su` and `sudo` do, before they know who asks. A lock that is on the very file
+    is root's all the same: with `stay_setuid`, sudo leaves the person's number to a
+    package manager. Where that is not known for sure, root must run it."""
     person, root = os.getuid() + 1, os.getuid()
-    with worker(lock) as child:
-        for numbers in ([person, root, root, root], [root] * 4):
+    found = os.stat(lock)
+    at = lock if where == "in its files" else str(tmp_path / "other")
+    with worker(at) as child:
+        disk = found.st_dev if where == "here" else os.makedev(0, 44)
+        table(fake, (WRITES, child.pid, disk, found.st_ino))
+        mounts(monkeypatch)
+        for numbers in ([person, root, root, root], [root] * 4, [person] * 4):
             monkeypatch.setattr(
                 packages, "accounts_of", lambda _: numbers
             )  # noqa: B023
-            both = {child.pid: lock} if numbers[0] == root else {}
-            assert held(fake.machine) == held(fake.machine, sure=True) == both
-        open(lock + ".go", "w").close()
+            by_table = root in (numbers if where == "here" else numbers[:1])
+            by_files = where == "in its files" and root in numbers
+            one = {child.pid: lock}
+            assert held(fake.machine) == (one if by_table else {})
+            assert held(fake.machine, sure=True) == (
+                one if by_table or by_files else {}
+            )
+        monkeypatch.undo()
+        open(at + ".go", "w").close()
+
+
+def test_very_many_locks_on_a_file_with_that_number(fake, lock, monkeypatch):
+    """A person can have one for each byte of it. The mounts are read once a look."""
+    number, asked = os.stat(lock).st_ino, []
+    rows = [(WRITES, 2**22 + n, os.makedev(0, 45), number) for n in range(1, 500)]
+    table(fake, *rows)
+    mounts(monkeypatch)
+    real = packages.open
+    monkeypatch.setattr(
+        packages,
+        "open",
+        lambda path, *how, **more: asked.append(path) or real(path, *how, **more),
+    )
+    assert held(fake.machine) == {}
+    assert asked.count("/proc/self/mountinfo") == 1
 
 
 @pytest.mark.parametrize("sure", [False, True])
@@ -183,7 +213,7 @@ def test_a_process_with_very_many_files(fake, lock, monkeypatch):
         real, looked = os.readlink, []
         monkeypatch.setattr(os, "readlink", lambda p: looked.append(p) or real(p))
         failed = []
-        files, _ = packages._files(fake.machine, failed)
+        files = packages._files(fake.machine, failed)[0]
         assert packages._in_files(child.pid, files, 0.0, failed) is None
         assert failed and not looked
         open(lock + ".go", "w").close()

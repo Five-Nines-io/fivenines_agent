@@ -42,9 +42,13 @@ MOUNT = re.compile(rb"^mnt_id:\s*(\d+)$", re.MULTILINE)
 Process = tuple[int, int]  # its number, and when it began
 Row = tuple[int, int, int]  # who has a lock, and the disk and number of its file
 Files = list[tuple[str, os.stat_result]]
-# By its number: the lock, and when the table named it (in ticks since the boot). Who
-# began before that is the one that was named; who began later has its number since.
-Named = dict[int, tuple[str, float]]
+# By the disk and number of its file, or by the number alone: the lock, and whether it is
+# on this very file for sure.
+Places = dict[tuple[int | None, int], tuple[str, bool]]
+# By its number: the lock, when the table named it (in ticks since the boot), and the
+# same. Who began before that is the one that was named; who began later has its number
+# since.
+Named = dict[int, tuple[str, float, bool]]
 
 
 class Look(NamedTuple):
@@ -52,19 +56,51 @@ class Look(NamedTuple):
     missed: OSError | None  # there can be another one, whoever was found
 
 
-def _files(machine: Machine, failed: list[OSError]) -> tuple[Files, str | None]:
-    """The files of the locks, and one that there may be and cannot be read."""
+def _disk_of(path: str) -> int | None:
+    """The one that the mounts say. An old kernel does not say which mount it is. Their
+    names are no text: people choose them."""
+    try:
+        there = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        try:
+            with open(f"/proc/self/fdinfo/{there}", "rb") as f:
+                mount = MOUNT.search(f.read())
+        finally:
+            os.close(there)
+        if not mount:
+            return None
+        with open("/proc/self/mountinfo", "rb") as f:
+            for line in f:
+                number, _, disk, _ = line.split(b" ", 3)
+                if number == mount[1]:
+                    return os.makedev(*map(int, disk.split(b":")))
+    except OSError:
+        pass
+    return None
+
+
+def _files(machine: Machine, failed: list[OSError]) -> tuple[Files, Places, str | None]:
+    """The files of the locks, how the table can name them, and one that there may be
+    and cannot be read. The table has the disk of the mount. On btrfs `stat` gives
+    another one, that of a part of it, and one that is no device: for those the mounts
+    are asked, once for each file, however long the table is. Anybody can get a file
+    with a certain number on a disk of their own, and on btrfs in a part of this one."""
     files: Files = []
+    places: Places = {}
     unknown = None
     for path in machine.package_locks:
         try:
-            files.append((path, os.stat(path)))
+            found = os.stat(path)
         except FileNotFoundError:
-            pass  # another kind of system
+            continue  # another kind of system
         except OSError as error:
             failed.append(error)
             unknown = path
-    return files, unknown
+            continue
+        files.append((path, found))
+        places[found.st_dev, found.st_ino] = path, True
+        if not os.major(found.st_dev):
+            places.setdefault((_disk_of(path), found.st_ino), (path, False))
+    return files, places, unknown
 
 
 def _late(until: float, failed: list[OSError]) -> bool:
@@ -93,34 +129,6 @@ def _in_table(machine: Machine, failed: list[OSError]) -> set[Row]:
     except OSError as error:
         failed.append(error)  # the files of each process can still tell
     return found
-
-
-def _is_on(path: str, disk: int) -> bool:
-    """Whether the table can mean this file with that disk. On btrfs, `stat` gives the
-    number of a part of the disk, and the table the one that the mounts have. An old
-    kernel does not say which mount it is: then it can be. The names of the mounts are
-    no text: people choose them."""
-    try:
-        there = os.open(path, os.O_PATH | os.O_CLOEXEC)
-        try:
-            with open(f"/proc/self/fdinfo/{there}", "rb") as f:
-                mount = MOUNT.search(f.read())
-        finally:
-            os.close(there)
-        with open("/proc/self/mountinfo", "rb") as f:
-            rows = [line.split(b" ", 3) for line in f]
-    except OSError:
-        return True
-    disks = [row[2] for row in rows if mount and row[0] == mount[1]]
-    return not disks or disks[0] == b"%d:%d" % (os.major(disk), os.minor(disk))
-
-
-def _lock_of(disk: int, number: int, files: Files) -> str | None:
-    """Anybody can get a file with a certain number, on a disk of their own."""
-    for path, found in files:
-        if found.st_ino == number and (found.st_dev == disk or _is_on(path, disk)):
-            return path
-    return None
 
 
 def _in_files(
@@ -169,12 +177,14 @@ def _began_after(pid: int, then: float, failed: list[OSError]) -> bool:
         return False
 
 
-def _is_for(pid: int, machine: Machine, failed: list[OSError]) -> bool:
-    """Whether root runs it: nobody else can write to the file of a lock. A program
-    that only acts as root, as `su` does while it asks for a password, does not count.
+def _is_for(pid: int, certain: bool, machine: Machine, failed: list[OSError]) -> bool:
+    """Whether root is one of its accounts: nobody else can write to the file of a
+    lock. When it is not `certain` that this is the file, root must run it: `su` acts
+    as root while it asks for a password, and has what the person gave it still open.
     When that cannot be read, it can be one."""
     try:
-        return accounts_of(pid)[:1] == [machine.root]
+        numbers = accounts_of(pid)
+        return machine.root in (numbers if certain else numbers[:1])
     except GONE:
         return False  # it ended
     except OSError as error:
@@ -224,11 +234,15 @@ def holders(
         for _ in range(SURE if sure else 1):
             now = ticks()
             rows.update(dict.fromkeys(_in_table(machine, failed), now))
-        files, unknown = _files(machine, failed)
+        files, places, unknown = _files(machine, failed)
         seen = unplaced | {
-            pid: (path, then)
+            pid: (lock[0], then, lock[1])
             for (pid, disk, number), then in rows.items()
-            if (path := _lock_of(disk, number, files) or unknown)
+            if (
+                lock := places.get((disk, number))
+                or places.get((None, number))
+                or (unknown and (unknown, False))
+            )
             and (pid not in known or _began_after(pid, known[pid], failed))
         }
         every = sure and not tables and bool(files)
@@ -247,13 +261,15 @@ def holders(
         for pid in [*first, *(ours.keys() - first if every else ())]:
             if pid not in first and _late(until, failed):
                 break
-            path, then = seen.get(pid, (None, now))
+            path, then, certain = seen.get(pid, (None, now, True))
             unplaced.pop(pid, None)
             if ours[pid] > then:
                 path = None  # not the one of the table: the next one says more
             elif path:
                 known[pid] = now
-            if not path and not every or not _is_for(pid, machine, failed):
+            if path and not _is_for(pid, certain, machine, failed):
+                path = None  # by the table alone
+            if not path and (not every or not _is_for(pid, True, machine, failed)):
                 continue
             try:
                 path = path or _in_files(pid, files, until, failed)
