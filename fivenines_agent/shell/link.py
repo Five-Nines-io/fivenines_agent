@@ -8,6 +8,7 @@ from fivenines_agent.shell.forms import Fault
 
 # A wait does not count the time a machine is suspended, and the limits do.
 WAIT_MOST = 5.0
+READS_MOST = 4  # of 64 KiB: more than the page sends before it waits for us
 
 
 def wait(seconds: float, wants: dict[int, int]) -> None:
@@ -102,16 +103,20 @@ class Link:
             self._out.clear()  # the agent is gone: the reading end says so
 
     def heard(self) -> list[bytes]:
+        """All that came, or as much as `READS_MOST` reads take: a close can stand
+        behind much typing, and it counts first."""
+        messages: list[bytes] = []
         try:
-            data = local.receive(self._connection)
-            if data:
-                return self._reader.feed(data)
-            self.over = "it closed"
+            for _ in range(READS_MOST):
+                if not (data := local.receive(self._connection)):
+                    self.over = "it closed"
+                    break
+                messages += self._reader.feed(data)
         except BlockingIOError:
             pass
         except (OSError, Fault) as error:
             self.over = str(error)
-        return []
+        return messages
 
     def close(self) -> None:
         self._connection.close()

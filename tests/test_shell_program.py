@@ -155,6 +155,39 @@ def test_many_terms_block_nothing(fake):
     assert agent.lines == ["session (none): this program was told to stop"]
 
 
+def test_a_close_behind_a_socket_that_was_full():
+    """The smallest messages, as many as the page sends before it waits for us: one
+    socket does not hold them. The agent writes the others once we have read."""
+    ours, theirs = socket.socketpair()
+    theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 106_496)  # Linux's own size
+    theirs.setblocking(False)
+    end, heard = link.Link(ours), []
+    left = [local.pack(b"\x10" + bytes(152))] * (65_536 // 153) + [b"\x11\0\0\0\0"]
+    for is_full in True, False:
+        try:
+            while left:
+                theirs.send(left[0])
+                del left[0]
+        except BlockingIOError:
+            pass
+        assert bool(left) == is_full
+        heard += end.heard()
+    assert heard[-1] == b"\x11" and len(heard) == 429
+    ours.close()
+    theirs.close()
+
+
+def test_one_that_never_stops_writing_keeps_nobody(monkeypatch):
+    monkeypatch.setattr(link, "READS_MOST", 2)
+    ours, theirs = socket.socketpair()
+    theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 200_000)
+    theirs.sendall(local.pack(b"\x10" + bytes(49_999)) * 3)
+    end = link.Link(ours)
+    assert [len(end.heard()) for _ in range(3)] == [2, 1, 0]
+    ours.close()
+    theirs.close()
+
+
 def test_a_term_behind_many_children_is_heard():
     """Its socket is full of them: the word of the TERM does not fit."""
     wake = link.Wake()

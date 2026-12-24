@@ -1381,6 +1381,24 @@ def test_a_close_while_we_looked(fake, agent, monkeypatch):
     assert agent.page.closed == 2 and closes and not os.path.exists(late)
 
 
+def test_a_close_behind_much_typing_while_we_looked(fake, agent, monkeypatch):
+    """More than one read of the agent's connection takes. It is still heard first."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
+    agent.here.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 200_000)  # all at once
+    agent.open()
+
+    def types_and_closes(self):
+        for size in 32_512, 32_512, 400:
+            agent.type("typed", b"#" * size)
+        agent.type("close")
+
+    closes = when_a_key_is_there(monkeypatch, types_and_closes)
+    late = fake.path("run/late")
+    agent.type("typed", f"touch {late}\n".encode())
+    agent.end()
+    assert agent.page.closed == 2 and closes and not os.path.exists(late)
+
+
 def test_an_account_that_was_closed_since(fake, agent, monkeypatch, tmp_path):
     """After the request was accepted, and before its shell runs."""
     ran = tmp_path / "ran"
