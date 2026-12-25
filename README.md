@@ -1854,12 +1854,14 @@ The agent works without sudo, but these features will be unavailable (this is al
   own stale package caches, `/var/cache/apt/*.bin`, as any `apt-cache` run
   does; the system installation runs as the `fivenines` account). The two
   pending reads take about 2.5 s an hour on a 1 vCPU host with 700 packages
-  (5 s at half a vCPU), measured cold. It never sends a repository URL
-  or credential, only the repository's host (its scheme without one), its
-  suite and components when they are words, a release's path
+  (5 s at half a vCPU), measured cold. It never sends the URL
+  or the credential a source is configured with, only its host (its scheme
+  without one), its suite and components when they are words, a release's path
   (`bookworm/updates`) or a distribution's own (`main/debian-installer`), and a
   hash of its path; a short mark stands for any other suite, unless it is a
-  flat repository's folder made of plain words, releases or CRAN's names. Every 6
+  flat repository's folder made of plain words, releases or CRAN's names. It
+  also sends what the repository's own release file says of it: its origin,
+  label, suite and codename, as that file writes them, and its dates. Every 6
   hours the agent also asks each repository whether its index changed (a
   conditional GET of the same `InRelease` (or `Release`) file apt fetches,
   through apt's own proxy, never with a credential, at most 64 repositories,
@@ -1893,9 +1895,10 @@ The agent works without sudo, but these features will be unavailable (this is al
   vendor publishes in its `.repo` file such as `docker-ce-stable`, a COPR
   project's) and by a short mark in its place otherwise; by its name; by its
   host and by a hash of its source. A name that looks like a URL or a
-  credential, that a tool made, that holds an id the agent does not send, or
-  that is 128 characters or longer is replaced: by the id when the agent knows
-  it, else by the host, or by the scheme without one. Every 6 hours the agent
+  credential, that a tool made, that holds the repository's id when the agent
+  does not send it, or that is 128 characters or longer is replaced: by the id
+  when the agent knows it, else by the host, or by the scheme without one.
+  Every 6 hours the agent
   also fetches each repository's metalink or `repomd.xml` over
   HTTPS (the file dnf itself fetches, through dnf's own proxy, never with a
   credential, at most 64 repositories, 10 s each, following a redirect only to
