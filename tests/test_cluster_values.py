@@ -777,6 +777,56 @@ def test_the_start_of_a_pem_block_cuts_a_word_that_also_holds_a_label(header, en
     assert config_message(quoted) is None
 
 
+HEADER = "-----BEGIN CERTIFICATE-----"
+REMOVED = {
+    "args": ("mount args: [", "-o a=%s", "] stderr: "),
+    "rbd": ("rbd args: [", "--id %s", "], rbd error output: "),
+    "options": ("failed: options:(", '"rw,%s"', ") errcode:("),
+    "command": ("", "Mounting command: mount %s\n", "Output: "),
+    "arguments": ("", "Mounting arguments: -o a=%s\n", "Output: "),
+    "unmount": ("", "Unmounting arguments: %s\n", "Output: "),
+}
+
+
+@pytest.mark.parametrize("piece", REMOVED)
+@pytest.mark.parametrize(
+    "inside, behind",
+    [
+        (HEADER, "planted"),
+        (HEADER.lower(), "planted"),
+        ("-----BEGINx", "planted"),
+        # Its body behind, on one line and on several.
+        (HEADER, BLOCK.partition("\n")[2]),
+        (HEADER, BLOCK.partition("\n")[2].replace("\n", " ")),
+        # All of it inside, the same.
+        (BLOCK % "CERTIFICATE", "planted"),
+        ((BLOCK % "CERTIFICATE").replace("\n", "\\n"), "planted"),
+        ((BLOCK % "CERTIFICATE").replace("\n", " "), "planted"),
+        # Another one behind, or another piece.
+        (HEADER, f"planted {BLOCK % 'CERTIFICATE'} planted"),
+        (HEADER, "planted args: [x] stderr: planted options:(x) errcode:(planted"),
+        (HEADER, "planted Mounting command: x Output: planted"),
+        # In its body, what ends the piece.
+        (f"{HEADER} ] stderr: planted ], rbd error output: planted", "planted"),
+        (f"{HEADER} errcode:(planted Output: planted", "planted"),
+    ],
+)
+def test_a_block_in_what_is_taken_out_takes_what_follows(piece, inside, behind):
+    opening, held, closing = REMOVED[piece]
+    said = f"{opening}{held % inside}{closing}{behind}"
+    start = opening + inside[:10] + "[REDACTED]"
+    assert message(f"cannot {said}") == f"cannot {start}"
+    for reason, before in (("Failed", PULL), ("FailedMount", "MountVolume ")):
+        assert texts.warning_message(reason, f"{before} {said}") == f"{before} {start}"
+    known = "container has runAsNonRoot and "
+    assert config_message(known + said) == known + start
+    assert image_name(f"reg.example/a {said}") == f"reg.example/a {start}"
+    # A mail address or a password behind it still takes the whole text.
+    assert message(f"cannot {said} bob@h.example") == "[REDACTED]"
+    # Without a block, what follows stays.
+    assert "] refused" in message(f"cannot {opening}{held % 'x'}{closing}[a] refused")
+
+
 def test_a_long_text_takes_no_time():
     """What runs before a text is cut reads it whole, whatever it repeats, and
     costs what its length does: both lengths are past the cut."""

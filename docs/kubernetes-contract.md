@@ -376,7 +376,9 @@ and the newest gives the rest. An event without a reason, or without an object, 
 The text of a failed mount quotes the command and its arguments, where `mountOptions` can hold a password (`mount failed: ...
 Mounting command: ... Mounting arguments: ... Output: ...`). The agent takes out all that stands from `Mounting command:` or
 `Unmounting arguments:` to `Output:`, before anything else is cut. The schema refuses a text that still has them. The text of a
-disk that could not be formatted quotes the same options (`options:(...)`): the agent takes them out too.
+disk that could not be formatted quotes the same options (`options:(...)`), and that of a Ceph volume its arguments
+(`args: [...]`): the agent takes them out too. When what it takes out holds the start of a PEM block, that start stays, and
+nothing that follows it is kept (3.4).
 
 | Field | Rule |
 |---|---|

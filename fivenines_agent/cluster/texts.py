@@ -246,8 +246,9 @@ def message(value):
     """`value` ready to leave, or None."""
     if not isinstance(value, str):
         return None
-    value = _ARGS_RE.sub(f"args: [{_REDACTED}", _without_mount(value))
-    value = _OPTIONS_RE.sub(f"options:({_REDACTED})", value)
+    value = _without_mount(value)
+    value = _ARGS_RE.sub(lambda m: f"args: [{_start_in(m[0])}{_REDACTED}", value)
+    value = _OPTIONS_RE.sub(lambda m: f"options:({_start_in(m[0])}{_REDACTED})", value)
     if "@" in _NO_USER_RE.sub("", value):
         # A password can hold anything, and the text can say it again anywhere.
         known = _BEGINNING_RE.match(value)
@@ -263,14 +264,24 @@ def message(value):
     return clean(_redact(value), MESSAGE_MAX)
 
 
+def _start_in(piece):
+    """The start of a PEM block in `piece`, which is taken out, else nothing. It
+    stays in its place: what follows the piece goes too."""
+    block = _PEM_RE.search(piece)
+    return block[0] if block else ""
+
+
 def _without_mount(value):
     command = _MOUNT_RE.search(value)
     if command is None:
         return value
+    before = value[: command.start()]
     end = value.rfind(_OUTPUT, command.end())
-    output = value[end:] if end >= 0 else ""
+    if end < 0:
+        return before
     # Another command after it, cut before its own output.
-    return value[: command.start()] + _MOUNT_RE.split(output, maxsplit=1)[0]
+    output = _MOUNT_RE.split(value[end:], maxsplit=1)[0]
+    return before + _start_in(value[command.end() : end]) + output
 
 
 def config_message(value):

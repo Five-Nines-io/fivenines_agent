@@ -158,10 +158,6 @@ class Archive:
 
     def __init__(self, path):
         self.path = path
-        try:
-            self._tar = tarfile.open(path)
-        except tarfile.TarError as e:
-            raise Damaged(f"{path} cannot be read: {type(e).__name__}") from None
         index = self._json("index.json", self._read("index.json"), manifests=[BLOB])
         if len(index["manifests"]) != 1:
             raise Damaged(f"{path} does not hold one image")
@@ -189,7 +185,8 @@ class Archive:
 
     def _read(self, name):
         try:
-            return self._tar.extractfile(name).read()
+            with tarfile.open(self.path) as tar:
+                return tar.extractfile(name).read()
         # AttributeError: it is there, and no file.
         except (KeyError, AttributeError, tarfile.TarError):
             raise Damaged(f"{self.path}: {name} cannot be read") from None

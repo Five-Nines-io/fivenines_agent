@@ -351,6 +351,23 @@ def _said(capsys, *args):
     return "\n".join(lines)
 
 
+def test_the_file_of_an_archive_is_closed(tmp_path, monkeypatch):
+    whole, empty = _archive(tmp_path / "it.tar"), tmp_path / "none.tar"
+    empty.write_bytes(_layer({"else": b""}))
+    opened, real = [], tarfile.open
+
+    def kept(*args, **kwargs):
+        opened.append(real(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(tarfile, "open", kept)
+    assert images.Archive(whole).size()
+    with pytest.raises(images.Damaged):
+        images.Archive(empty)
+    assert {Path(tar.name) for tar in opened} == {Path(whole), empty}
+    assert all(tar.closed for tar in opened)
+
+
 @pytest.mark.parametrize("which", ["manifest", "config", "layer"])
 def test_one_byte_changed_is_seen(tmp_path, capsys, which):
     path = Path(_archive(tmp_path / "it.tar"))
@@ -468,7 +485,7 @@ def test_an_archive_that_does_not_hold_one_image(tmp_path, capsys):
     (tmp_path / "deep.tar").write_bytes(_layer({"index.json": b"[" * 200_000}))
     assert "index.json does not say what it should" in said("deep.tar")
     (tmp_path / "text.tar").write_bytes(b"an error page")
-    assert "text.tar cannot be read" in said("text.tar")
+    assert "text.tar: index.json cannot be read" in said("text.tar")
     # A directory where a file has to be.
     with tarfile.open(tmp_path / "directory.tar", "w") as tar:
         info = tarfile.TarInfo("index.json")
@@ -622,9 +639,11 @@ class _Answers(http.server.BaseHTTPRequestHandler):
                 answer.wait(20)
             return None  # and closes
         tag = it.path / f"it:{path.removeprefix(TAGS)}"
-        known = "application/vnd.oci.image.index.v1+json" in self.headers["Accept"]
-        if known and tag.exists() and not it.late:
-            return self._say(200, tag.read_bytes())
+        if tag.exists() and not it.late:
+            held = tag.read_bytes()
+            # One of another type than those it was asked for is not there.
+            if json.loads(held)["mediaType"] in self.headers["Accept"].split(", "):
+                return self._say(200, held)
         it.late -= it.late > 0 and tag.exists()
         return self._say(404, ABSENT)
 
@@ -780,6 +799,26 @@ def test_a_published_version_is_never_replaced(tmp_path, registry, capsys):
     assert "::error::This version was not pushed: " in said
     assert "is already published" in said and '"Re-run failed jobs"' in said
     assert (registry / "it:1.2.3").read_bytes() == before
+
+
+@posix
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    ],
+)
+def test_a_version_of_another_type_is_not_replaced(registry, capsys, kind, listed):
+    held = json.dumps({"schemaVersion": 2, "mediaType": kind})
+    (registry / "it:1.2.3").write_text(held)
+    if not listed:
+        (registry / "stale").touch()
+    assert _publish(registry) == 1
+    assert "it:1.2.3 is already published, as sha256:" in capsys.readouterr().out
+    assert (registry / "it:1.2.3").read_text() == held and not _pushed(registry)
 
 
 def _errors(*errors):
@@ -1102,10 +1141,15 @@ def test_the_marker_is_no_version_and_always_the_same(tmp_path):
 @posix
 @pytest.mark.parametrize("late, status", [(3, 0), (4, 1)])
 def test_a_registry_slow_to_show_what_it_got_is_asked_again(
-    registry, capsys, late, status
+    registry, monkeypatch, capsys, late, status
 ):
+    waits = []
+    monkeypatch.setattr(images, "PAUSE", 15)
+    monkeypatch.setattr(images.time, "sleep", waits.append)
     registry.late = late
     assert _publish(registry) == status
+    # LATER, before the push; then between two of the four tries, never after.
+    assert waits == [0, 15, 15, 15]
     said = "it:1.2.3 is there, and cannot be read: the registry answered that it has no"
     assert (said in capsys.readouterr().out) == bool(status)
 
@@ -1636,6 +1680,37 @@ def test_the_image_goes_on_a_yes_alone(tmp_path, held, says):
     done = run(_steps(text, "publish")[2])
     assert done.returncode == (1 if says else 0)
     assert done.stdout.startswith("::error::") == bool(says)
+
+
+@posix
+def test_the_release_publishes_its_version_and_both_images(tmp_path):
+    text = _workflow("kubernetes-image-publish.yml")
+    (step,) = [
+        step
+        for step in _steps(text, "publish")
+        if step.startswith("Publish the version\n")
+    ]
+    said = tmp_path / "said"
+    (tmp_path / "python3").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$SAID"\n')
+    (tmp_path / "python3").chmod(0o755)
+    subprocess.run(
+        ["bash", "-e", "-c", step.split("        run: ")[1]],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "SAID": str(said),
+            "IMAGE": "ghcr.io/us/it",
+            "GITHUB_REF_NAME": "v1.2.3",
+        },
+        check=True,
+    )
+    assert said.read_text().splitlines() == [
+        "ci/kubernetes_image.py",
+        "publish",
+        "ghcr.io/us/it",
+        "1.2.3",
+        "image/amd64.tar",
+        "image/arm64.tar",
+    ]
 
 
 @posix
