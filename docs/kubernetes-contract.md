@@ -108,7 +108,7 @@ the next `kubectl apply` of the manifest would take the field for one of its own
 - A copy that restarts before its own secret is in the file finds the original's there: it gets a 409 and enrolls as the copy
   again.
 - **The enrollment key is never used while the Secret holds a secret**, whatever the server answers.
-- **After a 401 or a 410 the agent looks at its files again while it waits**, every minute: when the next call has another
+- **After a 401 or a 410 the agent looks at its files again while it waits**, every 30 seconds: when the next call has another
   credential to carry than the one that was refused, it is made at once, by 1.2's turns. That is another secret in the Secret or,
   for an agent that never had a secret, another key. Nothing else shortens a wait: after any other answer, a 402, a 403 or a
   `pending` included, the server knows the secret, and the agent keeps it whatever the file holds.

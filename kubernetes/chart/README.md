@@ -55,8 +55,9 @@ others. An agent that loses `apiUrl` no longer writes to your own server but to
 fivenines.io, with the cluster's secret and the names of what runs in it.
 
 To replace the key you gave before by a Secret of yours, add
-`--set existingKeySecret=NAME --set enrollmentKey=` to that command. The earlier
-revisions in Helm's history still hold the key.
+`--set existingKeySecret=NAME --set enrollmentKey=` to that command. Give it
+another name than `fivenines-key`, which Helm deletes then. The earlier revisions
+in Helm's history still hold the key.
 
 ## Settings
 
