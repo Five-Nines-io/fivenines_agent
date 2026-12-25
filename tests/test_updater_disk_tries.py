@@ -585,3 +585,41 @@ def test_a_rollback_whose_journal_was_not_written_is_a_full_disk(tmp_path):
         "grep phase $STATE_DIR/journal; MEETS=ok; reconcile; last; disk_tries 1.2.0",
     )
     assert out == ["phase=restarted", "1.2.0 failed disk_space", "1"], err
+
+
+@pytest.mark.parametrize(
+    "then", ["rm $AGENT_CONFIG_DIR/update_request", "request 1.3.0"]
+)
+def test_a_request_gone_while_the_service_restarts_changes_nothing(tmp_path, then):
+    """The service is stopping once the release is staged, then runs again: its
+    agent takes the request back meanwhile."""
+    out, err = _play(
+        tmp_path,
+        r"""
+        eval "$(sed -n '/^agent_stopped_by_hand() {/,/^}/p' "$D/updater.sh")"
+        timeout() { shift; "$@"; }
+        sleep() { : > "$D/slept"; """
+        + then
+        + r"""; }
+        systemctl() {
+            is=active
+            [ "$FETCHED" = 0 ] || [ -e "$D/slept" ] || is=deactivating
+            printf 'Result=success\nRestart=always\nLoadState=loaded\nActiveState=%s\n' "$is"
+        }
+        """,
+        "asked 0 1.2.0 ok; echo $? $LIVE $TRIES $FETCHED; last; ls $RELEASES_DIR",
+    )
+    assert out == ["0 1.0.0 0 1", "1.2.0 failed interrupted"], err
+
+
+def test_a_retry_whose_download_fails_does_not_end_the_next_wait(tmp_path):
+    """Its first try comes once a version set aside has waited: the count and
+    the new wait stay."""
+    out, err = _play(
+        tmp_path,
+        f"FULL=judged; {FOUR_FULL_DISKS}; asked 12 1.2.0 judged",
+        "asked 25 1.2.0 download r-1; echo $FETCHED; last; echo $(disk_tries 1.2.0)",
+        "asked 0 1.2.0 download r-1; echo $FETCHED; echo $(disk_tries 1.2.0)",
+        "asked 0 1.2.0 ok r-2; echo $LIVE",
+    )
+    assert out == ["6", "1.2.0 failed download", "5", "6", "5", "1.2.0"], err

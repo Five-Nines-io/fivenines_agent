@@ -1063,3 +1063,31 @@ def test_an_old_work_directory_is_removed_once_the_state_directory_was_checked(
 def test_prepare_removes_no_work_directory():
     """It runs before the lock, and before the state directory is checked."""
     assert "mmin" not in _function("prepare") and "rm -rf" not in _function("prepare")
+
+
+def test_a_window_is_watched_from_its_start(tmp_path):
+    """The machine is suspended right after the window opened, before the first
+    look: it was opened at 1000, for 300 seconds, and the first look is at
+    1425."""
+    uptimes = tmp_path / "uptimes"
+    uptimes.write_text("1000\n1425\n1430\n1435\n1440\n1445\n")
+    result = _sh(
+        "\n".join(
+            [
+                "INIT=systemd HEALTH_POLL=5 HW_LOOK=''",
+                *re.findall(r"^HEALTH_GAP.*$", UPDATER, re.M),
+                f"uptime_s() {{ head -n 1 {uptimes}; sed -i 1d {uptimes}; }}",
+                "boot_id() { echo b; }; sleep() { :; }; keep_lock() { :; }",
+                "agent_out_of_room() { false; }; watch_main_process() { false; }",
+                "version_of_dir() { echo 1.2.3; }; journal_save() { :; }; log() { :; }",
+                "LOOK=0; agent_process_running() { false; }",
+                "await_health_once() { LOOK=$((LOOK + 1)); H_VERDICT=healthy; [ $LOOK -ge 3 ]; }",
+                _function("valid_uint"),
+                _function("start_health_window"),
+                _function("await_health"),
+                'start_health_window 300; await_health x; echo "$H_VERDICT $LOOK"',
+            ]
+        )
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    assert result.stdout == "healthy 3\n"

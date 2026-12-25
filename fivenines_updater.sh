@@ -195,6 +195,9 @@ USER_MODE=0
 OWNER_UID=0
 # Set once this run's own switch restarted the service (await_health).
 SW_RESTARTED=""
+# When this run opened a health window (start_health_window), until it is waited
+# for.
+HW_LOOK=""
 # Set while the services directory takes no file, on a disk that has room
 # (prepare_way_back).
 SW_UNIT_REFUSED=""
@@ -2837,7 +2840,10 @@ await_health() {
     AH_IDLE=0
     AH_INTERVAL=60
     ah_gone=""
-    ah_look=$(uptime_s)
+    # From the start of a window this run opened, not from here: the machine can
+    # be suspended in between.
+    ah_look=${HW_LOOK:-$(uptime_s)}
+    HW_LOOK=""
     ah_gaps=0
     while :; do
         # The lock, before a pass (which may write the journal: a wider
@@ -3093,7 +3099,8 @@ agent_process_running() {
 start_health_window() {
     J_BOOT=$(boot_id)
     J_TIMEOUT=${1:-$(health_timeout)}
-    J_DEADLINE=$(($(uptime_s) + J_TIMEOUT))
+    HW_LOOK=$(uptime_s)
+    J_DEADLINE=$((HW_LOOK + J_TIMEOUT))
 }
 
 # Does the run that resumes a switch open the health window again? After a
@@ -3775,10 +3782,11 @@ run_switch() {
     # Since the run started: a download takes minutes.
     rs_wait=""
     if [ "$MODE" = "auto" ]; then
-        if ! request_stands; then
-            rs_wait="${TARGET} is no longer asked for: nothing was changed"
-        elif agent_stopped_by_hand; then
+        # The request last: a service that is stopping is waited for.
+        if agent_stopped_by_hand; then
             rs_wait="the agent's service was stopped meanwhile: ${TARGET} waits until it runs again"
+        elif ! request_stands; then
+            rs_wait="${TARGET} is no longer asked for: nothing was changed"
         fi
     fi
     if [ -n "$rs_wait" ]; then
@@ -3998,6 +4006,10 @@ handle_request() {
             hr_nonce=$(failed_nonce "$TARGET")
         else
             hr_nonce=$(field_of disk_tries "$TARGET" 3)
+            # Its try may have ended before a switch, which counts it.
+            if [ "$REQ_RETRY" = "$(kv "${STATE_DIR}/retry_seen" nonce)" ]; then
+                hr_nonce=$REQ_RETRY
+            fi
         fi
         if retry_asked "$hr_nonce"; then
             clear_failed "$TARGET"
