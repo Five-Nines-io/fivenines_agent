@@ -31,6 +31,7 @@ from tests.test_kubernetes_chart import (
     ARCHITECTURES,
     LINUX,
     MARK,
+    OURS,
     ROOT,
     image_of,
     objects,
@@ -38,7 +39,6 @@ from tests.test_kubernetes_chart import (
 
 CHART = str(ROOT / "kubernetes/chart")
 KEY = "example-key"
-OURS = "https://monitoring.example.com"
 # What no answer of Helm may hold, in a text or as a number.
 PLANTED = "planted7351"
 NUMBER = 735173

@@ -45,6 +45,7 @@ ARCHITECTURES = {
         }
     }
 }
+OURS = "https://monitoring.example.com"
 MARK = {vault.MARK: base64.b64encode(vault.MARKED.encode()).decode()}
 
 
@@ -282,8 +283,8 @@ def test_the_readme_checks_the_chart_as_it_is_attested():
     release = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
     job = yaml.safe_load(release)["jobs"]["publish-kubernetes-chart"]
     address = job["env"]["CHART"]
-    # Installed, upgraded, checked.
-    assert named == [address] * 3
+    # Installed, for one's own server too, upgraded, checked.
+    assert named == [address] * 4
     [attest] = [s for s in job["steps"] if "/attest@" in s.get("uses", "")]
     assert attest["with"]["subject-name"] == "${{ env.CHART }}"
     assert command == (
@@ -393,7 +394,7 @@ def test_the_manifest_holds_all_but_the_key_and_says_how_to_make_it(manifest, po
     make = "kubectl -n fivenines create secret generic fivenines-key --from-literal=key=KEY"
     apply, own = re.findall(r"(?m)^#   (kubectl .*)$", text)
     assert apply == f"kubectl apply -f FILE && {make}"
-    ours = " --from-literal=api-url=https://monitoring.example.com --from-literal=key="
+    ours = f" --from-literal=api-url={OURS} --from-literal=key="
     assert own == apply.replace(" --from-literal=key=", ours)
     assert text.index("kind: Namespace") < text.index('namespace: "fivenines"\n')
 
@@ -416,6 +417,15 @@ def test_the_pod_does_not_start_before_it_knows_its_address(pod):
         if path.is_file():
             text = path.read_text(encoding="utf-8")
             assert not re.search(r"\bset env\b", text), path
+
+
+def test_the_first_command_gives_the_address_with_the_key():
+    """To whoever has a server of their own, before the first pod."""
+    readme = _words("kubernetes/chart/README.md").replace("\\ ", "")
+    install = re.findall(r"helm install .*?enrollmentKey=KEY", readme)
+    ours = install[0].replace("--set e", f"--set apiUrl={OURS} --set e")
+    assert install == [install[0], ours]
+    assert f"--from-literal=api-url={OURS} --from-literal=key=KEY" in readme
 
 
 def test_what_a_person_sees_without_the_key_s_secret_is_said():

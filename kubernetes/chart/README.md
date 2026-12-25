@@ -15,6 +15,12 @@ With Helm 3.14 or later, and the enrollment key of the page that adds a cluster:
     helm install fivenines-agent oci://ghcr.io/five-nines-io/charts/fivenines-agent \
       --namespace fivenines --create-namespace --set enrollmentKey=KEY
 
+For a Fivenines server of your own, its address goes in the same command:
+
+    helm install fivenines-agent oci://ghcr.io/five-nines-io/charts/fivenines-agent \
+      --namespace fivenines --create-namespace \
+      --set apiUrl=https://monitoring.example.com --set enrollmentKey=KEY
+
 The key only serves to enroll. The agent then keeps the cluster's identity in the Secret
 `fivenines-agent`, which no upgrade touches and `helm uninstall` leaves: installed
 again under the same release name, it is the same cluster.
