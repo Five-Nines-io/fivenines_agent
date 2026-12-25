@@ -1235,9 +1235,10 @@ wherever the agent and the updater write, or it changes nothing (`failed` /
 `disk_space` in the status). If the disk fills up while the new release
 starts, the updater puts the previous one back, says the same, and tries
 again later, less and less often: a day after the fifth time, then two, then
-four, up to 16. If the directory of the agent's service takes no file
-(read-only, immutable), it changes nothing either (`failed` / `interrupted`)
-and tries again after an hour, then less and less often, down to once a day.
+four, up to 16. If the new release changes the definition of the agent's
+service and its directory takes no file (read-only, immutable), it changes
+nothing either (`failed` / `interrupted`) and tries again after an hour, then
+less and less often, down to once a day.
 Not to wait, make room, then run `--update-now` below, or use "Retry" on the
 host's page when it is shown there.
 

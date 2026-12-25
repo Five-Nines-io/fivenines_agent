@@ -7,6 +7,7 @@ orphans.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -771,6 +772,86 @@ def test_a_service_that_is_stopping_is_waited_for(tmp_path, init, then, stopped)
     )
     said = ["stopped"] * stopped + ["6" if then else "120"]
     assert (outcome.stdout.split(), outcome.stderr) == (said, "")
+
+
+@pytest.mark.parametrize("fails_with", [1, 124])
+@pytest.mark.parametrize("seen, stopped", [(["deactivating"], True), ([], False)])
+def test_a_service_seen_stopping_that_no_longer_answers_is_stopped(
+    tmp_path, seen, stopped, fails_with
+):
+    """systemctl fails, or its ten seconds are over. Silent from the first
+    look, nothing tells that somebody stopped the service."""
+    (tmp_path / "looks").write_text("".join(f"{state}\n" for state in seen))
+    outcome = _sh(
+        "\n".join(
+            [
+                f"INIT=systemd STOP_WAIT=120; cd {tmp_path}",
+                'timeout() { shift; "$@"; }; sleep() { echo "$1" >> slept; }',
+                "systemctl() {",
+                "    state=$(head -n 1 looks); sed -i 1d looks",
+                f'    [ -n "$state" ] || {{ echo refused >&2; return {fails_with}; }}',
+                f"    printf '{_systemd('loaded', '%s')}' \"$state\"",
+                "}",
+                _function("kv_text"),
+                _function("agent_stopped_by_hand"),
+                "if agent_stopped_by_hand; then echo stopped; else echo runs; fi",
+                "cat slept 2> /dev/null",
+            ]
+        )
+    )
+    said = ["stopped", "2"] if stopped else ["runs"]
+    assert (outcome.stdout.split(), outcome.stderr) == (said, "")
+
+
+# What rc-service status ends with, measured on OpenRC 0.48 to 0.64: 0, 3, 4,
+# 8, 16, 32 or 64 for a state; 1 when it cannot run, 137 once it is killed; when
+# timeout ends it, 124 with GNU's and 1 with BusyBox's.
+@pytest.mark.parametrize(
+    "codes, stopped",
+    [
+        ("4 1", True),
+        ("4 4 137", True),
+        ("4 never", True),
+        ("1", False),
+        ("never", False),
+        ("4 16", False),
+        ("4 32", False),
+        ("4 64", False),
+    ],
+)
+def test_a_stop_seen_stands_when_openrc_no_longer_says_a_state(
+    tmp_path, codes, stopped
+):
+    """A failure from the first look tells nothing, and a code of OpenRC's own
+    is an answer. A look that never answers is ended by the system's timeout,
+    here after one of its ten seconds."""
+    (tmp_path / "looks").write_text("\n".join(codes.split()) + "\n")
+    (tmp_path / "rc-service").write_text(
+        f"#!/bin/sh\ncd {tmp_path}\ncode=$(head -n 1 looks); sed -i 1d looks\n"
+        '[ "$code" != never ] || { sleep 5; exit 0; }\nexit "$code"\n'
+    )
+    (tmp_path / "timeout").write_text(
+        f'#!/bin/sh\necho "$*" >> {tmp_path}/asked\nshift\n'
+        f'exec {shutil.which("timeout")} 1 "$@"\n'
+    )
+    for name in ("rc-service", "timeout"):
+        (tmp_path / name).chmod(0o755)
+    outcome = _sh(
+        "\n".join(
+            [
+                f"INIT=openrc STOP_WAIT=120 PATH={tmp_path}:$PATH",
+                f"LAUNCHER={tmp_path}/rc-service",
+                "sleep() { :; }",
+                _function("agent_stopped_by_hand"),
+                "if agent_stopped_by_hand; then echo stopped; else echo runs; fi",
+            ]
+        )
+    )
+    said = "stopped\n" if stopped else "runs\n"
+    assert (outcome.stdout, outcome.stderr) == (said, "")
+    assert (tmp_path / "looks").read_text() == "", "a look more or less than told"
+    asked = ["10 rc-service fivenines-agent status"] * len(codes.split())
+    assert (tmp_path / "asked").read_text().splitlines() == asked
 
 
 @pytest.mark.parametrize(

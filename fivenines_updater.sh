@@ -107,9 +107,10 @@ HEALTH_MAX=3600
 # interval and this margin (the start, the config fetch, a collection) do.
 TICK_MARGIN=120
 HEALTH_POLL=5
-# Two looks further apart than HEALTH_GAP: the machine was suspended, or
-# restored from a snapshot, and the agent did not run meanwhile. The window
-# ends that much later, HEALTH_GAPS_MAX times at most.
+# Two looks further apart than HEALTH_GAP, the pause between them included: the
+# machine was suspended, or restored from a snapshot, and the agent did not run
+# meanwhile. The window ends later by that time without the pause,
+# HEALTH_GAPS_MAX times at most.
 HEALTH_GAP=60
 HEALTH_GAPS_MAX=3
 # Answer-class failures with no success that roll back before the timeout.
@@ -1311,7 +1312,7 @@ forget_switch() {
 }
 
 # DISK_TRIES_MAX switches to version $1 ended on a full disk: not tried again
-# before its wait is over (back_off_disk), unless the operator asks
+# before its wait is over, unless the operator asks
 # (--update-now, or a new retry nonce, its count then at zero). Never for good:
 # a count left too high (its record refused or unreadable at the wrong moment)
 # costs a wait, not the version. Not in the failed set, and never reported as
@@ -1332,7 +1333,7 @@ set_aside_for_disk() {
 }
 
 say_set_aside() {
-    log "${1} is set aside: $(disk_tries "$1") tries, the disk full each time. Make room: it is tried again by itself in a day or more, or at once when asked for (Retry on the host's page, or --update-now)"
+    log "${1} is set aside: $(disk_tries "$1") tries, the disk full each time. Make room: it is tried again by itself once its wait is over, or at once when asked for (Retry on the host's page, or --update-now)"
 }
 
 # A failed switch backs its version off, unless an installer asked for it
@@ -1812,8 +1813,8 @@ stop_agent() {
 
 # Did somebody stop the agent's service? A switch would start it again. One
 # the init system is starting again after a failure is not stopped (a new
-# version may be its cure), nor is one whose state cannot be read. A user
-# agent is what starts this script.
+# version may be its cure), nor is one whose state cannot be read, unless it
+# was seen stopping just before. A user agent is what starts this script.
 agent_stopped_by_hand() {
     # One that is stopping is waited for: a stop, a restart and a crash are
     # told apart by what comes next.
@@ -1823,10 +1824,14 @@ agent_stopped_by_hand() {
         case "$INIT" in
             systemd)
                 asb=$(timeout 10 systemctl show -p LoadState -p ActiveState -p Restart -p Result fivenines-agent.service 2> /dev/null)
+                # No answer once it was seen stopping: that stop stands.
+                [ -n "$asb" ] || [ "$asb_left" = "$STOP_WAIT" ] || return 0
                 [ "$(kv_text "$asb" ActiveState)" = "deactivating" ] || break
                 ;;
             openrc)
-                rc-service fivenines-agent status > /dev/null 2>&1 || asb=$?
+                timeout 10 rc-service fivenines-agent status > /dev/null 2>&1 || asb=$?
+                # The same, for a code that is none of OpenRC's states.
+                case "$asb" in 0 | 3 | 4 | 8 | 16 | 32 | 64) ;; *) [ "$asb_left" = "$STOP_WAIT" ] || return 0 ;; esac
                 [ "$asb" = "4" ] || break
                 ;;
             *) return 1 ;;
@@ -3988,8 +3993,9 @@ handle_request() {
         log "the agent's service is stopped: ${TARGET} waits until it runs again"
         return 0
     fi
-    # Below the oldest version the updaters accept: refused before anything
-    # else, committed here or not, asked by the server or by root.
+    # Below the oldest version the updaters accept: refused before the failed
+    # set and the backoffs, committed here or not, asked by the server or by
+    # root.
     if below_min_version "$TARGET"; then
         refuse "$TARGET" "$hr_live" below_min_version
         return 1
@@ -4126,7 +4132,8 @@ handle_request() {
 # Does the last record already say how version $1, in the failed set, failed
 # here? The refusals named are those that put a release in it before a switch.
 # Never a `failed` one: that is a later try an installer made of it, which
-# something else ended (a full disk, an interruption).
+# something else ended (a full disk, an interruption), or one closed by the
+# next run (close_last_record).
 failure_recorded() {
     [ "$(kv "${STATE_DIR}/last" version)" = "$1" ] || return 1
     case "$(kv "${STATE_DIR}/last" result) $(kv "${STATE_DIR}/last" reason)" in
@@ -4772,8 +4779,8 @@ version=${TARGET}
     write_status
 }
 
-# Raise the floor to what the latest release states. $1: the last one read
-# here, if any. TARGET is the release read.
+# Raise the floor to what the latest release states. $1: the last one the
+# daily read found, if any. TARGET is the release read.
 read_latest_min_version() {
     if ! TARGET=$(latest_version_hint); then
         log "could not read the latest release's version: tried again later"
@@ -4781,7 +4788,8 @@ read_latest_min_version() {
     fi
     rlm_seen=$1
     if [ -n "$(set_aside_floors)" ]; then
-        # Nor does a release older than one that ran here answer for a floor.
+        # Nor does a release older than the live one or the highest version
+        # committed here answer for a floor.
         for rlm_ran in "$(live_version)" "$(high_water)"; do
             if valid_version "$rlm_ran" && { [ -z "$rlm_seen" ] || version_newer "$rlm_ran" "$rlm_seen"; }; then
                 rlm_seen=$rlm_ran
@@ -4815,8 +4823,9 @@ read_latest_min_version() {
 }
 
 # A floor set aside could be above the version asked for (floor_unproven):
-# the latest release's, signed, answers it. Until it can be read, nothing
-# below it is installed.
+# the latest release's, signed, answers it. Until it can be read, no request
+# and no --update-now installs anything below it (--install-tarball, root's own
+# choice, does not look at it).
 prove_floor() {
     pf_target=$TARGET
     pf_rc=0
@@ -5200,7 +5209,7 @@ updater_main() {
         fi
         # A request the agent wrote meanwhile is dealt with now: the systemd
         # path unit does not see a change made while the service runs. Once: a
-        # request changed again waits for the timer. One removed asks nothing,
+        # request changed again waits for the next run. One removed asks nothing,
         # and what failed before stays the run's result.
         mr_now=$(request_stat)
         if [ "$mr_now" != "$mr_seen" ] && [ "$mr_now" != "none" ]; then
