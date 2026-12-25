@@ -8,6 +8,7 @@ and failure path on its own.
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -485,6 +486,185 @@ def test_repository_name(name, sent):
     assert dnf_state.repository_name(name, "id") == sent
 
 
+def _labels():
+    with open(os.path.join(FIXTURES, "repository_labels.json")) as f:
+        return json.load(f)
+
+
+HOST = "packages.example.test"
+
+
+def _mark(r):
+    return f"({dnf_state.repository_key(r.id, r.source or '')[:8]})"
+
+
+def test_the_known_ids_are_the_table_s():
+    """The server reads a copy of this table, and holds its own list to it."""
+    assert sorted(dnf_state.PUBLISHED_IDS) == _labels()["published"]
+    for repo_id in _labels()["published"]:
+        r = repo(repo_id, name=None, baseurls=["https://repo/el9"])
+        assert dnf_state.repository_label(r) == (repo_id, repo_id)
+
+
+@pytest.mark.parametrize("case", _labels()["identifiers"], ids=lambda c: c["id"])
+def test_an_id_is_sent_when_it_is_known_and_never_on_its_look(case):
+    r = repo(case["id"], name="Packages", baseurls=[f"https://{HOST}/el9"])
+    sent = case["id"] if case["kept"] else _mark(r)
+    assert dnf_state.repository_label(r) == (sent, "Packages")
+    # Whoever owns its file, and whatever the address it has today.
+    r.file, r.baseurls = f"/etc/yum.repos.d/{case['id']}.repo", ["file:///srv"]
+    sent = case["id"] if case["kept"] else _mark(r)
+    assert dnf_state.repository_label(r) == (sent, "Packages")
+
+
+@pytest.mark.parametrize(
+    "url,repo_id,name,sent",
+    [
+        # The id and the name each tool was seen to write: dnf 4 (as `dnf` and
+        # as `yum`), dnf5 and yum-config-manager.
+        (
+            f"https://{HOST}/team/el9?a=1",
+            f"{HOST}_team_el9_a_1",
+            f"created by dnf config-manager from https://{HOST}/team/el9?a=1",
+            HOST,
+        ),
+        (
+            "https://repo:8443/team/el9",
+            "8443_team_el9",
+            "created by yum config-manager from https://repo:8443/team/el9",
+            "repo",
+        ),
+        (
+            f"https://{HOST}/team/el9",
+            f"{HOST}_team_el9",
+            f"{HOST}_team_el9 - Created by dnf5 config-manager",
+            HOST,
+        ),
+        (
+            f"https://{HOST}/team/el9",
+            f"{HOST}_team_el9",
+            f"added from: https://{HOST}/team/el9",
+            HOST,
+        ),
+        # What an escaped sign, an unknown variable or a digest leaves.
+        ("https://repo:8081/c++/el9", "8081_c_2B_2B_el9", "", "repo"),
+        ("https://repo/$release/os", "repo__24release_os", "", "repo"),
+        ("https://repo/team", "team__" + "0f" * 32, "", "repo"),
+        ("https://[2001:db8::1]/team", "2001_db8_1_team", "", "2001:db8::1"),
+        ("file:///srv/team", "srv_team", "", "file"),
+        # Chosen by hand: nothing tells it from the others.
+        ("http://mirror/el9", "baseos-mirror", "", "mirror"),
+        (
+            f"https://{HOST}/el9",
+            "mysql-8.4-lts",
+            "mysql-8.4-lts - Created by dnf5 config-manager",
+            HOST,
+        ),
+    ],
+)
+def test_an_unknown_id_is_a_mark_and_the_repository_reads_as_its_host(
+    url, repo_id, name, sent
+):
+    r = repo(repo_id, name=name, baseurls=[url])
+    assert dnf_state.repository_label(r) == (_mark(r), sent)
+    # The address changed since: neither the id nor its name says the old one.
+    r.baseurls = ["https://new"]
+    assert dnf_state.repository_label(r) == (_mark(r), "new")
+
+
+@pytest.mark.parametrize("case", _labels()["names"], ids=lambda c: c["name"])
+def test_a_name_a_tool_made_of_an_address_is_replaced(case):
+    # Whatever the id: only the name is judged here.
+    for repo_id in ("epel", "unknown"):
+        r = repo(repo_id, name=case["name"], baseurls=[f"https://{HOST}/el9"])
+        other = "epel" if repo_id == "epel" else HOST
+        sent = case["name"] if case["kept"] else other
+        assert dnf_state.repository_label(r)[1] == sent
+
+
+@pytest.mark.parametrize(
+    "source,host,scheme",
+    [
+        ("HTTPS://Repo.example.test:8443/el9", "repo.example.test", "https"),
+        (
+            "https://repo.example.test/results/@group/project/",
+            "repo.example.test",
+        )
+        + ("https",),
+        # An address this cannot read names no host.
+        ("https://team/x@repo/el9", None, "https"),
+        ("https://team:x/el9", None, "https"),
+        ("https://team#x@repo/el9", None, "https"),
+        ("https://team?x@repo/el9", None, "https"),
+        ("https://team/@repo/el9", None, "https"),
+        ("https://team%2frepo/el9", None, "https"),
+        ("https://repo\\team/el9", None, "https"),
+        ("https:/repo/el9", None, "https"),
+        ("repo:8443/el9", None, None),
+        ("team:repo", None, None),
+        ("/srv/el9", None, None),
+        ("file:/srv/el9", None, "file"),
+        ("http://[::1/repo", None, None),
+        ("", None, None),
+        (None, None, None),
+    ],
+)
+def test_the_host_and_the_scheme_of_a_source(source, host, scheme):
+    assert dnf_state.repository_host(source) == host
+    assert dnf_state.repository_scheme(source) == scheme
+    r = repo("unknown", name=None, baseurls=[source] if source else [])
+    assert dnf_state.repository_label(r)[1] == (host or scheme or _mark(r))
+
+
+def test_a_known_id_is_cut_as_every_field_is():
+    r = repo(f"copr:server:owner:{'x' * 300}", name=None)
+    sent = r.id[: apt_state.FIELD_MAX]
+    assert dnf_state.repository_label(r) == (sent, sent)
+
+
+@pytest.mark.parametrize("source", ["metalink", "mirrorlist"])
+def test_the_host_of_a_metalink_or_a_mirrorlist(source):
+    r = repo("team", name=None, **{source: "https://repo/el9"})
+    assert dnf_state.repository_label(r) == (_mark(r), "repo")
+
+
+@pytest.mark.parametrize("url", ["http://[::1/repo", None])
+def test_a_repository_without_host_nor_scheme_reads_as_its_mark(url):
+    r = repo("a@b", name=None, baseurls=[url] if url else [])
+    assert dnf_state.repository_label(r) == (_mark(r), _mark(r))
+    assert re.fullmatch(r"\([0-9a-f]{8}\)", _mark(r))
+
+
+@pytest.mark.parametrize(
+    "repo_id,name,sent",
+    [
+        # A typed name stays, unless it holds an id that is not sent.
+        ("team", "Packages", "Packages"),
+        ("team", "Packages of team", "repo"),
+        ("epel", "Extra Packages (epel)", "Extra Packages (epel)"),
+        # dnf5 signs the name whatever the id, and it says the id of its day.
+        ("epel", "epel - Created by dnf5 config-manager", "epel"),
+        ("epel", "repo_team - Created by dnf5 config-manager", "epel"),
+        ("team", "repo_el9 - Created by dnf5 config-manager", "repo"),
+        ("epel", "added from: https://repo/team/el9", "epel"),
+        # What was typed without its scheme, which the tools write as it is.
+        ("epel", "added from: repo/team/el9", "epel"),
+        ("epel", "created by dnf config-manager from repo/team/el9", "epel"),
+        ("epel", "created by yum config-manager from repo/team/el9", "epel"),
+        (
+            "epel",
+            "Was created by dnf config-manager from X",
+            "Was created by dnf config-manager from X",
+        ),
+        ("team", "ops@example.test", "repo"),
+        ("team", None, "repo"),
+    ],
+)
+def test_a_name_that_holds_an_unknown_id_is_replaced(repo_id, name, sent):
+    r = repo(repo_id, name=name, baseurls=["https://repo/el9"])
+    assert dnf_state.repository_label(r)[1] == sent
+
+
 # --- configuration ------------------------------------------------------------
 
 
@@ -541,11 +721,11 @@ def test_a_repo_file_the_parser_crashes_on_leaves_the_read_whole(tmp_path):
         )
     assert payload["status"] == "ok"
     assert payload["excluded"] is None
-    rows = {r["id"]: r for r in payload["repositories"]}
-    recorded = {r["id"]: r for r in expected["repositories"]}
-    for repo_id in ("deadprobe", "nocacheprobe"):
-        assert rows[repo_id]["client_certificate"] is None
-        assert recorded[repo_id]["client_certificate"] is False
+    rows = {r["name"]: r for r in payload["repositories"]}
+    recorded = {r["name"]: r for r in expected["repositories"]}
+    for name in ("Probe dead repository (first definition)", "Probe never cached"):
+        assert rows[name]["client_certificate"] is None
+        assert recorded[name]["client_certificate"] is False
     assert {
         k: v
         for k, v in payload.items()
@@ -1306,7 +1486,7 @@ def test_repository_row():
     )
     assert row == {
         "key": dnf_state.repository_key("r", r.source),
-        "id": "r",
+        "id": _mark(r),
         "name": "Red Hat",
         "host": "cdn.redhat.com",
         "scheme": "https",
@@ -1326,6 +1506,15 @@ def test_repository_row():
     unread = dnf_state._repository_row(repo("u"), config, {}, None, 0, {})
     assert unread["client_certificate"] is None
     assert unread["confirmed_age_s"] is None and unread["scheme"] is None
+    # A scheme we do not know is not sent.
+    odd = repo("u", baseurls=["team://repo/el9"])
+    assert dnf_state._repository_row(odd, config, {}, None, 0, {})["scheme"] is None
+    # The key keeps the repository's own id: the row the server knows is the same.
+    made = repo("repo_el9", name=None, baseurls=["https://repo/el9"])
+    row = dnf_state._repository_row(made, config, {}, None, 0, {})
+    assert row["key"] == dnf_state.repository_key("repo_el9", "https://repo/el9")
+    assert (row["id"], row["name"], row["host"]) == (_mark(made), "repo", "repo")
+    assert row["id"][1:-1] == row["key"][:8]
     assert (
         dnf_state._client_certificate(
             dnf_state._Config({}, {"u": {}}, {}, True), repo("u")

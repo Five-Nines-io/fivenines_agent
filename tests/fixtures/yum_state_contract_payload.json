@@ -98,7 +98,7 @@
   "manager": "'yum' on every message of the yum reader: full, unchanged, error, unavailable (E26).",
   "os": "{id, version_id}: /etc/os-release's ID and VERSION_ID as written (E12).",
   "basearch": "yum's $basearch: /etc/yum/vars/basearch, else the machine when it is x86_64 or aarch64, else null (Y21).",
-  "repositories": "List, sorted by id, capped at 64 (truncated.repositories): every repository enabled in the .repo files of yum.conf's reposdir (default /etc/yum.repos.d and /etc/yum/repos.d; an id's first definition in yum's order wins), and every one the listing shows that no file names. {key, id, name, host, scheme, url_kind, release_package, releasever, has_metadata, date, confirmed_age_s, metadata_expire_s, client_certificate, check}, never `loaded` (Y48). name: yum's listed name (variables expanded, a wrapped name joined), else the configured one expanded; the id when it holds a URL or a secret (E13). release_package: the package owning the .repo file, null for none or a listing-only repository. has_metadata and date: the cache's repomd.xml (<cachedir>/<id>/, default /var/cache/yum/$basearch/$releasever) and its newest <timestamp>, only when the listing shows the repository and the cache is its source's: repomd.xml's ctime (the download) or the cookie's mtime newer than the configuration (Y22, Y35). confirmed_age_s: the age of <id>/cachecookie, yum's confirmation, when its mtime is newer than the configuration; null otherwise (a counted repomd.xml without a cookie is the refresh signal's trace, Y7). The configuration's time is the newest mtime of the .repo file and of each /etc/yum/vars file its source names (yum.conf's for a listing-only repository), mtime only (R6). metadata_expire_s: the listing's Repo-expire, else the repository's metadata_expire, else [main]'s, else 6 h; -1 never.",
+  "repositories": "List, sorted by yum's own id, capped at 64 (truncated.repositories): every repository enabled in the .repo files of yum.conf's reposdir (default /etc/yum.repos.d and /etc/yum/repos.d; an id's first definition in yum's order wins), and every one the listing shows that no file names. {key, id, name, host, scheme, url_kind, release_package, releasever, has_metadata, date, confirmed_age_s, metadata_expire_s, client_certificate, check}, never `loaded` (Y48). id and name: judged as dnf's, the name being yum's listed one (variables expanded, a wrapped name joined), else the configured one expanded (E13). release_package: the package owning the .repo file, null for none or a listing-only repository. has_metadata and date: the cache's repomd.xml (<cachedir>/<id>/, default /var/cache/yum/$basearch/$releasever) and its newest <timestamp>, only when the listing shows the repository and the cache is its source's: repomd.xml's ctime (the download) or the cookie's mtime newer than the configuration (Y22, Y35). confirmed_age_s: the age of <id>/cachecookie, yum's confirmation, when its mtime is newer than the configuration; null otherwise (a counted repomd.xml without a cookie is the refresh signal's trace, Y7). The configuration's time is the newest mtime of the .repo file and of each /etc/yum/vars file its source names (yum.conf's for a listing-only repository), mtime only (R6). metadata_expire_s: the listing's Repo-expire, else the repository's metadata_expire, else [main]'s, else 6 h; -1 never.",
   "repositories[].check": "rpm_state_contract_payload.json's object and outcomes, with yum's mirror-list rule (Y8): a repository with no metalink and no base URL is checked against its mirror list fetched now over HTTPS (dnf's redirect rule), then its first HTTPS mirror's repomd.xml; never the cached mirrorlist.txt. A plain-HTTP list is skipped not_checkable plain_http (E32); a fetched list with no HTTPS mirror is skipped not_checkable no_mirror; a list cut before an HTTPS mirror is rejected truncated.",
   "checks": "rpm_state_contract_payload.json's object (Y23).",
   "reboot": "rpm_state_contract_payload.json's object, by yum-utils' needs-restarting -r (Y12): required when kernel, kernel-rt, glibc, linux-firmware, systemd, udev, openssl-libs, gnutls or dbus was installed after /proc/stat's btime; the kernel's owner is the package owning /boot/vmlinuz-<release> (EL 7 and Amazon Linux 2 ship no /lib/modules/<release>/vmlinuz). null when rpm or the boot time could not be read (Y49).",
@@ -163,7 +163,7 @@
   "al2_https_list": {
    "about": "Amazon Linux 2 (amazonlinux:2) with checks on. Set up as root: the image's amzn2-core, plus amzn2-core-cdn, a hand-written .repo file whose mirror list is cdn.amazonlinux.com's HTTPS one, then one refresh. Y8: amzn2-core-cdn is checked against its mirror list fetched now (its first HTTPS mirror, a snapshot directory, then that mirror's repomd.xml), amzn2-core's plain-HTTP list is not checkable. The priorities plugin printed 45,324 ' --> <package> from amzn2-core-cdn excluded (priority)' lines (3.9 MB) before the listing; the replay keeps the first and last three.",
    "payload": {
-    "hash": "17831c5c3c4d3383620327c26e5197c51fef29e2d5a713268d07a13789e046b8",
+    "hash": "140d49c5a47e4372ce3ec500169c5452359a2b10ee35753271732a78ec1ec2ef",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -198,7 +198,7 @@
      },
      {
       "key": "79e31cc89770514fa8c8ac1d6f80ceac6f2329cb0afcd2283f30d3ecb8c01a2f",
-      "id": "amzn2-core-cdn",
+      "id": "(79e31cc8)",
       "name": "Amazon Linux 2 core repository (CDN list)",
       "host": "cdn.amazonlinux.com",
       "scheme": "https",
@@ -246,7 +246,7 @@
   "centos7_confirmed": {
    "about": "centos7_cookieless, then deadprobe removed and a root `yum makecache fast`: the cookies are back (confirmed_age_s), and nocacheprobe now has metadata, under the key it had without it (Y6).",
    "payload": {
-    "hash": "bf76da462760eb12204781bbe370e785146f39d2f6396a66cf98904ae414321a",
+    "hash": "e807843dc7110822df8516effa30b5370a0b4a6ac91fa3699684185dbe73b8bd",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -257,7 +257,7 @@
     "repositories": [
      {
       "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
-      "id": "base",
+      "id": "(092921e5)",
       "name": "CentOS-7 - Base",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -289,7 +289,7 @@
      },
      {
       "key": "c0aaeeffc8cfd844905dc0b1c4982d8c936f535b6120cdfde4741cb84cd0e36a",
-      "id": "nocacheprobe",
+      "id": "(c0aaeeff)",
       "name": "Never fetched probe",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -342,7 +342,7 @@
   "centos7_cookieless": {
    "about": "CentOS 7 on the vault (as centos7_vault, without checks), then deadprobe (a host that does not resolve) and a root `yum check-update`, which fails and deletes every repository's cachecookie: the metadata counts by repomd.xml's ctime (fetched after the configuration changed, Y35) and is sent with a null confirmed_age_s (the refresh signal's trace, Y7). deadprobe and nocacheprobe, whose cache directories that root run created, are dropped from the listing silently and sent without metadata.",
    "payload": {
-    "hash": "0c7ff68fbfb2fda581cc069d2864dc28209be3a1950e5110a2e351019bf3c521",
+    "hash": "d55db21526e87a9bd593a934e09da47846e5626f3619ab2c1e27eb63f21b0f01",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -353,7 +353,7 @@
     "repositories": [
      {
       "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
-      "id": "base",
+      "id": "(092921e5)",
       "name": "CentOS-7 - Base",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -369,7 +369,7 @@
      },
      {
       "key": "4439cb3b3313f71d69cc7f5e720bd58721f632ee5cd729f74a3265d7a44e2d44",
-      "id": "deadprobe",
+      "id": "(4439cb3b)",
       "name": "Dead probe",
       "host": "deadprobe.invalid",
       "scheme": "https",
@@ -401,7 +401,7 @@
      },
      {
       "key": "c0aaeeffc8cfd844905dc0b1c4982d8c936f535b6120cdfde4741cb84cd0e36a",
-      "id": "nocacheprobe",
+      "id": "(c0aaeeff)",
       "name": "Never fetched probe",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -454,7 +454,7 @@
   "centos7_stock": {
    "about": "CentOS 7 (centos:7, yum 3.4.3-168.el7.centos) as the image ships it: its mirrorlist.centos.org lists answer nothing since 2024-07-01, so the setup's refresh failed and yum lists no repository at all ('repolist: 0', exit 0). The three enabled repositories come from the .repo files, without metadata, with releasever and basearch from the expansion (Y21); their plain-HTTP mirror lists are not checkable.",
    "payload": {
-    "hash": "dcb19531c4cd7b727bb48da19a7987dedc42be96e7bf75803e92cdb629192d67",
+    "hash": "34e051bfdb968ec07fb1bda740bd4a070308f2f001a4a765d060641f6330a0a6",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -465,7 +465,7 @@
     "repositories": [
      {
       "key": "8aadf0f986af551c7a9add48e90871fae191e856998845e9963da231f299f496",
-      "id": "base",
+      "id": "(8aadf0f9)",
       "name": "CentOS-7 - Base",
       "host": "mirrorlist.centos.org",
       "scheme": "http",
@@ -534,7 +534,7 @@
   "centos7_vault": {
    "about": "CentOS 7 (centos:7) pointed at vault.centos.org over HTTPS (CentOS-Base.repo's commented base URLs), refreshed, with checks on. Then nocacheprobe configured after that refresh: no cache directory, so the agent passes --disablerepo=nocacheprobe (the controller's P1 ruling: without it the listing exits 1, scenario centos7_nocache_exit1 of the replays) and sends it without metadata (Y3); its key is the one centos7_confirmed sends once fetched (Y6). The ovl plugin's two stderr lines are known (Y40). A container.",
    "payload": {
-    "hash": "e2e04435da92013a3db4106988a67aa71d7fbfa853c1c0dbaaa4f3e746e9ee56",
+    "hash": "ad3863102990519f5fc7d293b269a17a21110f9a53b77252d1586a421a2ffe23",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -545,7 +545,7 @@
     "repositories": [
      {
       "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
-      "id": "base",
+      "id": "(092921e5)",
       "name": "CentOS-7 - Base",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -593,7 +593,7 @@
      },
      {
       "key": "c0aaeeffc8cfd844905dc0b1c4982d8c936f535b6120cdfde4741cb84cd0e36a",
-      "id": "nocacheprobe",
+      "id": "(c0aaeeff)",
       "name": "Never fetched probe",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -662,7 +662,7 @@
   "centos7_vm_booted": {
    "about": "CentOS 7 GenericCloud 2211 under QEMU/KVM, pointed at the vault and refreshed: a real kernel (3.10.0-1160.80.1.el7, owned through /boot/vmlinuz-<release>, Y12), nothing installed since the boot.",
    "payload": {
-    "hash": "fce38bd58dd1490f2681b50786eaa6e4a050df6c0672a8ac4d1a8dcc47bc1904",
+    "hash": "70f9a7625b9550142378494609954f6aa8af000e860c8fbac488120f00d83be6",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -673,7 +673,7 @@
     "repositories": [
      {
       "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
-      "id": "base",
+      "id": "(092921e5)",
       "name": "CentOS-7 - Base",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -753,7 +753,7 @@
   "centos7_vm_pending": {
    "about": "centos7_vm_booted after `yum update kernel glibc`: kernel 3.10.0-1160.119.1.el7, glibc and linux-firmware installed after the boot, not rebooted: reboot required, the running kernel's owner still the old one, both installed.",
    "payload": {
-    "hash": "f0476c6818c9cb7bde5a500bee5f39201039c5361db1352f42e776614748af94",
+    "hash": "8fdc001b0adcdb08950d419c6e4e5d94928a8b688d95768ebb9f5a9d60c5abe6",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -764,7 +764,7 @@
     "repositories": [
      {
       "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
-      "id": "base",
+      "id": "(092921e5)",
       "name": "CentOS-7 - Base",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -849,7 +849,7 @@
   "centos7_vm_rebooted": {
    "about": "centos7_vm_pending after a reboot: the new boot time, nothing installed since, the new kernel running.",
    "payload": {
-    "hash": "100f44aac1f48e8722d668db8c9d01fe7662cbb000fc14ffc47b9f60e247055f",
+    "hash": "2a4c62576dbe9931396cb375f1c1cb8fbbd17fd05a957fffa0051d2e1462ddc1",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -860,7 +860,7 @@
     "repositories": [
      {
       "key": "092921e5a4b7ad1451b75d073d29c57319b4104f1c6ed9a41881601d8033cb10",
-      "id": "base",
+      "id": "(092921e5)",
       "name": "CentOS-7 - Base",
       "host": "vault.centos.org",
       "scheme": "https",
@@ -941,7 +941,7 @@
   "ol7": {
    "about": "Oracle Linux 7.9 (oraclelinux:7: os-release ID ol, ID_LIKE fedora alone; Y34), refreshed, with checks on: ol7_latest at yum.oracle.com over HTTPS, its source expanded with the image's /etc/yum/vars ($ociregion empty, $ocidomain oracle.com), releasever 7Server. A container.",
    "payload": {
-    "hash": "9ad8b49b3793cd8a7509a434c673f78efbe6f681459cf319ececb0dcda5d806e",
+    "hash": "3532747ea8f5a33a5f9c9fed822405667b318f2c3f877d902f6216e60ba266fa",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -952,7 +952,7 @@
     "repositories": [
      {
       "key": "1703e7277cfad471787fd4d093a5cc4999190a3d61520777dd457960ffe78df8",
-      "id": "ol7_latest",
+      "id": "(1703e727)",
       "name": "Oracle Linux 7Server Latest (x86_64)",
       "host": "yum.oracle.com",
       "scheme": "https",
@@ -997,7 +997,7 @@
   "sl7": {
    "about": "Scientific Linux 7.9 (sl:7, os-release ID scientific; Y34): the image's own mirrors answer 404 today, so its refresh failed and yum lists nothing; the four enabled repositories come from the .repo files without metadata, their plain-HTTP base URLs not checkable. A container.",
    "payload": {
-    "hash": "0183191cf5d274c1e3fbb3e27525b8c8e16cce096a9bf7ac2594bbda9e813def",
+    "hash": "97fbe13edd3c1e87ae512438edec9c411d19ae182219e01b8dad465775b7e8a6",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -1008,8 +1008,8 @@
     "repositories": [
      {
       "key": "1719e6f04b87765ea893c3fbaecc6e10dfadba35986e76b78bf0c2102c1f1718",
-      "id": "repos",
-      "name": "Scientific Linux repos - x86_64",
+      "id": "(1719e6f0)",
+      "name": "ftp.scientificlinux.org",
       "host": "ftp.scientificlinux.org",
       "scheme": "http",
       "url_kind": "baseurl",
@@ -1024,7 +1024,7 @@
      },
      {
       "key": "f75dec384cccc57c85bc3799490ca080dd465412e79e8936b08f22811ada1bb1",
-      "id": "sl",
+      "id": "(f75dec38)",
       "name": "Scientific Linux 7 - x86_64",
       "host": "ftp.scientificlinux.org",
       "scheme": "http",
@@ -1040,7 +1040,7 @@
      },
      {
       "key": "beeb46bf9a68d62682b332fad5680c1260ffa9cd78872b795b8de57fa6d73ff1",
-      "id": "sl-fastbugs",
+      "id": "(beeb46bf)",
       "name": "Scientific Linux 7 - x86_64 - bugfix updates",
       "host": "ftp.scientificlinux.org",
       "scheme": "http",
@@ -1056,7 +1056,7 @@
      },
      {
       "key": "5a83e4a1d744d12447ed850ab8663f770dd41979fcf6fa5d2a760d4753b7a6ca",
-      "id": "sl-security",
+      "id": "(5a83e4a1)",
       "name": "Scientific Linux 7 - x86_64 - security updates",
       "host": "ftp.scientificlinux.org",
       "scheme": "http",
@@ -1093,7 +1093,7 @@
   "ubi7": {
    "about": "Red Hat Universal Base Image 7 (ubi7/ubi, RHEL 7.9, subscription-manager installed, not registered), refreshed, with checks on: the five enabled ubi.repo repositories (no package owns ubi.repo), releasever 7Server, each checked at cdn-ubi.redhat.com. subscription carries the certificate's absence and yum's plugin configuration (/etc/yum/pluginconf.d). A container.",
    "payload": {
-    "hash": "bbd119f39ce7ae7a0ecdb8131c7091e2145b0f7fd5507b57d6907a4fff585299",
+    "hash": "5127d185e85526bb3b64f8792e5fe7227117bacc394c0ad3629de85c8550981b",
     "status": "ok",
     "manager": "yum",
     "os": {
@@ -1104,7 +1104,7 @@
     "repositories": [
      {
       "key": "6fa042a0eca41ed2a2ec207b88206d6917b39c8574ef19ab3a84d3b8efc6ec6b",
-      "id": "ubi-7",
+      "id": "(6fa042a0)",
       "name": "Red Hat Universal Base Image 7 Server (RPMs)",
       "host": "cdn-ubi.redhat.com",
       "scheme": "https",
@@ -1128,7 +1128,7 @@
      },
      {
       "key": "1ce409c761385f4a992f75a2ef65e97d6356b358620e4e3397a66a9868661d2f",
-      "id": "ubi-7-rhah",
+      "id": "(1ce409c7)",
       "name": "Red Hat Universal Base Image Atomic Host (RPMs)",
       "host": "cdn-ubi.redhat.com",
       "scheme": "https",
@@ -1152,7 +1152,7 @@
      },
      {
       "key": "cc231f3b450a4e658b2c6dd4029f3f412712ee1fc3c972984502dcd191ccb363",
-      "id": "ubi-7-server-extras-rpms",
+      "id": "(cc231f3b)",
       "name": "Red Hat Universal Base Image 7 Server - Extras (RPMs)",
       "host": "cdn-ubi.redhat.com",
       "scheme": "https",
@@ -1176,7 +1176,7 @@
      },
      {
       "key": "c404b99318fc9ce28d6234c9f6fc9479f8ee516efbacc94ede9262c155207309",
-      "id": "ubi-7-server-optional-rpms",
+      "id": "(c404b993)",
       "name": "Red Hat Universal Base Image 7 Server - Optional (RPMs)",
       "host": "cdn-ubi.redhat.com",
       "scheme": "https",
@@ -1200,7 +1200,7 @@
      },
      {
       "key": "84b2400ee9e383a7d2301cc3bf09bf5907ab8c9a0b70d9ccca78bd1fe8eeced0",
-      "id": "ubi-server-rhscl-7-rpms",
+      "id": "(84b2400e)",
       "name": "Red Hat Software Collections RPMs for Red Hat Universal Base Image 7 Server",
       "host": "cdn-ubi.redhat.com",
       "scheme": "https",

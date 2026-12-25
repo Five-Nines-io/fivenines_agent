@@ -1855,7 +1855,11 @@ The agent works without sudo, but these features will be unavailable (this is al
   does; the system installation runs as the `fivenines` account). The two
   pending reads take about 2.5 s an hour on a 1 vCPU host with 700 packages
   (5 s at half a vCPU), measured cold. It never sends a repository URL
-  or credential, only the repository's host and a hash of its path. Every 6
+  or credential, only the repository's host (its scheme without one), its
+  suite and components when they are words, a release's path
+  (`bookworm/updates`) or a distribution's own (`main/debian-installer`), and a
+  hash of its path; a short mark stands for any other suite, unless it is a
+  flat repository's folder made of plain words, releases or CRAN's names. Every 6
   hours the agent also asks each repository whether its index changed (a
   conditional GET of the same `InRelease` (or `Release`) file apt fetches,
   through apt's own proxy, never with a credential, at most 64 repositories,
@@ -1883,14 +1887,20 @@ The agent works without sudo, but these features will be unavailable (this is al
   removed after each read; dnf 4, run as a user other than root, keeps its
   own log files in a per-user directory under `/var/tmp`, `dnf-<user>-*`,
   which the system installation's service keeps private). It never sends a
-  repository URL or credential: a repository is named by its id, its name
-  (the id instead when the name looks like a URL or a credential, or is 128
-  characters or longer), its host and a hash of its source. Every 6 hours
-  the agent also fetches each repository's metalink or `repomd.xml` over
+  repository URL or credential: a repository is named by its id when that is
+  one the agent knows (main ones of the distributions such as `baseos`,
+  Oracle's repositories of one update such as `ol8_u5_baseos_base`, those a
+  vendor publishes in its `.repo` file such as `docker-ce-stable`, a COPR
+  project's) and by a short mark in its place otherwise; by its name; by its
+  host and by a hash of its source. A name that looks like a URL or a
+  credential, that a tool made, that holds an id the agent does not send, or
+  that is 128 characters or longer is replaced: by the id when the agent knows
+  it, else by the host, or by the scheme without one. Every 6 hours the agent
+  also fetches each repository's metalink or `repomd.xml` over
   HTTPS (the file dnf itself fetches, through dnf's own proxy, never with a
-  credential, at most 64 repositories, 10 s each, following a redirect only
-  to the same host over HTTPS) to tell whether its local copy is current.
-  The same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off
+  credential, at most 64 repositories, 10 s each, following a redirect only to
+  the same host over HTTPS) to tell whether its local copy is current. The
+  same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off
   too. Once the dashboard asks for it, the same hourly read also lists the
   updates dnf would install, each with the advisories that offer it
   (`dnf -C check-update` and `dnf -C updateinfo list --updates`, or dnf5's

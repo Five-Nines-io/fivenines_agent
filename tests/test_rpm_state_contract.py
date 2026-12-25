@@ -48,8 +48,16 @@ def test_scenario_runs_exactly_the_recorded_commands(name, tmp_path):
     assert load_inputs(name)["about"] == SCENARIOS[name]["about"]
 
 
+# What a report says of the probes' repositories, whose ids no list holds.
+MARKS = {
+    "(fa88db3a)": "deadprobe",
+    "(3d79feda)": "dnsprobe",
+    "(a8230a61)": "nocacheprobe",
+}
+
+
 def by_id(payload):
-    return {r["id"]: r for r in payload["repositories"]}
+    return {MARKS.get(r["id"], r["id"]): r for r in payload["repositories"]}
 
 
 CONTAINERS = (
@@ -86,8 +94,8 @@ def test_scenarios_cover_the_probed_systems():
         assert all(
             r["loaded"] for i, r in repos.items() if not i.endswith("probe")
         ), name
-        # E13: a name holding a URL is replaced by the id.
-        assert repos["dnsprobe"]["name"] == "dnsprobe"
+        # E13: a name holding a URL is replaced, by the host when the id is a mark.
+        assert repos["dnsprobe"]["name"] == repos["dnsprobe"]["host"]
         # The first definition of a duplicated id wins.
         assert repos["deadprobe"]["name"] == "Probe dead repository (first definition)"
         # E14: the probes' failures, folded per repository.

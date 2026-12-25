@@ -28,7 +28,7 @@
    "pattern": "fivenines-probe-locked"
   }
  ],
- "hash": "8044709116812f61bb15b265becb5d71f864598243ab48b80170d972e42d4330",
+ "hash": "3132d814d505c1caf8f5d4edd391a3e52b72a8a4205280080da903e91a93e9e5",
  "manager": "dnf",
  "os": {
   "id": "ol",
@@ -1678,7 +1678,7 @@
    "date": "2026-12-21T01:09:34Z",
    "has_metadata": true,
    "host": null,
-   "id": "fivenines-probe",
+   "id": "(4ed9d300)",
    "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
    "loaded": true,
    "metadata_expire_s": 172800,
@@ -1695,7 +1695,7 @@
    "date": "2026-12-18T19:13:29Z",
    "has_metadata": true,
    "host": "yum.oracle.com",
-   "id": "ol9_appstream",
+   "id": "(d3d169fc)",
    "key": "d3d169fc81511d9d6a230b2b75cb4efc292557755cb5f2499c5769d3c1d31572",
    "loaded": true,
    "metadata_expire_s": 172800,
@@ -1712,7 +1712,7 @@
    "date": "2026-12-18T19:10:29Z",
    "has_metadata": true,
    "host": "yum.oracle.com",
-   "id": "ol9_baseos_latest",
+   "id": "(59a027a4)",
    "key": "59a027a4e6d894a0fd5f6e195fbb6683bc94a4f72c497cdec452f7732b9aa17d",
    "loaded": true,
    "metadata_expire_s": 172800,
