@@ -374,6 +374,10 @@ case "\$*" in
         ) > /dev/null 2>&1 &
         echo "\$!" > "$SUP"
         ;;
+    "show -p LoadState -p ActiveState -p Restart -p Result fivenines-agent.service")
+        if [ -f "$SUP" ]; then sc_state=active; else sc_state=inactive; fi
+        printf 'Restart=always\nResult=success\nLoadState=loaded\nActiveState=%s\n' "\$sc_state"
+        ;;
     "show -p ExecMainPID -p SubState fivenines-agent.service")
         printf 'ExecMainPID=%s\nSubState=%s\n' "\$(cat "$SBX/main_pid")" "\$(cat "$SBX/main_state")"
         ;;
@@ -770,6 +774,22 @@ check "a write cut before its rename is cleared, a name that is no record's is n
     "[ ! -e '$STATE/.last.AbCd12' ] && [ -e '$STATE/.other.AbCd12' ]"
 run_updater
 check "said once" "! grep -q 'set aside' '$RUN_LOG'"
+# That floor could have been above 1.42.0: the latest release answers, not it.
+request 1.42.0
+run_updater
+check "a version below what the set-aside floor said waits for the latest release" \
+    "live_is 1.40.0 && last_is 1.42.0 failed download && grep -q 'read again from the latest release before 1.42.0' '$RUN_LOG'"
+mkdir -p "$MIRROR/r2/latest"
+printf '1.43.0\n' > "$MIRROR/r2/latest/VERSION"
+rm -f "$STATE/backoff"
+run_updater
+check "a latest release from before MIN_VERSION says nothing of it" \
+    "live_is 1.40.0 && last_is 1.42.0 failed download && grep -q '1.43.0, which states no MIN_VERSION' '$RUN_LOG'"
+STATED_MIN=1.39.0
+make_release 1.43.1 healthy
+STATED_MIN=""
+printf '1.43.1\n' > "$MIRROR/r2/latest/VERSION"
+rm -f "$STATE/backoff"
 # A backup of hard links, taken while a switch is open: each record is still
 # root's alone. The floor is above what the live release states: read again
 # from it, it would come back lower.
@@ -782,7 +802,9 @@ cp -al "$STATE" "$SBX/state-backup"
 run_updater
 check "a backup of hard links (cp -al): the open switch is resumed, the floor as it was" \
     "live_is 1.40.0 && ! grep -q 'set aside' '$RUN_LOG' && grep -q '1.42.0 was interrupted while switching' '$RUN_LOG' && ! grep -q '^phase=switching' '$STATE/journal' && grep -qx 'version=1.39.9' '$STATE/min_version'"
-rm -rf "$STATE" "$SBX/second-name" "$SBX/state-backup" /root/elsewhere
+check "the latest release read: what was set aside asks nothing more, its value never counted" \
+    "[ -f \"\$(echo '$STATE'/set-aside-read.*/min_version)\" ] && [ -z \"\$(find '$STATE' -path '*/set-aside.*' -name min_version)\" ]"
+rm -rf "$STATE" "$SBX/second-name" "$SBX/state-backup" /root/elsewhere "$MIRROR/r2/latest"
 mv "$SBX/state-saved" "$STATE"
 
 half 1 1.40.0
@@ -802,6 +824,18 @@ run_updater --update-now 1.42.0
 check "--update-now X installs X, even with automatic updates off" "live_is 1.42.0"
 sh "$UPDATER" --enable > /dev/null 2>&1
 check "--enable writes enabled=1" "grep -qx 'enabled=1' '$SBX/etc/fivenines_updater.conf'"
+
+half 1 1.42.0
+echo "=== a service the operator stopped ==="
+"$SBX/bin/systemctl" stop fivenines-agent.service
+request 1.43.0
+run_updater
+rc=$?
+check "an automatic run neither installs what is asked for nor starts the agent" \
+    "[ $rc -eq 0 ] && [ \"\$(live_version)\" = 1.42.0 ] && [ ! -f '$SUP' ] && grep -q '1.43.0 waits until it runs again' '$RUN_LOG'"
+rm -f "$CFG/update_request"
+"$SBX/bin/systemctl" start fivenines-agent.service
+check "started again by the operator, on its version" "live_is 1.42.0"
 
 half 1 1.42.0
 echo "=== the setup lock ==="
@@ -1078,7 +1112,7 @@ rm -f "$SBX/restart_delay"
 echo "=== the health window opened again for a run that resumes too late ==="
 # A tick every 10 s, two needed: right after its restart an agent has made
 # one report at most, which a single look would hold against the release.
-for spec in "1.45.13 slow" "1.45.14 slow" "1.45.15 slow" "1.45.18 hang" "1.45.16 crash" "1.45.17 healthy"; do
+for spec in "1.45.13 slow" "1.45.14 slow" "1.45.15 slow" "1.45.18 hang" "1.45.16 crash" "1.45.17 healthy" "1.45.21 slow" "1.45.22 slow"; do
     # shellcheck disable=SC2086 # two words
     make_release $spec
 done
@@ -1152,6 +1186,39 @@ resumed_late
 "$SBX/bin/systemctl" stop fivenines-agent.service
 run_updater
 check "no agent runs: no second window, rolled back" "live_is 1.45.15 && ! grep -q 'opened again' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '1.45.17 rolled_back health_timeout' ]"
+# Right before the window ends, its agent just started: what is left of it is
+# too short for the reports.
+cut_at_restarted 1.45.21
+sed -i "s/^deadline_uptime=.*/deadline_uptime=$(($(cut -d. -f1 /proc/uptime) + 8))/" "$STATE/journal"
+restart_and_wait
+run_updater
+check "resumed right before the end of the window, the agent just started: opened again, once, installed" "live_is 1.45.21 && reopened_once && [ \"\$(status_of last_result)\" = installed ]"
+# The machine suspended while a run watches: the run is held past the end of its
+# window, and the agent's service started again right before it goes on.
+make_updater
+sed -i 's/^HEALTH_GAP=.*/HEALTH_GAP=5/' "$UPDATER"
+request 1.45.22
+# A process group of its own holds the run and what it started.
+setsid sh "$UPDATER" > "$RUN_LOG" 2>&1 &
+held_run=$!
+held_i=0
+while ! { grep -q '^phase=restarted' "$STATE/journal" && grep -q '^target=1.45.22' "$STATE/journal"; } && [ "$held_i" -lt 60 ]; do
+    sleep 0.5
+    held_i=$((held_i + 1))
+done
+# (dash takes no -- after the signal.)
+kill -STOP "-$held_run"
+check "the run is held" "[ \"\$(cut -d' ' -f3 /proc/$held_run/stat)\" = T ]"
+held_until=$(($(sed -n 's/^deadline_uptime=//p' "$STATE/journal") + 5))
+while [ "$(cut -d. -f1 /proc/uptime)" -lt "$held_until" ]; do
+    sleep 0.5
+done
+restart_and_wait
+kill -CONT "-$held_run"
+wait "$held_run"
+check "held past the end of its window, the agent just started: the time is given back, installed" \
+    "live_is 1.45.22 && grep -q 'nothing ran here for' '$RUN_LOG' && ! reopened && [ \"\$(status_of last_result)\" = installed ]"
+make_updater
 # What supervise-daemon's child_pid tells under OpenRC: a process gone while
 # its PID is still there ended by itself; no child_pid is a stopped service.
 # Prints "<PID known> <ended>".
@@ -1290,10 +1357,13 @@ echo "=== the single binary of the oldest releases ==="
 # The installer moved it aside (install_updater_files): no launcher, but
 # something to roll back to, so the switch is judged.
 reset_sandbox
-cp "$FAKE_BIN" "$INSTALL/fivenines_agent.legacy"
+cp "$FAKE_BIN" "$INSTALL/fivenines_agent"
 cp "$SRC/ci/fake_agent.sh" "$INSTALL/fake_agent.sh"
 printf '1.29.8\n' > "$INSTALL/FAKE_VERSION"
 printf 'healthy\n' > "$INSTALL/FAKE_BEHAVIOR"
+"$SBX/bin/systemctl" start fivenines-agent.service
+check "the agent of the single binary runs" "[ \"\$(running_version)\" = 1.29.8 ]"
+mv "$INSTALL/fivenines_agent" "$INSTALL/fivenines_agent.legacy"
 request 1.30.2
 run_updater
 check "a failing release rolls back to the moved single binary" "[ \"\$(readlink '$INSTALL/fivenines_agent')\" = '$INSTALL/fivenines_agent.legacy' ] && [ \"\$(running_version)\" = 1.29.8 ] && [ \"\$(status_of last_result)\" = rolled_back ]"
@@ -1302,6 +1372,12 @@ half 2
 echo "=== a full disk while a release is judged ==="
 tries_of() {
     sed -n "s/^$1 //p" "$STATE/disk_tries" 2> /dev/null
+}
+# Is version $1 left alone for $2 days, but for what time this test took?
+waits_days() {
+    wd_until=$(sed -n "s/^$1 \([0-9]*\) .*/\1/p" "$STATE/backoff" 2> /dev/null)
+    wd_left=$((${wd_until:-0} - $(date +%s)))
+    [ "$wd_left" -gt "$(($2 * 86400 - 6400))" ] && [ "$wd_left" -le "$(($2 * 86400))" ]
 }
 UNIT="$SBX/etc/systemd/system/fivenines-agent.service"
 # 1.70.1 runs, with its own startup definition and nothing left of a switch.
@@ -1400,13 +1476,21 @@ else
     request 1.71.0
     run_updater
     check "the fifth try on a full disk: said plainly, still the host's" \
-        "back_on_1701 && last_is 1.71.0 failed disk_space && grep -q '1.71.0 is set aside: 5 tries, the disk full each time' '$RUN_LOG' && ! grep -q '^1.71.0 ' '$STATE/failed'"
-    empty_disk
+        "back_on_1701 && last_is 1.71.0 failed disk_space && grep -q '1.71.0 is set aside: 5 tries, the disk full each time' '$RUN_LOG' && ! grep -q '^1.71.0 ' '$STATE/failed' && waits_days 1.71.0 1"
+    rm -rf "$SBX/filler"
     sed -i 's/^at=.*/at=1700000000/' "$STATE/last"
     RESTARTS=$(restarts)
     run_updater
-    check "with room again it is not tried by itself, the record left as it was" \
+    check "with room again it is not tried before a day, the record left as it was" \
         "back_on_1701 && last_is 1.71.0 failed disk_space && [ \"\$(status_of last_at)\" = 1700000000 ] && [ \"\$(tries_of 1.71.0)\" = '5 -' ] && [ \"\$(restarts)\" = '$RESTARTS' ]"
+    # A day later, still filling the disk: one more try, then two days.
+    sed -i 's/^1.71.0 .*/1.71.0 1 5/' "$STATE/backoff"
+    : > "$SBX/full_at_switching"
+    run_updater
+    check "a day later it is tried once more, and waits for two days" \
+        "back_on_1701 && last_is 1.71.0 failed disk_space && [ \"\$(tries_of 1.71.0)\" = '6 -' ] && waits_days 1.71.0 2"
+    empty_disk
+    RESTARTS=$(restarts)
 
     : > "$SBX/refuse_disk_tries"
     request 1.72.0
@@ -1760,6 +1844,21 @@ make_read_due
 mirror_mark
 run_updater
 check "off again: no request" "[ -z \"\$(asked)\" ] && grep -qx 'enabled=0' '$STATE/min_version_refresh'"
+
+echo "=== a floor set aside, above what the live release states ==="
+make_release 1.62.0 healthy
+floor_release 1.63.0 healthy 1.62.5
+printf '1.63.0\n' > "$MIRROR/r2/latest/VERSION"
+printf 'version=1.62.5\n' > "$FLOOR"
+chmod 660 "$FLOOR"
+request 1.62.0
+mirror_mark
+run_updater
+check "read again from the latest release: a version below it is refused, its tarball never asked for" \
+    "live_is 1.60.0 && last_is 1.62.0 refused below_min_version && floor_is 1.62.5 && ! asked | grep -q '1.62.0'"
+mirror_mark
+run_updater
+check "once" "[ -z \"\$(asked)\" ] && last_is 1.62.0 refused below_min_version"
 
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"

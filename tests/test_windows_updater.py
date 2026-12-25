@@ -329,6 +329,9 @@ def test_request_rules():
         ("AnswerFailuresMax", "ANSWER_FAILURES_MAX"),
         ("CrashPidsMax", "CRASH_PIDS_MAX"),
         ("RetryInterval", "RETRY_INTERVAL"),
+        ("HealthGap", "HEALTH_GAP"),
+        ("HealthGapsMax", "HEALTH_GAPS_MAX"),
+        ("StopWait", "STOP_WAIT"),
     ],
 )
 def test_health_numbers_match_the_linux_updater(ps, sh):
