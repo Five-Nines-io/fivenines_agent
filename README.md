@@ -1267,8 +1267,8 @@ sh /usr/local/libexec/fivenines/fivenines_updater.sh --update-now [X.Y.Z]
 ```
 
 While you keep the agent's service stopped, no automatic update installs a
-version or starts it again, unless one was interrupted halfway: the next run
-finishes or undoes it, and starts the agent. An update asked for meanwhile is
+version or starts it again, unless one was interrupted during its switch: the
+next run finishes or undoes it, and starts the agent. An update asked for meanwhile is
 installed about an hour after the service's next start, at the latest.
 
 `--disable` writes `enabled=0` to `/etc/fivenines_updater.conf`, which is

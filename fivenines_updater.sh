@@ -4751,7 +4751,7 @@ within() {
 
 min_version_read_due() {
     [ "$(kv "${STATE_DIR}/min_version_refresh" enabled)" = "1" ] || return 1
-    # A floor set aside since the last read waits for no period.
+    # A floor set aside since the last read does not wait for the day to pass.
     { [ -n "$(set_aside_floors)" ] || ! within "$(kv "${STATE_DIR}/min_version_checked" at)" "$MIN_VERSION_PERIOD"; } \
         && ! within "$(kv "${STATE_DIR}/min_version_tried" at)" "$MIN_VERSION_RETRY"
 }
