@@ -259,7 +259,7 @@ def test_every_journal_field_is_saved():
     assert used <= saved, sorted(used - saved)
 
 
-# Value: protects=the request rules the Linux updater follows: the failed set retried only on a new nonce at most hourly, the backoff skipped under -UpdateNow only, nothing below the high-water mark that was not committed here; fails_when=a rule is dropped or reordered after the transaction starts; why_new=new script; seam=none; no_claim=that the rules are applied right at runtime
+# Value: protects=the request rules the Linux updater follows: the failed set retried only on a new nonce at most hourly, the backoff skipped under -UpdateNow, or on a new nonce at most hourly, nothing below the high-water mark that was not committed here; fails_when=a rule is dropped or reordered after the transaction starts; why_new=new script; seam=none; no_claim=that the rules are applied right at runtime
 def test_request_rules():
     body = _function(UPDATER, "Invoke-Request")
     noted = 'Write-StateText "retry_seen" ("nonce={0}`nat={1}`n" -f $Nonce, $now)'

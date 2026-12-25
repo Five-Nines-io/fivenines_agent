@@ -2176,7 +2176,8 @@ function Get-ServiceCrashCount {
 # after $Since (epoch: the agent records carry no boot id on Windows, so a
 # process older than the install, or a record it left, never counts), until
 # the journal's deadline (widened, never narrowed, to the new version's own
-# interval). The records are read at least once, even past the deadline: a
+# interval, and moved later by the time nothing ran here: $HealthGap). The
+# records are read at least once, even past the deadline: a
 # run resuming the transaction late judges what the agent wrote meanwhile.
 # Returns healthy, unconfirmed, answer, timeout or crash_loop. -Local: one
 # tick or idle pass of progress alone (a rollback's wait: an API outage never
@@ -2769,8 +2770,9 @@ function Invoke-Request {
         return
     }
     Remove-StateFile "stopped_seen"
-    # Below the oldest version the updaters accept: refused before anything
-    # else, committed here or not, asked by the server or by an administrator.
+    # Below the oldest version the updaters accept: refused before the failed
+    # set and the backoffs, committed here or not, asked by the server or by
+    # an administrator.
     if (Test-BelowMinVersion $Target) {
         $last = Get-StateValues "last"
         if ($last["version"] -ne $Target -or $last["reason"] -ne "below_min_version" -or $Mode -eq "update_now") {
@@ -2812,8 +2814,9 @@ function Invoke-Request {
     if ($waits -and -not $asked) { return }
     if ($held -or $waits) {
         # Noted before the try, so that a run cut short is not started again
-        # by the same nonce: one that cannot be noted ends the run here. The
-        # backoff's line stays, and the next wait goes on doubling from it.
+        # by the same nonce (within the hour, for a version of the failed
+        # set): one that cannot be noted ends the run here. The backoff's
+        # line stays, and the next wait goes on doubling from it.
         Write-StateText "retry_seen" ("nonce={0}`nat={1}`n" -f $Nonce, $now)
         Write-UpdaterLog ("{0} failed here before: retried (new retry nonce)" -f $Target)
     }
@@ -2868,11 +2871,12 @@ function Invoke-Request {
                 Set-DoublingBackoff $Target $DownloadBackoffMin
             }
             "locked" { Set-Backoff $Target $DownloadBackoffMin }
-            # Withdrawn, or its agent stopped, before anything changed: no
-            # wait of its own once it is asked for again, or the agent runs
+            # Withdrawn, its agent stopped or automatic updates turned off,
+            # before anything changed: no wait of its own once that is over
             # (one that an earlier failure left still counts).
             "interrupted" { Remove-FailedKeptMsi $Target }
-            # Refused at once by the next run, which reads the record first.
+            # Refused by the next run too, before the failed set and the
+            # backoffs.
             "below_min_version" { }
             # The release itself failed here (not a mirror serving
             # another release's files, which is refused/version_mismatch).

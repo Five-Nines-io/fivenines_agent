@@ -493,12 +493,12 @@ function Restore-AgentServiceAfterFailure {
 
 # Why the agent does not keep running, "" when one of its processes has lived
 # $HoldSeconds. A service that reads Running says little: Windows starts an
-# agent that ended again after 10 seconds, so one that ends at every start
-# reads Running for a moment each time. An agent that ended once and then
-# stays is no fault. The seconds count from the process's own start (an agent
-# already running costs no wait), or from the first look at it, should the
-# clock have been set back meanwhile. A WMI that does not answer within 30
-# seconds throws, and never holds the script.
+# agent that ended again after 10, 30, then 60 seconds, so one that ends at
+# every start reads Running for a moment each time. An agent that ended once
+# and then stays is no fault. The seconds count from the process's own start
+# (an agent already running costs no wait), or from the first look at it,
+# should the clock have been set back meanwhile. A WMI that does not answer
+# within 30 seconds throws, and never holds the script.
 function Get-AgentRunFault {
     param([int]$HoldSeconds = 10, [int]$WaitSeconds = 60)
 
