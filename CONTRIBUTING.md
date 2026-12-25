@@ -50,7 +50,7 @@ the old checks: close the pull request and open it again.
 | Pull request | `build-release.yml` runs | `windows.yml` runs |
 |---|---|---|
 | Ready for review | everything a push to `main` runs | everything a push to `main` runs |
-| Draft | the lint, the Python tests and the tests of the scripts | the Python and PowerShell tests |
+| Draft | the lint, the Python tests, the tests of the scripts, and the build and tests of the Kubernetes agent's image | the Python and PowerShell tests |
 | Ready, but from a fork or opened by Dependabot | as for a draft | everything a push to `main` runs |
 
 Each workflow ends with a check of all its jobs: `Linux checks` and
@@ -110,9 +110,10 @@ practices weekly and on every push to `main`.
    decision nobody outside the project can check. Keeping every exception in
    this repository keeps it public.
 5. **Dependencies:** Dependabot opens security-update PRs for the Python
-   lockfile and keeps the pinned GitHub Actions current. When a transitive
-   dependency needs a patched minimum, add it to `pyproject.toml` with the
-   advisory ID, like the existing security floors there.
+   lockfile and keeps the pinned GitHub Actions current, as well as the two
+   base images of `kubernetes/image/Dockerfile`, pinned by digest. When a
+   transitive dependency needs a patched minimum, add it to `pyproject.toml`
+   with the advisory ID, like the existing security floors there.
 
 ### Workflows
 
@@ -130,15 +131,19 @@ use, never in repository-level secrets. A job that needs them declares
 What the builds download is pinned too: the libvirt, libtirpc and Python
 source tarballs by SHA-256 in the Dockerfiles, and every Python build tool by
 hash in `ci/requirements/` (installed with `pip install --require-hashes`). Two
-inputs are still pinned by tag or version only: the Dockerfile base images, and
-the WiX toolchain the Windows MSI is built with. To change a
+inputs are still pinned by tag or version only: the base images of the
+Dockerfiles at the root of the repository (Linux and Alpine), and the WiX
+toolchain the Windows MSI is built with. The base images of
+`kubernetes/image/Dockerfile` are pinned by digest. To change a
 build tool, edit the `.in` file and run `sh ci/requirements/compile.sh`
 (needs [uv](https://docs.astral.sh/uv/)); Dependabot does not update these
 files. A weekly cold build of `main` checks that every download still resolves.
 
 The jobs that publish never run on a pull request. Before tagging a release
 that includes an update of an action they use, push it on a `feature/**` branch
-so the pre-release and its attestation run once with the new version.
+so the pre-release and its attestation run once with the new version; the
+workflow that publishes the Kubernetes agent's image runs for a tag alone, never
+there.
 
 ## The oldest version the updaters accept
 

@@ -21,6 +21,21 @@ updates:
     cooldown:
       default-days: 7
 
+  # The two images the Kubernetes agent's image is made of, pinned by digest:
+  # they bring its Python, OpenSSL and libc. Not another Python: the Dockerfile
+  # says why 3.11.
+  - package-ecosystem: docker
+    directory: /kubernetes/image
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+    groups:
+      kubernetes-image:
+        patterns:
+          - '*'
+
   # Every action is pinned to a commit SHA, with the version in a comment.
   # Dependabot moves both together; one grouped PR a week. The cooldown keeps
   # a release from being picked up in its first days, when a compromised tag

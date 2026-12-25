@@ -59,6 +59,9 @@ _PHRASE_START_RE = re.compile(
     rf"(?<=:\s)(?={_KNOWN_PHRASES})|(?<=bearer\s)(?=token:\s+invalid\ status\ code\b)",
     re.IGNORECASE,
 )
+# How a PEM block starts, whatever its kind: a key, a certificate, a message.
+# Looked for apart from the labels: a word that holds one can hold both.
+_PEM_RE = re.compile("-----BEGIN", re.IGNORECASE)
 # What announces a secret: "password=", "password: ", "password :" and
 # "--password ", with a word stuck before the dashes or not; the setting of an
 # iSCSI session ("...password -v "); and a key of a JSON text whose value is
@@ -193,11 +196,13 @@ _WARNING_REASONS = frozenset(
 
 def _without_secrets(text):
     """`text` without the queries of its addresses, up to the first word that
-    announces a secret, or the first address that cannot be read."""
-    gone, stop = [], len(text)
+    announces a secret, the start of a PEM block, or the first address that
+    cannot be read."""
+    block = _PEM_RE.search(text)
+    gone, stop = [], block.end() if block else len(text)
     for host in _HOST_RE.finditer(text):
         if not _AUTHORITY_RE.fullmatch(host[1]):
-            stop = host.start(1)
+            stop = min(stop, host.start(1))
             break
     for query in _QUERY_RE.finditer(text):
         if query["rest"]:
@@ -241,12 +246,15 @@ def message(value):
     """`value` ready to leave, or None."""
     if not isinstance(value, str):
         return None
-    value = _ARGS_RE.sub(f"args: [{_REDACTED}", _without_mount(value))
-    value = _OPTIONS_RE.sub(f"options:({_REDACTED})", value)
+    value = _without_mount(value)
+    value = _ARGS_RE.sub(lambda m: f"args: [{_start_in(m[0])}{_REDACTED}", value)
+    value = _OPTIONS_RE.sub(lambda m: f"options:({_start_in(m[0])}{_REDACTED})", value)
     if "@" in _NO_USER_RE.sub("", value):
         # A password can hold anything, and the text can say it again anywhere.
         known = _BEGINNING_RE.match(value)
-        known = known[0] if known and "@" not in known[0] else ""
+        known = known[0] if known else ""
+        if "@" in known or _PEM_RE.search(known):
+            known = ""
         return clean(_redact(known) + _REDACTED, MESSAGE_MAX)
     if len(value) > _READ_MAX:
         # Without its last word: half a token no longer looks like one.
@@ -256,14 +264,24 @@ def message(value):
     return clean(_redact(value), MESSAGE_MAX)
 
 
+def _start_in(piece):
+    """The start of a PEM block in `piece`, which is taken out, else nothing. It
+    stays in its place: what follows the piece goes too."""
+    block = _PEM_RE.search(piece)
+    return block[0] if block else ""
+
+
 def _without_mount(value):
     command = _MOUNT_RE.search(value)
     if command is None:
         return value
+    before = value[: command.start()]
     end = value.rfind(_OUTPUT, command.end())
-    output = value[end:] if end >= 0 else ""
+    if end < 0:
+        return before
     # Another command after it, cut before its own output.
-    return value[: command.start()] + _MOUNT_RE.split(output, maxsplit=1)[0]
+    output = _MOUNT_RE.split(value[end:], maxsplit=1)[0]
+    return before + _start_in(value[command.end() : end]) + output
 
 
 def config_message(value):
@@ -290,9 +308,9 @@ def image_name(value):
         rest[1::2] = map(redact, rest[1::2])
         pieces = [*map(redact, path), redact(name + colon + first) + "".join(rest)]
         cleaned = "/".join(pieces) + at + digest
-        if "=" not in cleaned:
+        if "=" not in cleaned and not _PEM_RE.search(value):
             return clean(cleaned, STRING_MAX)
-        # "password:x/y": what follows such a word goes, to the end.
+        # "password:x/y", or a PEM block: what follows goes, to the end.
     if "@" in _NO_USER_RE.sub("", value):
         return _REDACTED
     # One address, whatever it holds.

@@ -1,5 +1,6 @@
 """How Kubernetes' values and texts become the contract's."""
 
+import re
 import string
 import sys
 import time
@@ -298,6 +299,9 @@ REAL = {
     + 'Unknown desc = couldn\'t read secret "db-password": Error making API request',
     "kubernetes-sigs/aws-fsx-csi-driver#243": VOLUME
     + 'Internal desc = Could not mount "fs-0a1.fsx.eu-west-1.amazonaws.com@tcp:/a1"',
+    # "BEGIN" between dashes, and no PEM block.
+    "sustainable-computing-io/kepler#790": "libbpf: prog 'kepler_trace': -- BEGIN "
+    "PROG LOAD LOG --",
 }
 
 
@@ -708,11 +712,126 @@ def test_a_long_text_loses_the_word_it_was_cut_in():
     assert message(text) == "[REDACTED]"
 
 
+BLOCK = "-----BEGIN %s-----\n" + (RUN + RUN[:24] + "\n") * 2 + "planted7Zq\n-----END"
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\\n", "\\\\n", " ", ""])
+@pytest.mark.parametrize(
+    "kind", ["PRIVATE KEY", "RSA PRIVATE KEY", "CERTIFICATE", "PGP MESSAGE"]
+)
+def test_all_that_follows_the_start_of_a_pem_block_goes(kind, line_break):
+    block = (BLOCK % kind).replace("\n", line_break)
+    for before in ("cannot read ", "cannot: '", "a " * 120, "a " * 200):
+        left = f"{before}-----BEGIN[REDACTED]"
+        assert message(before + block + " planted") == left[:300].strip()
+        # Without its end, its body, or the end of its first line.
+        for length in (len(block) // 2, len("-----BEGIN") + 6):
+            assert message(before + block[:length] + " planted") == left[:300].strip()
+    # Cut at what is read of a text: in its first line, then in its last one.
+    for before, blocks in ((f"ghp_{RUN * 49} ", 1), (f"ghp_{RUN * 47} ", 3)):
+        text = before + block * blocks
+        assert len(before) < texts._READ_MAX < len(text)
+        assert message(text) == "[REDACTED] -----BEGIN[REDACTED]"
+
+
+def test_a_pem_block_goes_wherever_it_stands():
+    block = BLOCK % "PRIVATE KEY"
+    assert config_message(f'secret "{block}" not found') is None
+    assert message(f'secret "{block}" not found, bob@h.example') == "[REDACTED]"
+    assert image_name(f"reg.example/{block}") == "reg.example/-----BEGIN[REDACTED]"
+    # Without a blank, it reads as the name of an image.
+    image = "reg.example/a:-----BEGINPRIVATEKEY-----planted7Zq"
+    assert image_name(image) == "reg.example/a:-----BEGIN[REDACTED]"
+    # In a query: what follows the query goes too.
+    query = 'Get "https://h.example/a?x=-----BEGINx": planted'
+    assert message(query) == 'Get "https://h.example/a[REDACTED]'
+    # Before an address that cannot be read, a query or a label: the first wins.
+    for after in ("https://planted$x now", "reg/x?planted", "password=planted"):
+        assert message(f"a -----BEGIN planted {after}") == "a -----BEGIN[REDACTED]"
+    for before, then in (("https://", "$"), ("reg/x", "?"), ("password=", "")):
+        text = f"a {before}{then}planted -----BEGIN planted"
+        assert message(text) == f"a {before}[REDACTED]"
+
+
+@pytest.mark.parametrize("ending", ['": x', ": x", '=x"', '"x": y', '" y', " y", ""])
+@pytest.mark.parametrize(
+    "header",
+    ["-----BEGIN PRIVATE KEY-----", "-----BEGINPRIVATEKEY-----"]
+    + ["-----BEGIN_RSA_PRIVATE_KEY-----", "-----begin-private-key-----"]
+    + ["x-----BEGINPRIVATEKEY-----", "secret-----BEGIN-----", "-----BEGINTOKEN-----"]
+    + ["\\n-----BEGINPRIVATEKEY-----"],
+)
+def test_the_start_of_a_pem_block_cuts_a_word_that_also_holds_a_label(header, ending):
+    start = re.match("(?i).*?-----begin", header)[0]
+    said = f"{header}planted7Zq{ending}"
+    pull = f'{PULL.partition(":1")[0]}:'
+    assert message(f"cannot read {said}") == f"cannot read {start}[REDACTED]"
+    assert texts.warning_message("Failed", pull + said) == f"{pull}{start}[REDACTED]"
+    known = "container has runAsNonRoot and "
+    assert config_message(f"{known}image {said}") == f"{known}image {start}[REDACTED]"
+    image = "reg.example/a:"
+    assert image_name(image + said) == f"{image}{start}[REDACTED]"
+    # Where nothing but a beginning it knows is kept, and that one quotes it.
+    quoted = f"couldn't find key {header.replace(' ', '')}planted7Zq in Secret x"
+    assert message(f"{quoted}, bob@h.example") == "[REDACTED]"
+    assert config_message(quoted) is None
+
+
+HEADER = "-----BEGIN CERTIFICATE-----"
+REMOVED = {
+    "args": ("mount args: [", "-o a=%s", "] stderr: "),
+    "rbd": ("rbd args: [", "--id %s", "], rbd error output: "),
+    "options": ("failed: options:(", '"rw,%s"', ") errcode:("),
+    "command": ("", "Mounting command: mount %s\n", "Output: "),
+    "arguments": ("", "Mounting arguments: -o a=%s\n", "Output: "),
+    "unmount": ("", "Unmounting arguments: %s\n", "Output: "),
+}
+
+
+@pytest.mark.parametrize("piece", REMOVED)
+@pytest.mark.parametrize(
+    "inside, behind",
+    [
+        (HEADER, "planted"),
+        (HEADER.lower(), "planted"),
+        ("-----BEGINx", "planted"),
+        # Its body behind, on one line and on several.
+        (HEADER, BLOCK.partition("\n")[2]),
+        (HEADER, BLOCK.partition("\n")[2].replace("\n", " ")),
+        # All of it inside, the same.
+        (BLOCK % "CERTIFICATE", "planted"),
+        ((BLOCK % "CERTIFICATE").replace("\n", "\\n"), "planted"),
+        ((BLOCK % "CERTIFICATE").replace("\n", " "), "planted"),
+        # Another one behind, or another piece.
+        (HEADER, f"planted {BLOCK % 'CERTIFICATE'} planted"),
+        (HEADER, "planted args: [x] stderr: planted options:(x) errcode:(planted"),
+        (HEADER, "planted Mounting command: x Output: planted"),
+        # In its body, what ends the piece.
+        (f"{HEADER} ] stderr: planted ], rbd error output: planted", "planted"),
+        (f"{HEADER} errcode:(planted Output: planted", "planted"),
+    ],
+)
+def test_a_block_in_what_is_taken_out_takes_what_follows(piece, inside, behind):
+    opening, held, closing = REMOVED[piece]
+    said = f"{opening}{held % inside}{closing}{behind}"
+    start = opening + inside[:10] + "[REDACTED]"
+    assert message(f"cannot {said}") == f"cannot {start}"
+    for reason, before in (("Failed", PULL), ("FailedMount", "MountVolume ")):
+        assert texts.warning_message(reason, f"{before} {said}") == f"{before} {start}"
+    known = "container has runAsNonRoot and "
+    assert config_message(known + said) == known + start
+    assert image_name(f"reg.example/a {said}") == f"reg.example/a {start}"
+    # A mail address or a password behind it still takes the whole text.
+    assert message(f"cannot {said} bob@h.example") == "[REDACTED]"
+    # Without a block, what follows stays.
+    assert "] refused" in message(f"cannot {opening}{held % 'x'}{closing}[a] refused")
+
+
 def test_a_long_text_takes_no_time():
     """What runs before a text is cut reads it whole, whatever it repeats, and
     costs what its length does: both lengths are past the cut."""
     any_piece = *string.printable, '\\"', "a@", "a.", "a ", '"a', "@a.", "args: ["
-    pieces = "/", ".", "a://", "://,", "a@", "password=", "options:(", " '", '"'
+    pieces = "/", ".", "a://", "://,", "a@", "password=", "options:(", " '", '"', "-"
 
     def read(length):
         for piece in any_piece:
@@ -744,6 +863,9 @@ def test_a_long_text_takes_no_time():
     + ["a", "a b ", "a.-", "pass", "-pass", "token-", "x-token.", "token= "]
     + ["pass='a' ", 'pass="a" ', "secret -v ", "--password x ", "pass    "]
     + [
+        "-",
+        "-----",
+        "-----BEGI ",
         '"x?a" ',
         "(x?a=b) ",
         "x?a ",

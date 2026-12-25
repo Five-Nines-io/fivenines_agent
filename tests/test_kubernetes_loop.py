@@ -2017,10 +2017,7 @@ def _certificate(directory):
 def _over_tls(server, directory):
     """Have `server` answer over TLS, with a certificate made there."""
     _certificate(directory)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(directory / "ca.crt", directory / "key.pem")
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    server.handle_error = lambda *_args: None  # a handshake the client refused
+    kubernetes_api.over_tls(server, directory / "ca.crt", directory / "key.pem")
 
 
 def test_the_pods_token_goes_only_to_the_api_of_the_cluster(world, monkeypatch):
