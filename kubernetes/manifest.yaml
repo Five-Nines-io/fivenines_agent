@@ -3,14 +3,13 @@
 #
 # Install, with the enrollment key of the page that adds a cluster:
 #
-#   kubectl apply -f FILE && kubectl -n fivenines create secret generic fivenines-key --from-literal=key=KEY
+#   kubectl apply -f FILE && kubectl -n fivenines create secret generic fivenines-key --from-literal=api-url=https://api.fivenines.io --from-literal=key=KEY
 #
-# For a Fivenines server of your own, its address in the same Secret:
+# The key goes to that address alone: for a Fivenines server of your own, write its
+# address there.
 #
-#   kubectl apply -f FILE && kubectl -n fivenines create secret generic fivenines-key --from-literal=api-url=https://monitoring.example.com --from-literal=key=KEY
-#
-# The agent waits for that Secret, and does not start again without it: when you
-# replace it, give the address again. Without one the agent writes to fivenines.io.
+# The agent waits for that Secret with its two fields, and does not start again
+# without them: when you replace it, give both.
 # It reads the address at start: after a change, restart the deployment, then do
 # what its log says: it sends a secret to the server that gave it, and to no other.
 #
@@ -130,7 +129,7 @@ metadata:
     app.kubernetes.io/name: fivenines-agent
     app.kubernetes.io/version: "0.0.0"
 spec:
-  # One agent for a cluster, never two at once, not even during an update.
+  # One agent for a cluster: an update stops the former one first.
   replicas: 1
   strategy:
     type: Recreate
@@ -174,8 +173,6 @@ spec:
                 secretKeyRef:
                   name: "fivenines-key"
                   key: api-url
-                  # None is fivenines.io, which needs no authority of yours.
-                  optional: true
           # The loop touches a file at least every 30 seconds while it waits, and
           # within two minutes during its longest turn.
           livenessProbe:
@@ -201,21 +198,15 @@ spec:
             - name: run
               mountPath: /run/fivenines
       volumes:
-        # The pod does not start without the key, even once enrolled. Beside it, the
-        # address that it may go to. The rest of a Secret of yours is not the
-        # agent's to read.
+        # The pod does not start without the key and the address that it may go to,
+        # even once enrolled. One source: Kubernetes reads both at once. The rest of
+        # a Secret of yours is not the agent's to read.
         - name: key
-          projected:
-            sources:
-              - secret:
-                  name: "fivenines-key"
-                  items:
-                    - {key: key, path: key}
-              - secret:
-                  name: "fivenines-key"
-                  items:
-                    - {key: api-url, path: api-url}
-                  optional: true
+          secret:
+            secretName: "fivenines-key"
+            items:
+              - {key: key, path: key}
+              - {key: api-url, path: api-url}
         - name: secret
           secret:
             secretName: fivenines-agent

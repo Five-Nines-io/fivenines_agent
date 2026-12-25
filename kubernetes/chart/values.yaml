@@ -3,22 +3,21 @@
 # valid, in the Secret "fivenines-key" and in Helm's history. It may be the one
 # that your servers enroll with too. Revoke it only when nothing else is to
 # enroll with it: an agent that loses its Secret then needs a new key.
-# One of the two is required.
+# It goes to the server of "apiUrl". Give both, or "existingKeySecret".
 enrollmentKey: ""
 # A Secret of this namespace that holds it in its field "key", other than
 # "fivenines-agent". The chart makes none then, and the key is not in Helm's
-# history. For a Fivenines server of your own, it also holds the server's address
-# in its field "api-url", and "apiUrl" stays empty here. Without that field the
-# agent writes to fivenines.io, which gets the key: the chart cannot see it. The
-# pod waits for this Secret. To change the address later: "Another address", in
-# the chart's README.
+# history. It also holds the address of the key's server in its field "api-url",
+# and "apiUrl" stays empty here. The pod waits for this Secret and for both
+# fields. To change the address later: "Another address", in the chart's README.
 existingKeySecret: ""
 
 # What the cluster is called at first. It can be renamed on its page.
 clusterName: ""
 
-# Your own Fivenines server, "https://monitoring.example.com". Empty: fivenines.io,
-# or what the Secret of "existingKeySecret" says. The chart keeps it beside the key.
+# The Fivenines server that gave the key: "https://api.fivenines.io", or your own,
+# "https://monitoring.example.com". The chart keeps it beside the key. Nothing
+# stands for it when it is missing: the key would go to a server not its own.
 apiUrl: ""
 # The authorities its certificate is checked against, when no public one signed
 # it, in PEM: --set-file apiCa=ca.pem

@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "fivenines.labels" . | nindent 4 }}
 spec:
-  # One agent for a cluster, never two at once, not even during an update.
+  # One agent for a cluster: an update stops the former one first.
   replicas: 1
   strategy:
     type: Recreate
@@ -70,8 +70,6 @@ spec:
                 secretKeyRef:
                   name: {{ include "fivenines.keySecret" . | quote }}
                   key: api-url
-                  # None is fivenines.io, which needs no authority of yours.
-                  optional: {{ not .Values.apiCa }}
             {{- if .Values.apiCa }}
             - name: API_CA_FILE
               value: /etc/fivenines/ca/ca.crt
@@ -110,21 +108,15 @@ spec:
             - name: run
               mountPath: /run/fivenines
       volumes:
-        # The pod does not start without the key, even once enrolled. Beside it, the
-        # address that it may go to. The rest of a Secret of yours is not the
-        # agent's to read.
+        # The pod does not start without the key and the address that it may go to,
+        # even once enrolled. One source: Kubernetes reads both at once. The rest of
+        # a Secret of yours is not the agent's to read.
         - name: key
-          projected:
-            sources:
-              - secret:
-                  name: {{ include "fivenines.keySecret" . | quote }}
-                  items:
-                    - {key: key, path: key}
-              - secret:
-                  name: {{ include "fivenines.keySecret" . | quote }}
-                  items:
-                    - {key: api-url, path: api-url}
-                  optional: {{ not .Values.apiCa }}
+          secret:
+            secretName: {{ include "fivenines.keySecret" . | quote }}
+            items:
+              - {key: key, path: key}
+              - {key: api-url, path: api-url}
         - name: secret
           secret:
             secretName: fivenines-agent

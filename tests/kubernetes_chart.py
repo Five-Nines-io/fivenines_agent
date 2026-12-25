@@ -44,6 +44,8 @@ PLANTED = "planted7351"
 NUMBER = 735173
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 GOES_ON = "goes on with it and does not use the enrollment key"
+# What an install needs.
+GIVEN = {"enrollmentKey": KEY, "apiUrl": "https://api.fivenines.io"}
 PEM = "-----BEGIN CERTIFICATE-----\nZXhhbXBsZQ==\n-----END CERTIFICATE-----\n"
 
 
@@ -130,11 +132,10 @@ def refused(**values):
 
 def check_the_names_are_not_the_release_s():
     """So Helm refuses a second one in the same cluster."""
-    args = ["--namespace=fivenines", f"--set=enrollmentKey={KEY}"]
-    own = {"apiUrl": OURS, "apiCa": PEM}
-    done = helm("template", "another", CHART, *args, **own)
+    own = {**GIVEN, "apiCa": PEM}
+    done = helm("template", "another", CHART, "--namespace=fivenines", **own)
     assert done.returncode == 0, done.stderr
-    assert objects(done.stdout).keys() == render(enrollmentKey=KEY, **own).keys()
+    assert objects(done.stdout).keys() == render(**own).keys()
 
 
 def check_the_manifest_is_compared():
@@ -162,53 +163,39 @@ def environ_of(found):
     return {v["name"]: v.get("value") for v in agent["env"] if v["name"] != "NODE_NAME"}
 
 
-def key_sources(found):
-    """What the pod mounts of the key's Secret, its two fields."""
-    sources = pod_of(found)["volumes"][0]["projected"]["sources"]
-    return [source["secret"] for source in sources]
-
-
 def address_of(found):
-    """(the address the agent reports to, whether the pod starts without one).
-    It is nowhere but beside the key, in the Secret that the pod waits for: an
-    agent that starts without its address gives the key to another server."""
-    [key, beside] = key_sources(found)
-    assert key["items"] == [{"key": "key", "path": "key"}] and "optional" not in key
-    assert beside["items"] == [{"key": "api-url", "path": "api-url"}]
+    """The address the agent reports to. It is nowhere but beside the key, in the
+    Secret that the pod waits for, both read at once: an agent that starts
+    without its address, or with another's, gives the key to another server."""
+    key = pod_of(found)["volumes"][0]["secret"]
+    fields = [{"key": name, "path": name} for name in ("key", "api-url")]
+    assert key == {"secretName": key["secretName"], "items": fields}
     [agent] = pod_of(found)["containers"]
     [url] = [v for v in agent["env"] if v["name"] == "API_URL"]
-    said = url["valueFrom"]["secretKeyRef"]
-    assert "value" not in url and said["key"] == "api-url"
-    assert said["name"] == key["name"] == beside["name"]
-    assert said["optional"] == beside["optional"]
-    held = found.get(("Secret", said["name"]), {"data": {}})["data"].get("api-url")
-    address = held and base64.b64decode(held).decode()
-    assert not address or address not in json.dumps(found["Deployment", AGENT])
-    return address, said["optional"]
+    said = {"name": key["secretName"], "key": "api-url"}
+    assert url == {"name": "API_URL", "valueFrom": {"secretKeyRef": said}}
+    if ("Secret", said["name"]) not in found:
+        return None  # it is in a Secret of a person's
+    held = found["Secret", said["name"]]["data"]["api-url"]
+    address = base64.b64decode(held).decode()
+    assert address and address not in json.dumps(found["Deployment", AGENT])
+    return address
 
 
 def check_the_address_comes_with_the_key():
-    assert address_of(render(enrollmentKey=KEY)) == (None, True)
-    found = render(enrollmentKey=KEY, apiUrl=OURS)
-    assert address_of(found) == (OURS, True)
+    found = render(**GIVEN)
+    assert address_of(found) == GIVEN["apiUrl"]
     # The agent reads it at start: another one is another pod.
-    other = render(enrollmentKey=KEY, apiUrl=f"{OURS}:8443")
+    other = render(enrollmentKey=KEY, apiUrl=OURS, apiCa=PEM)
+    assert address_of(other) == OURS
     assert found["Deployment", AGENT] != other["Deployment", AGENT]
-    # An authority of one's own is for a server of one's own: fivenines.io is
-    # not where that agent goes when nobody says the address.
-    assert address_of(render(enrollmentKey=KEY, apiUrl=OURS, apiCa=PEM)) == (
-        OURS,
-        False,
-    )
-    own = {"existingKeySecret": "shop-key"}
-    assert address_of(render(**own)) == (None, True)
-    assert address_of(render(**own, apiCa=PEM)) == (None, False)
+    assert address_of(render(existingKeySecret="shop-key", apiCa=PEM)) is None
 
 
 def check_the_two_secrets():
-    found = render(enrollmentKey=KEY)
-    key = found["Secret", "fivenines-key"]
-    assert key["data"] == {"key": base64.b64encode(KEY.encode()).decode()}
+    found = render(**GIVEN)
+    held = found["Secret", "fivenines-key"]["data"]
+    assert base64.b64decode(held.pop("key")).decode() == KEY and [*held] == ["api-url"]
     kept = found["Secret", AGENT]
     # Without the field that the agent fills, or an upgrade would empty it, and
     # without the key, which the answers to the agent's writes would show.
@@ -218,15 +205,16 @@ def check_the_two_secrets():
 
     found = render(existingKeySecret="shop-key")
     assert ("Secret", "fivenines-key") not in found
-    assert [source["name"] for source in key_sources(found)] == ["shop-key"] * 2
+    assert pod_of(found)["volumes"][0]["secret"]["secretName"] == "shop-key"
     assert pod_of(found)["volumes"][1]["secret"]["secretName"] == AGENT
 
 
 def check_the_blanks_around_the_key_are_not_the_key():
     """--set-file gives the line break that ends the file."""
-    wanted = {"key": base64.b64encode(KEY.encode()).decode()}
+    wanted = render(**GIVEN)["Secret", "fivenines-key"]
     for key in (f"{KEY}\n", f"{KEY}\r\n", f" {KEY} "):
-        assert render(enrollmentKey=key)["Secret", "fivenines-key"]["data"] == wanted
+        found = render(**{**GIVEN, "enrollmentKey": key})
+        assert found["Secret", "fivenines-key"] == wanted
     found = render(enrollmentKey="\n", existingKeySecret="shop-key")
     assert ("Secret", "fivenines-key") not in found
 
@@ -281,19 +269,20 @@ def check_a_refusal_never_repeats_what_it_refuses():
         {"enrollmentKey": PLANTED, "existingKeySecret": "shop-key"},
         {"enrollmentKey": PLANTED, "existingKeySecret": AGENT},
         {"apiUrl": f"https://{PLANTED}", "existingKeySecret": "shop-key"},
-        {"enrollmentKey": PLANTED, "kubeletInsecureSkipVerify": "no"},
-        {"enrollmentKey": PLANTED, "image": {"digest": "none at all"}},
+        {"enrollmentKey": PLANTED},
+        {**GIVEN, "enrollmentKey": PLANTED, "kubeletInsecureSkipVerify": "no"},
+        {**GIVEN, "enrollmentKey": PLANTED, "image": {"digest": "none at all"}},
         {"enrollmentKey": PLANTED, "apiUrl": OURS, "apiCa": "ca.pem"},
         {"enrolmentKey": PLANTED},
         {"httpsProxy": proxy},
     ]
     for wrong in ("%s x", "x\n%s", "%s\u00e9", "%s\0", "\ufeff%s"):
-        cases.append({"enrollmentKey": wrong % PLANTED})
+        cases.append({**GIVEN, "enrollmentKey": wrong % PLANTED})
     for wrong in (PLANTED, *_private_keys(), *_trusted()):
         cases.append({"enrollmentKey": KEY, "apiUrl": OURS, "apiCa": wrong})
     for name in ("enrollmentKey", "apiCa", "httpsProxy", "apiUrl"):
         for wrong in (NUMBER, [PLANTED], {"a": PLANTED}, {PLANTED: 1}):
-            cases.append({"enrollmentKey": KEY, name: wrong})
+            cases.append({**GIVEN, name: wrong})
     commands = (
         ("template", AGENT, CHART),
         ("install", "another", CHART),
@@ -301,7 +290,7 @@ def check_a_refusal_never_repeats_what_it_refuses():
         ("upgrade", AGENT, CHART, "--debug"),
         ("lint", "--strict", CHART),
     )
-    with installed(enrollmentKey=KEY) as environ:
+    with installed(**GIVEN) as environ:
 
         def look(values):
             for command in commands:
@@ -325,7 +314,7 @@ def check_an_answer_never_shows_the_key():
         "apiUrl": OURS,
         "kubeletInsecureSkipVerify": True,
     }
-    with installed(enrollmentKey=KEY) as environ:
+    with installed(**GIVEN) as environ:
         for command in (("install", "another"), ("upgrade", AGENT)):
             done = helm(*command, CHART, "--dry-run=client", environ=environ, **values)
             assert done.returncode == 0, done.stderr
@@ -349,7 +338,7 @@ def check_the_readme_names_what_shows_the_key():
     said = _readme()[1]
     shown = said.partition("The key stays valid")[2].partition("## ")[0]
     dry = ["upgrade", AGENT, CHART, "--dry-run=client"]
-    with installed(enrollmentKey=PLANTED) as environ:
+    with installed(enrollmentKey=PLANTED, apiUrl=OURS) as environ:
         for command, name in (
             (["get", "values", AGENT], "`helm get values`"),
             (["get", "manifest", AGENT], "`helm get manifest`"),
@@ -385,7 +374,7 @@ def check_the_key_gives_way_to_a_secret_of_ones_own():
         [(keep, add)] = re.findall(told, done.stderr)
         add = add.strip()
         assert keep in _upgrade()
-        # Without the key alone, the address would be left out without a word.
+        # Without the key alone, two addresses would be given.
         done = helm(*_upgrade(), *more, "--set", "enrollmentKey=", environ=environ)
         assert 'in the field "api-url", then add --set apiUrl=' in done.stderr
         assert f"`--set existingKeySecret=NAME {add}`" in _readme()[1]
@@ -393,9 +382,9 @@ def check_the_key_gives_way_to_a_secret_of_ones_own():
         assert done.returncode == 0, done.stderr
     release = json.loads(done.stdout)
     found = objects(release["manifest"])
-    assert address_of(found) == (None, True)
+    assert address_of(found) is None
     assert ("Secret", "fivenines-key") not in found
-    assert key_sources(found)[0]["name"] == "shop-key"
+    assert pod_of(found)["volumes"][0]["secret"]["secretName"] == "shop-key"
     assert KEY not in json.dumps(release["config"])
 
 
@@ -409,20 +398,24 @@ def check_an_upgrade_keeps_what_the_install_was_given():
             done = helm(*command, *more, environ=environ, **given)
             assert done.returncode == 0, done.stderr
             found = objects(json.loads(done.stdout)["manifest"])
-            assert address_of(found)[0] == OURS
-        # What the message and the README warn of: the agent then sends nothing.
+            assert address_of(found) == OURS
+        # What the messages and the README say. The address of a server of one's
+        # own is never replaced by another without a word.
         command.remove("--reset-then-reuse-values")
-        done = helm(*command, *more, environ=environ, **tag)
-        assert done.returncode, "it did not need the option"
-        reasons = [done.stderr.index(it) for it in ("--reset-then-", "apiUrl", "KEY,")]
-        assert reasons == sorted(reasons)
-        done = helm(*command, *more, environ=environ, enrollmentKey=KEY, **tag)
-        found = objects(json.loads(done.stdout)["manifest"])
-        assert address_of(found)[0] is None
+        for given, missing in (
+            (tag, "No enrollment key"),
+            ({**tag, "enrollmentKey": KEY}, "No server address"),
+        ):
+            done = helm(*command, *more, environ=environ, **given)
+            assert done.returncode and missing in done.stderr, given
+            assert "To upgrade, add --reset-then-reuse-values" in done.stderr
+        # Without any value, Helm keeps them all by itself.
+        done = helm(*command, *more, environ=environ)
+        assert address_of(objects(json.loads(done.stdout)["manifest"])) == OURS
 
 
 def check_the_settings():
-    assert environ_of(render(enrollmentKey=KEY)) == {
+    assert environ_of(render(**GIVEN)) == {
         "API_URL": None,
         "CHART_VERSION": "0.0.0",
     }
@@ -472,7 +465,7 @@ def check_the_image():
     }
     for more, end in (({}, ""), ({"digest": DIGEST}, f"@{DIGEST}")):
         found = render(
-            enrollmentKey=KEY,
+            **GIVEN,
             image={**image, **more},
             imagePullSecrets=[{"name": "registry"}],
         )
@@ -523,7 +516,7 @@ def check_a_release():
             assert made.read_bytes() == before
 
         def image(chart=made, **image):
-            done = helm("template", AGENT, str(chart), enrollmentKey=KEY, image=image)
+            done = helm("template", AGENT, str(chart), **GIVEN, image=image)
             return image_of(done.stdout) if done.returncode == 0 else done.stderr
 
         other = "sha256:" + "b" * 64
@@ -575,6 +568,7 @@ def notes(*options, there=None, **values):
         text += 'said: {{ include "notes" . | quote }}'
         (chart / "templates/notes.yaml").write_text(text, encoding="utf-8")
         args = ["--namespace=monitoring", "--show-only=templates/notes.yaml", *options]
+        values = {"apiUrl": "" if "existingKeySecret" in values else OURS, **values}
         done = helm("template", AGENT, str(chart), *args, there=there, **values)
     assert done.returncode == 0, done.stderr
     assert _shown(done) == []
@@ -632,11 +626,11 @@ def check_a_name_that_yaml_reads_as_something_else():
             places += [who["namespace"] for who in found[kind, AGENT]["subjects"]]
         pod = pod_of(found)
         places += [pod["priorityClassName"]]
-        places += [source["name"] for source in key_sources(found)]
+        places += [pod["volumes"][0]["secret"]["secretName"]]
         address_of(found)
         assert set(places) == {name}, places
         image = {"repository": name, "digest": "none"}
-        [agent] = pod_of(render(enrollmentKey=KEY, image=image))["containers"]
+        [agent] = pod_of(render(**GIVEN, image=image))["containers"]
         assert agent["image"] == f"{name}:0.0.0"
 
 
@@ -664,17 +658,17 @@ def check_the_architectures():
         ({"nodeAffinity": {required: own}}, {"nodeAffinity": {required: own}}),
         (None, None),
     ):
-        pod = pod_of(render(enrollmentKey=KEY, affinity=given))
+        pod = pod_of(render(**GIVEN, affinity=given))
         assert pod.get("affinity") == wanted, given
         assert pod["nodeSelector"] == LINUX, given
-    pod = pod_of(render(enrollmentKey=KEY))
+    pod = pod_of(render(**GIVEN))
     assert (pod["affinity"], pod["nodeSelector"]) == (ARCHITECTURES, LINUX)
 
 
 def check_where_the_pod_goes():
     pod = pod_of(
         render(
-            enrollmentKey=KEY,
+            **GIVEN,
             nodeSelector={"shop": "1"},
             tolerations=[],
             priorityClassName="shop-critical",
@@ -693,16 +687,18 @@ def check_what_is_refused():
     assert "not both" in refused(enrollmentKey=KEY, existingKeySecret="shop-key")
     said = refused(existingKeySecret="shop-key", apiUrl=OURS)
     assert "not both" in said and 'in the field "api-url"' in said
-    # Nobody would ever write the address that this pod waits for.
-    assert "apiCa goes with apiUrl" in refused(enrollmentKey=KEY, apiCa=PEM)
+    # No address stands for one that is missing.
+    for missing in ({}, {"apiUrl": ""}, {"apiUrl": " \n"}, {"apiCa": PEM}):
+        said = refused(enrollmentKey=KEY, **missing)
+        assert "No server address." in said and "--set apiUrl=https" in said, missing
     said = refused(existingKeySecret=AGENT)
     assert "--set existingKeySecret=NAME" in said and "another one" in said
     # A name written wrong would be a setting that does nothing.
-    assert "apiURL" in refused(enrollmentKey=KEY, apiURL="https://example.com")
+    assert "apiURL" in refused(**GIVEN, apiURL="https://example.com")
     assert "enrollmentKey" in refused(enrollmentKey="two words")
     # The file of --set-file ends with a line break, and nothing else is one.
     assert "--set enrollmentKey=KEY" in refused(enrollmentKey=" \n")
-    wrong = refused(enrollmentKey=KEY, kubeletInsecureSkipVerify="no")
+    wrong = refused(**GIVEN, kubeletInsecureSkipVerify="no")
     assert "kubeletInsecureSkipVerify" in wrong
 
 

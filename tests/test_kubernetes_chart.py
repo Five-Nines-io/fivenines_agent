@@ -46,6 +46,7 @@ ARCHITECTURES = {
     }
 }
 OURS = "https://monitoring.example.com"
+FIVENINES = "https://api.fivenines.io"
 # What the pod sees of the Secret that holds the key, in this test and, on a real
 # cluster, in tests/kubernetes_install.py. The rest is not the agent's to read.
 KEY_FILES = ["api-url", "key"]
@@ -178,10 +179,8 @@ def test_the_pod_has_no_more_than_it_needs(pod):
 
 
 def test_the_pod_sees_two_fields_of_the_keys_secret(pod):
-    [key] = [it["projected"] for it in pod["volumes"] if it["name"] == "key"]
-    sources = [source["secret"]["items"] for source in key["sources"]]
-    paths = [item["path"] for items in sources for item in items]
-    assert sorted(paths) == KEY_FILES
+    [key] = [it["secret"] for it in pod["volumes"] if it["name"] == "key"]
+    assert sorted(item["path"] for item in key["items"]) == KEY_FILES
 
 
 def test_the_agent_leaves_a_dead_node_soon(pod):
@@ -309,8 +308,8 @@ def test_the_readme_checks_the_chart_as_it_is_attested():
     release = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
     job = yaml.safe_load(release)["jobs"]["publish-kubernetes-chart"]
     address = job["env"]["CHART"]
-    # Installed, for one's own server too, upgraded, checked.
-    assert named == [address] * 4
+    # Installed, upgraded, checked.
+    assert named == [address] * 3
     [attest] = [s for s in job["steps"] if "/attest@" in s.get("uses", "")]
     assert attest["with"]["subject-name"] == "${{ env.CHART }}"
     assert command == (
@@ -341,6 +340,7 @@ def test_what_the_agent_reads_and_writes_is_where_it_looks(pod, monkeypatch, tmp
         "SECRET_NAME",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("API_URL", OURS)
     (tmp_path / "namespace").write_text(NAMESPACE)
     monkeypatch.setenv("SERVICE_ACCOUNT_DIR", str(tmp_path))
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "192.0.2.1")
@@ -356,20 +356,12 @@ def test_what_the_agent_reads_and_writes_is_where_it_looks(pod, monkeypatch, tmp
         str(PurePosixPath(found.key_file).parent): (
             {
                 # Not what else a person keeps in it.
-                "projected": {
-                    "sources": [
-                        {
-                            "secret": {
-                                "name": "fivenines-key",
-                                "items": [{"key": field, "path": file}],
-                                **optional,
-                            }
-                        }
-                        for field, file, optional in (
-                            ("key", PurePosixPath(found.key_file).name, {}),
-                            ("api-url", vault.ADDRESS, {"optional": True}),
-                        )
-                    ]
+                "secret": {
+                    "secretName": "fivenines-key",
+                    "items": [
+                        {"key": "key", "path": PurePosixPath(found.key_file).name},
+                        {"key": "api-url", "path": vault.ADDRESS},
+                    ],
                 }
             },
             True,
@@ -422,30 +414,29 @@ def test_the_manifest_holds_all_but_the_key_and_says_how_to_make_it(manifest, po
     names = set(re.findall(r"fivenines-[a-z]+", json.dumps(pod["volumes"])))
     held = {name for kind, name in manifest if kind == "Secret"}
     assert names - held == {"fivenines-key"}
-    make = "kubectl -n fivenines create secret generic fivenines-key --from-literal=key=KEY"
-    apply, own = re.findall(r"(?m)^#   (kubectl .*)$", text)
-    assert apply == f"kubectl apply -f FILE && {make}"
-    ours = f" --from-literal=api-url={OURS} --from-literal=key="
-    assert own == apply.replace(" --from-literal=key=", ours)
+    [apply] = re.findall(r"(?m)^#   (kubectl .*)$", text)
+    assert apply == (
+        "kubectl apply -f FILE && kubectl -n fivenines create secret generic "
+        f"fivenines-key --from-literal=api-url={FIVENINES} --from-literal=key=KEY"
+    )
     assert text.index("kind: Namespace") < text.index('namespace: "fivenines"\n')
 
 
 def test_the_pod_does_not_start_before_it_knows_its_address(pod):
-    """One that starts without it gives the key to fivenines.io, whatever the
-    server of the person who installs it. So the address is beside the key, in
-    the Secret that the pod waits for, and is written nowhere else."""
+    """One that starts without it, or with one of another version of the Secret,
+    gives the key to a server that is not its own. So the address is beside the
+    key, in the Secret that the pod waits for, both fields are read at once, and
+    it is written nowhere else."""
     [agent] = pod["containers"]
     [url] = [v for v in agent["env"] if v["name"] == "API_URL"]
-    # Without one, fivenines.io: that command gives the key alone.
-    said = {"name": "fivenines-key", "key": "api-url", "optional": True}
+    said = {"name": "fivenines-key", "key": "api-url"}
     assert url == {"name": "API_URL", "valueFrom": {"secretKeyRef": said}}
-    [volume] = [v["projected"] for v in pod["volumes"] if v["name"] == "key"]
-    key, beside = (source["secret"] for source in volume["sources"])
-    assert key["items"][0]["key"] == "key" and "optional" not in key
-    assert beside["items"][0]["key"] == "api-url" and beside["optional"] is True
+    [volume] = [v["secret"] for v in pod["volumes"] if v["name"] == "key"]
+    assert [it["key"] for it in volume["items"]] == ["key", "api-url"]
+    assert "optional" not in volume
     # The other Secret is the agent's own.
     named = re.findall(r'"(?:secretName|name)": "(fivenines-[^"]+)"', json.dumps(pod))
-    assert sorted(named) == [AGENT, *["fivenines-key"] * 3]
+    assert sorted(named) == [AGENT, *["fivenines-key"] * 2]
     for path in (MANIFEST, *(ROOT / "kubernetes/chart").rglob("*")):
         if path.is_file():
             text = path.read_text(encoding="utf-8")
@@ -453,12 +444,11 @@ def test_the_pod_does_not_start_before_it_knows_its_address(pod):
 
 
 def test_the_first_command_gives_the_address_with_the_key():
-    """To whoever has a server of their own, before the first pod."""
+    """Whatever the server is, before the first pod."""
     readme = _words("kubernetes/chart/README.md").replace("\\ ", "")
     install = re.findall(r"helm install .*?enrollmentKey=KEY", readme)
-    ours = install[0].replace("--set e", f"--set apiUrl={OURS} --set e")
-    assert install == [install[0], ours]
-    assert f"--from-literal=api-url={OURS} --from-literal=key=KEY" in readme
+    assert [f"--set apiUrl={FIVENINES} --set " in it for it in install] == [True]
+    assert f"--from-literal=api-url={FIVENINES} --from-literal=key=KEY" in readme
 
 
 def test_what_a_person_sees_without_the_key_s_secret_is_said():

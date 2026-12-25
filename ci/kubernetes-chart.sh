@@ -51,14 +51,13 @@ manifest() {
 #
 # Install, with the enrollment key of the page that adds a cluster:
 #
-#   kubectl apply -f FILE && kubectl -n fivenines create secret generic fivenines-key --from-literal=key=KEY
+#   kubectl apply -f FILE && kubectl -n fivenines create secret generic fivenines-key --from-literal=api-url=https://api.fivenines.io --from-literal=key=KEY
 #
-# For a Fivenines server of your own, its address in the same Secret:
+# The key goes to that address alone: for a Fivenines server of your own, write its
+# address there.
 #
-#   kubectl apply -f FILE && kubectl -n fivenines create secret generic fivenines-key --from-literal=api-url=https://monitoring.example.com --from-literal=key=KEY
-#
-# The agent waits for that Secret, and does not start again without it: when you
-# replace it, give the address again. Without one the agent writes to fivenines.io.
+# The agent waits for that Secret with its two fields, and does not start again
+# without them: when you replace it, give both.
 # It reads the address at start: after a change, restart the deployment, then do
 # what its log says: it sends a secret to the server that gave it, and to no other.
 #

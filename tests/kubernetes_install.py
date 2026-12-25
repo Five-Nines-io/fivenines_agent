@@ -347,16 +347,22 @@ def part_helm(world, say):
     run(*command.split())
     assert get("secret", AGENT) is None
 
-    # This time with a Secret of ours, which gets the key and the address once the
-    # pod waits for it, and holds something else that the pod must not see.
+    # This time with a Secret of ours, which gets the key, then the address, once
+    # the pod waits for them, and holds something else that the pod must not see.
     create = ["-n", NAMESPACE, "create", "secret", "generic", "shop-key"]
     kubectl(*create, "--from-literal=other=shop")
     ours = {"enrollmentKey": "", "apiUrl": "", "existingKeySecret": "shop-key"}
     helm(["install"], world, wait=False, **ours)
     the_pod_waits("references non-existent secret key: key")
-    assert world.enrolled() == 1, "it enrolled without a key"
-    data = json.dumps({"stringData": {"api-url": world.url, "key": KEY}})
-    kubectl("-n", NAMESPACE, "patch", "secret", "shop-key", "-p", data)
+    for fields, missing in (
+        ({"apiUrl": world.url, "key": KEY}, "api-url"),  # a field misspelt
+        ({"api-url": world.url}, None),
+    ):
+        assert world.enrolled() == 1, "it enrolled without a key and its address"
+        data = json.dumps({"stringData": fields})
+        kubectl("-n", NAMESPACE, "patch", "secret", "shop-key", "-p", data)
+        if missing:
+            the_pod_waits(f"references non-existent secret key: {missing}")
     assert world.push(patience=300)["cluster"]["uid"] == uid
     assert the_secret() != secret and world.enrolled() == 2
     look = "import os; print(*os.listdir('/etc/fivenines/key'))"
@@ -372,7 +378,7 @@ def part_manifest(world, say):
     def apply(*options):
         kubectl("apply", *options, "-f", str(world.manifest))
 
-    # As the manifest says it, for another server than fivenines.io.
+    # As the manifest says it.
     apply()
     authorities = ["create", "configmap", "authorities"]
     kubectl("-n", NAMESPACE, *authorities, f"--from-file=ca.crt={world.ca}")
@@ -402,6 +408,9 @@ def part_manifest(world, say):
     for options in ([], ["--server-side"], ["--server-side", "--force-conflicts"], []):
         apply(*options)
         assert the_secret() == secret
+    # Written as our page does for a new one: with its server, in one command.
+    data = json.dumps({"stringData": {"api-url": world.url, "secret": secret}})
+    kubectl("-n", NAMESPACE, "patch", "secret", AGENT, "--type", "merge", "-p", data)
     kubectl("-n", NAMESPACE, "rollout", "restart", f"deployment/{AGENT}")
     kubectl("-n", NAMESPACE, "rollout", "status", f"deployment/{AGENT}")
     the_same_cluster(world, uid, secret, 1)

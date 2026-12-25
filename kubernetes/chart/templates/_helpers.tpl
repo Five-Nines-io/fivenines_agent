@@ -43,15 +43,15 @@ file. No message repeats a value here, since a refused install ends in logs.
 {{- define "fivenines.keySecret" -}}
 {{- $key := include "fivenines.enrollmentKey" . -}}
 {{- if and $key .Values.existingKeySecret -}}
-{{- fail "Give enrollmentKey or existingKeySecret, not both. To replace the key given before by a Secret of yours, keep --reset-then-reuse-values and add --set enrollmentKey= --set apiUrl= once that Secret holds the address of your own server too, if you have one, in the field \"api-url\"." -}}
+{{- fail "Give enrollmentKey or existingKeySecret, not both. To replace the key given before by a Secret of yours, keep --reset-then-reuse-values and add --set enrollmentKey= --set apiUrl= once that Secret holds the address of the server too, in the field \"api-url\"." -}}
 {{- else if not (or $key .Values.existingKeySecret) -}}
-{{- fail "No enrollment key. To upgrade, add --reset-then-reuse-values: without it, Helm forgets every value that is not given again, apiUrl included, and the agent of your own server then sends nothing. To install, give the key with --set enrollmentKey=KEY, or the name of the Secret that holds it with --set existingKeySecret=NAME." -}}
+{{- fail "No enrollment key. To upgrade, add --reset-then-reuse-values: without it, Helm forgets every value that is not given again. To install, give the key and the address of its server, with --set enrollmentKey=KEY --set apiUrl=https://api.fivenines.io for fivenines.io, or the name of the Secret that holds both with --set existingKeySecret=NAME." -}}
+{{- else if and $key (not (.Values.apiUrl | default "" | trim)) -}}
+{{- fail "No server address. The key goes to the server that gave it: say which with --set apiUrl=https://api.fivenines.io for fivenines.io, or the address of your own. To upgrade, add --reset-then-reuse-values: without it, Helm forgets the address that was given before." -}}
 {{- else if eq .Values.existingKeySecret "fivenines-agent" -}}
 {{- fail "The Secret \"fivenines-agent\" is the one in which the agent keeps the cluster's identity. Put the enrollment key in another one, in the field \"key\", and give its name with --set existingKeySecret=NAME." -}}
 {{- else if and .Values.existingKeySecret .Values.apiUrl -}}
-{{- fail "Give apiUrl or existingKeySecret, not both. The agent reads the address of your own server beside the key: put it in that Secret, in the field \"api-url\", then add --set apiUrl=" -}}
-{{- else if and $key .Values.apiCa (not .Values.apiUrl) -}}
-{{- fail "apiCa goes with apiUrl, the address of your own server: the pod would wait for that address." -}}
+{{- fail "Give apiUrl or existingKeySecret, not both. The agent reads the address of its server beside the key: put it in that Secret, in the field \"api-url\", then add --set apiUrl=" -}}
 {{- end -}}
 {{ .Values.existingKeySecret | default "fivenines-key" }}
 {{- end }}
