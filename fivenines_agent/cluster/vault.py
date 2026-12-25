@@ -1,5 +1,5 @@
-"""The one Secret the agent keeps the cluster's secret in, and the rule of where
-a credential may go (may_go).
+"""The one Secret the agent keeps the cluster's secret in, the rule of where a
+credential may go (may_go), and what that Secret says of it (Vault._judged).
 
 It reads it as a mounted file and writes it with a `patch` on its name, the
 only right its Role gives. The API answers a patch with the whole Secret: that
@@ -31,6 +31,8 @@ ADDRESS = "api-url"
 MAX_FILE_BYTES = 4096
 # A Secret holds 1 MiB at most, a third more in base64.
 MAX_ANSWER_BYTES = 2 * 1024 * 1024
+# A field that is there and cannot be read: neither an address nor a secret.
+UNREADABLE = "?"
 
 _UID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -40,11 +42,11 @@ class VaultError(Exception):
 
 
 class Elsewhere(VaultError):
-    """The Secret holds a secret, and not this server's address beside it."""
+    """What the Secret holds is not for this server: nothing may be sent."""
 
 
 class _NotASecret(VaultError):
-    """The Secret holds something else."""
+    """This server's address stands beside something that is not a secret."""
 
 
 class _Changed(VaultError):
@@ -112,6 +114,17 @@ def _encoded(text):
     return base64.b64encode(text.encode("ascii")).decode("ascii")
 
 
+def _decoded(value):
+    """The text of a field of the API's answer, None without one."""
+    if value is None:
+        return None
+    try:
+        data = base64.b64decode(value, validate=True)
+        return UNREADABLE if len(data) > MAX_FILE_BYTES else data.decode("utf-8")
+    except (TypeError, ValueError):
+        return UNREADABLE
+
+
 class Vault:
     def __init__(self, settings):
         self._dir = settings.secret_dir
@@ -129,43 +142,60 @@ class Vault:
 
     def read(self):
         """The cluster's secret, None when it has none: the file is there and
-        empty, or is not there and MARK is."""
+        empty, or is not there and MARK is. Elsewhere when nothing may be sent;
+        any other VaultError says nothing of a secret already known."""
         return of_one_version(self._dir, self._read)
 
     def _read(self, directory):
+        why = None
         try:
             secret = read_file(os.path.join(directory, "secret"))
-            beside = read_address(directory)
         except (OSError, ValueError) as e:
-            if isinstance(e, FileNotFoundError) and self._marked(directory):
-                return None
-            raise VaultError(
-                f"Cannot read the cluster's secret in {self._dir} "
-                f"({type(e).__name__}): not enrolling, since there may be one"
-            ) from None
-        if secret and not SECRET.fullmatch(secret):
-            raise VaultError(
-                f"What {self._dir} holds is not a cluster's secret: not enrolling"
-            )
-        return self._ours(secret, beside)
+            why = type(e).__name__
+            secret = None if isinstance(e, FileNotFoundError) else UNREADABLE
+        try:
+            beside = read_address(directory)
+        except (OSError, ValueError):
+            beside = UNREADABLE
+        try:
+            held = self._judged(secret, beside)
+        except _NotASecret:
+            if why is None:
+                raise VaultError(
+                    f"What {self._dir} holds is not a cluster's secret: not enrolling"
+                ) from None
+        else:
+            if why is None or self._marked(directory):
+                return held
+        raise VaultError(
+            f"Cannot read the cluster's secret in {self._dir} ({why}): not "
+            "enrolling, since there may be one"
+        )
 
-    def _ours(self, secret, beside):
-        """`secret`, None for an empty one; Elsewhere when it may not go to the
-        server of this agent, to which nothing is then sent."""
-        if not secret:
-            return None
-        if not may_go(beside, self._server):
+    def _judged(self, secret, beside):
+        """The one judgement of what the Secret holds, mounted or in an answer of
+        the API: `secret`, None for none; _NotASecret; or Elsewhere, after which
+        nothing is sent. The address first: one that is not this server's stops
+        all, whatever stands beside it. Without an address, what the field
+        `secret` holds does, whatever it is; with neither, nothing is kept yet."""
+        secret = (secret or "").strip()
+        if (secret or beside is not None) and not may_go(beside, self._server):
             self._version = None  # save() never writes over this one
             fix = json.dumps({"stringData": {ADDRESS: self._server}})
             raise Elsewhere(
-                f"The cluster's secret is for {shown(beside)}, and this agent "
+                f"The Secret {self._name} is for {shown(beside)}, and this agent "
                 f"reports to {self._server}: nothing is sent. If that is the same "
                 f"server: kubectl -n {self._namespace} patch secret {self._name} "
                 f"-p '{fix}'. If not, give the agent its address back; to enroll "
                 f"in another server, delete the Secret {self._name} and install "
                 "again"
             )
-        return secret
+        if secret and not SECRET.fullmatch(secret):
+            raise _NotASecret(
+                f"The Secret {self._name} holds something that is not a "
+                "cluster's secret: leaving it as it is"
+            )
+        return secret or None
 
     def _marked(self, directory):
         try:
@@ -186,12 +216,13 @@ class Vault:
         and return the secret it already holds, or None: the mounted file
         follows the API a minute or more late."""
         kept = self._try(now, time.monotonic() + timeout)
+        held = self._secret_of(kept)
         if "secret" not in kept and kept.get(MARK) != _encoded(MARKED):
             raise VaultError(
                 f"The Secret {self._name} has no field `secret`, and no "
                 f"`{MARK}: {MARKED}` that says it is the agent's: not enrolling"
             )
-        return self._secret_of(kept)
+        return held
 
     def save(self, secret, uid, spent, now, timeout):
         """Write `secret` and its server's address, or return the other secret
@@ -229,20 +260,7 @@ class Vault:
         return self._patch({"tried_at": f"{now} {uuid.uuid4()}"}, deadline)
 
     def _secret_of(self, kept):
-        held, beside = kept.get("secret") or "", kept.get(ADDRESS)
-        try:
-            secret = base64.b64decode(held, validate=True).decode("ascii").strip()
-            usable = not secret or SECRET.fullmatch(secret)
-        except (TypeError, ValueError):
-            usable = False
-        if not usable:
-            raise _NotASecret(
-                f"The Secret {self._name} holds something that is not a "
-                "cluster's secret: leaving it as it is"
-            )
-        if beside is not None:
-            beside = base64.b64decode(beside).decode("utf-8", "replace")
-        return self._ours(secret, beside)
+        return self._judged(_decoded(kept.get("secret")), _decoded(kept.get(ADDRESS)))
 
     def _patch(self, values, deadline, version=None):
         """Write `values`, over that `version` alone when it is given, and
@@ -288,6 +306,10 @@ class Vault:
             raise VaultError(self._cannot("its answer cannot be read")) from None
         changed = [key for key in data if kept.get(key) != data[key]]
         if changed:
+            try:
+                self._secret_of(kept)  # with another address, that comes first
+            except _NotASecret:
+                pass
             raise VaultError(
                 self._cannot(
                     f"the API did not keep {' and '.join(changed)} as sent: "

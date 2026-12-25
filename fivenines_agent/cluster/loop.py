@@ -14,7 +14,9 @@ enrolls it or pushes its state, and does what the answer says
 - Turns start on a grid, so the time a turn takes never moves the next one; a
   turn that runs into the next skips it.
 - Nothing is queued: a push that fails is dropped with its `seq`.
-- While the mounted Secret names another server, or none, nothing is sent.
+- Right before each call, _ask() reads the mounted files again: while they, or
+  the API's last answer, name another server, nothing is sent. Elsewhere says
+  so, and ends the turn wherever it is met.
 - What is logged never holds the text of an exception or of an answer.
 """
 
@@ -80,8 +82,8 @@ REPEAT_SECONDS = 55 * MINUTE
 
 
 # Kubernetes renews a mounted file within a minute and a half. Until then it can
-# be behind the address this process started with; after it, that one is behind,
-# and one new start puts it right.
+# be behind the address this process started with, or the API's answer; after
+# it, the address is behind, and one new start puts it right.
 MOVED_SECONDS = 120
 
 # What a header can carry.
@@ -191,7 +193,6 @@ class Loop:
         # gave way to another one. The mounted file can still hold one of them,
         # which nobody put there since.
         self._spent = set()
-        self._elsewhere = False  # the Secret names another server: nothing goes
         # The secret the server gave last, when another one found in the Secret
         # serves instead: another agent can have put it there, already replaced.
         self._set_aside = None
@@ -201,6 +202,7 @@ class Loop:
         # (the first, the last) of the readings in a row that found no thread
         self._starved = None
         self._said = {}  # subject -> (text, when)
+        self._told = None  # (what the API's answer said, when), _patch's own
         self._moved_since = None  # since when the key is for another server
         self._later = None  # the lines _logged_after() holds
 
@@ -244,18 +246,22 @@ class Loop:
         write = started + MINUTE
         while (left := due - self._clock.monotonic()) > 0:
             self._touch()
-            # Only a refusal's wait is cut short: any other answer keeps its own
-            # delay, and the secret that the server knows.
-            if self._refused and self._replaced():
-                self._refused = False
-                self._fine("server")  # a second refusal is said too
-                due = max(started + MINUTE, self._clock.monotonic())
-            elif self._unsaved and self._clock.monotonic() >= write:
-                write = self._clock.monotonic() + MINUTE
-                if self._save():  # which of the two works is asked at once
+            try:
+                # Only a refusal's wait is cut short: any other answer keeps its
+                # own delay, and the secret that the server knows.
+                if self._refused and self._replaced():
+                    self._refused = False
+                    self._fine("server")  # a second refusal is said too
                     due = max(started + MINUTE, self._clock.monotonic())
-            else:
-                self._clock.sleep(min(left, SLICE))
+                    continue
+                if self._unsaved and self._clock.monotonic() >= write:
+                    write = self._clock.monotonic() + MINUTE
+                    if self._save():  # which of the two works is asked at once
+                        due = max(started + MINUTE, self._clock.monotonic())
+                    continue
+            except Elsewhere as e:
+                self._say("secret", str(e))
+            self._clock.sleep(min(left, SLICE))
         return due
 
     def _replaced(self):
@@ -266,9 +272,8 @@ class Loop:
             secret = self._vault.read()
             if self._secret is None:
                 return secret is not None or self._key() != self._sent
-        except Elsewhere as e:
-            self._say("secret", str(e))
-            return False
+        except Elsewhere:
+            raise
         except VaultError:
             return False  # what was refused stays, and is asked with again
         if secret in (None, self._secret) or secret in self._spent:
@@ -368,23 +373,22 @@ class Loop:
 
     def _turn(self, started):
         """Read, then call. When the next turn is due."""
-        key, unknown = None, self._secret is None
         try:
-            secret = self._vault.read()
-            if unknown:
-                self._secret = secret
-                key = self._key() if secret is None else None
+            return self._read_and_call(started)
         except VaultError as e:
-            # Without its file, the agent goes on with the secret in memory.
-            if unknown or isinstance(e, Elsewhere):
-                self._say("secret", str(e))
-                self._elsewhere = True
-                return started + MINUTE
-        if unknown or self._elsewhere:
+            self._say("secret", str(e))
+            return started + MINUTE
+
+    def _read_and_call(self, started):
+        key = None
+        if self._secret is None:
+            self._secret = self._vault.read()
+            key = self._key() if self._secret is None else None
             self._fine("secret")
-        self._elsewhere = False
-        if not unknown and (self._refused or self._secret in self._spent):
-            self._replaced()
+        else:
+            self._look()
+            if self._refused or self._secret in self._spent:
+                self._replaced()
         self._save()
         reading = self._read()
         if reading is None:
@@ -419,7 +423,7 @@ class Loop:
                 f"reports to {url}"
             )
             if now - self._moved_since < MOVED_SECONDS:
-                raise VaultError(f"{why}: not enrolling")
+                raise Elsewhere(f"{why}: not enrolling")
             raise _Moved(
                 f"{why}: ending, for Kubernetes to start it again with the address "
                 "that is beside the key"
@@ -468,6 +472,10 @@ class Loop:
 
     def _ask(self, started, call, credential, body):
         """The Order of our server's answer. Without an answer: next minute."""
+        self._look()
+        if call == "enroll" and credential != self._secret:
+            self._key()  # the address beside it may be another one since
+        self._fine("secret")
         left = started + MINUTE - 1 - CALL_GRACE - self._clock.monotonic()
         seconds = max(CALL_SECONDS_MIN, min(CALL_SECONDS_MAX, left))
         url, tls = self.settings.url, self.settings.tls
@@ -510,6 +518,16 @@ class Loop:
             self._say("server", order.text, order.level)
         return order
 
+    def _look(self):
+        """Elsewhere when the mounted Secret says that nothing may be sent. Not
+        when it cannot be read: a secret already known serves without it."""
+        try:
+            self._vault.read()
+        except Elsewhere:
+            raise
+        except VaultError:
+            pass
+
     def _take_back(self):
         """The secret found in the Secret is refused: the one the server gave
         is written over it at once, since it is in this process alone, and
@@ -532,8 +550,6 @@ class Loop:
         return max(due, now + order.retry_after) if order.retry_after else due
 
     def _push(self, started, reading):
-        if self._elsewhere:
-            return started + MINUTE  # _patch said why
         if self._uid is None:
             self._say(
                 "cluster",
@@ -594,8 +610,10 @@ class Loop:
         with self._logged_after():
             self._take(order.secret)
             self._set_aside, self._unsaved = None, True
-            found = self._save()
-            self._say("server", order.text, order.level)
+            try:
+                found = self._save()
+            finally:
+                self._say("server", order.text, order.level)
             # Another secret was found: until the server says which one works,
             # the one it gave is in this process alone.
             if found:
@@ -638,23 +656,27 @@ class Loop:
         }, None
 
     def _patch(self, call):
-        """What a write of the Secret returns, _FAILED once it is said why."""
+        """What a write of the Secret returns, _FAILED once it is said why;
+        Elsewhere when its answer says so. That holds when the next ones fail,
+        for as long as the mounted file can be behind it, and no longer."""
         try:
             result = self._bounded(
                 "The write of the Secret", call, PATCH_SECONDS + CALL_GRACE
             )
+            self._fine("write")
+            self._told = None
+            return result
         except Elsewhere as e:
-            self._elsewhere = True
-            self._say("secret", str(e))
-            return _FAILED
+            self._told = (e, self._clock.monotonic())
+            raise
         except (VaultError, _Stuck) as e:
-            self._say("write", str(e))
-            return _FAILED
+            why = str(e)
         except Exception as e:  # out of threads: the secret in memory must live
-            self._say("write", failure("The write of the Secret failed", e))
-            return _FAILED
-        self._fine("write")
-        return result
+            why = failure("The write of the Secret failed", e)
+        self._say("write", why)
+        if self._told and self._clock.monotonic() - self._told[1] < MOVED_SECONDS:
+            raise self._told[0]
+        return _FAILED
 
     def _save(self):
         """Write the secret the server gave, again each turn until it is kept:

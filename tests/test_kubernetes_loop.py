@@ -1086,6 +1086,7 @@ def test_a_secret_nobody_can_read_is_not_overwritten(world, held):
 
 @pytest.mark.parametrize("held", ["%%%", "\u00e9", 3])
 def test_a_secret_that_is_not_base64_is_not_overwritten(world, held):
+    world.api.field("api-url", world.stub.url)
     world.api.data["secret"] = held
     assert world.run(1) == []
     assert "holds something that is not a cluster's secret" in texts(world)[0]
@@ -1111,6 +1112,8 @@ def test_a_blank_secret_is_an_empty_one(world):
 def test_a_secret_that_cannot_be_read_is_not_an_empty_one(world, spoil, why, marked):
     path = world.api.mounted / "secret"
     path.write_text("")
+    if why != "FileNotFoundError":  # without it, what is there is no server's
+        (world.api.mounted / "api-url").write_text(world.stub.url)
     if why == "FileNotFoundError" or not marked:
         (world.api.mounted / "kept_for").unlink()
     spoil(path)
@@ -2483,7 +2486,7 @@ def test_a_secret_of_another_server_stops_all(world, address, again):
     assert world.run(HOUR) == []
     [said] = set(texts(world, "error"))  # again each hour
     there = address or "a server it does not name (no field api-url)"
-    assert f"secret is for {there}, and" in said and world.stub.url in said
+    assert f"Secret fivenines-agent is for {there}, and" in said and world.stub.url in said
     # The two agree: it goes on by itself.
     new_key(world, OLD, world.stub.url)
     assert world.run(MINUTE + 1)[0][1] == "collect"

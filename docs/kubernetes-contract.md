@@ -84,11 +84,13 @@ the next `kubectl apply` of the manifest would take the field for one of its own
 **Each credential goes to one server.** Beside the secret, in the field `api-url` of the same Secret and in the same write, the
 agent keeps the address of the server that gave it; what installs the agent puts the server's address beside the key in the same
 way, that of fivenines.io (`https://api.fivenines.io`) like any other. No address stands for one that is missing, neither in the
-agent nor in what installs it. A credential whose address is missing, or is not the one the agent reports to, is never sent, at
-start as when a file is read again. Two spellings of one address (capitals, a slash at the end, the usual port) are the same.
+agent nor in what installs it. A credential whose address is missing, or is not the one the agent reports to, is never sent: the
+agent reads both files again right before each call. Two spellings of one address (capitals, a slash at the end, the usual port)
+are the same.
 
-- **The secret is another server's, or has no `api-url`**: the agent calls no server, with no credential, not even with a secret
-  it had before, and stays alive. It logs both addresses and what to do, and looks again each minute.
+- **The agent's Secret names another server, or an address that cannot be read, or holds a secret without `api-url`**: the agent
+  calls no server, with no credential, not even with a secret it had before, and stays alive. The mounted file says so, or the
+  API's answer to a write. It logs both addresses and what to do, and looks again each minute.
 - **The key is another server's**: a person changed both, in one write. The agent sends nothing. After 2 minutes, in which the
   file may be the one that is late, it ends, so that Kubernetes starts it again with the new address.
 - **A person who gives the cluster a new secret** writes `secret` and `api-url` in one `patch`, as the agent does.
