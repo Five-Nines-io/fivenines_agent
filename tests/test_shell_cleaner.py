@@ -359,15 +359,17 @@ class Table:
 
 
 def cannot_go(monkeypatch, number):
-    """The socket of this one stays, whoever asks."""
-    real, name = os.unlink, f"{uuid.UUID(int=number)}.sock"
+    """The socket of this one stays, whoever asks. Each time that it was tried."""
+    real, name, tried = os.unlink, f"{uuid.UUID(int=number)}.sock", []
 
     def unlink(path, **more):
         if path == name:
+            tried.append(time.monotonic())
             raise PermissionError(1, "Operation not permitted")
         real(path, **more)
 
     monkeypatch.setattr(os, "unlink", unlink)
+    return tried
 
 
 FIRST, SECOND = 4_300_001, 4_300_002  # over the highest number a process can have
@@ -474,12 +476,15 @@ def test_it_rests_while_a_place_always_fails(fake, every, monkeypatch):
 @pytest.mark.parametrize("waits", ["nobody", "one that ends", "one that never ends"])
 def test_a_place_that_fails_for_ten_minutes(fake, every, monkeypatch, waits):
     """Systemd starts the program again then, for an update can have corrected it since:
-    when the others wait for nothing more, and after an hour at the latest."""
+    when the others wait for nothing more, and after an hour at the latest. Whoever
+    finds no place is told since the first minute that it is not cleaned."""
     kill(*session(fake, every, 1, AUDIT + 1))
     second = session(fake, every, 2, AUDIT + 2)
-    lines, left = [], []
+    lines, left, late = [], [], []
 
     def does(number, each):
+        if every.count().late == len(every.left()):
+            late.append(looks.now)
         left.append((looks.now, set(every.left())))
         if looks.now > 550 and waits != "nobody" and 2 not in every.left():
             if not left[-2][1] & {2}:
@@ -498,6 +503,7 @@ def test_a_place_that_fails_for_ten_minutes(fake, every, monkeypatch, waits):
         assert 700 <= looks.now < 731 and every.left() == {1: {AUDIT + 1}}
     else:
         assert 3600 <= looks.now < 3631 and set(every.left()) == {1, 2}
+    assert 60 <= late[0] < 60 + 31 + 31  # one look says it, and the next one sees it
     assert "Input/output error" in lines[0] and "begun again" in lines[-1]
     assert sum("to empty place 1 fails" in line for line in lines) == 1
 
@@ -749,13 +755,15 @@ def test_the_sockets_alone_cannot_be_looked_at(fake, monkeypatch):
 
 
 def test_a_socket_that_stays_when_no_place_is_left(fake, every, monkeypatch):
-    """After ten minutes it is another program's turn, as for a place."""
+    """After ten minutes it is another program's turn, as for a place, and until then
+    it is no reason to try all the time."""
     kill(*session(fake, every, 1, 0))
     looks, lines = Looks(monkeypatch, None), []
     looks.pauses.append(0.0)
-    cannot_go(monkeypatch, 1)
+    tried = cannot_go(monkeypatch, 1)
     assert cleaner.reap(fake.machine, lines.append) == 1
     assert 600 <= looks.now < 631 and ways_back(fake) == {1}
+    assert len(tried) < 50
     assert "Operation not permitted" in lines[0] and "begun again" in lines[1]
 
 
