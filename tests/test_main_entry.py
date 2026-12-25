@@ -824,6 +824,7 @@ def test_a_second_agent_of_the_installation_waits_for_the_first(tmp_path):
 # in-memory helper directory. It prints what the run touched.
 _SNAPSHOT_PROBE = r"""
 import ctypes, json, os, sys, types
+import shutil  # Before sys.platform reads win32: Python 3.12+'s then wants _winapi.
 
 config_dir = sys.argv[1]
 touched = []

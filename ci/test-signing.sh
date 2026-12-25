@@ -71,7 +71,7 @@ FAIL=0
 # changes with its group's checks only.
 check_groups() {
   cat << 'EOF'
-stand-in 37 a sleep that runs under another name, pgrep, ps, bash and /proc
+stand-in 38 a sleep that runs under another name, pgrep, ps, bash and /proc
 not-root 25 an account other than root
 base64-setsid 9 base64, setsid and no agent installed here
 root-owned 3 / and /bin/sh to be root's, and /tmp root's and anyone's to write in
@@ -1226,27 +1226,38 @@ move_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
 # A readlink that cannot read another process's exe link, as the kernel
 # answers for a process of the user's started under another group (newgrp,
 # sg): it shows the link only to a reader with the process's gid too. Its
-# own (/proc/self/exe) stays readable.
+# own (/proc/self/exe) stays readable, and so does the link of any process
+# that runs nothing of this run's: a real agent of this user's on the machine,
+# or another run of this script, is read for what it is, so it never changes
+# a check's answer.
+MOVE_REAL=$(cd "$MOVE" && pwd -P)
 mkdir -p "$MOVE/noexebin"
 cat > "$MOVE/noexebin/readlink" << EOF
 #!/bin/sh
 for _arg; do
   case "\$_arg" in
     /proc/self/exe) ;;
-    /proc/*/exe) exit 1 ;;
+    /proc/*/exe)
+      case "\$($(command -v readlink) "\$_arg" 2> /dev/null)" in
+        "$MOVE_REAL"/*) exit 1 ;;
+      esac ;;
   esac
 done
 exec $(command -v readlink) "\$@"
 EOF
 chmod 755 "$MOVE/noexebin/readlink"
 # And a tr that cannot read another process's environment, as the kernel
-# answers for such a process too.
+# answers for such a process too: this run's processes only, as above.
 mkdir -p "$MOVE/noenvbin"
 cat > "$MOVE/noenvbin/tr" << EOF
 #!/bin/sh
-case "\$(readlink /proc/\$\$/fd/0 2> /dev/null)" in
+_in=\$($(command -v readlink) /proc/\$\$/fd/0 2> /dev/null)
+case "\$_in" in
   /proc/self/*) ;;
-  /proc/*/environ) exit 1 ;;
+  /proc/*/environ)
+    case "\$($(command -v readlink) "\${_in%/environ}/exe" 2> /dev/null)" in
+      "$MOVE_REAL"/*) exit 1 ;;
+    esac ;;
 esac
 exec $(command -v tr) "\$@"
 EOF
@@ -2202,7 +2213,12 @@ if command -v base64 > /dev/null 2>&1 && command -v setsid > /dev/null 2>&1; the
     #   fails_when=the scan drops agent_exe's command-line fallback, counts every agent whose environment it cannot read, or stops counting one it cannot place;
     #   why_new=the check above reads every exe link and environment; seam=a readlink that cannot read /proc/*/exe, and a tr that cannot read /proc/*/environ;
     #   no_claim=a real newgrp (the stub box has no second group to start a process under)
+    # The stub hides the stand-in and nothing else: with it readable, the
+    # checks below would pass without the fallback they are about.
     # The stubs, for these runs only.
+    # shellcheck disable=SC2030,SC2031
+    check "the readlink stub hides this run's agent, and still reads a process that is not one" \
+      "$( (PATH="$MOVE/noexebin:$PATH"; readlink "/proc/$MOVE_ELSEWHERE/exe" > /dev/null && echo read; readlink "/proc/$$/exe" > /dev/null && echo shell) | tr '\n' ' ')" "shell "
     # shellcheck disable=SC2030,SC2031
     check "--from-user refuses while another agent whose binary cannot be read uses the same config directory" \
       "$( (PATH="$MOVE/noexebin:$PATH"; from_user_preflight_real) | grep -c "Another agent of $(id -un) uses $PRE_UC")" "1"
@@ -3095,6 +3111,10 @@ else
   # Value: protects=a user's command that never ends cannot hold the root installer, and what runs in su's process group goes with it;
   #   fails_when=as_user goes back to waiting with no bound, or kills only su where su keeps the shell in its group (BusyBox, this stub);
   #   why_new=new bound; seam=AS_USER_TIMEOUT lowered to 2s; no_claim=util-linux su, which moves the command to a session of its own: there su ends the shell, and what the shell started may survive
+  # The length of its sleeps is this run's own (its PID after the point), here
+  # and in the checks below, so another run of this script on the machine is
+  # neither read nor killed. Under an hour, since a run cut short may leave one.
+  _own_sleep=$(printf '3017.%07d' $$)
   _t0=$(date +%s)
   _rc=$( (
     # shellcheck source=/dev/null
@@ -3103,7 +3123,7 @@ else
     AS_USER_TIMEOUT=2
     trap '' INT TERM HUP
     # shellcheck disable=SC2016
-    as_user 'trap "" TERM; sleep "$1" & sleep "$1"' 3017 > /dev/null 2>&1
+    as_user 'trap "" TERM; sleep "$1" & sleep "$1"' "$_own_sleep" > /dev/null 2>&1
     echo "$?"
   ) )
   _took=$(( $(date +%s) - _t0 ))
@@ -3112,7 +3132,7 @@ else
   # that is not anchored in the scratch directory.
   # shellcheck disable=SC2009
   check "as_user stops what it runs after AS_USER_TIMEOUT, and all su's process group holds" \
-    "rc=$_rc|fast=$([ "$_took" -lt 15 ] && echo yes)|left=$(ps -eo args | grep -cx 'sleep 3017')" "rc=124|fast=yes|left=0"
+    "rc=$_rc|fast=$([ "$_took" -lt 15 ] && echo yes)|left=$(ps -eo args | grep -cx "sleep $_own_sleep")" "rc=124|fast=yes|left=0"
   # A Ctrl-C or a hangup at the terminal reaches every process of the
   # installer's group, its watcher included, while the installer ignores it
   # (the stop): a watcher that died of it would leave the call with no bound.
@@ -3141,16 +3161,17 @@ else
   #   why_new=new; seam=AS_USER_TIMEOUT lowered; no_claim=PID reuse itself (the command is left running instead)
   # The $ are for the child shell. gstack-timing-ok: the check at 5s needs only to come after the 2s bound.
   mkdir -p "$MOVE/gone-work"
+  _own_sleep=$(printf '3021.%07d' $$)
   # shellcheck disable=SC2016
   setsid sh -c '. "$1"; FROM_USER_NAME=bob; AS_USER_TIMEOUT=2; WORK_DIR=$2
-    as_user "sleep \"\$1\"" 3021 > /dev/null 2>&1' sh "$MOVE/stop_user.sh" "$MOVE/gone-work" &
+    as_user "sleep \"\$1\"" "$3" > /dev/null 2>&1' sh "$MOVE/stop_user.sh" "$MOVE/gone-work" "$_own_sleep" &
   _gone=$!
   sleep 1
   kill -KILL "$_gone" 2> /dev/null
   wait "$_gone" 2> /dev/null
   sleep 4
   # shellcheck disable=SC2009
-  _left=$(ps -eo pid,args | awk '$2 == "sleep" && $3 == "3021" { print $1 }')
+  _left=$(ps -eo pid,args | awk -v own="$_own_sleep" '$2 == "sleep" && $3 == own { print $1 }')
   check "as_user's watcher signals nothing once its run is gone" "$([ -n "$_left" ] && echo running)" "running"
   # shellcheck disable=SC2086
   [ -n "$_left" ] && kill $_left 2> /dev/null
@@ -3159,27 +3180,36 @@ else
   # stop's loop, never goes on beside the rollback (it could kill the agent
   # the rollback's start.sh started again).
   # Value: protects=an as_user call a signal interrupted is ended before exit_with_contact's rollback runs;
-  #   fails_when=exit_with_contact stops ending the pending call, or as_user stops recording it;
+  #   fails_when=exit_with_contact stops ending the pending call, as_user stops recording it, or the command was never seen running;
   #   why_new=new; seam=the rollback is a stub that reports whether the interrupted command still runs; no_claim=util-linux su
   sed -n '/^AS_USER_TIMEOUT=/p;/^exit_with_contact()/,/^}/p;/^as_user()/,/^}/p;/^end_pending_as_user()/,/^}/p' \
     "$ROOT/fivenines_setup.sh" > "$MOVE/pending.sh"
   rm -f "$MOVE/pending.out"
-  # The $ are for the child shell. gstack-timing-ok: the signal at 1s only has to come while the 30s command runs.
+  # The $ are for the child shell. The signal comes once the command runs,
+  # however long a loaded machine takes to start it (10s at most).
+  _own_sleep=$(printf '3041.%07d' $$)
   # shellcheck disable=SC2016
-  setsid sh -c '. "$1"; FROM_USER_NAME=bob; AS_USER_TIMEOUT=30; WORK_DIR=$3; TAKEOVER_ROLLBACK=1; PENDING_OUT=$2
+  setsid sh -c '. "$1"; FROM_USER_NAME=bob; AS_USER_TIMEOUT=30; WORK_DIR=$3; TAKEOVER_ROLLBACK=1; PENDING_OUT=$2; OWN_SLEEP=$4
     print_error() { :; }
     rollback_user_takeover() {
-      if ps -eo args | grep -qx "sleep 3041"; then echo "still running" > "$PENDING_OUT"; else echo "ended" > "$PENDING_OUT"; fi
+      if ps -eo args | grep -qx "sleep $OWN_SLEEP"; then echo "still running" > "$PENDING_OUT"; else echo "ended" > "$PENDING_OUT"; fi
     }
     trap "exit_with_contact interrupted" HUP
-    as_user "sleep \"\$1\"" 3041 > /dev/null 2>&1' sh "$MOVE/pending.sh" "$MOVE/pending.out" "$MOVE/gone-work" &
+    as_user "sleep \"\$1\"" "$OWN_SLEEP" > /dev/null 2>&1' sh "$MOVE/pending.sh" "$MOVE/pending.out" "$MOVE/gone-work" "$_own_sleep" &
   _pend=$!
-  sleep 1
+  _tries=0
+  _seen=no
+  while [ "$_seen" = no ] && [ "$_tries" -lt 10 ]; do
+    # shellcheck disable=SC2009
+    if ps -eo args | grep -qx "sleep $_own_sleep"; then _seen=yes; else sleep 1; fi
+    _tries=$((_tries + 1))
+  done
   kill -HUP "$_pend" 2> /dev/null
   wait "$_pend" 2> /dev/null
-  check "a signal during an as_user call ends that call before the rollback runs" "$(cat "$MOVE/pending.out" 2> /dev/null)" "ended"
+  check "a signal during an as_user call ends that call before the rollback runs" \
+    "seen=$_seen|$(cat "$MOVE/pending.out" 2> /dev/null)" "seen=yes|ended"
   # shellcheck disable=SC2009
-  _left=$(ps -eo pid,args | awk '$2 == "sleep" && $3 == "3041" { print $1 }')
+  _left=$(ps -eo pid,args | awk -v own="$_own_sleep" '$2 == "sleep" && $3 == own { print $1 }')
   # shellcheck disable=SC2086
   [ -n "$_left" ] && kill $_left 2> /dev/null
   # What the user's side prints reaches root's terminal with its control
