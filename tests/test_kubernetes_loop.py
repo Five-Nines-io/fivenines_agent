@@ -2793,6 +2793,22 @@ def test_the_program_itself_reads_pushes_and_stops(world, cluster, tmp_path):
     _is_the_cluster(world.last_body())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM on Windows")
+def test_sigterm_while_the_program_still_loads(world, tmp_path):
+    """As process 1 of its container, a program that does not listen yet never
+    ends: Kubernetes kills it 30 seconds later."""
+    (tmp_path / "requests.py").write_text(
+        "import signal, time\n"
+        "print(callable(signal.getsignal(signal.SIGTERM)), flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    how = ("-m", "fivenines_agent.cluster")
+    agent = _agent(world, tmp_path, "", how, PYTHONPATH=str(tmp_path))
+    assert agent.stdout.readline() == "True\n"
+    code, seconds, out = _stopped(agent)
+    assert code == 0 and seconds < 3 and out == ""
+
+
 def test_the_program_itself_says_why_it_cannot_start():
     # Not an empty one: Windows needs SYSTEMROOT.
     environ = {name: at for name, at in os.environ.items() if name != "NODE_NAME"}
