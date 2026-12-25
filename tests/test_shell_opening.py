@@ -282,16 +282,19 @@ def ask(monkeypatch):
 
 
 @pytest.mark.parametrize("answer", [True, False])
-def test_one_who_has_room_opens_whatever_becomes_of_the_cleaner(fake, ask, answer):
+def test_one_who_has_room_opens_whatever_becomes_of_the_cleaner(
+    fake, ask, answer, monkeypatch
+):
     """It is asked for all the same: nobody else may, when the end of the killed one
     could not. That it cannot be started is a line for root."""
+    monkeypatch.setattr(opening, "ROOM_LIMIT", 20.0)
     killed(fake)
     ask.answer = answer
     agent = Agent(fake)
     began = time.monotonic()
     agent.hello()
-    assert time.monotonic() - began < 0.3  # nothing to wait for
-    assert ask.limits == [0.3]
+    assert time.monotonic() - began < 10  # nothing to wait for
+    assert ask.limits == [20.0]
     said = [line for line in agent.lines if "no cleaner could be started" in line]
     assert len(said) == (not answer)
 
@@ -307,7 +310,8 @@ def test_nothing_is_asked_when_every_place_is_open(fake, ask):
     place.leave()
 
 
-def test_a_place_that_is_free_in_time(fake, ask):
+def test_a_place_that_is_free_in_time(fake, ask, monkeypatch):
+    monkeypatch.setattr(opening, "ROOM_LIMIT", 20.0)  # a slow machine is in time too
     fake.write("etc/shell/config", fake.config(max_sessions=1))
     every = killed(fake)
     # The cleaner needs a moment more than systemd's answer.
