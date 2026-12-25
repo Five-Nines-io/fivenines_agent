@@ -41,7 +41,7 @@ def _is_free(fd: int) -> bool:
 
 
 def _empty(fd: int, say: Callable[[str], None]) -> bool:
-    """One that cannot be emptied stays taken, and costs the others nothing."""
+    """One that cannot be emptied is nobody's: the others can be taken all the same."""
     try:
         os.ftruncate(fd, 0)
     except OSError as error:

@@ -2,8 +2,9 @@
 
 systemd starts it after each session (`ExecStopPost`) and when an opening finds such a
 place (`ask`), in a unit of its own, fivenines-shell-reap@.service: nobody waits for it,
-so it has no limit and stops when nothing is left. It loads no cryptography, or a burst
-of sessions that end together would load it once for each.
+so a program that does not end has no limit here. It stops when nothing is left, or when
+something of ours fails for too long, for systemd to start it again. It loads no
+cryptography, or a burst of sessions that end together would load it once for each.
 """
 
 import contextlib

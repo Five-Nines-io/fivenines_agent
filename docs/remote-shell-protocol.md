@@ -442,8 +442,8 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
 - A chunk leaves at the latest 5 seconds after the first of its text.
 - **What a crash of the machine loses**: up to 5 seconds of text not sealed yet, and what was sealed and not stored,
   which is 180 seconds at most, and 1,048,576 bytes at most, plus what one read of the terminal makes (under 200,000
-  bytes), and at the end what the terminal still held (four reads at most, and four more when a package manager is
-  waited for): 2,850,000 bytes at most in all.
+  bytes), and what the terminal held when the session ended, then once its programs had ended (four reads at most for
+  each): 2,850,000 bytes at most in all.
   When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
   still be stored. The text stored since the last signature, 5 minutes at most, can be read but is not proven.
   Once the session has ended, the machine goes on trying to store what is left for 600 seconds: a crash in that time
@@ -452,8 +452,9 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   leaves the machine half configured. Nobody types any more, but the recording goes on with what the terminal shows,
   and its last chunk comes only then. The 600 seconds above count from that chunk. **From the end of the session to the
   last try to store, 1,200 seconds at most, whatever drops or starts again in between.** What the terminal held when
-  the session ended is recorded whole, 131,072 bytes at most, whatever room there is. Of the output that comes after it, the text over
-  8 MiB, or that comes while 1,048,576 bytes wait for their `stored`, is read and thrown away, under one mark
+  the session ended is recorded whole (131,072 bytes at most), whatever room there is, and so is what it still holds
+  once the programs have ended. Of the output between the two, the text over 8 MiB, counted from the end of the
+  session, or that comes while 1,048,576 bytes wait for their `stored`, is read and thrown away, under one mark
   `output_left_out` each time it begins (a character that is cut there is a U+FFFD, before the mark): a program that
   nobody reads would wait, and be stopped after all. Nothing is waited for when the machine stops, the key is
   removed, the shell is turned off, or our server does not say that it ended the session for the person. **Once a

@@ -133,6 +133,6 @@ class WayBack:
                 self._listener.close()
                 os.unlink(self._name, dir_fd=directory)
         except (OSError, KeyError, Unusable):
-            pass  # it refuses: the next one of this name takes it away
+            pass  # it refuses: the cleaner takes it away, or the next one of its name
         finally:
             self._listener.close()
