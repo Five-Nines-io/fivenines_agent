@@ -1,5 +1,6 @@
 """How Kubernetes' values and texts become the contract's."""
 
+import re
 import string
 import sys
 import time
@@ -741,6 +742,39 @@ def test_a_pem_block_goes_wherever_it_stands():
     # Without a blank, it reads as the name of an image.
     image = "reg.example/a:-----BEGINPRIVATEKEY-----planted7Zq"
     assert image_name(image) == "reg.example/a:-----BEGIN[REDACTED]"
+    # In a query: what follows the query goes too.
+    query = 'Get "https://h.example/a?x=-----BEGINx": planted'
+    assert message(query) == 'Get "https://h.example/a[REDACTED]'
+    # Before an address that cannot be read, a query or a label: the first wins.
+    for after in ("https://planted$x now", "reg/x?planted", "password=planted"):
+        assert message(f"a -----BEGIN planted {after}") == "a -----BEGIN[REDACTED]"
+    for before, then in (("https://", "$"), ("reg/x", "?"), ("password=", "")):
+        text = f"a {before}{then}planted -----BEGIN planted"
+        assert message(text) == f"a {before}[REDACTED]"
+
+
+@pytest.mark.parametrize("ending", ['": x', ": x", '=x"', '"x": y', '" y', " y", ""])
+@pytest.mark.parametrize(
+    "header",
+    ["-----BEGIN PRIVATE KEY-----", "-----BEGINPRIVATEKEY-----"]
+    + ["-----BEGIN_RSA_PRIVATE_KEY-----", "-----begin-private-key-----"]
+    + ["x-----BEGINPRIVATEKEY-----", "secret-----BEGIN-----", "-----BEGINTOKEN-----"]
+    + ["\\n-----BEGINPRIVATEKEY-----"],
+)
+def test_the_start_of_a_pem_block_cuts_a_word_that_also_holds_a_label(header, ending):
+    start = re.match("(?i).*?-----begin", header)[0]
+    said = f"{header}planted7Zq{ending}"
+    pull = f'{PULL.partition(":1")[0]}:'
+    assert message(f"cannot read {said}") == f"cannot read {start}[REDACTED]"
+    assert texts.warning_message("Failed", pull + said) == f"{pull}{start}[REDACTED]"
+    known = "container has runAsNonRoot and "
+    assert config_message(f"{known}image {said}") == f"{known}image {start}[REDACTED]"
+    image = "reg.example/a:"
+    assert image_name(image + said) == f"{image}{start}[REDACTED]"
+    # Where nothing but a beginning it knows is kept, and that one quotes it.
+    quoted = f"couldn't find key {header.replace(' ', '')}planted7Zq in Secret x"
+    assert message(f"{quoted}, bob@h.example") == "[REDACTED]"
+    assert config_message(quoted) is None
 
 
 def test_a_long_text_takes_no_time():

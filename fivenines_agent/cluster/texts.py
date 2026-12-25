@@ -60,22 +60,21 @@ _PHRASE_START_RE = re.compile(
     re.IGNORECASE,
 )
 # How a PEM block starts, whatever its kind: a key, a certificate, a message.
-_PEM = "-----BEGIN"
+# Looked for apart from the labels: a word that holds one can hold both.
+_PEM_RE = re.compile("-----BEGIN", re.IGNORECASE)
 # What announces a secret: "password=", "password: ", "password :" and
 # "--password ", with a word stuck before the dashes or not; the setting of an
 # iSCSI session ("...password -v "); and a key of a JSON text whose value is
 # quoted too, those of a registry's credentials included: 'secret "x-token": not
 # found' names a secret and holds none. And the port, the escape or the character
-# an address was refused for, which can be a part of its password. And the start
-# of a PEM block.
+# an address was refused for, which can be a part of its password.
 _ASSIGNED_RE = re.compile(
     rf"{_LABELLED}\s*(?:=|:\s++(?!{_KNOWN_PHRASES})|:(?=\\*[\"'])|(?<=\s):(?=\S))"
     rf"|(?<![\w.-])(?=-|[\w.]*--){_LABELLED}{_NEXT}"
     rf"""|{_LABELLED}{_NEXT}(?:\\*["'])?(?:-v|--value)(?:=|{_NEXT})"""
     rf"|(?:{_LABELLED}|\"(?:auth|identitytoken|registrytoken))"
     r"\\*\"\s*:\s*(?=\\*\")"
-    r"|invalid (?:port|URL escape|character) (?=\\*\")"
-    rf"|{_PEM}",
+    r"|invalid (?:port|URL escape|character) (?=\\*\")",
     re.IGNORECASE,
 )
 
@@ -197,11 +196,13 @@ _WARNING_REASONS = frozenset(
 
 def _without_secrets(text):
     """`text` without the queries of its addresses, up to the first word that
-    announces a secret, or the first address that cannot be read."""
-    gone, stop = [], len(text)
+    announces a secret, the start of a PEM block, or the first address that
+    cannot be read."""
+    block = _PEM_RE.search(text)
+    gone, stop = [], block.end() if block else len(text)
     for host in _HOST_RE.finditer(text):
         if not _AUTHORITY_RE.fullmatch(host[1]):
-            stop = host.start(1)
+            stop = min(stop, host.start(1))
             break
     for query in _QUERY_RE.finditer(text):
         if query["rest"]:
@@ -251,7 +252,7 @@ def message(value):
         # A password can hold anything, and the text can say it again anywhere.
         known = _BEGINNING_RE.match(value)
         known = known[0] if known else ""
-        if "@" in known or _PEM in known:
+        if "@" in known or _PEM_RE.search(known):
             known = ""
         return clean(_redact(known) + _REDACTED, MESSAGE_MAX)
     if len(value) > _READ_MAX:
@@ -296,7 +297,7 @@ def image_name(value):
         rest[1::2] = map(redact, rest[1::2])
         pieces = [*map(redact, path), redact(name + colon + first) + "".join(rest)]
         cleaned = "/".join(pieces) + at + digest
-        if "=" not in cleaned and _PEM not in value:
+        if "=" not in cleaned and not _PEM_RE.search(value):
             return clean(cleaned, STRING_MAX)
         # "password:x/y", or a PEM block: what follows goes, to the end.
     if "@" in _NO_USER_RE.sub("", value):

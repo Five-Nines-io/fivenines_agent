@@ -355,12 +355,12 @@ def _said(capsys, *args):
 def test_one_byte_changed_is_seen(tmp_path, capsys, which):
     path = Path(_archive(tmp_path / "it.tar"))
     archive = images.Archive(path)
-    digest = {
+    descriptor = {
         "manifest": archive.entry,
         "config": archive.manifest["config"],
         "layer": archive.manifest["layers"][-1],
-    }[which]["digest"]
-    blob = archive.blob(digest)
+    }[which]
+    digest, blob = descriptor["digest"], archive.blob(descriptor)
     data = path.read_bytes()
     assert data.count(blob) == 1
     # The last byte, which in a layer is padding: tar itself sees nothing.
@@ -369,6 +369,29 @@ def test_one_byte_changed_is_seen(tmp_path, capsys, which):
         file.seek(last)
         file.write(bytes([data[last] ^ 1]))
     assert f"{digest} is not what it says" in _said(capsys, "check", path, "amd64")
+
+
+@pytest.mark.parametrize(
+    "altered, where",
+    [
+        ("index", ("manifests", 0, "size")),
+        ("manifest", ("config", "size")),
+        ("manifest", ("layers", 0, "size")),
+        ("manifest", ("layers", 1, "size")),
+    ],
+)
+@pytest.mark.parametrize("size", [0, 1, -1, 10**9])
+def test_a_size_that_is_not_the_blobs_is_refused(
+    tmp_path, capsys, loaded, altered, where, size
+):
+    amd64, arm64 = [
+        _archive(tmp_path / arch, arch, "1.2.3", altered=(altered, where, size))
+        for arch in ("amd64", "arm64")
+    ]
+    assert f" bytes, not {size}" in _said(capsys, "check", amd64, "amd64")
+    # Before anything is asked of the registry.
+    said = _said(capsys, "publish", "localhost:1/us/it", "1.2.3", amd64, arm64)
+    assert "This version was not pushed: " in said and f" bytes, not {size}" in said
 
 
 WRONG = {
@@ -391,6 +414,7 @@ PLACES = [
     ("manifest", ()),
     ("manifest", ("config",)),
     ("manifest", ("config", "digest")),
+    ("manifest", ("config", "size")),
     ("manifest", ("layers",)),
     ("manifest", ("layers", 0)),
     ("manifest", ("layers", 0, "digest")),
@@ -406,7 +430,7 @@ PLACES = [
     ("config", ("config", "Labels", images.LABEL + "source")),
 ]
 # Of the type they have to be, and nothing more is asked of them here.
-RIGHT = {("mediaType", "text"), ("os", "text"), ("size", "number")}
+RIGHT = {("mediaType", "text"), ("os", "text")}
 
 
 @pytest.mark.parametrize(

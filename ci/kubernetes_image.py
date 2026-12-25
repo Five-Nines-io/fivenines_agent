@@ -167,13 +167,13 @@ class Archive:
             raise Damaged(f"{path} does not hold one image")
         (self.entry,) = index["manifests"]
         digest = self.entry["digest"]
-        manifest = self.blob(digest)
+        manifest = self.blob(self.entry)
         if "config" not in self._json(digest, manifest):
             raise Damaged(f"{path} holds more than one image")
         self.manifest = self._json(digest, manifest, config=BLOB, layers=[BLOB])
-        digest = self.manifest["config"]["digest"]
+        config = self.manifest["config"]
         shape = {"architecture": str, "os": str, "config": {}}
-        self.config = self._json(digest, self.blob(digest), **shape)
+        self.config = self._json(config["digest"], self.blob(config), **shape)
         self.settings = self.config["config"]
         self.labels = self.settings.get("Labels") or {}
         if not _has(self.labels, {}):
@@ -194,26 +194,28 @@ class Archive:
         except (KeyError, AttributeError, tarfile.TarError):
             raise Damaged(f"{self.path}: {name} cannot be read") from None
 
-    def blob(self, digest):
+    def blob(self, descriptor):
         """All that is read from it goes through here, but index.json, whose
-        digest nothing says."""
+        digest and size nothing says."""
+        digest, size = descriptor["digest"], descriptor["size"]
         data = self._read("blobs/" + digest.replace(":", "/"))
         if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
             raise Damaged(f"{self.path}: {digest} is not what it says")
+        if len(data) != size:
+            raise Damaged(f"{self.path}: {digest} is {len(data)} bytes, not {size}")
         return data
 
     def blobs(self):
         """(name, bytes) of all it holds, one at a time."""
-        digests = [self.entry["digest"], self.manifest["config"]["digest"]]
-        digests += [layer["digest"] for layer in self.manifest["layers"]]
-        for digest in digests:
-            yield digest, self.blob(digest)
+        manifest = self.manifest
+        for descriptor in (self.entry, manifest["config"], *manifest["layers"]):
+            yield descriptor["digest"], self.blob(descriptor)
 
     def files(self):
         """(path, tar entry, first bytes) of every entry of every layer: what a
         later layer hides can still be pulled."""
         for layer in self.manifest["layers"]:
-            packed = io.BytesIO(self.blob(layer["digest"]))
+            packed = io.BytesIO(self.blob(layer))
             try:
                 with tarfile.open(fileobj=packed, mode="r:*") as tar:
                     for entry in tar:
