@@ -17,6 +17,7 @@ if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
 from fivenines_agent.shell import (
+    cleaner,
     handshake,
     kernel,
     local,
@@ -408,6 +409,37 @@ def test_what_a_program_left_and_ended_holds_no_number(agent):
     agent.type("typed", b"for i in 1 2 3 4 5; do (true &) ; done; echo $((70 + 7))\n")
     agent.shows(b"\r\n77")
     wait_for(lambda: len(processes.children() - before) == 1)  # the shell
+
+
+@pytest.mark.parametrize("ends", ["during the session", "with it"])
+def test_what_the_opening_started_and_that_ends_late(fake, agent, monkeypatch, ends):
+    """A `systemctl` that the kernel held. It is ours to end and to take away, and it
+    hides nobody that died after it."""
+    late, before = [], processes.children()
+
+    def ask(limit):
+        late.append(subprocess.Popen(["sleep", "60"]))
+        late[0].returncode = 0  # nobody here waits for it
+        return False
+
+    monkeypatch.setattr(cleaner, "ask", ask)
+    every = Places(fake.machine.run, fake.top, os.getuid())
+    place = every.take(10, 1, "K" * 43)
+    place.add(audit=AUDIT + 1)
+    place.leave(clean=False)  # a killed session's: a cleaner is asked for
+    agent.open()
+    left = 2  # the shell, and it
+    if ends == "during the session":
+        os.kill(late[0].pid, signal.SIGKILL)
+        left = 1
+    agent.type("typed", b"for i in 1 2 3 4 5; do (true &) ; done; echo $((70 + 7))\n")
+    agent.shows(b"\r\n77")
+    wait_for(lambda: len(processes.children() - before) == left)
+    agent.type("typed", b"exit\n")
+    agent.end()
+    assert not os.path.exists(f"/proc/{late[0].pid}")
+    assert not any("do not end" in line for line in agent.lines)
+    assert every.left() == {1: {AUDIT + 1}}
 
 
 def test_the_agent_starts_again(fake, agent):
@@ -1574,19 +1606,19 @@ def test_a_shell_that_ends_before_its_word(fake, agent, monkeypatch):
     """Its recording begins when it started all the same, not with the session."""
     monkeypatch.setattr(terminal, "_run_shell", lambda *_: os._exit(127))
     clock, moved, began = agent.program._clock, [0.0], []
-    real = session.Session.terminal_started
+    real, run = session.Session.terminal_started, running.Running.run
     agent.program._clock = lambda: clock() + moved[0]
 
     def spy(one, now, wall):
         began.append(now)
         return real(one, now, wall)
 
-    def later():  # the session is there, and the page takes its time
+    def later(*arguments):  # the session is there, and the page takes its time
         moved[0] = 5.0
-        return set()
+        return run(*arguments)
 
     monkeypatch.setattr(session.Session, "terminal_started", spy)
-    monkeypatch.setattr(running, "children", later)
+    monkeypatch.setattr(running.Running, "run", later)
     first = agent.program._clock()
     agent.send(agent.request())
     agent.type("resize", b"\0\x50\0\x18")

@@ -18,6 +18,7 @@ from fivenines_agent.shell import kernel, local
 from fivenines_agent.shell.link import Link, Wake, wait
 from fivenines_agent.shell.machine import Machine, log
 from fivenines_agent.shell.opening import Accepted, Opening
+from fivenines_agent.shell.processes import children
 from fivenines_agent.shell.rehearse import refuse_imports, rehearse
 from fivenines_agent.shell.running import Running
 
@@ -75,6 +76,9 @@ class Program:
             self.wake.close()
 
     def _open(self, link: Link) -> None:
+        # None when systemd started us. Taken before the opening: a `systemctl` that it
+        # starts can end late, and a dead child that is spared hides the next ones.
+        spare = children()
         opening = Opening(self._machine, self._say, self._clock())
         while not opening.over:
             self._wait(link, opening.next_time())
@@ -87,18 +91,24 @@ class Program:
             stopped = self.wake.told_to_stop()
             if opening.accepted:
                 # What came right behind the request is the session's.
-                self._serve(opening.accepted, link, messages, stopped)
+                self._serve(opening.accepted, link, spare, messages, stopped)
                 return
             if stopped:
                 opening.stop()
             link.say(opening.to_agent)
 
     def _serve(
-        self, accepted: Accepted, link: Link, messages: list[bytes], stopped: bool
+        self,
+        accepted: Accepted,
+        link: Link,
+        spare: set[int],
+        messages: list[bytes],
+        stopped: bool,
     ) -> None:
         running = Running(
             accepted,
             link,
+            spare,
             self.wake,
             self._machine,
             self._network,

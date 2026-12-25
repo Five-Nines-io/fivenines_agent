@@ -16,7 +16,6 @@ from fivenines_agent.shell.opening import Accepted, why_stopped
 from fivenines_agent.shell.packages import TICKS, Named, Process, holders, ticks
 from fivenines_agent.shell.processes import (
     audit_session,
-    children,
     end_all,
     has_ended,
     started_at,
@@ -89,6 +88,7 @@ class Running:
         self,
         accepted: Accepted,
         link: Link,
+        spare: set[int],
         wake: Wake,
         machine: Machine,
         network: int | None,
@@ -109,7 +109,7 @@ class Running:
             accepted.opened, accepted.identity, accepted.settings.recipient, now
         )
         self._relayed = Relayed(self._session, self._say, now)
-        self._spare = children()
+        self._spare = spare  # children of ours that are not of this session
         self._terminal: Terminal | None = None
         self._began = now  # the recording, with the shell
         self._clean = False  # the terminal is closed and nothing is left of it
