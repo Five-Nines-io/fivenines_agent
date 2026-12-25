@@ -17,8 +17,9 @@ RUN python prepare.py requirements poetry.lock > requirements.txt \
     && pip install --no-cache-dir --no-compile --require-hashes --no-deps \
         --only-binary :all: --target /app -r requirements.txt
 
-# Every module by name: tests/test_kubernetes_image.py compares this list with
-# what the program imports, so a collector of the host agent never gets in.
+# What is shared with the host agent, by name: tests/test_kubernetes_image.py
+# compares what is copied with what the program imports, so a collector of the
+# host agent never gets in.
 COPY fivenines_agent/agent_update.py \
      fivenines_agent/bounded.py \
      fivenines_agent/cli.py \

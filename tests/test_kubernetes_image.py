@@ -1243,7 +1243,7 @@ def _shell(tmp_path, *args, script=SCRIPT, **environ):
 def test_the_build_names_the_version_and_attests_nothing_by_itself(tmp_path):
     status, out, calls = _shell(tmp_path, "build", "arm64", "it.tar")
     assert status == 0
-    # Where BuildKit takes the base images when Docker Hub does not answer.
+    # The mirror of Docker Hub, given to BuildKit too.
     assert tomllib.loads(out) == {
         "registry": {"docker.io": {"mirrors": ["mirror.gcr.io"]}}
     }

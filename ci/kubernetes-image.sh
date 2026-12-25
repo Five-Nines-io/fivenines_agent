@@ -11,8 +11,8 @@
 #
 # Everything downloaded is pinned by digest and tried several times: these
 # checks stop every pull request, and must not fail for somebody else's reason.
-# What comes from Docker Hub is taken from Google's mirror of it when Docker Hub
-# does not answer. The base image, on gcr.io, and the Python packages have none.
+# What comes from Docker Hub can also come from Google's mirror of it. The base
+# image, on gcr.io, and the Python packages have none.
 set -eu
 cd "$(dirname "$0")/.."
 
