@@ -3782,11 +3782,13 @@ run_switch() {
     # Since the run started: a download takes minutes.
     rs_wait=""
     if [ "$MODE" = "auto" ]; then
-        # The request last: a service that is stopping is waited for.
+        # The service first: one that is stopping is waited for.
         if agent_stopped_by_hand; then
             rs_wait="the agent's service was stopped meanwhile: ${TARGET} waits until it runs again"
         elif ! request_stands; then
             rs_wait="${TARGET} is no longer asked for: nothing was changed"
+        elif ! updater_enabled; then
+            rs_wait="automatic updates were turned off meanwhile: nothing was changed"
         fi
     fi
     if [ -n "$rs_wait" ]; then

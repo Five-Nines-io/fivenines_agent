@@ -397,6 +397,18 @@ fi
 printf '[global]\n\tfsid = 5b0f6c2e-3d8a-4e51-9c47-1f2a8b6d7e90\n\tmon_host = 10.10.10.11 10.10.10.12 10.10.10.13\n[client]\n\tkeyring = /etc/pve/priv/$cluster.$name.keyring\n' > /etc/pve/ceph.conf
 : > /etc/pve/.version
 chmod 700 /etc/pve
+# A run by hand, again while another one holds the lock: that one says nothing.
+once_waits() {
+    ow_i=0
+    while [ "$ow_i" -lt 30 ]; do
+        sh /usr/local/libexec/fivenines/fivenines_updater.sh --once > "$T/stopped.log" 2>&1
+        if grep -q 'waits until it runs again' "$T/stopped.log"; then
+            return 0
+        fi
+        sleep 1
+        ow_i=$((ow_i + 1))
+    done
+}
 # An operator stops the service while a version is asked for: neither the run
 # the request starts nor the next one starts the agent again.
 if [ "$INIT" = systemd ]; then
@@ -406,7 +418,7 @@ else
 fi
 su -s /bin/sh -c 'umask 077; printf "version=9.0.1\nretry=\n" > /etc/fivenines_agent/request.tmp && mv /etc/fivenines_agent/request.tmp /etc/fivenines_agent/update_request' fivenines
 sleep 5
-sh /usr/local/libexec/fivenines/fivenines_updater.sh --once > "$T/stopped.log" 2>&1
+once_waits
 if [ "$INIT" = systemd ]; then
     stopped=$(systemctl show -p ActiveState fivenines-agent.service)
 else
@@ -432,7 +444,7 @@ if [ "$INIT" = systemd ]; then
     systemctl show -p ActiveState -p Result -p Restart fivenines-agent.service
     su -s /bin/sh -c 'umask 077; printf "version=9.0.1\nretry=\n" > /etc/fivenines_agent/request.tmp && mv /etc/fivenines_agent/request.tmp /etc/fivenines_agent/update_request' fivenines
     sleep 5
-    sh /usr/local/libexec/fivenines/fivenines_updater.sh --once > "$T/stopped.log" 2>&1
+    once_waits
     check "nor is one whose agent did not end in time at the stop started again" \
         "[ \"\$(systemctl show -p ActiveState fivenines-agent.service)\" = ActiveState=failed ] && [ \"\$(live_version)\" = 9.0.0 ] && grep -q '9.0.1 waits until it runs again' '$T/stopped.log'"
     rm -rf /run/systemd/system/fivenines-agent.service.d

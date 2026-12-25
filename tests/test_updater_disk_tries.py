@@ -54,6 +54,7 @@ fetch_and_stage() {
         stopped) STOPPED=1 ;;
         withdrawn) rm "$AGENT_CONFIG_DIR/update_request" ;;
         changed) request 1.3.0 ;;
+        disabled) updater_enabled() { return 1; } ;;
         renewed) request 1.2.0 r-2; MEETS=judged ;;
         pressed) request 1.2.0 r-2; MEETS=$NEXT FAIL_REASON=download; return 1 ;;
     esac
@@ -286,6 +287,19 @@ def test_an_operator_s_own_update_is_installed_on_a_stopped_service(tmp_path, mo
     )
     out, err = _play(tmp_path, f"STOPPED=1; {asked}; echo $LIVE")
     assert out == ["1.2.0"], err
+
+
+@pytest.mark.parametrize("mode, live", [("auto", "1.0.0"), ("update-now", "1.2.0")])
+def test_updates_turned_off_during_a_download(tmp_path, mode, live):
+    """--disable takes no lock. The version root asked for is still installed."""
+    out, err = _play(
+        tmp_path,
+        f"MODE={mode} asked 0 1.2.0 disabled; echo $LIVE $FETCHED; ls $RELEASES_DIR",
+        "last",
+    )
+    staged = [] if mode == "auto" else ["1.2.0-aaaaaaaaaaaa"]
+    result = "failed interrupted" if mode == "auto" else "installed "
+    assert out == [f"{live} 1", *staged, f"1.2.0 {result}"], err
 
 
 @pytest.mark.parametrize("meets", ["withdrawn", "changed"])
