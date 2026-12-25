@@ -483,6 +483,7 @@ function Get-AgentRunFault {
         $now = Get-Date
         $elapsed = $watch.Elapsed.TotalSeconds
         $agent = $null
+        $new = $false
         $service = Get-CimInstance Win32_Service -Filter "Name = 'fivenines-agent'" -OperationTimeoutSec 30 -ErrorAction Stop
         if ($service -and $service.State -eq "Running" -and $service.ProcessId) {
             # The service runs WinSW, whose child the agent is.
@@ -493,6 +494,7 @@ function Get-AgentRunFault {
             $id = "{0} {1}" -f $agent.ProcessId, $agent.CreationDate.Ticks
             if ($id -cne $seen) {
                 $seen = $id
+                $new = $true
                 # After the queries, which can be slow: it lived from here on.
                 $seenAt = $watch.Elapsed.TotalSeconds
                 $processes++
@@ -500,7 +502,7 @@ function Get-AgentRunFault {
             if (($now - $agent.CreationDate).TotalSeconds -ge $HoldSeconds -or $elapsed - $seenAt -ge $HoldSeconds) { return "" }
         }
         # One started right before the end still gets its seconds.
-        if ($elapsed -ge $WaitSeconds + $HoldSeconds -or ($elapsed -ge $WaitSeconds -and -not $agent)) {
+        if (($elapsed -ge $WaitSeconds + $HoldSeconds -and $new) -or ($elapsed -ge $WaitSeconds -and -not $agent)) {
             if ($processes -eq 0) { return "The service started, but no agent process was seen in $WaitSeconds seconds." }
             return "The agent does not keep running: it ended within $HoldSeconds seconds of each start ($processes seen in $([int]$elapsed) seconds)."
         }

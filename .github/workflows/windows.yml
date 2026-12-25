@@ -1901,7 +1901,7 @@ jobs:
             if ($ClassName -eq "Win32_Service") {
               $script:Look++
               $script:Now = $script:Looks[[Math]::Min($script:Look, $script:Looks.Count) - 1]
-              if ($script:Look -eq 1) { Start-Sleep -Seconds $script:Slow }
+              if ($script:Look -eq $script:SlowLook) { Start-Sleep -Seconds $script:Slow }
               if ($script:Now -eq "stopped") { return [pscustomobject]@{ State = "Stopped"; ProcessId = 0 } }
               return [pscustomobject]@{ State = "Running"; ProcessId = 42 }
             }
@@ -1911,8 +1911,8 @@ jobs:
             if (-not $script:Starts.ContainsKey($script:Now)) { $script:Starts[$script:Now] = (Get-Date).AddSeconds(-[double]$age) }
             return [pscustomobject]@{ ProcessId = [int]$agent; CreationDate = $script:Starts[$script:Now] }
           }
-          function Check-Run([string]$What, $Looks, [string]$Expected, [double]$AtLeast = 0, [double]$AtMost = 60, [int]$Slow = 0) {
-            $script:Slow = $Slow; $script:Looks = @($Looks); $script:Look = 0; $script:Starts = @{}
+          function Check-Run([string]$What, $Looks, [string]$Expected, [double]$AtLeast = 0, [double]$AtMost = 60, [int]$Slow = 0, [int]$SlowLook = 1) {
+            $script:Slow = $Slow; $script:SlowLook = $SlowLook; $script:Looks = @($Looks); $script:Look = 0; $script:Starts = @{}
             $watch = [System.Diagnostics.Stopwatch]::StartNew()
             $fault = Get-AgentRunFault -HoldSeconds 2 -WaitSeconds 4
             $took = $watch.Elapsed.TotalSeconds
@@ -1930,6 +1930,11 @@ jobs:
           Check-Run "one that ends at every start, never seen gone" @(30..59 | ForEach-Object { "$_ 0" }) "ended within 2 seconds of each start" 4
           # The first query takes longer than an agent has to live here.
           Check-Run "one that ends at every start, a slow first query" @(60..89 | ForEach-Object { "$_ 0", "$_ 0" }) "ended within 2 seconds of each start" 4 60 3
+          # The seventh look starts after 3 seconds at least and answers past
+          # the end: an agent born meanwhile still gets its 2 seconds.
+          $six = @("none") * 6
+          Check-Run "one that starts during a slow last query" @($six + "90 0") "" 6 20 3 7
+          Check-Run "one that ends at every start, a slow last query" @($six + (91..120 | ForEach-Object { "$_ 0", "$_ 0" })) "ended within 2 seconds of each start" 6 20 3 7
           Check-Run "a service with no agent" @("none") "no agent process was seen" 4
           Check-Run "a service that stopped" @("stopped") "no agent process was seen" 4
           function Get-CimInstance { throw "WMI cannot answer" }
