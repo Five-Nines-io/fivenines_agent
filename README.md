@@ -1230,8 +1230,12 @@ in `/var/lib/fivenines-updater` for a download, and 20 MB and 100 inodes
 wherever the agent and the updater write, or it changes nothing (`failed` /
 `disk_space` in the status). If the disk fills up while the new release
 starts, the updater puts the previous one back, says the same, and tries
-again later, at most 5 times. After that, make room, then use "Retry" on the
-host's page, or `--update-now` below.
+again later, less and less often: a day after the fifth time, then two, then
+four, up to 16. If the directory of the agent's service takes no file
+(read-only, immutable), it changes nothing either (`failed` / `interrupted`)
+and tries again after an hour, then less and less often, down to once a day.
+Not to wait, make room, then run `--update-now` below, or use "Retry" on the
+host's page when it is shown there.
 
 The two previous releases stay on disk. Files named
 `fivenines-agent.service.fivenines-back` beside the unit, or
@@ -1257,6 +1261,11 @@ sh /usr/local/libexec/fivenines/fivenines_updater.sh --status
 sh /usr/local/libexec/fivenines/fivenines_updater.sh --update-now [X.Y.Z]
 ```
 
+While you keep the agent's service stopped, no automatic update installs a
+version or starts it again, unless one was interrupted halfway: the next run
+finishes or undoes it, and starts the agent. An update asked for meanwhile is
+installed about an hour after the service's next start, at the latest.
+
 `--disable` writes `enabled=0` to `/etc/fivenines_updater.conf`, which is
 the local veto: no request from the server overrides it. `--update-now`
 works with automatic updates off, and also retries a release that failed
@@ -1274,6 +1283,10 @@ not work, the updater still puts the previous one back, whatever its version.
 `fivenines_update.sh` can still install an older release (see
 [its variables](#installing-a-custom-or-pre-release-build));
 the recorded version stays.
+
+The updater trusts this file only while it is root's alone. After a restored
+backup or a `chown -R`, it reads the latest release's `MIN_VERSION` again
+before it installs a version the lost value could refuse.
 
 The updater reads this file when it installs a release. To have it also read
 the latest release's once a day, without installing anything, as root:

@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -54,14 +55,16 @@ def _sh(script):
     )
 
 
-def _room_for_switch(full, free=0):
-    """room_for_switch, with FREE KB in one directory and 1 GB in the others."""
+def _room_for_switch(full, free=0, quota=False, inodes="1000 1000"):
+    """room_for_switch, with FREE KB in one directory and 1 GB in the others,
+    and the agent's account over its own quota or not."""
     script = (
         "SWITCH_ROOM_KB=20480\nSWITCH_ROOM_INODES=100\n"
         + "".join(f"{name}={path}\n" for name, path in ROOM_DIRS.items())
         + 'log() { echo "$1"; }\n'
         + _function("valid_uint")
-        + "stat() { echo '1000 1000'; }\n"
+        + f"stat() {{ echo '{inodes}'; }}\n"
+        + f"agent_out_of_room() {{ return {0 if quota else 1}; }}\n"
         + f'df() {{ a=999999; if [ "$2" = "{full}" ]; then a={free}; fi; '
         + 'printf "h\\nfs 1 1 %s 1 /\\n" "$a"; }\n'
         + _function("room_for_switch")
@@ -70,8 +73,10 @@ def _room_for_switch(full, free=0):
     return _sh(script)
 
 
-def test_a_switch_with_room_everywhere():
-    result = _room_for_switch("nowhere")
+# The second one: a file system that counts no inode (btrfs).
+@pytest.mark.parametrize("inodes", ["1000 1000", "0 0"])
+def test_a_switch_with_room_everywhere(inodes):
+    result = _room_for_switch("nowhere", inodes=inodes)
     assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
 
 
@@ -83,6 +88,13 @@ def test_no_switch_when_one_of_its_directories_is_full(name):
     result = _room_for_switch(path)
     assert result.returncode == 1
     assert f"not enough room in {path} " in result.stdout
+
+
+# Value: protects=an agent whose account is over its own quota, switched and put back at each try for nothing; fails_when=the room is measured on the disk alone; why_new=found by a review; seam=agent_out_of_room replaced; no_claim=what a real quota answers
+def test_no_switch_when_the_agents_account_cannot_write():
+    result = _room_for_switch("nowhere", quota=True)
+    assert result.returncode == 1
+    assert "the agent's account has no room to write in" in result.stdout
 
 
 @pytest.mark.parametrize("name", ROOM_DIRS)
@@ -102,6 +114,26 @@ def test_a_number_the_updater_reads(value, valid):
         _function("valid_uint") + f"valid_uint '{value}' && echo $(({value} * 1024))"
     )
     assert result.stdout == (f"{int(value) * 1024}\n" if valid else "")
+
+
+@pytest.mark.parametrize(
+    "said, full",
+    [
+        ("dd: error writing 'standard output': No space left on device", True),
+        ("sh: 1: cannot create /etc/agent/f: Disk quota exceeded", True),
+        ("sh: can't create /etc/agent/f: Quota exceeded", True),
+        ("sh: 1: cannot create /etc/agent/f: Permission denied", False),
+        ("sh: 1: cannot create /etc/agent/f: Read-only file system", False),
+        ("1+0 records in", False),
+    ],
+)
+def test_only_a_full_disk_or_a_quota_is_no_room_for_the_agent(said, full):
+    result = _sh(
+        f'as_agent() {{ echo "{said}" >&2; }}; AGENT_CONFIG_DIR=/etc/agent\n'
+        + _function("agent_out_of_room")
+        + "agent_out_of_room"
+    )
+    assert result.returncode == (0 if full else 1)
 
 
 def test_the_download_is_capped_by_the_room_left_after_the_manifest():
@@ -231,7 +263,7 @@ def test_a_try_that_cannot_be_taken_back_is_by_the_next_run(
         *("0", *kept, phase, ""),
         "0",
     ], result.stderr
-    assert f"tries of 1.2.3 back to {owed}" in result.stderr
+    assert "1.2.3 may keep tries it should not" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -328,7 +360,7 @@ def _switch_until_the_journal(tmp_path, brings, refuses=False):
                 f"AGENT_UNIT={units / 'agent.service'} RELEASE_UNIT=agent.service",
                 f"BINARY_NAME=agent LAUNCHER={tmp_path / 'agent'} USER_MODE=1",
                 "read_progress() { :; }; live_target() { echo /r/old; }",
-                "swap_launcher() { echo switched; }",
+                "swap_launcher() { echo switched; }; log() { :; }",
                 'journal_save() { echo "$J_PHASE"; return 1; }',
                 'compute_sha256() { sha256sum < "$1"; }',
                 _function("same_content"),
@@ -337,7 +369,8 @@ def _switch_until_the_journal(tmp_path, brings, refuses=False):
                 _function("drop_way_back"),
                 _function("prepare_way_back"),
                 _function("switch_to_target"),
-                "switch_to_target",
+                "switch_to_target; rc=$?",
+                '[ -z "$SW_UNIT_REFUSED" ] || echo locked; exit $rc',
             ]
         )
     )
@@ -354,7 +387,9 @@ def test_the_way_back_of_the_unit_is_for_a_release_that_changes_it(
     assert _switch_until_the_journal(tmp_path, brings) == ("switching\n", prepared)
 
 
-@pytest.mark.parametrize("brings, reached", [("unit A", "switching\n"), ("unit B", "")])
+@pytest.mark.parametrize(
+    "brings, reached", [("unit A", "switching\n"), ("unit B", "locked\n")]
+)
 def test_a_unit_directory_that_takes_no_file_stops_only_a_switch_that_changes_the_unit(
     tmp_path, brings, reached
 ):
@@ -476,13 +511,15 @@ def test_the_way_back_takes_the_place_of_a_link_only(tmp_path, held_by):
         assert way_back.read_text() == "the operator's"
 
 
-def _resumed(boot, deadline, reopened="", started=990, stated=60):
+def _resumed(
+    boot, deadline, reopened="", runs=True, stated=60, up=1000, start=0, main=""
+):
     """reconcile() 1000 s after a boot, for a release whose window was opened on
-    the boot BOOT ("now": this one). Its agent started STARTED s after this
-    boot (None: no agent runs), and its record states a report every STATED s.
-    Prints the boot and the end of the window it is judged in, then the note
-    that the window was opened again on one boot."""
-    agent = "" if started is None else f"echo {started}00"
+    the boot BOOT ("now": this one). Its agent RUNS or not, and its record states
+    a report every STATED s; the machine says it is UP for so long, and the
+    agent's process began START clock ticks after its boot. MAIN: what the
+    service's main process looks like. Prints the boot and the end of the window it is
+    judged in, then the note that the window was opened again on one boot."""
     result = _sh(
         "\n".join(
             [
@@ -492,16 +529,16 @@ def _resumed(boot, deadline, reopened="", started=990, stated=60):
                 f"J_REOPENED={reopened} P_INTERVAL=60",
                 "recover_replaced() { :; }; journal_load() { :; }; log() { :; }",
                 "live_target() { echo /r/x; }; release_dir_of() { echo x; }",
-                "boot_id() { echo now; }; uptime_s() { echo 1000; }",
-                "service_main_process() { SM_PID= SM_ENDED=; }",
-                "own_agent_pids() { echo 5; }; agent_process_of() { :; }",
-                f"proc_start() {{ :; {agent}\n}}",
+                f"boot_id() {{ echo now; }}; uptime_s() {{ echo {up}; }}",
+                f"proc_start() {{ echo {start}; }}",
+                f"service_main_process() {{ SM_PID= SM_ENDED=; {main} }}",
+                "own_agent_pids() { echo 5; }",
+                f"agent_process_of() {{ {'true' if runs else 'false'}; }}",
                 f"read_progress() {{ P_INTERVAL={stated}; }}; journal_save() {{ :; }}",
                 'judge_target() { echo "$J_BOOT $J_DEADLINE $J_REOPENED"; J_PHASE=closed; }',
                 _function("valid_uint"),
                 _function("health_timeout"),
                 _function("start_health_window"),
-                _function("required_ticks"),
                 _function("window_to_reopen"),
                 _function("reconcile"),
                 "reconcile",
@@ -513,11 +550,11 @@ def _resumed(boot, deadline, reopened="", started=990, stated=60):
 
 
 @pytest.mark.parametrize("reopened", ["", "1"])
-@pytest.mark.parametrize("started", [990, 100, None])
-def test_every_reboot_opens_the_whole_window_again(reopened, started):
+@pytest.mark.parametrize("runs", [True, False])
+def test_every_reboot_opens_the_whole_window_again(reopened, runs):
     """The first and the second one, whatever the agent does: the end of the
     window is on another boot's clock."""
-    assert _resumed("before", 99999, reopened, started) == f"now 1300 {reopened}\n"
+    assert _resumed("before", 99999, reopened, runs) == f"now 1300 {reopened}\n"
 
 
 @pytest.mark.parametrize("stated, end", [(3600, 4600), (300, 1900)])
@@ -529,14 +566,251 @@ def test_a_reboot_leaves_the_time_of_two_reports_to_a_new_interval(stated, end):
     assert end >= 990 + 300 + 120
 
 
-def test_on_one_boot_a_window_that_ended_is_opened_again_once():
-    assert _resumed("now", 500) == "now 1300 1\n"
-    assert _resumed("now", 500, reopened="1") == "now 500 1\n"
+@pytest.mark.parametrize("deadline", [500, 1001, 1299])
+def test_on_one_boot_the_window_is_opened_again_once(deadline):
+    """Over or not: nobody watched the agent, or knows how long it ran."""
+    assert _resumed("now", deadline) == "now 1300 1\n"
+    assert _resumed("now", deadline, reopened="1") == f"now {deadline} 1\n"
 
 
-@pytest.mark.parametrize("started", [100, None])
-def test_on_one_boot_only_for_an_agent_that_has_just_started(started):
-    assert _resumed("now", 500, started=started) == "now 500 \n"
+@pytest.mark.parametrize("start", [100, 99_900, 10**9])
+@pytest.mark.parametrize("up", [5, 1000, 10**6])
+def test_the_clocks_of_a_container_change_nothing(up, start):
+    """Its uptime can be its own, far behind or ahead of the clock that dates
+    its processes: a young agent and an old one get the same window."""
+    assert _resumed("now", 500, up=up, start=start) == f"now {up + 300} 1\n"
+
+
+def test_an_agent_met_between_two_starts_gets_its_window():
+    """Its service starts it again a few seconds after a crash."""
+    main = (
+        "looks=$((looks + 1)); if [ $looks -lt 3 ]; then SM_ENDED=1; else SM_PID=7; fi;"
+    )
+    alive = "agent_process_of() { [ $1 = 7 ]; };"
+    assert _resumed("now", 500, main=alive + main) == "now 1300 1\n"
+
+
+def test_on_one_boot_only_while_an_agent_of_the_release_runs():
+    assert _resumed("now", 500, runs=False) == "now 500 \n"
+
+
+def _watched(tmp_path, looks, reports_at=99, watch="", agents="", init="systemd"):
+    """await_health() with a window that ends at 1300, its looks at the uptimes
+    LOOKS (the first one before the loop). The agent reports at look REPORTS_AT;
+    AGENTS: how many of its processes each look finds (user installation).
+    Prints each end of the window written to the journal, then the verdict, the
+    look it came at and the end of the window."""
+    uptimes = tmp_path / "uptimes"
+    uptimes.write_text("".join(f"{look}\n" for look in looks))
+    result = _sh(
+        "\n".join(
+            [
+                f"INIT={init} HEALTH_POLL=0 J_DEADLINE=1300 USER_GONE_GRACE=30",
+                *re.findall(r"^HEALTH_GAP.*$", UPDATER, re.M),
+                f"LOOK=0; AGENTS='{agents}'",
+                f"uptime_s() {{ head -n 1 {uptimes}; sed -i 1d {uptimes}; }}",
+                "keep_lock() { :; }; agent_out_of_room() { false; }",
+                "watch_main_process() { false; }; version_of_dir() { echo 1.2.3; }",
+                "await_health_once() {",
+                "  LOOK=$((LOOK + 1)); H_VERDICT=healthy",
+                f'  [ "$LOOK" -ge {reports_at} ]',
+                "}",
+                'own_agent_pids() { echo "$AGENTS" | cut -c "$LOOK" | tr -d 0; }',
+                'journal_save() { echo "$J_DEADLINE"; }; log() { :; }',
+                _function("valid_uint"),
+                _function("await_health"),
+                f"await_health x '' {watch}",
+                'echo "$H_VERDICT $LOOK $J_DEADLINE"',
+            ]
+        )
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    return result.stdout.splitlines()
+
+
+def test_time_nobody_ran_is_given_back_to_the_window(tmp_path):
+    """The machine was away from 1005 to 1425. The agent, which its init system
+    starts again then, has the rest of the window to report."""
+    looks = [1000, 1005, 1425, 1430, 1500]
+    assert _watched(tmp_path, looks, reports_at=4) == ["1720", "healthy 4 1720"]
+
+
+def test_the_window_ends_when_its_time_was_watched(tmp_path):
+    looks = [1000, *range(1060, 1301, 60)]
+    assert _watched(tmp_path, looks) == ["timeout 5 1300"]
+
+
+def test_time_is_given_back_three_times_at_most(tmp_path):
+    """Else a clock that never stops jumping would keep a release unjudged."""
+    looks = [1000, *range(1100, 2001, 100)]
+    assert _watched(tmp_path, looks) == ["1400", "1500", "1600", "timeout 6 1600"]
+
+
+def test_a_rollbacks_wait_gets_its_time_back_and_writes_nothing(tmp_path):
+    looks = [1000, 1005, 1425, 1430]
+    assert _watched(tmp_path, looks, 3, "local") == ["healthy 3 1720"]
+
+
+@pytest.mark.parametrize(
+    "looks, verdict",
+    [
+        ([1000, 1005, 1425, 1430, 1440], ["1720", "healthy 5 1720"]),
+        ([1000, 1005, 1010, 1040, 1045], ["crash_loop 3 1300"]),
+    ],
+)
+def test_a_user_agent_is_not_gone_for_the_time_nobody_ran(tmp_path, looks, verdict):
+    """None runs at the first three looks: 5 seconds of it were watched, or 35."""
+    assert _watched(tmp_path, looks, 5, agents="00011", init="user") == verdict
+
+
+# What systemctl show answers, measured on systemd 257: a stop reads loaded,
+# inactive, success; one that ends by systemd's own KILL failed, timeout; one
+# whose agent is sent a KILL by hand failed, signal; an agent that ends by
+# itself activating, signal while it is started again, then failed, exit-code.
+# systemd starts none of the failed ones again.
+def _systemd(load, active, restart="always", result="success"):
+    return f"Result={result}\\nRestart={restart}\\nLoadState={load}\\nActiveState={active}\\n"
+
+
+@pytest.mark.parametrize(
+    "init, says, launcher, stopped",
+    [
+        ("systemd", _systemd("loaded", "inactive"), True, True),
+        ("systemd", _systemd("masked", "inactive", "no"), True, True),
+        # A stop whose agent did not end in time.
+        ("systemd", _systemd("loaded", "failed", result="timeout"), True, True),
+        ("systemd", _systemd("masked", "failed", "no", "signal"), True, True),
+        # Ended by itself, too often for systemd to start it again.
+        ("systemd", _systemd("loaded", "failed", result="exit-code"), True, False),
+        # The same, or a KILL sent by hand during a stop: nothing tells them apart.
+        ("systemd", _systemd("loaded", "failed", result="signal"), True, False),
+        # A unit of the operator's that starts nothing again.
+        ("systemd", _systemd("loaded", "failed", "no", "timeout"), True, False),
+        ("systemd", _systemd("loaded", "active"), True, False),
+        ("systemd", _systemd("masked", "active"), True, False),
+        ("systemd", _systemd("loaded", "activating", result="signal"), True, False),
+        ("systemd", _systemd("not-found", "inactive", "no"), True, False),
+        ("systemd", "", True, False),
+        ("openrc", 0, True, False),
+        ("openrc", 3, True, True),
+        ("openrc", 3, False, False),
+        ("openrc", 32, True, False),
+        ("user", 3, True, False),
+    ],
+)
+@pytest.mark.parametrize("mode", ["auto", "update-now"])
+def test_an_automatic_run_leaves_a_stopped_service_alone(
+    tmp_path, init, says, launcher, stopped, mode
+):
+    """A switch would start again what an operator stopped. A service that
+    failed by itself gets its new version, and --update-now is the operator's
+    own word."""
+    for name in ("systemctl", "rc-service"):
+        answer = f"printf '{says}'" if init == "systemd" else f"exit {says}"
+        (tmp_path / name).write_text(f"#!/bin/sh\n{answer}\n")
+        (tmp_path / name).chmod(0o755)
+    outcome = _sh(
+        "\n".join(
+            [
+                f"INIT={init} MODE={mode} TARGET=1.2.3 PATH={tmp_path}:$PATH",
+                f"LAUNCHER={tmp_path}/{'systemctl' if launcher else 'none'}",
+                'live_version() { echo "$LIVE"; }; log() { echo "$*"; }',
+                "live_target() { echo releases/x; }; release_dir_of() { echo x; }",
+                # The first thing asked about a version that may be installed.
+                'below_min_version() { echo "looks at $1"; exit 0; }',
+                _function("kv_text"),
+                _function("agent_stopped_by_hand"),
+                _function("handle_request"),
+                "LIVE=1.2.3; handle_request; LIVE=1.2.2; handle_request",
+            ]
+        )
+    )
+    waits = "the agent's service is stopped: 1.2.3 waits until it runs again\n"
+    expected = waits if stopped and mode == "auto" else "looks at 1.2.3\n"
+    assert (outcome.returncode, outcome.stdout) == (0, expected), outcome.stderr
+
+
+@pytest.mark.parametrize(
+    "then, stopped",
+    [("inactive", True), ("active", False), ("activating", False), ("", True)],
+)
+@pytest.mark.parametrize("init", ["systemd", "openrc"])
+def test_a_service_that_is_stopping_is_waited_for(tmp_path, init, then, stopped):
+    """An operator's stop takes the agent's time to end: what it ends in tells
+    it from a restart. One that never ends is a stop."""
+    if init == "systemd":
+        stopping, ends = (
+            f"printf '{_systemd('loaded', x)}'" for x in ("deactivating", then)
+        )
+    else:
+        ends = {"inactive": "exit 3", "active": "exit 0", "activating": "exit 8"}.get(
+            then
+        )
+        stopping = "exit 4"
+    ended = (
+        f"[ $(wc -l < {tmp_path}/slept) -lt 3 ] || {{ {ends}; exit; }}\n"
+        if then
+        else ""
+    )
+    for name in ("systemctl", "rc-service"):
+        (tmp_path / name).write_text(f"#!/bin/sh\n{ended}{stopping}\n")
+        (tmp_path / name).chmod(0o755)
+    (tmp_path / "slept").write_text("")
+    outcome = _sh(
+        "\n".join(
+            [
+                f"INIT={init} PATH={tmp_path}:$PATH LAUNCHER={tmp_path}/systemctl",
+                f"sleep() {{ echo $1 >> {tmp_path}/slept; }}",
+                next(x for x in UPDATER.splitlines() if x.startswith("STOP_WAIT=")),
+                _function("kv_text"),
+                _function("agent_stopped_by_hand"),
+                "agent_stopped_by_hand && echo stopped",
+                f"awk '{{ s += $1 }} END {{ print s }}' {tmp_path}/slept",
+            ]
+        )
+    )
+    said = ["stopped"] * stopped + ["6" if then else "120"]
+    assert (outcome.stdout.split(), outcome.stderr) == (said, "")
+
+
+@pytest.mark.parametrize(
+    "result, open_switch, then",
+    [
+        ("in_progress", False, "1.2.3 1.2.2 failed interrupted"),
+        ("in_progress", True, "1.2.3 1.2.2 in_progress "),
+        ("installed", False, "1.2.3 1.2.2 installed "),
+        ("", False, "1.2.3 1.2.2  "),
+    ],
+)
+def test_an_attempt_left_in_progress_is_closed_by_the_next_run(
+    tmp_path, result, open_switch, then
+):
+    """Its last word was refused (a full disk) or never came (a kill): the
+    status says so, unless the switch itself is still open."""
+    (tmp_path / "last").write_text(
+        f"version=1.2.3\nfrom=1.2.2\nresult={result}\nreason=\nat=5\n"
+    )
+    read = "echo " + " ".join(
+        f'"$(kv "$STATE_DIR/last" {key})"'
+        for key in ("version", "from", "result", "reason")
+    )
+    outcome = _sh(
+        "\n".join(
+            [
+                f"STATE_DIR={tmp_path} MODE=auto",
+                'state_write() { printf %s "$3" > "$STATE_DIR/$1"; }',
+                f"now() {{ echo 9; }}; reconcile() {{ return {int(open_switch)}; }}",
+                "read_release_source() { :; }; updater_enabled() { false; }",
+                f"log() {{ :; }}; write_status() {{ {read}; }}",
+                _function("kv"),
+                _function("last_record"),
+                _function("close_last_record"),
+                _function("run_once"),
+                "run_once",
+            ]
+        )
+    )
+    assert (outcome.stdout, outcome.stderr) == (then + "\n", "")
 
 
 def _way_back_of_the_unit(tmp_path, then, live=0o644):
@@ -562,7 +836,8 @@ def _way_back_of_the_unit(tmp_path, then, live=0o644):
                 f"LAUNCHER={tmp_path / 'agent'} USER_MODE=1 J_FROM_LINK= J_UNIT_SAVED=1",
                 'compute_sha256() { sha256sum < "$1"; }',
                 "place_file() { echo placed; }",
-                'cp() { command cp "$@" && stat -c %a "$2"; }',
+                # What the copy says is read by the updater: another way out.
+                'exec 3>&1; cp() { command cp "$@" && stat -c %a "$2" >&3; }',
                 _function("same_content"),
                 _function("copy_file"),
                 _function("drop_way_back"),
@@ -612,6 +887,37 @@ def test_a_directory_of_the_name_of_the_copy_receives_nothing(tmp_path):
     assert (list(held.iterdir()), held.stat().st_mode & 0o7777) == ([], 0o755)
 
 
+@pytest.mark.parametrize(
+    "init, unit",
+    [
+        ("systemd", "systemd/system/fivenines-agent.service"),
+        ("openrc", "init.d/fivenines-agent"),
+    ],
+)
+@pytest.mark.parametrize("live", [True, False])
+def test_the_uninstaller_removes_the_copy_of_the_unit_a_cut_switch_left(
+    tmp_path, init, unit, live
+):
+    """Whether the unit itself is still there or not, and nothing else."""
+    start = UNINSTALLER.index("# Service management (skip in test mode)")
+    end = UNINSTALLER.index("# Remove the /etc/fivenines_agent directory", start)
+    here = tmp_path / unit
+    here.parent.mkdir(parents=True)
+    names = [f"{here.name}.fivenines-back", "other"] + [here.name] * live
+    for name in names:
+        (here.parent / name).write_text("a unit")
+    for command in ("systemctl", "rc-service", "rc-update"):
+        (tmp_path / command).write_text("#!/bin/sh\n")
+        (tmp_path / command).chmod(0o755)
+    result = _sh(
+        f'SYSTEM_TYPE={init} PATH="{tmp_path}:$PATH"\n'
+        "step_failed() { echo $1; exit 1; }\n"
+        + UNINSTALLER[start:end].replace("/etc/", f"{tmp_path}/")
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    assert [path.name for path in here.parent.iterdir()] == ["other"]
+
+
 @pytest.mark.parametrize("made", ["link", "file"])
 def test_the_user_uninstaller_removes_the_way_back_only_when_it_is_a_link(
     tmp_path, made
@@ -652,3 +958,108 @@ def test_the_user_uninstaller_removes_the_way_back_only_when_it_is_a_link(
     else:
         assert [entry.name for entry in install.iterdir()] == [way_back.name]
         assert way_back.read_text() == "the user's"
+
+
+# What refuses a record: its new file, the bytes in it, or its rename.
+_REFUSALS = {
+    "mktemp": "mktemp() { return 1; }\nmv() { :; }\n",
+    "write": 'mktemp() { ln -s /dev/full "$STATE_DIR/new" && echo "$STATE_DIR/new"; }\n'
+    "mv() { :; }\n",
+    "mv": "mv() { return 1; }\n",
+}
+
+
+def _not_written(
+    tmp_path, free, inodes, writes="state_write journal 600 x", refused="mv"
+):
+    """What is said of a record that is REFUSED, with FREE KB there."""
+    return _sh(
+        f"STATE_DIR={tmp_path} USER_MODE=0 RECORD_ROOM_KB=64 RECORD_ROOM_INODES=8\n"
+        'NOT_WRITTEN=""\nlog() { echo "$1"; }\nsync() { :; }\n'
+        + _REFUSALS[refused]
+        + f"df() {{ printf 'h\\nfs 1 1 {free} 1 /\\n'; }}\n"
+        f"stat() {{ echo '{inodes}'; }}\n"
+        + _function("valid_uint")
+        + _function("say_not_written")
+        + _function("state_write")
+        + writes
+    )
+
+
+# Value: protects=the operator whose disk is full, told where to make room and not only that a file was refused; fails_when=a full disk, one without inodes and a file refused for another reason read the same; why_new=new message; seam=df, stat, mktemp and mv replaced; no_claim=what a real full disk refuses, played in ci/test-updater.sh
+@pytest.mark.parametrize("refused", _REFUSALS)
+@pytest.mark.parametrize(
+    "free, inodes, said",
+    [
+        (4, "1000 900", "the disk is full (4 KB free)"),
+        (900000, "1000 0", "the disk has no inode left (0 free)"),
+        (900000, "1000 900", "with 900000 KB free: something else holds this file"),
+        # A file system that counts no inode (btrfs).
+        (900000, "0 0", "with 900000 KB free: something else holds this file"),
+    ],
+)
+def test_a_record_not_written_says_why(tmp_path, free, inodes, said, refused):
+    result = _not_written(tmp_path, free, inodes, refused=refused)
+    assert result.returncode == 1
+    assert result.stdout.startswith(f"could not write {tmp_path}/journal")
+    assert said in result.stdout
+    assert os.listdir(tmp_path) == []
+
+
+# Value: protects=an hourly log that stays readable while the disk is full; fails_when=each refused write of a run adds its line, or a second record's refusal is not said; why_new=new message; seam=as above; no_claim=nothing across runs
+def test_a_record_not_written_is_said_once_a_run(tmp_path):
+    writes = "\n".join(
+        f"state_write {name} 600 x" for name in ("last", "last", "status")
+    )
+    result = _not_written(tmp_path, 0, "1000 900", writes)
+    assert [
+        line.split(":")[0].rsplit("/", 1)[1] for line in result.stdout.splitlines()
+    ] == ["last", "status"]
+
+
+@pytest.mark.parametrize("old", ["mine", "shared"])
+def test_an_old_work_directory_is_removed_once_the_state_directory_was_checked(
+    tmp_path, old
+):
+    """One of root's alone goes, a recent one stays; one that is not root's
+    alone is set aside whole. A directory the group may write stands for that,
+    and stat names root for the account of this test."""
+    state = tmp_path / "state"
+    for name, mode in (
+        ("tmp.old", 0o770 if old == "shared" else 0o700),
+        ("tmp.new", 0o700),
+    ):
+        (state / name / "dir").mkdir(parents=True)
+        (state / name / "dir" / "file").write_text(name)
+        (state / name).chmod(mode)
+    three_hours_ago = time.time() - 3 * 3600
+    os.utime(state / "tmp.old", (three_hours_ago, three_hours_ago))
+    names = "clean_state_dir foreign_state set_aside_foreign_state remove_tree remove_as_owner"
+    result = _sh(
+        "\n".join(
+            [_function(name) for name in names.split()]
+            + [
+                f"STATE_DIR={state} USER_MODE=0 STATE_RECORDS=last",
+                "stat() { echo root; }",
+                'log() { echo "$*" | cut -d, -f1; }',
+                "clean_state_dir",
+            ]
+        ).replace("! -user 0 -o", "")
+    )
+    kept = sorted(
+        str(path.relative_to(state)).split("/", 1) for path in state.rglob("file")
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    if old == "mine":
+        assert kept == [["tmp.new", "dir/file"]]
+        assert os.listdir(state) == ["tmp.new"] and result.stdout == ""
+    else:
+        aside = next(name for name in os.listdir(state) if name != "tmp.new")
+        assert aside.startswith("set-aside.")
+        assert kept == [[aside, "tmp.old/dir/file"], ["tmp.new", "dir/file"]]
+        assert result.stdout == f"not root's alone in {state}\n"
+
+
+def test_prepare_removes_no_work_directory():
+    """It runs before the lock, and before the state directory is checked."""
+    assert "mmin" not in _function("prepare") and "rm -rf" not in _function("prepare")

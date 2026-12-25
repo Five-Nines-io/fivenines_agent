@@ -219,6 +219,15 @@ if [ "$loop_lines" != "LOOP_SLEEP=60 > LOOP_SLEEP=5 " ]; then
     echo "FAIL: the test must turn exactly one line of fivenines_updater.sh from LOOP_SLEEP=60 into LOOP_SLEEP=5, got: $loop_lines"
     exit 1
 fi
+# Nor does it wait for the host to be up 5 minutes: a CI runner may have
+# booted for this very job (test_updater_loop.py runs the wait).
+boot_lines=$(grep 'LOOP_BOOT_WAIT=' "$T/scripts/fivenines_updater.sh" | tr '\n' ' ')
+sed -i 's/^LOOP_BOOT_WAIT=300$/LOOP_BOOT_WAIT=0/' "$T/scripts/fivenines_updater.sh"
+boot_lines="$boot_lines> $(grep 'LOOP_BOOT_WAIT=' "$T/scripts/fivenines_updater.sh" | tr '\n' ' ')"
+if [ "$boot_lines" != "LOOP_BOOT_WAIT=300 > LOOP_BOOT_WAIT=0 " ]; then
+    echo "FAIL: the test must turn exactly one line of fivenines_updater.sh from LOOP_BOOT_WAIT=300 into LOOP_BOOT_WAIT=0, got: $boot_lines"
+    exit 1
+fi
 check "the scripts embed the test key" "grep -q \"\$(sed -n 2p '$T/test.pub')\" '$T/scripts/fivenines_updater.sh' && ! grep -q 'releases.fivenines.io' '$T/scripts/fivenines_updater.sh'"
 
 # make_release VERSION DIR [baddir|good] [MIN]: the CI tarball with its
@@ -388,6 +397,50 @@ fi
 printf '[global]\n\tfsid = 5b0f6c2e-3d8a-4e51-9c47-1f2a8b6d7e90\n\tmon_host = 10.10.10.11 10.10.10.12 10.10.10.13\n[client]\n\tkeyring = /etc/pve/priv/$cluster.$name.keyring\n' > /etc/pve/ceph.conf
 : > /etc/pve/.version
 chmod 700 /etc/pve
+# An operator stops the service while a version is asked for: neither the run
+# the request starts nor the next one starts the agent again.
+if [ "$INIT" = systemd ]; then
+    systemctl stop fivenines-agent.service
+else
+    rc-service fivenines-agent stop > /dev/null 2>&1
+fi
+su -s /bin/sh -c 'umask 077; printf "version=9.0.1\nretry=\n" > /etc/fivenines_agent/request.tmp && mv /etc/fivenines_agent/request.tmp /etc/fivenines_agent/update_request' fivenines
+sleep 5
+sh /usr/local/libexec/fivenines/fivenines_updater.sh --once > "$T/stopped.log" 2>&1
+if [ "$INIT" = systemd ]; then
+    stopped=$(systemctl show -p ActiveState fivenines-agent.service)
+else
+    rc-service fivenines-agent status > /dev/null 2>&1
+    stopped=$?
+fi
+check "a service the operator stopped stays stopped, on its version" \
+    "[ '$stopped' = ActiveState=inactive ] || [ '$stopped' = 3 ] && [ \"\$(live_version)\" = 9.0.0 ] && grep -q '9.0.1 waits until it runs again' '$T/stopped.log'"
+if [ "$INIT" = systemd ]; then
+    systemctl start fivenines-agent.service
+else
+    rc-service fivenines-agent start > /dev/null 2>&1
+fi
+check "started again, its agent drops a request the server never made" \
+    "wait_for 60 '[ ! -e /etc/fivenines_agent/update_request ]'"
+if [ "$INIT" = systemd ]; then
+    # The same stop, of an agent that does not end in time: the signal it is
+    # sent is one it ignores (held by STOP, systemd would wake it).
+    mkdir -p /run/systemd/system/fivenines-agent.service.d
+    printf '[Service]\nTimeoutStopSec=5\nKillSignal=SIGWINCH\n' > /run/systemd/system/fivenines-agent.service.d/stop.conf
+    systemctl daemon-reload
+    systemctl stop fivenines-agent.service
+    systemctl show -p ActiveState -p Result -p Restart fivenines-agent.service
+    su -s /bin/sh -c 'umask 077; printf "version=9.0.1\nretry=\n" > /etc/fivenines_agent/request.tmp && mv /etc/fivenines_agent/request.tmp /etc/fivenines_agent/update_request' fivenines
+    sleep 5
+    sh /usr/local/libexec/fivenines/fivenines_updater.sh --once > "$T/stopped.log" 2>&1
+    check "nor is one whose agent did not end in time at the stop started again" \
+        "[ \"\$(systemctl show -p ActiveState fivenines-agent.service)\" = ActiveState=failed ] && [ \"\$(live_version)\" = 9.0.0 ] && grep -q '9.0.1 waits until it runs again' '$T/stopped.log'"
+    rm -rf /run/systemd/system/fivenines-agent.service.d
+    systemctl daemon-reload
+    systemctl start fivenines-agent.service
+    check "started again after that one too" "wait_for 60 '[ ! -e /etc/fivenines_agent/update_request ]'"
+fi
+
 step 2 "the server asks for 9.0.1"
 printf '9.0.1\n' > "$API/target"
 # The path unit can start the updater, and the switch end, before a poll here
