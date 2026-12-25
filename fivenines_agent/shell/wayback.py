@@ -69,20 +69,19 @@ def is_open(machine: Machine, session: str) -> bool:
         return _answers(directory, session + ".sock")
 
 
-def take_away(machine: Machine, session: str) -> None:
-    """The socket of this one, that was killed."""
-    name = session + ".sock"
-    with _sessions(machine) as directory, contextlib.suppress(FileNotFoundError):
-        if not _answers(directory, name):
-            os.unlink(name, dir_fd=directory)
-
-
 def sweep(machine: Machine) -> None:
-    """Takes away the sockets of the sessions that were killed."""
+    """Takes away the sockets of the sessions that were killed. One that cannot be
+    taken away raises its error when all the others had their turn."""
+    failed: OSError | None = None
     with _sessions(machine) as directory:
         for name in os.listdir(directory):
-            if name.endswith(".sock") and not _answers(directory, name):
-                os.unlink(name, dir_fd=directory)
+            try:
+                if name.endswith(".sock") and not _answers(directory, name):
+                    os.unlink(name, dir_fd=directory)
+            except OSError as error:
+                failed = error
+    if failed:
+        raise failed
 
 
 class WayBack:

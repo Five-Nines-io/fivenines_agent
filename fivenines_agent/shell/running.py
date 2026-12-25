@@ -164,7 +164,6 @@ class Running:
         over = not self._terminal or self._session.reason is not None
         if over or now < self._locks_at:
             return False
-        self._locks_at = now + LOCKS_EVERY
         since = ticks() - AFTER_LOCK * TICKS
         self._unplaced = {
             pid: named for pid, named in self._unplaced.items() if named[1] > since
@@ -178,6 +177,9 @@ class Running:
         for one, path in held.items():
             self._seen[one] = path, now + AFTER_LOCK
         self._session.hold_idle(now, bool(held))
+        # From the end of this look, which can take longer than that: what is typed
+        # goes in between two looks.
+        self._locks_at = self._clock() + LOCKS_EVERY
         return True
 
     def _look(self, stopped: bool) -> None:
@@ -335,6 +337,9 @@ class Running:
         if self._finish_until == NEVER:
             self._finish_until = now + FINISH_LIMIT
             self._say(f"ended: {WORDS[self._session.reason or ERROR]}")
+            # What was shown until now is recorded whole. What comes while a package
+            # manager is looked for or waited for can be left out.
+            self._read_last(now, 1)
         if self._lets_finish(now):
             # A package can stop a daemon and wait until its number is gone.
             self._more_dead = take_away_others(self._spare)

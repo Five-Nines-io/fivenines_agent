@@ -427,7 +427,7 @@ class Ending(Generic[T]):
             self._others.clear()  # one of a session that was open until now
         quiet = self._quiet = {one: self._quiet.get(one, 0) for one in each}
         self.many = {one: self.many.get(one, 0) for one in quiet}
-        near = {one for one, looks in quiet.items() if looks}
+        near = {one for one, looks in quiet.items() if 0 < looks < QUIET_LOOKS}
         if self._waited == QUIET_LOOKS - 1:
             near.clear()
         self.still, waits = True, False
@@ -474,7 +474,8 @@ class Ending(Generic[T]):
         for one in quiet:
             quiet[one] = quiet[one] + 1 if counts and one not in runs else 0
         self._waited = self._waited + 1 if waits else 0
-        self.still &= counts and not waits and not any(quiet.values())
+        near = {one for one, looks in quiet.items() if 0 < looks < QUIET_LOOKS}
+        self.still &= counts and not waits and not near
         return {one for one, looks in quiet.items() if looks >= QUIET_LOOKS}
 
 

@@ -15,10 +15,11 @@ import pytest
 if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
+import fcntl
 import pwd
 
 from fivenines_agent import remote_shell, remote_shell_session
-from fivenines_agent.shell import cleaner, wayback
+from fivenines_agent.shell import cleaner, processes, wayback
 from fivenines_agent.shell.places import Places
 from tests import remote_shell_reference as reference
 from tests.shell_machine import FakeMachine
@@ -49,9 +50,10 @@ def session(fake, every, number, audit):
     """One as an opening makes it, by its number: its place, and its way back."""
     name = str(uuid.UUID(int=number))
     place = every.take(20, 1, KEY)
-    place.add(user="shell-seb", session=name)
+    place.add(user="shell-seb")
     way_back = wayback.WayBack(fake.machine, name)
-    place.add(audit=audit)
+    if audit:  # without, its program ends before the shell runs anything
+        place.add(audit=audit)
     return place, way_back
 
 
@@ -67,8 +69,8 @@ def ways_back(fake):
 
 
 def clean(every, say=lambda text: None, fake=None):
-    ends = functools.partial(wayback.take_away, fake and fake.machine)
-    cleaner.clean(every, say, ends)
+    sweeps = functools.partial(wayback.sweep, fake.machine) if fake else lambda: None
+    assert cleaner.clean(every, say, sweeps)
 
 
 class Looks:
@@ -96,6 +98,8 @@ class Looks:
     def sleep(self, seconds):
         assert seconds >= 0
         self.now += seconds
+        if self.now > 20_000:
+            raise Enough  # it would never end
         self.pauses[-1] += seconds
         self.in_a_pause(self.now)
 
@@ -218,30 +222,50 @@ def test_one_place_does_not_wait_for_another(every, monkeypatch):
     assert left == [{1: {AUDIT}, 2: {AUDIT + 1}}, {1: {AUDIT}}, {1: {AUDIT}}]
 
 
-class Enough(Exception):
-    pass
-
-
-def test_a_live_session_is_found_while_another_one_never_ends(
-    fake, every, monkeypatch, tmp_path_factory
+@pytest.mark.parametrize("ends, again", [(40, 61), (60, 70)])
+def test_a_place_that_is_killed_again_begins_from_nothing(
+    every, monkeypatch, ends, again
 ):
-    """An agent that starts again takes back ten at most (`SESSIONS_MAX`), and the
-    newest is the last of its list: the sockets of the dead ones cannot stay for as long
-    as one of them does not end."""
-    for number in range(1, 14):
-        kill(*session(fake, every, number, AUDIT + number))
-    _, live = session(fake, every, 99, AUDIT + 99)
+    """The same place, given back and taken in one rest of the cleaner, while another
+    session does not end. The minute of the first one is not the second one's."""
+    killed(every)
+    killed(every, AUDIT + 1)
+    counts, lines, began = [], [], []
 
     def does(number, each):
-        if number == 2:
-            raise Enough
-        return each - {AUDIT + 13}
+        if looks.now > 200:
+            return each
+        return {AUDIT} if looks.now >= ends else set()
 
-    with monkeypatch.context() as patch, pytest.raises(Enough):
-        Looks(patch, does)
-        clean(every, fake=fake)
-    short = tmp_path_factory.mktemp("s") / "s"  # an address has 107 characters
-    short.symlink_to(fake.path("run/sessions"))
+    def meanwhile(now):
+        if now >= again and not began:
+            # In the rest that comes right after the first one was given back.
+            assert set(every.left()) == {2} and "ended" in lines[-1][1]
+            killed(every, AUDIT + 2)
+            assert set(every.left()) == {1, 2}
+            began.extend([now, len(lines)])
+        elif began:
+            counts.append((now, every.count()))
+
+    looks = Looks(monkeypatch, does, clock=1.0, still=True)
+    looks.in_a_pause = meanwhile
+    clean(every, lambda text: lines.append((looks.now, text)))
+    now, said = began
+    late = [when for when, count in counts if count == (2, 2, 2)]
+    assert now + 60 <= late[0] <= now + 95  # with the rest between two looks
+    told = [when for when, text in lines[said:] if "place 1 stays taken" in text]
+    assert len(told) == 1 and now + 60 <= told[0] <= now + 95
+
+
+class Enough(BaseException):
+    """No error, for the cleaner goes on after those."""
+
+
+def is_taken_back(fake, live, monkeypatch, short):
+    """By an agent that starts again: it takes ten at most (`SESSIONS_MAX`), and the
+    newest is the last of its list."""
+    if not short.is_symlink():  # an address has 107 characters
+        short.symlink_to(fake.path("run/sessions"))
     monkeypatch.setattr(remote_shell, "SESSIONS_PATH", str(short))
     listed = remote_shell.session_ids
     monkeypatch.setattr(remote_shell, "session_ids", lambda: sorted(listed()))
@@ -256,10 +280,226 @@ def test_a_live_session_is_found_while_another_one_never_ends(
         watch.cancel()
         return came
 
-    came = asyncio.run(starts_again())
-    assert came, "the live session was not taken back"
-    came.close()
-    assert ways_back(fake) == {13, 99}
+    if came := asyncio.run(starts_again()):
+        came.close()
+    return came is not None
+
+
+@pytest.mark.parametrize("killed_at", ["its number is there", "before its number"])
+def test_a_live_session_is_found_while_another_one_never_ends(
+    fake, every, monkeypatch, tmp_path_factory, killed_at
+):
+    """The sockets of the dead ones cannot stay for as long as one of them does not
+    end, and one that was killed before its number has no place that names it."""
+    for number in range(1, 14):
+        has_number = number == 13 or killed_at == "its number is there"
+        kill(*session(fake, every, number, has_number and AUDIT + number))
+    _, live = session(fake, every, 99, AUDIT + 99)
+
+    def does(number, each):
+        if number == 2:
+            raise Enough
+        return each - {AUDIT + 13}
+
+    with monkeypatch.context() as patch, pytest.raises(Enough):
+        Looks(patch, does)
+        cleaner.reap(fake.machine, lambda text: None)
+    short = tmp_path_factory.mktemp("s") / "s"
+    assert is_taken_back(fake, live, monkeypatch, short)
+    assert ways_back(fake) == {99}
+
+
+# --- what fails for one session is its own -------------------------------------------------
+
+
+class Table:
+    """The processes of killed sessions, for the real look, with a clock and a
+    processor of its own. A process of ours in these places has no such number."""
+
+    def __init__(self, monkeypatch):
+        self.of = {}  # number of a process: number in the audit
+        self.held, self.unread, self.keeps = set(), set(), None
+        self.now, self.used, self.looks, self.pauses = 0.0, 0.0, 0, []
+        real = processes.Ending.look
+        for name in ("signal_one", "ends_with_sessions", "_fields"):
+            monkeypatch.setattr(processes, name, getattr(self, name.strip("_")))
+        monkeypatch.setattr(processes, "_session_of", lambda pid: self.of.get(pid, 1))
+        monkeypatch.setattr(processes, "_numbers", lambda: set(self.of))
+        monkeypatch.setattr(processes, "started_at", lambda pid: 1)
+        monkeypatch.setattr(cleaner, "_processor", lambda: self.used)
+        monkeypatch.setattr(cleaner.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(cleaner.time, "sleep", self.sleep)
+
+        def look(ending, each):
+            self.looks += 1
+            self.used += 0.01
+            self.pauses.append(0.0)
+            return real(ending, each)
+
+        monkeypatch.setattr(processes.Ending, "look", look)
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self.pauses:
+            self.pauses[-1] += seconds
+
+    def signal_one(self, pid, _, is_one):
+        assert is_one(pid)
+        if pid not in self.held:
+            del self.of[pid]
+        return True
+
+    def ends_with_sessions(self, pid):
+        if pid in self.unread:
+            raise PermissionError(13, "Permission denied")
+        return True
+
+    def fields(self, pid):
+        return [b"S", b"1", *[b"0"] * 17, b"1"]
+
+
+def cannot_go(monkeypatch, number):
+    """The socket of this one stays, whoever asks."""
+    real, name = os.unlink, f"{uuid.UUID(int=number)}.sock"
+
+    def unlink(path, **more):
+        if path == name:
+            raise PermissionError(1, "Operation not permitted")
+        real(path, **more)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+FIRST, SECOND = 4_300_001, 4_300_002  # over the highest number a process can have
+
+
+def keeps_the_lock(fake, table):
+    table.keeps = os.open(fake.path("run/sessions"), os.O_RDONLY)
+    fcntl.flock(table.keeps, fcntl.LOCK_EX)
+
+
+FAILS = {
+    "nothing": lambda patch, table, fake: None,
+    "its place cannot be emptied": lambda patch, table, fake: fails_for(patch, 1, 999),
+    "its socket cannot be taken away": lambda patch, table, fake: cannot_go(patch, 1),
+    "its program does not end": lambda patch, table, fake: table.held.add(FIRST),
+    "killed before its number": lambda patch, table, fake: None,
+    "what is its own cannot be read": lambda patch, table, fake: table.unread.add(
+        FIRST
+    ),
+    "the lock of the sockets is kept": lambda patch, table, fake: keeps_the_lock(
+        fake, table
+    ),
+}
+
+
+@pytest.mark.parametrize("later", [0, 1, 2, 3, 4, 8], ids=lambda n: f"{n} looks later")
+@pytest.mark.parametrize("what", FAILS)
+def test_what_fails_for_one_session_is_its_own(
+    fake, every, monkeypatch, tmp_path_factory, what, later
+):
+    """Against a second one, killed some looks later, and one that is open. The place of
+    the second is free after as many looks as if it were alone, four, and an agent that
+    starts again finds the one that is open."""
+    began, took = [], []
+    with monkeypatch.context() as patch:
+        table = Table(patch)
+        number = 0 if what == "killed before its number" else AUDIT + 1
+        first, second, (_, live) = (
+            session(fake, every, 1, number),
+            session(fake, every, 2, AUDIT + 2),
+            session(fake, every, 99, AUDIT + 99),
+        )
+        kill(*first)
+        if number:
+            table.of[FIRST] = number
+        FAILS[what](patch, table, fake)
+
+        def killed_now():
+            kill(*second)
+            table.of[SECOND] = AUDIT + 2
+            began.append(table.looks)
+
+        def sleeps(seconds):
+            table.now += seconds
+            if not began and (table.looks == later or not every.left()):
+                killed_now()
+            elif began and 2 not in every.left():
+                took.append(table.looks - began[0])
+                raise Enough
+            assert table.looks < 40, "it is not free"
+
+        patch.setattr(cleaner.time, "sleep", sleeps)
+        if not later:
+            killed_now()
+        with pytest.raises(Enough):
+            while cleaner.reap(fake.machine, lambda text: None) == 0:
+                killed_now()  # nothing was left of the first one
+    stay = {
+        "its socket cannot be taken away": {1},
+        "the lock of the sockets is kept": {1, 2},
+    }
+    # Signals wait beside one that is nearly free, whether something fails for it or
+    # not: until its third look that found nothing, and never after.
+    assert 4 <= took[0] <= 4 + {2: 2, 3: 1}.get(later, 0)
+    assert ways_back(fake) == {99} | stay.get(what, set())
+    short = tmp_path_factory.mktemp("s") / "s"
+    assert is_taken_back(fake, live, monkeypatch, short)
+    if table.keeps:
+        os.close(table.keeps)
+
+
+@pytest.mark.parametrize("which", [1, 2, 3])
+def test_a_socket_that_stays_stops_no_other(fake, every, monkeypatch, which):
+    """Wherever the directory lists it."""
+    for number in (1, 2, 3):
+        kill(*session(fake, every, number, 0))
+    cannot_go(monkeypatch, which)
+    with pytest.raises(PermissionError):
+        wayback.sweep(fake.machine)
+    assert ways_back(fake) == {which}
+
+
+def test_it_rests_while_a_place_always_fails(fake, every, monkeypatch):
+    """Nothing is left of that session, which is no reason to look all the time: its
+    pause grows to half a minute."""
+    kill(*session(fake, every, 1, AUDIT + 1))
+    table = Table(monkeypatch)
+    fails_for(monkeypatch, 1, 999)
+    assert cleaner.reap(fake.machine, lambda text: None) == 1
+    assert max(table.pauses) == pytest.approx(cleaner.REST_MOST, abs=0.1)
+    assert table.looks < 45
+
+
+@pytest.mark.parametrize("waits", ["nobody", "one that ends", "one that never ends"])
+def test_a_place_that_fails_for_ten_minutes(fake, every, monkeypatch, waits):
+    """Systemd starts the program again then, for an update can have corrected it since:
+    when the others wait for nothing more, and after an hour at the latest."""
+    kill(*session(fake, every, 1, AUDIT + 1))
+    second = session(fake, every, 2, AUDIT + 2)
+    lines, left = [], []
+
+    def does(number, each):
+        left.append((looks.now, set(every.left())))
+        if looks.now > 550 and waits != "nobody" and 2 not in every.left():
+            if not left[-2][1] & {2}:
+                kill(*second) if not killed_at else None
+                killed_at.append(looks.now)
+        never = waits == "one that never ends" or looks.now < 700
+        return each - ({AUDIT + 2} if never else set())
+
+    killed_at = []
+    looks = Looks(monkeypatch, does, still=True)
+    fails_for(monkeypatch, 1, 9999)
+    assert cleaner.reap(fake.machine, lines.append) == 1
+    if waits == "nobody":
+        assert 600 <= looks.now < 631
+    elif waits == "one that ends":
+        assert 700 <= looks.now < 731 and every.left() == {1: {AUDIT + 1}}
+    else:
+        assert 3600 <= looks.now < 3631 and set(every.left()) == {1, 2}
+    assert "Input/output error" in lines[0] and "begun again" in lines[-1]
+    assert sum("to empty place 1 fails" in line for line in lines) == 1
 
 
 @pytest.mark.parametrize("then", ["it is open", "it was killed too"])
@@ -317,7 +557,8 @@ def test_a_way_back_that_cannot_be_taken_away(fake, every, monkeypatch):
     looks.in_a_pause = meanwhile
     assert cleaner.reap(fake.machine, lines.append) == 0
     assert seen == [((0, 0, 0), {1})] and ways_back(fake) == set()
-    assert "KeyError" in lines[0] and "nothing is left" in lines[1] and len(lines) == 2
+    fails, ended, works = lines
+    assert "KeyError" in fails and "ended" in ended and "works now" in works
 
 
 def fails_for(monkeypatch, name, times):
@@ -336,43 +577,50 @@ def fails_for(monkeypatch, name, times):
 
 
 def test_a_place_that_could_not_be_emptied_once(fake, every, monkeypatch):
-    """Nobody has to ask again: it is tried again as after any other error."""
+    """Nobody has to ask again: it is tried again in the next turn."""
     kill(*session(fake, every, 1, AUDIT))
     Looks(monkeypatch, lambda number, each: set(each))
     tried, lines = fails_for(monkeypatch, 1, 1), []
     assert cleaner.reap(fake.machine, lines.append) == 0
     assert every.left() == {} and ways_back(fake) == set()
-    assert tried == pytest.approx([0, 10])
-    assert "Input/output error" in lines[0] and len(lines) == 3
+    assert tried == pytest.approx([0, 0.01])
+    fails, works, ended = lines
+    assert "Input/output error" in fails and "works now" in works and "ended" in ended
 
 
-@pytest.mark.parametrize("what", ["it is not emptied", "it is not said"])
-def test_a_place_that_always_fails_delays_no_other(fake, every, monkeypatch, what):
-    """The first one fails, the second is given back in the same look. The next try has
-    its pause: one that always fails costs a look every ten seconds."""
-    for number in (1, 2):
+def test_a_place_that_failed_and_that_somebody_else_emptied(fake, every, monkeypatch):
+    kill(*session(fake, every, 1, AUDIT))
+    looks = Looks(monkeypatch, lambda number, each: set(each), still=True)
+    fails_for(monkeypatch, 1, 999)
+    looks.in_a_pause = lambda now: now < 30 or os.truncate(fake.path("run/places/1"), 0)
+    assert cleaner.reap(fake.machine, lambda text: None) == 0
+    assert 30 <= looks.now < 32
+
+
+@pytest.mark.parametrize("who", ["the look", "nobody can look"])
+def test_a_place_that_cannot_be_said_late(fake, every, monkeypatch, who):
+    """The others say it all the same, whichever comes first."""
+    for number in (1, 2, 3):
         kill(*session(fake, every, number, AUDIT + number))
-    first = next(iter(every.left()))  # as the directory lists them
-    freed, lines = [], []
+    middle, real = list(every.left())[0], Places.say_late
+
+    def say_late(self, number):
+        if number == middle:
+            raise OSError(28, "No space left on device")
+        real(self, number)
+
+    monkeypatch.setattr(Places, "say_late", say_late)
 
     def does(number, each):
-        freed.append((looks.now, set(every.left())))
-        return set(each) if what == "it is not emptied" else each - {AUDIT + first}
+        if who == "nobody can look":
+            raise KeyError("ours")
+        return each if looks.now > 100 else set()
 
+    seen = []
     looks = Looks(monkeypatch, does)
-    if what == "it is not emptied":
-        fails_for(monkeypatch, first, 999)
-    else:
-        monkeypatch.setattr(cleaner, "MINUTE", 0.0)  # late at once
-
-        def fails(self, number):
-            raise OSError(5, "Input/output error")
-
-        monkeypatch.setattr(Places, "say_late", fails)
-    assert cleaner.reap(fake.machine, lines.append) == 1
-    assert freed[:2] == [(0, {1, 2}), (pytest.approx(10), {first})]
-    assert looks.now == pytest.approx(600) and looks.made == 61
-    assert sum("ended" in line for line in lines) == 1
+    looks.in_a_pause = lambda now: now > 90 and seen.append(every.count())
+    cleaner.reap(fake.machine, lambda text: None)
+    assert seen[0] == (3, 3, 2)
 
 
 def test_it_leaves_when_two_are_there(fake, every, monkeypatch):
@@ -488,15 +736,27 @@ def test_ten_minutes_since_the_last_one_that_worked(fake, every, monkeypatch):
     assert looks.now > 1300 and sum("tried again" in line for line in lines) == 2
 
 
-def test_the_ways_back_cannot_be_looked_at(fake, monkeypatch):
-    """The same, when nothing is left in the places."""
+def test_the_sockets_alone_cannot_be_looked_at(fake, monkeypatch):
+    """No place is left, and nobody asks again: it goes on, without a look at the
+    processes."""
     lines = []
     looks = Looks(monkeypatch, None)
     looks.pauses.append(0.0)
     agent = fake.accounts.pop("fivenines")
     looks.in_a_pause = lambda now: now < 30 or fake.accounts.update(fivenines=agent)
     assert cleaner.reap(fake.machine, lines.append) == 0
-    assert "KeyError" in lines[0] and "again" in lines[1] and len(lines) == 2
+    assert "KeyError" in lines[0] and "works now" in lines[1] and len(lines) == 2
+
+
+def test_a_socket_that_stays_when_no_place_is_left(fake, every, monkeypatch):
+    """After ten minutes it is another program's turn, as for a place."""
+    kill(*session(fake, every, 1, 0))
+    looks, lines = Looks(monkeypatch, None), []
+    looks.pauses.append(0.0)
+    cannot_go(monkeypatch, 1)
+    assert cleaner.reap(fake.machine, lines.append) == 1
+    assert 600 <= looks.now < 631 and ways_back(fake) == {1}
+    assert "Operation not permitted" in lines[0] and "begun again" in lines[1]
 
 
 def test_two_at_most_when_the_error_stays(fake, every):

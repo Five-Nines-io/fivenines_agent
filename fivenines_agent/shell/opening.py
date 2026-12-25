@@ -293,7 +293,7 @@ class Opening:
             if place is None:
                 raise self._full(ready.places.count())
             opened = self._accept(ready.offer, message)
-            place.add(user=opened.account.user, session=self._session)
+            place.add(user=opened.account.user)
             way_back = WayBack(self._machine, self._session)
         except (Stop, Refused, Unusable, OSError, KeyError) as error:
             if place:

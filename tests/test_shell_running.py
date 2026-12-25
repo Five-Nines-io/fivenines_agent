@@ -820,6 +820,28 @@ def test_what_is_not_recorded_is_still_read(fake, agent, lock, monkeypatch):
     nothing_is_left(fake)
 
 
+def test_what_was_shown_before_the_close_is_recorded_whole(
+    fake, agent, lock, monkeypatch
+):
+    """The store is full, so nobody read the terminal when the person closed. What it
+    held then is in the recording. What comes after is left out, under its mark."""
+    works(agent, lock)
+    monkeypatch.setattr(Session, "_store_is_full", property(lambda self: True))
+    open(lock + ".say", "w").close()
+    wait_for(lambda: not os.path.exists(lock + ".say"))
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    open(lock + ".more", "w").close()
+    open(lock + ".go", "w").close()
+    agent.end()
+    assert os.path.exists(lock + ".done")
+    verdict, text = agent.store.verdict()[:2]
+    assert verdict == "whole" and text.count(b"said while it works") == 1
+    assert text.count(b"output_left_out") == 1 and text.count(b"more") < 25_000
+    assert text.index(b"said while it works") < text.index(b"output_left_out")
+    nothing_is_left(fake)
+
+
 @pytest.mark.parametrize("broken", [False, True], ids=["a close", "an error of ours"])
 def test_much_is_said_while_a_look_is_slow(fake, agent, lock, monkeypatch, broken):
     """It is read between two looks, as it comes. Or each piece waits for a look, and
@@ -1116,6 +1138,28 @@ def test_the_lock_is_looked_at_when_nothing_happens(agent, monkeypatch):
     monkeypatch.setattr(running.Running, "_holders", lambda *_: looks.append(1) or {})
     monkeypatch.setattr(relayed.Relayed, "next_time", lambda self: running.NEVER)
     wait_for(lambda: len(looks) > 5)
+
+
+def test_what_is_typed_does_not_wait_for_each_look(fake, agent, monkeypatch):
+    """A look that takes longer than the time between two: the next one counts from its
+    end, and what is typed goes in meanwhile, not one piece for each look."""
+    monkeypatch.setattr(running, "LOCKS_EVERY", 0.2)
+    agent.open()
+    took, looks = fake.path("run/took"), []
+    agent.type("typed", f"stty -echo; head -c 65536 > {took}\n".encode())
+    wait_for(lambda: os.path.exists(took))
+
+    def slow(*_):
+        looks.append(1)
+        time.sleep(0.25)
+        return {}
+
+    monkeypatch.setattr(running.Running, "_holders", slow)
+    wait_for(lambda: looks)
+    for _ in range(2):
+        agent.type("typed", (b"x" * 63 + b"\n") * 512)
+    wait_for(lambda: os.stat(took).st_size == 65536)
+    assert len(looks) < 65536 // running.WRITE_MOST // 2, looks
 
 
 def test_the_idle_clock_stands_still_meanwhile(agent, lock, monkeypatch):

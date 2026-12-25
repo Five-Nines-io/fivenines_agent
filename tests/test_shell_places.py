@@ -36,8 +36,8 @@ def places(run):
     return Places(run, run, os.getuid())
 
 
-def free(every, audit=77, ends=None):
-    return every.free(1, {audit}, ends)
+def free(every, audit=77):
+    return every.free(1, {audit})
 
 
 def text(run, number):
@@ -164,19 +164,20 @@ def test_nobody_takes_a_place_while_it_is_written_in(run, monkeypatch):
     assert tried == [False] and every.count() == (1, 1, 1)
 
 
-def test_nobody_takes_a_place_while_it_is_freed(run):
-    """It is emptied last: what is named after its session is taken away before, and
-    until then the place is not free."""
-    every, tried = places(run), []
-    killed(run, 1, 77, "session 0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\n")
+def test_nobody_takes_a_place_while_it_is_freed(run, monkeypatch):
+    """Whose it is, is read under its lock, and until it is empty it is not free."""
+    every, real, tried = places(run), os.ftruncate, []
+    killed(run, 1, 77)
 
-    def ends(session):
+    def ftruncate(fd, size):
         other = os.open(f"{run}/places/1", os.O_RDWR)
-        tried.append((session, module._lock(other), every.has_room(1)))
+        tried.append((module._lock(other), every.has_room(1)))
         os.close(other)
+        real(fd, size)
 
-    assert free(every, ends=ends) and every.has_room(1)
-    assert tried == [("0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64", False, False)]
+    monkeypatch.setattr(module.os, "ftruncate", ftruncate)
+    assert free(every) and every.has_room(1)
+    assert tried == [(False, False)]
 
 
 def test_one_that_only_looks_takes_no_place(run):

@@ -990,6 +990,20 @@ def test_a_place_that_is_nearly_free_does_not_wait_for_signals(monkeypatch):
     assert signals == [*range(100, 800)]
 
 
+def test_one_that_has_ended_is_not_nearly_free(monkeypatch):
+    """Nothing is left of the first, and it stays in the list, for its place cannot be
+    emptied: what is found of another is told at once, and there is a rest."""
+    there, signals = [], []
+    audits(monkeypatch, {5: AUDIT + 1})
+    runs(monkeypatch, lambda: there)
+    monkeypatch.setattr(processes, "signal_one", lambda *a: signals.append(a[0]) or 1)
+    ending = processes.Ending(processes.killed_session)
+    ended = [ending.look({AUDIT}) for _ in range(5)]
+    assert ended == [set(), set(), {AUDIT}, {AUDIT}, {AUDIT}] and ending.still
+    there.append(5)
+    assert ending.look({AUDIT, AUDIT + 1}) == {AUDIT} and signals == [5]
+
+
 def test_places_that_are_never_free_hold_up_no_signal(monkeypatch):
     """Two others, each with a new program at each second look: one of them is nearly
     free each time."""

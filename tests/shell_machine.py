@@ -30,6 +30,9 @@ if os.path.exists(sys.argv[1] + ".daemon"):
 print(f"pid={os.getpid()}=", flush=True)
 until = time.monotonic() + 60  # a test that failed never says it
 while not os.path.exists(sys.argv[1] + ".go") and time.monotonic() < until:
+    if os.path.exists(sys.argv[1] + ".say"):
+        print("said while" + " it works", flush=True)
+        os.unlink(sys.argv[1] + ".say")
     time.sleep(0.01)
 while os.path.exists(sys.argv[1] + ".after"):
     held.close()  # and it works on, without the lock

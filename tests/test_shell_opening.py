@@ -73,7 +73,7 @@ def test_a_session_that_opens(fake):
     ]
     with open(fake.path("run/places/1"), encoding="ascii") as f:
         said = f"pid {os.getpid()}\nkey {SEB}\nuser shell-seb\n"
-        assert f.read() == f"{said}session {reference.SESSION}\n"
+        assert f.read() == said
     # What comes after is the session's.
     assert agent.opening.next_time() == float("inf") and not agent.opening.over
     agent.opening.tick(1e9)
@@ -311,7 +311,7 @@ def test_a_place_that_is_free_in_time(fake, ask):
     fake.write("etc/shell/config", fake.config(max_sessions=1))
     every = killed(fake)
     # The cleaner needs a moment more than systemd's answer.
-    timer = threading.Timer(0.1, every.free, (1, {4_000_000_001}, None))
+    timer = threading.Timer(0.1, every.free, (1, {4_000_000_001}))
     ask.does = timer.start
     Agent(fake).hello()
     timer.join()
@@ -364,7 +364,7 @@ def test_a_systemd_that_takes_all_of_the_time(fake, ask):
     fake.write("etc/shell/config", fake.config(max_sessions=1))
     every = killed(fake)
     ask.answer = False
-    ask.does = lambda: time.sleep(0.3) or every.free(1, {4_000_000_001}, None)
+    ask.does = lambda: time.sleep(0.3) or every.free(1, {4_000_000_001})
     Agent(fake).hello()
 
 
