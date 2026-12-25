@@ -59,11 +59,21 @@ resources:
 
 nodeSelector:
   kubernetes.io/os: linux
-# A cluster can have control plane nodes only.
+# A cluster can have control plane nodes only. The other two: once its node is
+# found dead, the agent moves to another one after 30 seconds, not the 300 that
+# Kubernetes takes. A list of your own replaces this one: repeat them there.
 tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists
     effect: NoSchedule
+  - key: node.kubernetes.io/not-ready
+    operator: Exists
+    effect: NoExecute
+    tolerationSeconds: 30
+  - key: node.kubernetes.io/unreachable
+    operator: Exists
+    effect: NoExecute
+    tolerationSeconds: 30
 # The image is made for these two architectures. What you give is added to this,
 # but for nodeSelectorTerms of your own, which replace these: repeat the
 # architectures there if your cluster has others. "null" removes the rule, "{}"

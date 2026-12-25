@@ -174,6 +174,22 @@ def test_the_pod_has_no_more_than_it_needs(pod):
     assert control_plane in {taint["key"] for taint in pod["tolerations"]}
 
 
+def test_the_agent_leaves_a_dead_node_soon(pod):
+    """Kubernetes waits 300 seconds unless the pod says how long, and by then the
+    whole cluster reads as silent. In the manifest, and in the chart's settings."""
+    values = yaml.safe_load((ROOT / "kubernetes/chart/values.yaml").read_text())
+    for tolerations in (pod["tolerations"], values["tolerations"]):
+        leaves = {
+            taint["key"]: (taint["operator"], taint["tolerationSeconds"])
+            for taint in tolerations
+            if taint["effect"] == "NoExecute"
+        }
+        assert leaves == {
+            "node.kubernetes.io/not-ready": ("Exists", 30),
+            "node.kubernetes.io/unreachable": ("Exists", 30),
+        }
+
+
 def test_the_pod_goes_where_its_image_runs(pod):
     """Both, since a Windows node is amd64 too."""
     assert (pod["nodeSelector"], pod["affinity"]) == (LINUX, ARCHITECTURES)
