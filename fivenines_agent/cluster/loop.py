@@ -376,7 +376,7 @@ class Loop:
                 self._say("secret", str(e))
                 return started + MINUTE
             self._fine("secret")
-        elif self._secret in self._spent:
+        elif self._refused or self._secret in self._spent:
             self._replaced()
         self._save()
         reading = self._read()

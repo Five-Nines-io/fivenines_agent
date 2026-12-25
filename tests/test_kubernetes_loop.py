@@ -1461,7 +1461,7 @@ def test_a_secret_replaced_in_the_middle_of_the_hour(world):
 
 
 @pytest.mark.parametrize(
-    "refused, wait", [("401_unauthorized", HOUR)]
+    "refused, wait", [("401_unauthorized", HOUR), ("410_ignored", 24 * HOUR)]
 )
 def test_a_secret_replaced_right_before_the_next_try(world, refused, wait):
     """During the last sleep of the hour, or of the day."""
