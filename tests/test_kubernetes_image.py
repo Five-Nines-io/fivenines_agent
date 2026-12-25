@@ -897,6 +897,31 @@ def test_one_wrong_answer_of_each_does_not_replace_a_version(
     assert (registry / "it:1.2.3").read_bytes() == before
 
 
+@posix
+@pytest.mark.parametrize("silent", ["registry", "list"])
+def test_a_second_look_without_an_answer_publishes_nothing(
+    registry, monkeypatch, capsys, silent
+):
+    """Both said at first that the version is absent."""
+    looked = []
+
+    def sleep(seconds):
+        if seconds != 60:
+            return
+        looked.append(registry.asked())
+        if silent == "registry":
+            registry.instead = [BAD_GATEWAY] * 4
+        else:
+            (registry / "fail-list-tags").write_text("HTTP 502|4")
+
+    monkeypatch.setattr(images, "LATER", 60)
+    monkeypatch.setattr(images.time, "sleep", sleep)
+    assert _publish(registry) == 1
+    assert looked == [["1.2.3"]]
+    assert "::error::This version was not pushed: " in capsys.readouterr().out
+    assert _calls(registry, "copy") == []
+
+
 PAGE = b"<html>manifest unknown, MANIFEST_UNKNOWN</html>"
 # None: it closes without a word.
 SAYS_NOTHING = {
@@ -1862,6 +1887,30 @@ def test_the_release_publishes_its_version_and_both_images(tmp_path):
         "image/amd64.tar",
         "image/arm64.tar",
     ]
+
+
+@posix
+def test_the_run_says_what_it_published(tmp_path):
+    (step,) = [
+        step
+        for step in _steps(_workflow("kubernetes-image-publish.yml"), "publish")
+        if step.startswith("Say what was published\n")
+    ]
+    summary = tmp_path / "summary"
+    subprocess.run(
+        ["bash", "-e", "-c", _run(step)],
+        env={
+            "PATH": os.environ["PATH"],
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "GITHUB_REF_NAME": "v1.2.3",
+            "IMAGE": "ghcr.io/us/it",
+            "DIGEST": "sha256:0123",
+        },
+        check=True,
+    )
+    assert summary.read_text() == (
+        "Kubernetes agent: `ghcr.io/us/it:1.2.3@sha256:0123`\n"
+    )
 
 
 @posix

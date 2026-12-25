@@ -97,6 +97,10 @@ https://releases.fivenines.io/latest/kubernetes.yaml is the same thing for
 `https://releases.fivenines.io/vVERSION/kubernetes.yaml`. For a registry of your
 own, change its one `image:` line.
 
+Keep its namespace. The agent's rights on the cluster have one name: the file
+applied with another namespace gives them to the agent there and takes them from
+the first, and `kubectl delete` of the second does not give them back.
+
 The image and the chart carry a build provenance attestation. This file has
 none, and is not in the release's signed `SHA256SUMS`.
 
