@@ -83,17 +83,15 @@ the next `kubectl apply` of the manifest would take the field for one of its own
 
 **Each credential goes to one server.** Beside the secret, in the field `api-url` of the same Secret and in the same write, the
 agent keeps the address of the server that gave it; what installs the agent puts the server's address beside the key in the same
-way, or no `api-url` for fivenines.io. A credential whose address is not the one the agent reports to is never sent, at start as
-when a file is read again. Two spellings of one address (capitals, a slash at the end, the usual port) are the same.
+way, that of fivenines.io (`https://api.fivenines.io`) like any other. No address stands for one that is missing, neither in the
+agent nor in what installs it. A credential whose address is missing, or is not the one the agent reports to, is never sent, at
+start as when a file is read again. Two spellings of one address (capitals, a slash at the end, the usual port) are the same.
 
-- **The secret is another server's**: the agent calls no server, with no credential, and stays alive. It logs both addresses and
-  what to do, and looks again each minute.
+- **The secret is another server's, or has no `api-url`**: the agent calls no server, with no credential, not even with a secret
+  it had before, and stays alive. It logs both addresses and what to do, and looks again each minute.
 - **The key is another server's**: a person changed both, in one write. The agent sends nothing. After 2 minutes, in which the
   file may be the one that is late, it ends, so that Kubernetes starts it again with the new address.
-- **A secret without `api-url`**: a person put it there. It goes to the server the agent reports to, and its address is written
-  as soon as an answer of 1.1 shows that this server knows it.
-- The address of fivenines.io is kept like any other. A version of the agent that moves the default address must take the former
-  one for the same server, or every cluster installed before stops reporting.
+- **A person who gives the cluster a new secret** writes `secret` and `api-url` in one `patch`, as the agent does.
 
 - **Before it enrolls**, the agent tries a real write, under a key of its own in that Secret: an empty one would pass on a Secret
   that cannot be changed. Refused, it logs why and does not enroll.
@@ -130,7 +128,7 @@ when a file is read again. Two spellings of one address (capitals, a slash at th
   works without a restart.
 - **A 401 to `collect`** says that the cluster was deleted or revoked: a push again each hour, with the same secret. The agent
   never enrolls again by itself. A person can give the cluster a new secret from its page: the command there writes it in that
-  Secret and restarts the agent.
+  Secret, with the server's address, and restarts the agent.
 - **A 401 to an `enroll` with `reason: "copy"`** refuses the secret, not the key: the agent does as for a 401 to `collect`, and
   does not read the key's file.
 

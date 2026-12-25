@@ -40,7 +40,7 @@ class VaultError(Exception):
 
 
 class Elsewhere(VaultError):
-    """The Secret holds the secret that another server gave."""
+    """The Secret holds a secret, and not this server's address beside it."""
 
 
 class _NotASecret(VaultError):
@@ -58,21 +58,23 @@ def read_file(path):
         data = f.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise ValueError("too large")
-    return data.decode("ascii").strip()
+    return data.decode("utf-8").strip()
 
 
-def may_go(beside, url, unsaid):
+def may_go(beside, url):
     """Whether a credential may go to `url`. The one rule, for the enrollment key
     and for the cluster's secret: each goes to the server whose address stands
-    beside it, and nowhere else. `unsaid` is that server when no address does."""
+    beside it, and nowhere else: nowhere at all when no address does."""
     try:
-        return address(unsaid if beside is None else beside) == url
+        return beside is not None and address(beside) == url
     except ValueError:
         return False
 
 
 def shown(beside):
     """An address to log: what is not one can be anything."""
+    if beside is None:
+        return f"a server it does not name (no field {ADDRESS})"
     try:
         return address(beside)
     except ValueError:
@@ -88,19 +90,21 @@ def read_address(directory):
 
 
 def of_one_version(directory, read):
-    """read(), of files that Kubernetes mounts in `directory`. It replaces them
-    all at once, by a link, and the ones before go away: read again when that
-    came in the middle, so that no address is taken for another version's."""
+    """read() of the directory in which Kubernetes keeps one version of the files
+    it mounts in `directory`. It makes another, turns the link `..data` to it,
+    only then makes the links of new files, and deletes the one before. So never
+    read through those links, and read again when the version changed meanwhile:
+    a file that is missing may be one that it was deleting."""
     link = os.path.join(directory, "..data")
     while True:
-        version = os.path.realpath(link)
+        version = os.path.realpath(link) if os.path.islink(link) else directory
         try:
-            found = read()
+            found = read(version)
         except VaultError:
-            if os.path.realpath(link) == version:
+            if version in (directory, os.path.realpath(link)):
                 raise
         else:
-            if os.path.realpath(link) == version:
+            if version in (directory, os.path.realpath(link)):
                 return found
 
 
@@ -122,20 +126,18 @@ class Vault:
         # The version of the Secret its last answer showed; None when the last
         # write was refused or lost, and what it holds is not known any more.
         self._version = None
-        # The secret last found had no address beside it: a person put it there.
-        self.unsaid = False
 
     def read(self):
         """The cluster's secret, None when it has none: the file is there and
         empty, or is not there and MARK is."""
         return of_one_version(self._dir, self._read)
 
-    def _read(self):
+    def _read(self, directory):
         try:
-            secret = read_file(os.path.join(self._dir, "secret"))
-            beside = read_address(self._dir)
+            secret = read_file(os.path.join(directory, "secret"))
+            beside = read_address(directory)
         except (OSError, ValueError) as e:
-            if isinstance(e, FileNotFoundError) and self._marked():
+            if isinstance(e, FileNotFoundError) and self._marked(directory):
                 return None
             raise VaultError(
                 f"Cannot read the cluster's secret in {self._dir} "
@@ -152,23 +154,22 @@ class Vault:
         server of this agent, to which nothing is then sent."""
         if not secret:
             return None
-        if not may_go(beside, self._server, self._server):
+        if not may_go(beside, self._server):
             self._version = None  # save() never writes over this one
             fix = json.dumps({"stringData": {ADDRESS: self._server}})
             raise Elsewhere(
                 f"The cluster's secret is for {shown(beside)}, and this agent "
                 f"reports to {self._server}: nothing is sent. If that is the same "
-                f"server under a new address: kubectl -n {self._namespace} patch "
-                f"secret {self._name} -p '{fix}'. If not, give the agent its "
-                f"address back; to enroll in another server, delete the Secret "
-                f"{self._name} and install again"
+                f"server: kubectl -n {self._namespace} patch secret {self._name} "
+                f"-p '{fix}'. If not, give the agent its address back; to enroll "
+                f"in another server, delete the Secret {self._name} and install "
+                "again"
             )
-        self.unsaid = beside is None
         return secret
 
-    def _marked(self):
+    def _marked(self, directory):
         try:
-            return read_file(os.path.join(self._dir, MARK)) == MARKED
+            return read_file(os.path.join(directory, MARK)) == MARKED
         except (OSError, ValueError):
             return False
 
@@ -206,7 +207,6 @@ class Vault:
         if self._version is not None:
             try:
                 self._patch(values, deadline, self._version)
-                self.unsaid = False
                 return None
             except _Changed:
                 pass
@@ -221,7 +221,6 @@ class Vault:
             self._version = None
             return held
         self._patch(values, deadline, self._version)
-        self.unsaid = False
         return None
 
     def _try(self, now, deadline):
@@ -242,7 +241,7 @@ class Vault:
                 "cluster's secret: leaving it as it is"
             )
         if beside is not None:
-            beside = base64.b64decode(beside).decode("ascii", "replace")
+            beside = base64.b64decode(beside).decode("utf-8", "replace")
         return self._ours(secret, beside)
 
     def _patch(self, values, deadline, version=None):

@@ -14,6 +14,7 @@ enrolls it or pushes its state, and does what the answer says
 - Turns start on a grid, so the time a turn takes never moves the next one; a
   turn that runs into the next skips it.
 - Nothing is queued: a push that fails is dropped with its `seq`.
+- While the mounted Secret names another server, or none, nothing is sent.
 - What is logged never holds the text of an exception or of an answer.
 """
 
@@ -30,7 +31,6 @@ from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
 from fivenines_agent.cluster import door
 from fivenines_agent.cluster.door import MINUTE, NoAnswer
-from fivenines_agent.cluster.settings import DEFAULT_SERVER
 from fivenines_agent.cluster.vault import (
     Elsewhere,
     Vault,
@@ -191,6 +191,7 @@ class Loop:
         # gave way to another one. The mounted file can still hold one of them,
         # which nobody put there since.
         self._spent = set()
+        self._elsewhere = False  # the Secret names another server: nothing goes
         # The secret the server gave last, when another one found in the Secret
         # serves instead: another agent can have put it there, already replaced.
         self._set_aside = None
@@ -367,16 +368,22 @@ class Loop:
 
     def _turn(self, started):
         """Read, then call. When the next turn is due."""
-        key = None
-        if self._secret is None:
-            try:
-                self._secret = self._vault.read()
-                key = self._key() if self._secret is None else None
-            except VaultError as e:
+        key, unknown = None, self._secret is None
+        try:
+            secret = self._vault.read()
+            if unknown:
+                self._secret = secret
+                key = self._key() if secret is None else None
+        except VaultError as e:
+            # Without its file, the agent goes on with the secret in memory.
+            if unknown or isinstance(e, Elsewhere):
                 self._say("secret", str(e))
+                self._elsewhere = True
                 return started + MINUTE
+        if unknown or self._elsewhere:
             self._fine("secret")
-        elif self._refused or self._secret in self._spent:
+        self._elsewhere = False
+        if not unknown and (self._refused or self._secret in self._spent):
             self._replaced()
         self._save()
         reading = self._read()
@@ -393,22 +400,23 @@ class Loop:
         path, url = self.settings.key_file, self.settings.url
         directory = os.path.dirname(path)
 
-        def read():
+        def read(version):
             try:
-                return read_file(path), read_address(directory)
+                key = read_file(os.path.join(version, os.path.basename(path)))
+                return key, read_address(version)
             except (OSError, ValueError) as e:
                 raise VaultError(
                     f"Cannot read the enrollment key in {path} ({type(e).__name__})"
                 ) from None
 
         key, beside = of_one_version(directory, read)
-        if not may_go(beside, url, DEFAULT_SERVER):
+        if not may_go(beside, url):
             now = self._clock.monotonic()
             if self._moved_since is None:
                 self._moved_since = now
-            there = shown(DEFAULT_SERVER if beside is None else beside)
             why = (
-                f"The enrollment key is for {there}, and this process reports to {url}"
+                f"The enrollment key is for {shown(beside)}, and this process "
+                f"reports to {url}"
             )
             if now - self._moved_since < MOVED_SECONDS:
                 raise VaultError(f"{why}: not enrolling")
@@ -496,8 +504,6 @@ class Loop:
             if known:
                 self._spent.discard(credential)
                 self._set_aside = None
-                # Now that its server is known, its address goes beside it.
-                self._unsaved = self._unsaved or self._vault.unsaid
             elif known is False and self._set_aside is not None:
                 order = self._take_back()
         if order.secret is None:
@@ -526,6 +532,8 @@ class Loop:
         return max(due, now + order.retry_after) if order.retry_after else due
 
     def _push(self, started, reading):
+        if self._elsewhere:
+            return started + MINUTE  # _patch said why
         if self._uid is None:
             self._say(
                 "cluster",
@@ -635,6 +643,10 @@ class Loop:
             result = self._bounded(
                 "The write of the Secret", call, PATCH_SECONDS + CALL_GRACE
             )
+        except Elsewhere as e:
+            self._elsewhere = True
+            self._say("secret", str(e))
+            return _FAILED
         except (VaultError, _Stuck) as e:
             self._say("write", str(e))
             return _FAILED

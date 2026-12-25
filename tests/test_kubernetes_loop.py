@@ -2379,12 +2379,12 @@ def test_a_key_without_this_address_is_never_sent(world, beside):
     assert world.api.submitted == []
 
 
-def test_a_key_alone_is_for_the_default_server():
-    ours = settings.address(settings.DEFAULT_SERVER)
-    assert ours == "https://api.fivenines.io:443"
-    assert settings.DEFAULT_SERVER == loop.DEFAULT_SERVER == env.api_url()
-    assert vault.may_go(None, ours, settings.DEFAULT_SERVER)
-    assert not vault.may_go(None, ours, ELSEWHERE)
+def test_a_credential_without_an_address_goes_nowhere():
+    """The Linux agent has a default server. This one has none."""
+    assert not vault.may_go(None, settings.address(env.api_url()))
+    for path in (ROOT / "fivenines_agent/cluster").glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "api_url(" not in text and '"api.fivenines.io' not in text, path
 
 
 @pytest.mark.parametrize(
@@ -2399,6 +2399,8 @@ def test_a_key_alone_is_for_the_default_server():
         ("https://monitoring.example.com:8443", False),
         ("https://monitoring.example.com.example.net", False),
         ("https://monitoring.example.org", False),
+        ("https://m\u00f6nitoring.example.com", False),
+        ("https://\u2603\u00df.example.com", False),
         ("https://user@monitoring.example.com", False),
         ("https://monitoring.example.com/other", False),
         ("", False),
@@ -2407,7 +2409,7 @@ def test_a_key_alone_is_for_the_default_server():
 def test_one_address_has_many_spellings(world, tmp_path, beside, same):
     """For the key as for the secret."""
     url = settings.address("https://monitoring.example.com")
-    assert vault.may_go(beside, url, ELSEWHERE) is same
+    assert vault.may_go(beside, url) is same
     world.api.field("secret", OLD)
     world.api.field("api-url", beside)
     world.api.sync()
@@ -2457,49 +2459,67 @@ def test_the_probe_of_an_agent_that_says_nothing_is_green(world):
     assert max(b - a for a, b in zip(touched, touched[1:])) <= loop.SLICE
 
 
-def test_an_upgrade_that_loses_the_address_sends_nothing(world):
-    """The agent would report to the default server, with a secret of another."""
-    kept_for(world, world.stub.url)
-    ours = settings.address(settings.DEFAULT_SERVER)
-    world.settings = world.settings._replace(url=ours)
-    world.start()
+def new_key(world, secret, address=None):
+    """The command of a cluster's page: both fields, or the secret alone."""
+    world.api.field("secret", secret)
+    if address:
+        world.api.field("api-url", address)
+    else:
+        world.api.data.pop("api-url", None)
+        (world.api.mounted / "api-url").unlink()
+    world.api.sync()
+
+
+@pytest.mark.parametrize("address", [ELSEWHERE, None])
+@pytest.mark.parametrize("again", [False, True])
+def test_a_secret_of_another_server_stops_all(world, address, again):
+    """Pasted under a process that still reports to the one before."""
+    world.hold()
+    at(world, {90: lambda: new_key(world, OTHER, address)})
+    world.run(100)
+    assert len(world.calls) == 2
+    if again:
+        world.start()
     assert world.run(HOUR) == []
-    [said] = set(texts(world))
-    assert ours in said and world.stub.url in said
+    [said] = set(texts(world, "error"))  # again each hour
+    there = address or "a server it does not name (no field api-url)"
+    assert f"secret is for {there}, and" in said and world.stub.url in said
+    # The two agree: it goes on by itself.
+    new_key(world, OLD, world.stub.url)
+    assert world.run(MINUTE + 1)[0][1] == "collect"
+    assert {credential for *_, credential in world.calls} == {OLD}
+
+
+@pytest.mark.parametrize(
+    "refused, wait", [("401_unauthorized", HOUR), ("410_ignored", 24 * HOUR)]
+)
+def test_the_end_of_a_wait_sends_nothing_to_the_server_before(world, refused, wait):
+    world.hold()
+    world.stub.answer("collect", refused, times=1)
+    at(world, {100: lambda: new_key(world, OTHER, ELSEWHERE)})
+    assert world.run(wait + HOUR) == [(0, "collect")]
+    new_key(world, OLD, world.stub.url)
+    assert world.run(MINUTE + 1)[0][1] == "collect"
+
+
+def test_an_address_with_an_accent(world):
+    """The same one in the file, in the API's answer and in the environment."""
+    accented = "https://m\u00fcnchen.example"
+    assert settings.address(accented) == "https://xn--mnchen-3ya.example:443"
+    world.api.field("secret", OLD)
+    world.api.field("api-url", accented)
+    world.api.sync()
+    kept = vault.Vault(world.settings._replace(url=settings.address(accented)))
+    assert kept.read() == kept.try_write(WHEN, 10) == OLD
 
 
 def test_another_secret_for_the_same_server_is_used(world):
-    """"New key", in the cluster's settings, writes the field `secret` alone."""
     world.hold()
     world.stub.revoke()
     world.stub.add_cluster(OTHER)
-
-    def new_key():
-        world.api.field("secret", OTHER)
-        world.api.sync()
-
-    at(world, {100: new_key})
+    at(world, {100: lambda: new_key(world, OTHER, world.stub.url)})
     assert world.run(121) == [(0, "collect"), (120, "collect")]
     assert world.calls[-1][2] == OTHER
-
-
-def test_a_secret_put_there_without_an_address_gets_it_once_known(world):
-    world.hold()
-    del world.api.data["api-url"]
-    (world.api.mounted / "api-url").unlink()
-    world.stub.answer("collect", "401_unauthorized", times=1)
-    world.run(1)
-    assert "api-url" not in world.api.data  # this server did not know it
-    world.run(1)
-    assert world.answers()[-1] == "collect_200_stored"
-    assert "api-url" not in world.api.data
-    world.run(MINUTE + 1)
-    kept = base64.b64decode(world.api.data["api-url"]).decode()
-    assert kept == world.stub.url and world.api.held() == OLD
-    writes = len(world.api.patches)
-    world.api.sync()
-    world.run(10 * MINUTE)
-    assert len(world.api.patches) == writes
 
 
 def test_a_secret_of_another_server_found_while_enrolling_stays(world):
@@ -2522,9 +2542,15 @@ def test_a_secret_of_another_server_is_never_written_over(world):
             world.api.before = lambda: None
 
     world.api.before = meanwhile
-    calls = world.run(181)
-    assert [call for _, call in calls] == ["enroll"] + ["collect"] * 4
-    assert world.api.held() == OTHER and world.calls[-1][2] != OTHER
+    assert world.run(HOUR) == [(0, "enroll")]
+    assert world.api.held() == OTHER
+    # The one it was given is still there, in memory, once they agree.
+    given = world.stub.secrets()[0]
+    world.api.field("api-url", world.stub.url)
+    world.api.field("secret", "")
+    world.api.sync()
+    assert world.run(MINUTE + 1)[0][1] == "collect"
+    assert world.api.held() == world.calls[-1][2] == given
 
 
 def test_a_refused_secret_does_not_give_way_to_one_of_another_server(world):
@@ -2549,31 +2575,40 @@ def test_an_address_that_is_no_text_is_no_address(world):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Kubernetes mounts by links")
-@pytest.mark.parametrize("fails", [False, True])
-def test_two_files_are_read_of_one_version(tmp_path, fails):
-    """Kubernetes replaces them all at once, by a link."""
-    link = tmp_path / "..data"
+@pytest.mark.parametrize("missing", ["links", "file"])
+@pytest.mark.parametrize("which", ["key", "secret"])
+def test_two_files_are_read_of_one_version(world, monkeypatch, which, missing):
+    """As Kubernetes changes them: another directory, the link `..data` to it,
+    then the links of new files. What a version lacks is not what it has lost."""
+    directory = world.key_file.parent / "mounted"
 
-    def mount(version):
-        (tmp_path / version).mkdir()
-        for name in ("key", "api-url"):
-            (tmp_path / version / name).write_text(version)
-        (tmp_path / "new").symlink_to(version)
-        (tmp_path / "new").replace(link)
+    def mount(version, credential):
+        (directory / version).mkdir(parents=True)
+        (directory / version / which).write_text(credential)
+        (directory / version / "api-url").write_text(world.stub.url)
+        (directory / "new").symlink_to(version)
+        (directory / "new").replace(directory / "..data")
 
-    mount("one")
-    versions = iter(["two", None])
+    mount("..1", OTHER)
+    (directory / which).symlink_to(f"..data/{which}")  # that of api-url comes last
+    real, turned = vault.read_address, []
 
-    def read():
-        key = vault.read_file(link / "key")
-        version = next(versions)
-        if version:
-            mount(version)
-            if fails:
-                raise vault.VaultError("the file before is gone")
-        return key, vault.read_file(link / "api-url")
+    def read_address(version):
+        if missing == "file" and not turned:
+            turned.append(True)
+            mount("..2", OLD)
+            (directory / "..1/api-url").unlink()  # the one before is being deleted
+        return real(version)
 
-    assert vault.of_one_version(str(tmp_path), read) == ("two", "two")
+    for module in (vault, loop):
+        monkeypatch.setattr(module, "read_address", read_address)
+    if which == "key":
+        world.settings = world.settings._replace(key_file=str(directory / which))
+    else:
+        world.settings = world.settings._replace(secret_dir=str(directory))
+    world.start()
+    found = world.loop._key() if which == "key" else world.loop._vault.read()
+    assert found == (OLD if missing == "file" else OTHER)
 
 
 # The settings
@@ -2607,6 +2642,7 @@ def environ(tmp_path):
             NODE_NAME="shop-1",
             KUBERNETES_SERVICE_HOST="192.0.2.1",
             SERVICE_ACCOUNT_DIR=str(tmp_path),
+            API_URL="https://api.fivenines.io",
         )
         yield os.environ
 
@@ -2759,12 +2795,6 @@ def test_an_authority_that_cannot_be_used(environ, tmp_path, content):
         settings.from_env()
 
 
-def test_an_authority_without_a_server_of_its_own_is_ignored(environ, capfd):
-    environ["API_CA_FILE"] = "/nowhere"
-    assert settings.from_env().url == "https://api.fivenines.io:443"
-    assert "API_CA_FILE is ignored" in capfd.readouterr().out
-
-
 def test_an_authority_only_adds_to_the_usual_ones(environ, tmp_path):
     _certificate(tmp_path)
     usual = settings.from_env().tls.get_ca_certs(binary_form=True)
@@ -2774,7 +2804,7 @@ def test_an_authority_only_adds_to_the_usual_ones(environ, tmp_path):
     assert usual and set(usual) <= set(found.get_ca_certs(binary_form=True))
 
 
-@pytest.mark.parametrize("name", ["NODE_NAME", "KUBERNETES_SERVICE_HOST"])
+@pytest.mark.parametrize("name", ["API_URL", "NODE_NAME", "KUBERNETES_SERVICE_HOST"])
 def test_a_setting_that_is_missing(environ, name):
     del environ[name]
     with pytest.raises(ValueError, match=name):

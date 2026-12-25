@@ -7,7 +7,6 @@ from typing import NamedTuple
 
 import certifi
 
-from fivenines_agent.env import api_url
 from fivenines_agent.server_address import (
     add_authorities,
     check_settings,
@@ -16,10 +15,6 @@ from fivenines_agent.server_address import (
 
 # The one setting that weakens a check, off by default.
 SKIP_VERIFY = "KUBELET_INSECURE_SKIP_VERIFY"
-
-# Where an agent reports when nobody says it, as env.api_url() has it. It is kept
-# beside each cluster's secret: a version that moves it must know this one too.
-DEFAULT_SERVER = "api.fivenines.io"
 
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 TEXT_MAX = 255
@@ -91,8 +86,16 @@ def from_env():
 
 def _server():
     """(API_URL as address() spells it, the authorities its certificate is
-    checked against), as the Linux agent reads API_URL and API_CA_FILE."""
-    url = address(api_url())
+    checked against), as the Linux agent reads API_URL and API_CA_FILE. But no
+    address is fivenines.io's here: one that was lost would send it the key of
+    another server."""
+    given = os.environ.get("API_URL")
+    if given is None:
+        raise ValueError(
+            "API_URL is not set: the address of the Fivenines server, "
+            "https://api.fivenines.io for fivenines.io"
+        )
+    url = address(given)
     check_settings()
     tls = ssl.create_default_context(cafile=certifi.where())
     add_authorities(tls)
