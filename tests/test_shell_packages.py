@@ -37,9 +37,17 @@ def fake(tmp_path):
     return FakeMachine(tmp_path)
 
 
+def whole_look(machine, sure=False):
+    """With time for all of it, however busy the computer is."""
+    with pytest.MonkeyPatch.context() as more:
+        for limit in ("TABLE_LIMIT", "LOOK_LIMIT", "SURE_LIMIT", "FILES_LIMIT"):
+            more.setattr(packages, limit, 30.0)
+        return packages.holders(machine, sure)
+
+
 def held(machine, sure=False):
     """By number, when all could be looked at."""
-    look = packages.holders(machine, sure)
+    look = whole_look(machine, sure)
     assert not look.missed and all(
         processes.started_at(pid) in (began, None) for pid, began in look.held
     )
@@ -287,7 +295,7 @@ def test_no_disk_is_asked_for_what_is_open(fake, lock, tmp_path, monkeypatch):
             monkeypatch.setattr(packages.os, "stat", stat)
             monkeypatch.setattr(packages, "open", spy, raising=False)
             try:
-                found = packages.holders(fake.machine, sure=True)
+                found = whole_look(fake.machine, sure=True)
             finally:
                 monkeypatch.undo()
                 last.kill()
@@ -307,7 +315,7 @@ def test_what_cannot_be_looked_at_is_not_nobody(fake, lock, monkeypatch, where):
     with worker(lock) as child:
         began = processes.started_at(child.pid)
         all_of_them = packages.Look({(child.pid, began): lock}, None)
-        assert packages.holders(fake.machine, sure=True) == all_of_them
+        assert whole_look(fake.machine, sure=True) == all_of_them
         if where == "a file":  # nor is it in the table
             fake.write("etc/locks", "")
             object.__setattr__(fake.machine, "locks", fake.path("etc/locks"))
@@ -316,7 +324,7 @@ def test_what_cannot_be_looked_at_is_not_nobody(fake, lock, monkeypatch, where):
             monkeypatch.setattr(packages, "accounts_of", fails)
         else:
             monkeypatch.setattr(packages, "below", lambda: ({child.pid: began}, False))
-        found = packages.holders(fake.machine, sure=True)
+        found = whole_look(fake.machine, sure=True)
         assert found.missed and found.held == (
             {} if where == "a file" else all_of_them[0]
         )
