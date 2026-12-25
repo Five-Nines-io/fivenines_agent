@@ -137,8 +137,8 @@ $TickMargin = 120
 $HealthPoll = 5
 # Two looks further apart than $HealthGap: the machine was suspended or
 # restored from a snapshot, or its clock set forward, and the agent may not
-# have run meanwhile. The window ends that much later, $HealthGapsMax times at most
-# in each wait, a rollback's too. A clock set back, or forward then corrected,
+# have run meanwhile. The window ends nearly that much later, $HealthGapsMax times
+# at most in each wait, a rollback's too. A clock set back, or forward then corrected,
 # never leaves more than one whole window to wait.
 $HealthGap = 60
 $HealthGapsMax = 3
@@ -151,8 +151,8 @@ $CrashGapMax = 120
 # An end this long after a process that reported was last seen alive is that
 # process's: three looks ($HealthPoll), one of them slow.
 $SeenMargin = 15
-# How long a service that is stopping is waited for (the Linux updater's
-# number; WinSW gives the agent 10 seconds).
+# How long a service that is stopping is waited for (WinSW gives the agent 10
+# seconds).
 $StopWait = 120
 # A rollback waits this long for one tick of the version it restored.
 $RollbackWait = 300
@@ -2809,8 +2809,9 @@ function Invoke-Request {
             # A last record that says how this version failed is kept whole,
             # its time included: the agent may not have reported it yet
             # (#512). Not the host's or a mirror's failure of a later attempt
-            # (-UpdateNow, a new nonce), which reads as one tried again. Said
-            # once: the task comes back every five minutes.
+            # (-UpdateNow, a new nonce), which reads as one tried again; one
+            # that was interrupted is kept as it is. Said once: the task comes
+            # back every five minutes.
             $last = Get-StateValues "last"
             $said = $last["result"] -eq "rolled_back" -or $last["reason"] -eq "failed_before" -or
                 ($last["result"] -eq "failed" -and $last["reason"] -notin "download", "locked", "disk_space")
@@ -2826,7 +2827,7 @@ function Invoke-Request {
         # Noted before the try, so that a run cut short is not started again
         # by the same nonce (within the hour, for a version of the failed
         # set): one that cannot be noted ends the run here. The backoff's
-        # line stays, and the next wait goes on doubling from it.
+        # line stays, and the next wait can go on doubling from it.
         Write-StateText "retry_seen" ("nonce={0}`nat={1}`n" -f $Nonce, $now)
         Write-UpdaterLog ("{0} failed here before: retried (new retry nonce)" -f $Target)
     }

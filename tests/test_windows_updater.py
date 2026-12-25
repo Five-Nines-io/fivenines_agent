@@ -270,7 +270,8 @@ def test_request_rules():
         "(Get-Backoffs)[$Target]",
         "$failed.ContainsKey($Target)",
         "if ($waits -and -not $asked) { return }",
-        # Noted before the try: a nonce acts once, whatever cuts the run.
+        # Noted before the try: a nonce acts once within the hour, whatever
+        # cuts the run.
         noted,
         "Get-HighWater",
         "Invoke-Transaction -Target $Target",

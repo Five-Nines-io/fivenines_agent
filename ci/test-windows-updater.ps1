@@ -1470,7 +1470,7 @@ Check "a new retry nonce does not wait for the backoff, at most once an hour" {
         Assert-Equal ($script:Downloads.Count -gt $fetches) ($age -gt 0) "tried $age seconds after an earlier updater's retry"
     }
 }
-# Value: protects=one press of Retry never making two tries: the nonce of a try that ended no wait is noted, the hour not started, and so is one pressed during the pre-flight, which that try answers; fails_when=only a nonce that ended a wait is noted (the same one then ends the wait of its own try), or a note that cannot be written holds a try that needed none; why_new=the same nonce made a second try five minutes later; seam=as above; no_claim=none
+# Value: protects=one press of Retry never making two tries within the hour: the nonce of a try that ended no wait is noted, the hour not started, and so is one pressed during the pre-flight, which that try answers; fails_when=only a nonce that ended a wait is noted (the same one then ends the wait of its own try), or a note that cannot be written holds a try that needed none; why_new=the same nonce made a second try five minutes later; seam=as above; no_claim=none
 Check "the retry nonce of a try that ended no wait acts once too" {
     Reset-Machine
     Request-Version "1.9.9" "n1"
@@ -1518,7 +1518,7 @@ Check "a retry nonce on a failed version that also waits" {
     Assert-Equal $script:Downloads.Count $fetches "the same nonce did not wait"
     Assert-Equal (Read-StateText "retry_seen") $seen "the hour starts again on a nonce that waits"
 }
-# Value: protects=what a Retry never does: install a release withdrawn, replaced or below the oldest accepted version, or run when its nonce cannot be noted; and what it does on a release that works; fails_when=a nonce passes one of those checks, or a wait stays after the commit; why_new=the new way past the backoff; seam=msiexec and health scripted; no_claim=none
+# Value: protects=what a Retry never does: install a release withdrawn, replaced or below the oldest accepted version, or run when it needs its nonce noted and cannot; and what it does on a release that works; fails_when=a nonce passes one of those checks, or a wait stays after the commit; why_new=the new way past the backoff; seam=msiexec and health scripted; no_claim=none
 Check "a retry nonce installs only the version still asked for" {
     foreach ($case in @(
             { Remove-Item -LiteralPath (Join-Path $AgentConfigDir "update_request") -Force },
