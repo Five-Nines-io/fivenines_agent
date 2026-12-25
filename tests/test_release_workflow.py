@@ -992,8 +992,14 @@ def test_the_sudo_mail_parts_deal_every_image_out_once():
         assert sorted(dealt) == sorted(cases), parts
 
 
-_QUICK = {"lint", "shellcheck-scripts", "test-linux"}
-_PUBLISHING = {"pre-release", "release", "windows-e2e", "sync-to-r2"}
+_QUICK = {"lint", "shellcheck-scripts", "test-linux", "kubernetes-image"}
+_PUBLISHING = {
+    "pre-release",
+    "release",
+    "windows-e2e",
+    "sync-to-r2",
+    "publish-kubernetes-image",
+}
 
 
 def _jobs():

@@ -14,12 +14,13 @@ from urllib.parse import parse_qsl, urlsplit
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from fivenines_agent.cluster import kubelet
 from fivenines_agent.cluster.api import ApiServer
 from fivenines_agent.cluster.reading import KUBE_SYSTEM, PATHS, VERSION_PATH
 
+HANDSHAKE = 10  # seconds
 TOKEN = "example.service-account.token"
 CERTIFICATE_END = datetime.datetime(2099, 9, 14, 8, 12, 29, tzinfo=datetime.UTC)
 
@@ -29,8 +30,24 @@ def uid(name):
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
 
 
-def certificates(directory, address="127.0.0.1"):
-    """A CA and a server certificate for `address`, in `directory`."""
+def _key_usage(*allowed):
+    names = (
+        "digital_signature",
+        "content_commitment",
+        "key_encipherment",
+        "data_encipherment",
+        "key_agreement",
+        "key_cert_sign",
+        "crl_sign",
+        "encipher_only",
+        "decipher_only",
+    )
+    return x509.KeyUsage(**{name: name in allowed for name in names})
+
+
+def certificates(directory, *addresses):
+    """A CA and a server certificate for `addresses`, in `directory`, with all
+    that Python checks from 3.13 on (VERIFY_X509_STRICT)."""
     ca_key, key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example-ca")])
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example-api")])
@@ -45,8 +62,11 @@ def certificates(directory, address="127.0.0.1"):
             not_valid_before=start,
             not_valid_after=CERTIFICATE_END,
         )
-        for extension in extensions:
-            builder = builder.add_extension(extension, critical=False)
+        by = x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key())
+        its = x509.SubjectKeyIdentifier.from_public_key(public_key)
+        for extension in (*extensions, its, by):
+            critical = isinstance(extension, (x509.BasicConstraints, x509.KeyUsage))
+            builder = builder.add_extension(extension, critical)
         return builder.sign(ca_key, hashes.SHA256()).public_bytes(
             serialization.Encoding.PEM
         )
@@ -56,18 +76,50 @@ def certificates(directory, address="127.0.0.1"):
             ca_name,
             ca_key.public_key(),
             x509.BasicConstraints(ca=True, path_length=None),
+            _key_usage("key_cert_sign", "crl_sign"),
         )
     )
-    address = x509.IPAddress(ipaddress.ip_address(address))
+    names = [
+        x509.IPAddress(ipaddress.ip_address(it)) for it in addresses or ["127.0.0.1"]
+    ]
     (directory / "server.pem").write_bytes(
         key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         )
-        + certificate(name, key.public_key(), x509.SubjectAlternativeName([address]))
+        + certificate(
+            name,
+            key.public_key(),
+            x509.BasicConstraints(ca=False, path_length=None),
+            _key_usage("digital_signature"),
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            x509.SubjectAlternativeName(names),
+        )
     )
     (directory / "token").write_text(TOKEN + "\n", encoding="ascii")
+
+
+def over_tls(server, *certificate):
+    """Have `server` answer over TLS. The handshake of a connection is made on
+    the thread of that connection, in a limited time: a client that says nothing
+    holds neither the others nor the end of the server."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*certificate)
+    server.socket = context.wrap_socket(
+        server.socket, server_side=True, do_handshake_on_connect=False
+    )
+    answer = server.finish_request
+
+    def finish_request(request, address):
+        request.settimeout(HANDSHAKE)
+        request.do_handshake()
+        request.settimeout(None)
+        answer(request, address)
+
+    server.finish_request = finish_request
+    # Of a client that left, or that refused the certificate.
+    server.handle_error = lambda *_args: None
 
 
 class KubernetesApi:
@@ -81,20 +133,17 @@ class KubernetesApi:
     requests  (method, path, {query}, {headers}) of each request, in order
     """
 
-    def __init__(self, directory):
+    def __init__(self, directory, address="127.0.0.1"):
         self.directory = directory
         self.lists = {name: [] for name in PATHS}
         self.answers = {}
         self.summary = {"node": {"nodeName": "shop-1"}}
         self.forever = set()
         self.requests = []
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._server = ThreadingHTTPServer((address, 0), _Handler)
         self._server.daemon_threads = True
         self._server.api = self
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(directory / "server.pem")
-        self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
-        self._server.handle_error = lambda *_args: None
+        over_tls(self._server, directory / "server.pem")
         self._thread = threading.Thread(
             target=self._server.serve_forever, args=(0.02,), daemon=True
         )

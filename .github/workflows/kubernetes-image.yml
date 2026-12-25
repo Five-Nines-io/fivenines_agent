@@ -1,0 +1,153 @@
+name: Kubernetes Image
+
+# The image of the Kubernetes agent: built and tested for each architecture on
+# every run of build-release.yml, a draft's and a fork's included. Nothing here
+# can publish it: kubernetes-image-publish.yml does, for a release tag.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      # A run has one image for each architecture: a job that runs again takes
+      # the one an earlier attempt tested and kept, so that a version already
+      # published never gets other bytes. None is no error here; a download that
+      # fails is one.
+      - name: Take the image this run already has
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kubernetes-image-${{ matrix.arch }}
+          merge-multiple: true
+          path: image
+
+      - name: Build the image
+        id: build
+        run: |
+          mkdir -p image
+          if [ -n "$(ls -A image)" ]; then
+            echo "This run already has its image: no other is built"
+            exit 0
+          fi
+          sh ci/kubernetes-image.sh build "$ARCH" "image/$ARCH.tar"
+          echo "new=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check what it holds and how it starts
+        run: python ci/kubernetes_image.py check "image/$ARCH.tar" "$ARCH" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+      - name: List its components
+        run: |
+          sh ci/kubernetes-image.sh list "image/$ARCH.tar" "image/$ARCH.spdx.json"
+          python ci/kubernetes_image.py components "image/$ARCH.spdx.json"
+
+      - name: Install what plays the server and the cluster
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ":all:"
+        run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r ci/requirements/build-tools.txt
+          poetry install --no-interaction --only main,test
+
+      # Read-only, without a capability, in the 256 MiB the pod has.
+      - name: Enroll and push twice
+        run: |
+          sh ci/kubernetes-image.sh load "image/$ARCH.tar" kubernetes-image:test
+          poetry run python -m tests.kubernetes_image kubernetes-image:test --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: The same with the largest cluster a push can say
+        run: poetry run python -m tests.kubernetes_image kubernetes-image:test --summary "$GITHUB_STEP_SUMMARY" --largest
+
+      # Not named fivenines-agent-*: the release takes every such artifact.
+      - name: Keep the image for the release
+        if: steps.build.outputs.new == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kubernetes-image-${{ matrix.arch }}
+          path: image/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  # What the release does, to a registry of this machine's: the command that
+  # publishes would otherwise run for the first time on a release.
+  rehearsal:
+    name: Publish to a registry of its own
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NAME: localhost:5000/rehearsal
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download both images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kubernetes-image-*
+          merge-multiple: true
+          path: image
+
+      - name: Publish twice, then pull
+        run: |
+          sh ci/kubernetes-image.sh registry 5000
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
+          python3 ci/kubernetes_image.py publish "$NAME" "$version" image/amd64.tar image/arm64.tar 2> said | tee first ||
+            { cat said; exit 1; }
+          cat said
+          # A real registry says it as the program expects.
+          grep -x "The registry answered that it has no $version" said
+          # A release job that runs again finds its own bytes.
+          python3 ci/kubernetes_image.py publish "$NAME" "$version" image/amd64.tar image/arm64.tar | tee second
+          grep '^digest=sha256:' first
+          cmp first second
+          digest=$(sed -n 's/^digest=//p' first)
+          for arch in amd64 arm64; do
+            docker pull --platform "linux/$arch" "$NAME@$digest"
+          done
+          python3 ci/kubernetes_image.py public "$NAME" "$digest"
+        shell: bash
+
+      # Other bytes of the same length, which the registry still gives.
+      - name: Damage a layer, then publish again
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
+          arm64=$(sed -n 's/^arm64=//p' first)
+          layer=$(skopeo inspect --raw --tls-verify=false "docker://$NAME@$arm64" | jq -r '.layers[-1].digest | ltrimstr("sha256:")')
+          # shellcheck disable=SC2016
+          docker exec kubernetes-image-registry sh -c '
+            file=$(find /var/lib/registry -path "*/$1/data") && test -s "$file" &&
+            size=$(wc -c < "$file") && head -c "$size" /dev/zero > "$file"' sh "$layer"
+          if python3 ci/kubernetes_image.py publish "$NAME" "$version" image/amd64.tar image/arm64.tar > third; then
+            echo "::error::A damaged layer went unseen"
+            exit 1
+          fi
+          grep 'cannot be downloaded whole' third
+        shell: bash
