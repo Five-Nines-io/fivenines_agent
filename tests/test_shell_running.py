@@ -16,6 +16,7 @@ import pytest
 if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
+from fivenines_agent import remote_shell_session
 from fivenines_agent.shell import (
     cleaner,
     handshake,
@@ -36,6 +37,7 @@ from fivenines_agent.shell.link import Link
 from fivenines_agent.shell.places import Places
 from fivenines_agent.shell.session import Session
 from fivenines_agent.shell.transport import WINDOW
+from tests import remote_shell_fakes as fakes
 from tests import remote_shell_reference as reference
 from tests.shell_agent import Agent, here, is_alive, lost, wait_for, way_back
 from tests.shell_machine import WORKS, FakeMachine, endless
@@ -909,9 +911,23 @@ def test_the_most_that_waits_for_the_server(fake, agent, lock, monkeypatch, read
     agent.end()
     before = storage.FULL + 200_000  # and one read more
     assert reads * 6 * terminal.READ_MOST < sealed - stored - storage.FULL
-    assert sealed - stored < before + reads * 200_000 <= 3_650_000
+    assert sealed - stored < before + reads * 200_000 <= fakes.KEPT
     assert agent.store.verdict()[0] == "whole"
     nothing_is_left(fake)
+
+
+def test_the_agent_lets_all_of_it_wait():
+    """Two programs, two figures: what this one keeps, as the test before finds it, and
+    what the agent lets wait for a relay that does not read. Whoever changes one looks
+    at the other."""
+    read = 200_000 * terminal.READ_MOST // 32_768  # of the test before, once sealed
+    reads = 1 + 3 * running.LAST_READS
+    assert storage.FULL + reads * read <= fakes.KEPT
+    kept = storage.Storage()
+    kept.add(0.0, bytes(fakes.KEPT))
+    kept.finish(session.CLOSED_BY_PERSON)
+    size = sum(map(len, kept.read(bytes([storage.STORED]) + bytes(8))))
+    assert fakes.KEPT < size <= remote_shell_session.WAITING_MAX[local.RECORDING]
 
 
 @pytest.mark.parametrize("broken", [False, True], ids=["a close", "an error of ours"])
@@ -1546,6 +1562,51 @@ def test_an_account_that_was_closed_since(fake, agent, monkeypatch, tmp_path):
     agent.end()
     assert not ran.exists() and agent.page.closed == session.ERROR
     assert any("has expired" in line for line in agent.lines)
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize(
+    "number, group, groups, runs",
+    [
+        (1502, 1500, [1500, 27, 100], False),
+        (1500, 27, [1500, 27, 100], False),
+        (1500, 1500, [1500, 100], False),
+        (1500, 1500, [1500, 27, 100, 999], False),
+        (1500, 1500, [100, 1500, 27, 27], True),
+    ],
+    ids=["its number", "its main group", "one less", "one more", "another order"],
+)
+def test_an_account_whose_numbers_changed_since(
+    fake, agent, monkeypatch, tmp_path, number, group, groups, runs
+):
+    """After its process was made ready with them, and before its shell runs."""
+    ran, now = tmp_path / "ran", [1500, 1500, [1500, 27, 100]]
+    real, others = running.why_not, fake.machine.user
+
+    def user(name):
+        row = others(name)
+        return type(row)((*row[:2], *now[:2], *row[4:])) if name == ACCOUNT else row
+
+    def meanwhile(*arguments):
+        why = real(*arguments)
+        now[:] = number, group, groups
+        return why
+
+    object.__setattr__(fake.machine, "user", user)
+    monkeypatch.setattr(os, "getgrouplist", lambda *_: list(now[2]))
+    monkeypatch.setattr(running, "why_not", meanwhile)
+    monkeypatch.setattr(terminal, "_become", lambda *_: ran.touch())
+    agent.send(agent.request())
+    agent.type("resize", b"\0\x50\0\x18")
+    prompts = (b"$ ", b"# ")
+    agent.until(lambda: agent.page.closed or agent.page.shown[-2:] in prompts)
+    if not agent.page.closed:
+        agent.type("close")
+    agent.end()
+    refused = f"no terminal could be opened: {ACCOUNT} has other numbers or groups now"
+    assert any(refused in line for line in agent.lines) is not runs
+    assert ran.exists() is runs
+    assert agent.page.closed == (session.CLOSED_BY_PERSON if runs else session.ERROR)
     nothing_is_left(fake)
 
 

@@ -222,7 +222,7 @@ def test_the_terminal_is_the_account_s_alone(fake, monkeypatch):
     assert calls[0][:2] == (7, 1500)
 
 
-def same(_):
+def same(*_):
     """The size is still the one that was asked for."""
     return 80, 24
 
@@ -337,7 +337,7 @@ def ends(shown):
 def test_nothing_runs_before_the_process_is_noted(fake, as_we_are):
     noted = []
 
-    def note(pid):
+    def note(pid, *_):
         time.sleep(0.3)
         noted.append((pid, os.path.exists(as_we_are)))
         return same(pid)
@@ -351,7 +351,7 @@ def test_nothing_runs_when_it_cannot_be_noted(fake, as_we_are):
     """As when we are killed at that moment."""
     pids, before = [], set(os.listdir("/proc/self/fd"))
 
-    def note(pid):
+    def note(pid, *_):
         pids.append(pid)
         raise OSError(28, "No space left on device")
 
@@ -366,7 +366,7 @@ def test_one_that_ended_before_is_not_noted(fake, as_we_are, monkeypatch):
     monkeypatch.setattr(terminal, "_run_shell", lambda *_: os._exit(127))
     noted = []
     shown = terminal.start_shell(
-        fake.machine, "shell-seb", (80, 24), None, noted.append
+        fake.machine, "shell-seb", (80, 24), None, lambda *a: noted.append(a)
     )
     ends(shown)
     assert noted == []

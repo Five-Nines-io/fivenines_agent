@@ -3,6 +3,8 @@ connection, and one loop for all of it. The decisions are in session.py (the
 protocol) and relayed.py (the connections)."""
 
 import errno
+import os
+import pwd
 import select
 import time
 from collections.abc import Callable
@@ -286,16 +288,24 @@ class Running:
         session.output(self._began, FIRST_LINES + FOR_SUDO * account.sudo)
         self._say(f"the shell of {user} is process {self._terminal.pid}")
 
-    def _let_it_run(self, pid: int) -> tuple[int, int]:
+    def _let_it_run(
+        self, pid: int, account: pwd.struct_passwd, groups: list[int]
+    ) -> tuple[int, int]:
         """The last thing before the shell runs. What must be true then is asked here:
-        the request was accepted some time ago.
+        the request was accepted some time ago. The new process was made ready with the
+        numbers of `account` and with `groups`: they must be the account's still.
 
         Its number is written in the place, for the one that looks after a kill
         (`cleaner.py`): what could not be found again then is never started.
 
         The size of its terminal is the page's last one, as the recording says it."""
-        if why := why_not(self._machine, self._opened.account.user):
+        user = self._opened.account.user
+        if why := why_not(self._machine, user):
             raise PermissionError(why)
+        now = self._machine.user(user)
+        same = (now.pw_uid, now.pw_gid) == (account.pw_uid, account.pw_gid)
+        if not same or set(os.getgrouplist(user, now.pw_gid)) != set(groups):
+            raise PermissionError(f"{user} has other numbers or groups now")
         number = audit_session(pid)
         if number is None or number == audit_session("self"):
             raise OSError(errno.ENOTSUP, NO_NUMBER)

@@ -58,6 +58,11 @@ def make_certificate(directory, name="localhost"):
     return path
 
 
+# The most that the root side keeps of a recording, in bytes: section 10 of the
+# protocol. All of it is sent again on each new connection.
+KEPT = 3_650_000
+
+
 class FakeRelay:
     """Serves each connection with the next of `scripts` (coroutines taking the
     connection; the last one repeats), after `statuses`, the answers that refuse
