@@ -150,3 +150,7 @@ the pull request that prepares the release. The release job refuses a value that
 is not `X.Y.Z`, is above the release's own version, or is below that of an
 earlier release (`ci/check-min-version.sh`). A host whose new release does not
 work still goes back to its previous one, whatever its version.
+
+**Do not raise it yet: it stays at `0.0.0`.** The release job and
+`tests/test_min_version.py` refuse a higher value for now (`HELD_AT` in
+`ci/check-min-version.sh`).
