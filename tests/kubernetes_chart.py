@@ -131,9 +131,10 @@ def refused(**values):
 def check_the_names_are_not_the_release_s():
     """So Helm refuses a second one in the same cluster."""
     args = ["--namespace=fivenines", f"--set=enrollmentKey={KEY}"]
-    done = helm("template", "another", CHART, *args, apiCa=PEM)
+    own = {"apiUrl": OURS, "apiCa": PEM}
+    done = helm("template", "another", CHART, *args, **own)
     assert done.returncode == 0, done.stderr
-    assert objects(done.stdout).keys() == render(enrollmentKey=KEY, apiCa=PEM).keys()
+    assert objects(done.stdout).keys() == render(enrollmentKey=KEY, **own).keys()
 
 
 def check_the_manifest_is_compared():
@@ -240,10 +241,11 @@ def _private_keys():
 def check_no_private_key_goes_in_the_config_map():
     """Whoever reads the ConfigMaps of the namespace would read it."""
     for wrong in _private_keys():
-        said = refused(enrollmentKey=KEY, apiCa=wrong)
+        said = refused(enrollmentKey=KEY, apiUrl=OURS, apiCa=wrong)
         assert "apiCa holds a private key." in said, wrong
         assert "no certificate" not in said, wrong
-    assert "apiCa holds no certificate." in refused(enrollmentKey=KEY, apiCa="ca.pem")
+    said = refused(enrollmentKey=KEY, apiUrl=OURS, apiCa="ca.pem")
+    assert "apiCa holds no certificate." in said
 
 
 def _trusted():
@@ -257,7 +259,7 @@ def _trusted():
 def check_an_authority_that_the_agent_cannot_read_is_refused():
     """The pod would start again and again."""
     for wrong in _trusted():
-        said = refused(enrollmentKey=KEY, apiCa=wrong)
+        said = refused(enrollmentKey=KEY, apiUrl=OURS, apiCa=wrong)
         assert "apiCa holds a TRUSTED CERTIFICATE, which the agent" in said, wrong
         # It takes the first of a file, and says nothing of the others.
         command = "one certificate at a time: openssl x509 -in ca.pem -out plain.pem"
@@ -273,14 +275,14 @@ def check_a_refusal_never_repeats_what_it_refuses():
         {"apiUrl": f"https://{PLANTED}", "existingKeySecret": "shop-key"},
         {"enrollmentKey": PLANTED, "kubeletInsecureSkipVerify": "no"},
         {"enrollmentKey": PLANTED, "image": {"digest": "none at all"}},
-        {"enrollmentKey": PLANTED, "apiCa": "ca.pem"},
+        {"enrollmentKey": PLANTED, "apiUrl": OURS, "apiCa": "ca.pem"},
         {"enrolmentKey": PLANTED},
         {"httpsProxy": proxy},
     ]
     for wrong in ("%s x", "x\n%s", "%s\u00e9", "%s\0", "\ufeff%s"):
         cases.append({"enrollmentKey": wrong % PLANTED})
     for wrong in (PLANTED, *_private_keys(), *_trusted()):
-        cases.append({"enrollmentKey": KEY, "apiCa": wrong})
+        cases.append({"enrollmentKey": KEY, "apiUrl": OURS, "apiCa": wrong})
     for name in ("enrollmentKey", "apiCa", "httpsProxy", "apiUrl"):
         for wrong in (NUMBER, [PLANTED], {"a": PLANTED}, {PLANTED: 1}):
             cases.append({"enrollmentKey": KEY, name: wrong})
@@ -419,6 +421,7 @@ def check_the_settings():
     found = render(
         enrollmentKey=KEY,
         clusterName='shop "1", 007',
+        apiUrl=OURS,
         apiCa=PEM,
         httpsProxy="http://proxy.example.com:3128",
         kubeletInsecureSkipVerify=True,
@@ -436,7 +439,7 @@ def check_the_settings():
     [mount] = [m for m in agent["volumeMounts"] if m["name"] == "authorities"]
     assert mount["mountPath"] == "/etc/fivenines/ca" and mount["readOnly"]
     # The agent reads them at start: other ones are another pod.
-    other = render(enrollmentKey=KEY, apiCa=PEM + PEM)
+    other = render(enrollmentKey=KEY, apiUrl=OURS, apiCa=PEM + PEM)
     annotations = [
         it["Deployment", AGENT]["spec"]["template"]["metadata"]["annotations"]
         for it in (found, other)
@@ -448,7 +451,7 @@ def check_an_authority_is_kept_byte_for_byte():
     """Whatever `openssl s_client -showcerts` leaves around it: a first line
     that starts with a blank is not the block's indentation."""
     for more in (" 0 s:CN = shop\n   i:CN = shop: ca\n", "\n", "# 1\n\n  two\n"):
-        found = render(enrollmentKey=KEY, apiCa=more + PEM)
+        found = render(enrollmentKey=KEY, apiUrl=OURS, apiCa=more + PEM)
         kept = found["ConfigMap", "fivenines-agent-ca"]["data"]["ca.crt"]
         assert kept.encode() == (more + PEM).encode()
 
@@ -681,11 +684,12 @@ def check_what_is_refused():
     assert "not both" in refused(enrollmentKey=KEY, existingKeySecret="shop-key")
     said = refused(existingKeySecret="shop-key", apiUrl=OURS)
     assert "not both" in said and 'in the field "api-url"' in said
+    # Nobody would ever write the address that this pod waits for.
+    assert "apiCa goes with apiUrl" in refused(enrollmentKey=KEY, apiCa=PEM)
     said = refused(existingKeySecret=AGENT)
     assert "--set existingKeySecret=NAME" in said and "another one" in said
     # A name written wrong would be a setting that does nothing.
     assert "apiURL" in refused(enrollmentKey=KEY, apiURL="https://example.com")
-    assert "apiCa" in refused(enrollmentKey=KEY, apiCa="ca.pem")
     assert "enrollmentKey" in refused(enrollmentKey="two words")
     # The file of --set-file ends with a line break, and nothing else is one.
     assert "--set enrollmentKey=KEY" in refused(enrollmentKey=" \n")

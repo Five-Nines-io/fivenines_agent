@@ -50,6 +50,8 @@ file. No message repeats a value here, since a refused install ends in logs.
 {{- fail "The Secret \"fivenines-agent\" is the one in which the agent keeps the cluster's identity. Put the enrollment key in another one, in the field \"key\", and give its name with --set existingKeySecret=NAME." -}}
 {{- else if and .Values.existingKeySecret .Values.apiUrl -}}
 {{- fail "Give apiUrl or existingKeySecret, not both. The agent reads the address of your own server beside the key: put it in that Secret, in the field \"api-url\", then add --set apiUrl=" -}}
+{{- else if and $key .Values.apiCa (not .Values.apiUrl) -}}
+{{- fail "apiCa goes with apiUrl, the address of your own server: the pod would wait for that address." -}}
 {{- end -}}
 {{ .Values.existingKeySecret | default "fivenines-key" }}
 {{- end }}
