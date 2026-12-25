@@ -268,7 +268,7 @@ def idle(agent, until=5):
 
 def test_contract_over_budget(agent, network):
     scenario = SCENARIOS["over_budget"]
-    gate = network.pings["172.16.10.40"] = Gate(PingResult(3, [], False))
+    gate = network.pings["172.30.10.40"] = Gate(PingResult(3, [], False))
     now = time.monotonic()
     try:
         assert tick(agent, scenario["config"], now - 60) == {"uptime_checks": []}
@@ -287,7 +287,7 @@ def test_contract_over_budget(agent, network):
 def test_contract_finished_after_the_last_payload(agent, network):
     scenario = SCENARIOS["finished_after_the_last_payload"]
     config = {**scenario["config"], "interval": 10}
-    gate = network.pings["172.16.10.40"] = Gate(PingResult(3, [], False))
+    gate = network.pings["172.30.10.40"] = Gate(PingResult(3, [], False))
     now = time.monotonic()
     assert tick(agent, config, now - 5) == {"uptime_checks": []}
     gate.open.set()
@@ -302,7 +302,7 @@ def test_contract_two_results_for_one_check(agent, network):
     """The fixture's payload is against the contract: the agent sends the
     newest alone."""
     scenario = SCENARIOS["two_results_for_one_check"]
-    gate = network.pings["172.16.10.40"] = Gate(PingResult(3, [], False))
+    gate = network.pings["172.30.10.40"] = Gate(PingResult(3, [], False))
     now = time.monotonic()
     assert tick(agent, scenario["config"], now - 60) == {"uptime_checks": []}
     gate.open.set()
@@ -315,7 +315,7 @@ def test_contract_two_results_for_one_check(agent, network):
 
 def test_contract_nothing_finished(agent, network):
     scenario = SCENARIOS["nothing_finished"]
-    network.pings["172.16.10.40"] = PingResult(3, [0.4] * 3, False)
+    network.pings["172.30.10.40"] = PingResult(3, [0.4] * 3, False)
     now = time.monotonic()
     assert len(tick(agent, scenario["config"], now)["uptime_checks"]) == 1
     # An agent that reports every 10 s, a check every 5 minutes.
@@ -326,7 +326,7 @@ def test_contract_nothing_finished(agent, network):
 @pytest.mark.parametrize("half", ["begin", "results"])
 def test_contract_collector_failed(agent, monkeypatch, half, network):
     scenario = SCENARIOS["collector_failed"]
-    network.pings["172.16.10.40"] = PingResult(3, [0.4] * 3, False)
+    network.pings["172.30.10.40"] = PingResult(3, [0.4] * 3, False)
 
     def broken(*_):
         raise KeyError("x")
@@ -338,7 +338,7 @@ def test_contract_collector_failed(agent, monkeypatch, half, network):
 
 
 def test_contract_no_check_and_no_key(agent, network):
-    network.pings["172.16.10.40"] = PingResult(3, [0.4] * 3, False)
+    network.pings["172.30.10.40"] = PingResult(3, [0.4] * 3, False)
     config = SCENARIOS["icmp_passed"]["config"]
     now = time.monotonic()
     for name in ("no_check_left", "older_agent"):
@@ -368,7 +368,7 @@ def test_contract_unknown_or_reassigned(agent, network):
 
 def test_an_edited_check_drops_the_old_versions_result(agent, network):
     (entry,) = SCENARIOS["superseded_version"]["config"]["uptime_checks"]
-    network.pings["172.16.10.40"] = PingResult(3, [], False)
+    network.pings["172.30.10.40"] = PingResult(3, [], False)
     now = time.monotonic()
     agent.config = {"uptime_checks": [entry]}
     agent._begin_uptime_checks({}, now)
@@ -380,7 +380,7 @@ def test_an_edited_check_drops_the_old_versions_result(agent, network):
 
 def test_contract_over_limit(agent, network):
     (entry,) = SCENARIOS["icmp_passed"]["config"]["uptime_checks"]
-    network.pings["172.16.10.40"] = PingResult(3, [0.4] * 3, False)
+    network.pings["172.30.10.40"] = PingResult(3, [0.4] * 3, False)
     expected = CONTRACT["over_limit"]["result"]
     entries = [{**entry, "id": f"monitor:{n}"} for n in range(300)]
     entries.append({**entry, "id": expected["id"]})
@@ -397,7 +397,7 @@ def test_contract_over_limit(agent, network):
 def test_a_check_refused_while_it_runs_says_nothing_else(agent, network, why):
     """Same id and version: its place in the list, or the account, changed."""
     (entry,) = SCENARIOS["icmp_passed"]["config"]["uptime_checks"]
-    gate = network.pings["172.16.10.40"] = Gate(PingResult(3, [0.4], False))
+    gate = network.pings["172.30.10.40"] = Gate(PingResult(3, [0.4], False))
     config = {"uptime_checks": [entry], "interval": 10}
     now = time.monotonic()
     assert tick(agent, config, now - 5) == {"uptime_checks": []}
@@ -457,7 +457,7 @@ def test_contract_dropped(agent, nothing_leaves, capsys, entry):
 
 def test_hostile_entries_leave_the_others_alone(agent, network):
     (entry,) = SCENARIOS["icmp_passed"]["config"]["uptime_checks"]
-    network.pings["172.16.10.40"] = PingResult(3, [0.4] * 3, False)
+    network.pings["172.30.10.40"] = PingResult(3, [0.4] * 3, False)
     hostile = CONTRACT["hostile_config"]
     entries = hostile["dropped"] + hostile["invalid_target"] + [entry, dict(entry)]
     results = tick(agent, {"uptime_checks": entries})["uptime_checks"]
@@ -526,14 +526,14 @@ def test_a_name_checked_at_the_address_it_resolves_to(agent, network, protocol):
 def test_a_ping_this_account_cannot_send_after_all(agent, network):
     """The capability said it could, or said nothing."""
     config = SCENARIOS["icmp_passed"]["config"]
-    network.pings["172.16.10.40"] = PingUnavailable("no")
+    network.pings["172.30.10.40"] = PingUnavailable("no")
     agent.permissions = {}
     (result,) = tick(agent, config)["uptime_checks"]
     assert (result["outcome"], result["error"]) == ("not_checked", "ping_unavailable")
 
 
 def test_no_packet_left_and_unreachable(agent, network):
-    network.pings["172.16.10.40"] = PingResult(0, [], True)
+    network.pings["172.30.10.40"] = PingResult(0, [], True)
     (result,) = tick(agent, SCENARIOS["icmp_passed"]["config"])["uptime_checks"]
     assert (result["outcome"], result["error"]) == ("failed", "unreachable")
     assert "sent" not in result and "received" not in result
@@ -543,7 +543,7 @@ def test_a_vote_is_kept_before_a_newer_not_checked(agent, network):
     """Ended at +57 s, the ping must not be lost to the not_checked of its
     next turn, which says less."""
     config = SCENARIOS["icmp_passed"]["config"]
-    network.pings["172.16.10.40"] = PingResult(3, [], False)
+    network.pings["172.30.10.40"] = PingResult(3, [], False)
     now = whole_seconds()
     agent.config = config
     agent._begin_uptime_checks({}, now - 60)
