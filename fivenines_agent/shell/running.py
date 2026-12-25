@@ -36,8 +36,9 @@ FOR_SUDO = (
 )
 OUT_MOST = 131_072  # what waits for the agent, beside what the session keeps
 WRITE_MOST = 4096
-# Of 32,768 bytes each. The kernel holds less than one of them for a terminal (8 KB, and
-# the 4 KB of the line discipline): the others are for a read that comes back short.
+# Of 32,768 bytes each. The most that we saw a terminal hold: 22,048 bytes on Linux 5.14,
+# 6.1 and 6.8, and 69,376 on 3.10. Nothing is measured between 3.10 and 5.14. A read can
+# also come back short.
 LAST_READS = 4
 END_EVERY = 0.05
 END_LIMIT = 10.0  # for a process that the kernel holds
@@ -339,7 +340,7 @@ class Running:
             self._say(f"ended: {WORDS[self._session.reason or ERROR]}")
             # What was shown until now is recorded whole. What comes while a package
             # manager is looked for or waited for can be left out.
-            self._read_last(now, 1)
+            self._read_last(now, LAST_READS)
         if self._lets_finish(now):
             # A package can stop a daemon and wait until its number is gone.
             self._more_dead = take_away_others(self._spare)

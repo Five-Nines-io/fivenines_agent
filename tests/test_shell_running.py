@@ -820,25 +820,57 @@ def test_what_is_not_recorded_is_still_read(fake, agent, lock, monkeypatch):
     nothing_is_left(fake)
 
 
+@pytest.mark.parametrize("reads", [1, 3], ids=lambda n: f"what it held takes {n}")
 def test_what_was_shown_before_the_close_is_recorded_whole(
-    fake, agent, lock, monkeypatch
+    fake, agent, lock, monkeypatch, reads
 ):
     """The store is full, so nobody read the terminal when the person closed. What it
-    held then is in the recording. What comes after is left out, under its mark."""
+    held then is in the recording, also when that is more than one read (Linux 3.10).
+    What comes after is left out, under its mark."""
     works(agent, lock)
     monkeypatch.setattr(Session, "_store_is_full", property(lambda self: True))
     open(lock + ".say", "w").close()
     wait_for(lambda: not os.path.exists(lock + ".say"))
+    one = terminal.READ_MOST
+    monkeypatch.setattr(terminal, "READ_MOST", one if reads == 1 else 8)
     agent.type("close")
     wait_for(lambda: any("may finish" in line for line in agent.lines))
+    monkeypatch.setattr(terminal, "READ_MOST", one)
     open(lock + ".more", "w").close()
     open(lock + ".go", "w").close()
     agent.end()
     assert os.path.exists(lock + ".done")
     verdict, text = agent.store.verdict()[:2]
+    text = re.sub(rb'"\]\n\[[0-9.]+,"o","', b"", text)  # of one read after another
     assert verdict == "whole" and text.count(b"said while it works") == 1
     assert text.count(b"output_left_out") == 1 and text.count(b"more") < 25_000
     assert text.index(b"said while it works") < text.index(b"output_left_out")
+    nothing_is_left(fake)
+
+
+def test_the_most_that_waits_for_the_server(fake, agent, lock, monkeypatch):
+    """The server stores nothing, a program never stops writing, of the characters that
+    take the most room, and a package manager is waited for: section 10 says how much
+    is kept then."""
+    made, real, read = [], running.Session, terminal.Terminal.read
+    monkeypatch.setattr(
+        running, "Session", lambda *a: made.append(real(*a)) or made[-1]
+    )
+    works(agent, lock)
+    agent.stores, full = False, bytes(terminal.READ_MOST)
+    monkeypatch.setattr(terminal.Terminal, "read", lambda self: (read(self), full)[1])
+    agent.type("stay")
+    agent.until(lambda: made[0]._store_is_full)
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    open(lock + ".go", "w").close()
+    wait_for(lambda: made[0].recording_hash)
+    stored, sealed = made[0].recording_sizes
+    agent.stores = True
+    agent.send(agent.store.stored())
+    agent.end()
+    assert 2_600_000 < sealed - stored < 2_850_000
+    assert agent.store.verdict()[0] == "whole"
     nothing_is_left(fake)
 
 
