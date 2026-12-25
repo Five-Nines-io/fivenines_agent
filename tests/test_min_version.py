@@ -386,7 +386,8 @@ def test_the_daily_read():
     )
     due = _ps_function("Test-MinVersionReadDue")
     assert '["enabled"] -ne "1") { return $false }' in due
-    read = _sh_function("refresh_min_version")
+    assert "read_latest_min_version " in _sh_function("refresh_min_version")
+    read = _sh_function("read_latest_min_version")
     assert "latest_version_hint" in read and "load_manifest" in read
     ps_read = _ps_function("Invoke-MinVersionRead")
     assert "Get-LatestReleaseVersion" in ps_read
@@ -394,7 +395,7 @@ def test_the_daily_read():
         "Get-VerifiedRelease -Version $latest -Directory $WorkRoot -ManifestOnly"
         in (ps_read)
     )
-    for body in (read, ps_read):
+    for body in (_sh_function("refresh_min_version"), read, ps_read):
         assert not re.search(r"fetch_url|https?:|_URL|Mirror|Url", body)
     _in_order(
         _sh_function("updater_main"),

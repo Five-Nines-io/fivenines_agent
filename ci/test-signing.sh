@@ -5339,12 +5339,14 @@ check "--no-auto-update is an option word of both user installers, never the tok
   "$(grep -c '^        --no-auto-update) AUTO_UPDATE=0 ;;$' "$ROOT/fivenines_setup_user.sh" "$ROOT/fivenines_update_user.sh" | tr '\n' ' ')" \
   "$ROOT/fivenines_setup_user.sh:1 $ROOT/fivenines_update_user.sh:1 "
 
-# ci/test-updater-real.sh runs a copy whose loop sleeps 5 seconds: the shipped
-# one is held here.
+# ci/test-updater-real.sh runs a copy whose loop sleeps 5 seconds and does not
+# wait after a boot: the shipped one is held here.
 # The $ is the script's own text.
 # shellcheck disable=SC2016
 check "fivenines_updater.sh: the OpenRC loop ships with 60 seconds between two looks" \
   "$(grep 'LOOP_SLEEP' "$ROOT/fivenines_updater.sh" | sed 's/^ *//' | tr '\n' '|')" 'LOOP_SLEEP=60|sleep "$LOOP_SLEEP"|'
+check "fivenines_updater.sh: its first run after a boot waits as long as the systemd timer's" \
+  "$(grep '^LOOP_BOOT_WAIT=' "$ROOT/fivenines_updater.sh") $(grep '^OnBootSec=' "$ROOT/fivenines-agent-updater.timer")" "LOOP_BOOT_WAIT=300 OnBootSec=5min"
 echo ""
 echo "== the SELinux modules are unloaded whatever is loaded (#481) =="
 # remove_selinux_modules against a stand-in for semodule: a store of

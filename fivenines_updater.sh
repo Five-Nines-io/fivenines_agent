@@ -20,7 +20,8 @@
 #     until the server sends a new retry nonce, honoured at most once an hour;
 #   - a full disk is the host's failure, never the release's: room is measured
 #     before a switch, one it ends is rolled back and tried again later, and
-#     after DISK_TRIES_MAX of them the version waits for a new retry nonce;
+#     after DISK_TRIES_MAX of them the version is tried after a day, then
+#     two, then four, up to DISK_RETRY_MAX;
 #   - a release states the oldest version the updaters still accept
 #     (MIN_VERSION, under the same signature); the highest one read here is
 #     kept in the state directory (min_version) and never goes down. A request
@@ -106,6 +107,12 @@ HEALTH_MAX=3600
 # interval and this margin (the start, the config fetch, a collection) do.
 TICK_MARGIN=120
 HEALTH_POLL=5
+# Two looks further apart than HEALTH_GAP, the pause between them included: the
+# machine was suspended, or restored from a snapshot, and the agent did not run
+# meanwhile. The window ends later by that time without the pause,
+# HEALTH_GAPS_MAX times at most.
+HEALTH_GAP=60
+HEALTH_GAPS_MAX=3
 # Answer-class failures with no success that roll back before the timeout.
 ANSWER_FAILURES_MAX=3
 # Processes of the new version that ended by themselves: a crash loop.
@@ -127,18 +134,31 @@ DOWNLOAD_SPARE_KB=51200
 # or two), and what a rollback writes (this script's journal and records).
 SWITCH_ROOM_KB=20480
 SWITCH_ROOM_INODES=100
+# Below these, a record that could not be written is the full disk's doing.
+RECORD_ROOM_KB=64
+RECORD_ROOM_INODES=8
 # Switches to one version that each ended on a full disk, although the room
 # was there before: the version is then set aside (set_aside_for_disk), so a
-# release that fills the disk itself is never tried without end.
+# release that fills the disk itself is tried after DISK_RETRY (a day), then
+# twice as long each time, up to DISK_RETRY_MAX (16 days).
 DISK_TRIES_MAX=5
+DISK_RETRY=86400
+DISK_RETRY_MAX=1382400
 SMALL_CAP=65536
-# A new retry nonce is honoured at most once an hour; a signature, hash or
+# A new retry nonce does not wait, at most once an hour; a signature, hash or
 # VERSION refusal is retried after an hour; a failed download after a
 # doubling backoff from 5 minutes, at most 6 hours.
 RETRY_INTERVAL=3600
 REFUSAL_BACKOFF=3600
 DOWNLOAD_BACKOFF_MIN=300
 DOWNLOAD_BACKOFF_MAX=21600
+# A services directory that takes no file can stay so for months, and each try
+# downloads the release: tried after an hour, then twice as long each time, up
+# to this.
+UNIT_BACKOFF_MAX=86400
+# How long a service that is stopping is waited for: systemd kills it after 90
+# seconds, unless its unit says otherwise.
+STOP_WAIT=120
 # The daily read of the latest release's MIN_VERSION (--min-version-refresh
 # on): once a day, a failed one tried again after an hour, each of its two
 # steps (the latest version, then that release's manifest) cut at a minute.
@@ -147,6 +167,10 @@ MIN_VERSION_RETRY=3600
 MIN_VERSION_DEADLINE=60
 LOOP_SLEEP=60
 LOOP_PERIOD=3600
+# After a boot, the loop's first run waits this long, as the systemd timer's
+# does (OnBootSec=5min): a request left on disk is then no longer run before
+# the agent, started at the same time, had the server's answer about it.
+LOOP_BOOT_WAIT=300
 SMOKE_TIMEOUT=120
 # User mode: how long a stopped agent may take to exit before it is killed,
 # and how long a health window waits once no agent of the installation runs
@@ -172,6 +196,14 @@ USER_MODE=0
 OWNER_UID=0
 # Set once this run's own switch restarted the service (await_health).
 SW_RESTARTED=""
+# When this run opened a health window (start_health_window), until it is waited
+# for.
+HW_LOOK=""
+# Set while the services directory takes no file, on a disk that has room
+# (prepare_way_back).
+SW_UNIT_REFUSED=""
+# The records this run already said it could not write (say_not_written).
+NOT_WRITTEN=""
 
 # ---------------------------------------------------------------------------
 # Output. The shared helpers below print through print_*.
@@ -902,9 +934,13 @@ now() {
 # after the rename, so a crash leaves the old content or the new, never half.
 
 state_write() {
-    sw_tmp=$(mktemp "${STATE_DIR}/.${1}.XXXXXX") || return 1
+    sw_tmp=$(mktemp "${STATE_DIR}/.${1}.XXXXXX") || {
+        say_not_written "$1"
+        return 1
+    }
     if ! printf '%s' "$3" > "$sw_tmp" || ! chmod "$2" "$sw_tmp"; then
         rm -f "$sw_tmp"
+        say_not_written "$1"
         return 1
     fi
     if [ "${4:-}" = "group" ] && [ "$USER_MODE" != "1" ]; then
@@ -913,9 +949,30 @@ state_write() {
     sync
     if ! mv -f "$sw_tmp" "${STATE_DIR}/${1}"; then
         rm -f "$sw_tmp"
+        say_not_written "$1"
         return 1
     fi
     sync
+}
+
+# Say why record $1 could not be written, once per run for each: no room left,
+# or something about that file alone, which the messages of the commands above
+# it name.
+say_not_written() {
+    case " $NOT_WRITTEN " in
+        *" $1 "*) return 0 ;;
+    esac
+    NOT_WRITTEN="${NOT_WRITTEN} ${1}"
+    snw_free=$(df -Pk "$STATE_DIR" 2> /dev/null | awk 'NR == 2 { print $4 }')
+    snw_nodes=$(LC_ALL=C stat -f -c '%c %d' "$STATE_DIR" 2> /dev/null)
+    if valid_uint "$snw_free" && [ "$snw_free" -lt "$RECORD_ROOM_KB" ]; then
+        log "could not write ${STATE_DIR}/${1}: the disk is full (${snw_free} KB free). Make room there"
+    elif valid_uint "${snw_nodes%% *}" && [ "${snw_nodes%% *}" -gt 0 ] \
+        && valid_uint "${snw_nodes##* }" && [ "${snw_nodes##* }" -lt "$RECORD_ROOM_INODES" ]; then
+        log "could not write ${STATE_DIR}/${1}: the disk has no inode left (${snw_nodes##* } free). Remove files there"
+    else
+        log "could not write ${STATE_DIR}/${1}, with ${snw_free:-an unknown number of} KB free: something else holds this file (see above)"
+    fi
 }
 
 # The value of KEY in a key=value file of root's (the first one).
@@ -1020,6 +1077,50 @@ raise_min_version() {
 below_min_version() {
     bmv_floor=$(min_version)
     [ -n "$bmv_floor" ] && version_newer "$bmv_floor" "$1"
+}
+
+# The floors set aside with records that were not root's alone
+# (set_aside_foreign_state) and not answered yet, one path a line. The live
+# release may state less than they did.
+set_aside_floors() {
+    find "$STATE_DIR" -mindepth 2 -path "${STATE_DIR}/set-aside.*" -name min_version -print 2> /dev/null
+}
+
+# Could one of them be above version $1? What it says proves nothing: a value
+# above $1, or one that cannot be read, only asks for the latest release's
+# (prove_floor). One in a directory that was set aside is not opened, and
+# counts as one that cannot be read.
+floor_unproven() {
+    for fu_dir in "${STATE_DIR}/set-aside."*; do
+        if [ -n "$(find "$fu_dir" -mindepth 2 -name min_version -print 2> /dev/null)" ]; then
+            return 0
+        fi
+        fu_file="${fu_dir}/min_version"
+        if [ ! -e "$fu_file" ] && [ ! -L "$fu_file" ]; then
+            continue
+        fi
+        fu_value=""
+        if [ ! -L "$fu_file" ] && [ -f "$fu_file" ]; then
+            fu_size=$(wc -c < "$fu_file" 2> /dev/null | tr -d ' ')
+            if valid_uint "$fu_size" && [ "$fu_size" -le 64 ]; then
+                fu_value=$(kv "$fu_file" version)
+            fi
+        fi
+        if ! valid_version "$fu_value" || version_newer "$fu_value" "$1"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The latest release's signed MIN_VERSION was read since: they ask nothing
+# more: the directory root made for them is renamed, nothing in it is.
+answer_set_aside_floors() {
+    for asf_dir in "${STATE_DIR}/set-aside."*; do
+        if [ -n "$(find "$asf_dir" -mindepth 1 -name min_version -print 2> /dev/null)" ]; then
+            mv -f "$asf_dir" "${STATE_DIR}/set-aside-read.${asf_dir##*.}" 2> /dev/null || true
+        fi
+    done
 }
 
 # Raise the recorded floor to what the packages installed here state: the
@@ -1193,7 +1294,8 @@ count_switch() {
 # The count as it was before this switch, however often a run comes back here,
 # and J_TRIES empty: nothing left to put back. Refused, it keeps its value,
 # which the closing journal records: the transaction ends all the same, and
-# the next run puts the count back before anything else (reconcile).
+# the next run puts the count back before anything else (reconcile), unless
+# an installer's switch replaced that journal first.
 forget_switch() {
     valid_uint "$J_TRIES" || return 0
     if [ "$(disk_tries "$J_TARGET")" -gt "$J_TRIES" ]; then
@@ -1202,7 +1304,7 @@ forget_switch() {
         else
             clear_disk_tries "$J_TARGET"
         fi || {
-            log "could not write ${STATE_DIR}/disk_tries: the next run puts the tries of ${J_TARGET} back to ${J_TRIES}"
+            log "could not write ${STATE_DIR}/disk_tries: ${J_TARGET} may keep tries it should not, which at worst makes it wait longer"
             return 0
         }
     fi
@@ -1210,40 +1312,67 @@ forget_switch() {
 }
 
 # DISK_TRIES_MAX switches to version $1 ended on a full disk: not tried again
-# until the operator asks (--update-now, or a new retry nonce, its count then
-# at zero). Not in the failed set, and never reported as `failed_before`: the
-# server counts that against the release, and this is the host's disk.
+# before its wait is over, unless the operator asks
+# (--update-now, or a new retry nonce, its count then at zero). Never for good:
+# a count left too high (its record refused or unreadable at the wrong moment)
+# costs a wait, not the version. Not in the failed set, and never reported as
+# `failed_before`: the server counts that against the release, and this is the
+# host's disk.
 set_aside_for_disk() {
-    [ "$(disk_tries "$1")" -ge "$DISK_TRIES_MAX" ]
+    [ "$(disk_tries "$1")" -ge "$DISK_TRIES_MAX" ] || return 1
+    sad_until=$(backoff_until "$1")
+    valid_uint "$sad_until" || sad_until=0
+    # A wait over before the last full disk on record is an older one: the new
+    # one could not be written.
+    sad_at=$(kv "${STATE_DIR}/last" at)
+    if [ "$(kv "${STATE_DIR}/last" version) $(kv "${STATE_DIR}/last" reason)" = "$1 disk_space" ] \
+        && valid_uint "$sad_at" && [ "$sad_until" -le "$sad_at" ]; then
+        sad_until=$((sad_at + DISK_RETRY))
+    fi
+    [ "$(now)" -lt "$sad_until" ]
 }
 
 say_set_aside() {
-    log "${1} is set aside: $(disk_tries "$1") tries, the disk full each time. Make room, then ask for it again (Retry on the host's page, or --update-now)"
+    log "${1} is set aside: $(disk_tries "$1") tries, the disk full each time. Make room: it is tried again by itself once its wait is over, or at once when asked for (Retry on the host's page, or --update-now)"
 }
 
 # A failed switch backs its version off, unless an installer asked for it
-# (the operator's install must not hold back the server's request).
+# (the operator's install must not hold back the server's request). $1: the
+# longest wait, when it is not the usual one.
 switch_back_off() {
     if [ "$MODE" != "install" ]; then
-        back_off_doubling "$J_TARGET" "$REFUSAL_BACKOFF" || true
+        back_off_doubling "$J_TARGET" "$REFUSAL_BACKOFF" "$@" || true
     fi
 }
 
+# $1 seconds, doubled $2 times, never over $3.
+doubled() {
+    db_delay=$1
+    db_i=0
+    while [ "$db_i" -lt "$2" ] && [ "$db_delay" -lt "$3" ]; do
+        db_delay=$((db_delay * 2))
+        db_i=$((db_i + 1))
+    done
+    if [ "$db_delay" -gt "$3" ]; then
+        db_delay=$3
+    fi
+    echo "$db_delay"
+}
+
 # Back off version $1 from $2 seconds, doubling at each failure in a row, at
-# most DOWNLOAD_BACKOFF_MAX.
+# most $3 (DOWNLOAD_BACKOFF_MAX).
 back_off_doubling() {
     bod_count=$(backoff_count "$1")
     valid_uint "$bod_count" || bod_count=0
-    bod_delay=$2
-    bod_i=0
-    while [ "$bod_i" -lt "$bod_count" ] && [ "$bod_delay" -lt "$DOWNLOAD_BACKOFF_MAX" ]; do
-        bod_delay=$((bod_delay * 2))
-        bod_i=$((bod_i + 1))
-    done
-    if [ "$bod_delay" -gt "$DOWNLOAD_BACKOFF_MAX" ]; then
-        bod_delay=$DOWNLOAD_BACKOFF_MAX
-    fi
-    set_backoff "$1" "$bod_delay" "$((bod_count + 1))"
+    set_backoff "$1" "$(doubled "$2" "$bod_count" "${3:-$DOWNLOAD_BACKOFF_MAX}")" "$((bod_count + 1))"
+}
+
+# Version $1 is set aside for the disk: a day at the DISK_TRIES_MAX-th try,
+# then twice as long at each one after it.
+back_off_disk() {
+    bd_tries=$(disk_tries "$1")
+    set_backoff "$1" \
+        "$(doubled "$DISK_RETRY" "$((bd_tries - DISK_TRIES_MAX))" "$DISK_RETRY_MAX")" "$bd_tries"
 }
 
 # ---------------------------------------------------------------------------
@@ -1502,6 +1631,13 @@ read_request() {
     return 0
 }
 
+# Is TARGET still what the agent asks for? Its file goes, or names another
+# version, once the server withdraws or changes the update. Its retry nonce is
+# then the newest one too.
+request_stands() {
+    read_request && [ "$REQ_VERSION" = "$TARGET" ]
+}
+
 # ---------------------------------------------------------------------------
 # The init system.
 
@@ -1672,6 +1808,60 @@ stop_agent() {
             [ "$?" = "3" ]
             ;;
         *) return 1 ;;
+    esac
+}
+
+# Did somebody stop the agent's service? A switch would start it again. One
+# the init system is starting again after a failure is not stopped (a new
+# version may be its cure), nor is one whose state cannot be read, unless it
+# was seen stopping just before. A user agent is what starts this script.
+agent_stopped_by_hand() {
+    # One that is stopping is waited for: a stop, a restart and a crash are
+    # told apart by what comes next.
+    asb_left=$STOP_WAIT
+    while :; do
+        asb=0
+        case "$INIT" in
+            systemd)
+                asb=$(timeout 10 systemctl show -p LoadState -p ActiveState -p Restart -p Result fivenines-agent.service 2> /dev/null)
+                # No answer once it was seen stopping: that stop stands.
+                [ -n "$asb" ] || [ "$asb_left" = "$STOP_WAIT" ] || return 0
+                [ "$(kv_text "$asb" ActiveState)" = "deactivating" ] || break
+                ;;
+            openrc)
+                timeout 10 rc-service fivenines-agent status > /dev/null 2>&1 || asb=$?
+                # The same, for a code that is none of OpenRC's states.
+                case "$asb" in 0 | 3 | 4 | 8 | 16 | 32 | 64) ;; *) [ "$asb_left" = "$STOP_WAIT" ] || return 0 ;; esac
+                [ "$asb" = "4" ] || break
+                ;;
+            *) return 1 ;;
+        esac
+        [ "$asb_left" -gt 0 ] || return 0
+        sleep 2
+        asb_left=$((asb_left - 2))
+    done
+    case "$INIT" in
+        systemd)
+            case "$(kv_text "$asb" LoadState) $(kv_text "$asb" ActiveState)" in
+                "loaded inactive" | "masked inactive" | "masked failed") return 0 ;;
+                "loaded failed")
+                    # Stopped, but its agent did not end in time: systemd's
+                    # own KILL leaves "failed", Result=timeout. An agent that
+                    # ends by itself is started again (Restart=always, the
+                    # unit's) until the start limit, which keeps its own result
+                    # (exit-code, signal). So does a KILL sent by hand while a
+                    # stop waits (signal): read as ended by itself.
+                    [ "$(kv_text "$asb" Restart) $(kv_text "$asb" Result)" = "always timeout" ]
+                    return
+                    ;;
+            esac
+            return 1
+            ;;
+        openrc)
+            # OpenRC calls a start that failed stopped too: not counted as
+            # one when there is no agent to run.
+            [ "$asb" = "3" ] && [ -x "$LAUNCHER" ]
+            ;;
     esac
 }
 
@@ -1996,7 +2186,24 @@ prepare_way_back() {
         && [ ! -d "${AGENT_UNIT}.fivenines-back" ]; then
         # Nor executable: OpenRC takes any executable file in its directory
         # for a service.
-        (umask 177 && copy_file "${STATE_DIR}/previous-unit" "${AGENT_UNIT}.fivenines-back" 600) || return 1
+        if ! pwb_said=$(
+            LC_ALL=C
+            export LC_ALL
+            umask 177
+            copy_file "${STATE_DIR}/previous-unit" "${AGENT_UNIT}.fivenines-back" 600 2>&1
+        ); then
+            log "could not write in ${AGENT_UNIT%/*}: ${pwb_said:-no reason given}"
+            # Its words tell a full disk (blocks, inodes, a quota) from a
+            # directory that takes no file: an empty file tried there would
+            # not, a disk with no inode left refuses it too. (A read-only file
+            # system that states no free room, squashfs, never gets here:
+            # room_for_switch reads it as full.)
+            case "$pwb_said" in
+                *"No space left on device"* | *"uota exceeded"*) ;;
+                *) SW_UNIT_REFUSED=1 ;;
+            esac
+            return 1
+        fi
     fi
 }
 
@@ -2187,6 +2394,7 @@ load_manifest() {
 # checked: recorded here, before anything else of the release is fetched. A
 # release from before MIN_VERSION lists none and leaves the floor as it is.
 read_signed_min_version() {
+    rsm_value=""
     if [ -z "$(sha256_from_sums "$MANIFEST" MIN_VERSION || true)" ]; then
         return 0
     fi
@@ -2575,6 +2783,11 @@ room_for_switch() {
             return 1
         fi
     done
+    # A quota of that account's own, which the figures above do not show.
+    if agent_out_of_room; then
+        log "the agent's account has no room to write in ${AGENT_CONFIG_DIR}, although the disk has (a quota?): the release is not changed"
+        return 1
+    fi
 }
 
 # Does the agent's account find no room (blocks, inodes or quota) where the
@@ -2632,6 +2845,11 @@ await_health() {
     AH_IDLE=0
     AH_INTERVAL=60
     ah_gone=""
+    # From the start of a window this run opened, not from here: the machine can
+    # be suspended in between.
+    ah_look=${HW_LOOK:-$(uptime_s)}
+    HW_LOOK=""
+    ah_gaps=0
     while :; do
         # The lock, before a pass (which may write the journal: a wider
         # window) and after it (which may decide).
@@ -2661,6 +2879,20 @@ await_health() {
             return 0
         fi
         ah_up=$(uptime_s)
+        if valid_uint "$ah_up" && valid_uint "$ah_look" && valid_uint "$J_DEADLINE" \
+            && [ "$((ah_up - ah_look))" -gt "$HEALTH_GAP" ] && [ "$ah_gaps" -lt "$HEALTH_GAPS_MAX" ]; then
+            ah_gaps=$((ah_gaps + 1))
+            ah_gap=$((ah_up - ah_look - HEALTH_POLL))
+            log "nothing ran here for ${ah_gap} seconds: the health window ends that much later"
+            J_DEADLINE=$((J_DEADLINE + ah_gap))
+            if [ -n "$ah_gone" ]; then
+                ah_gone=$((ah_gone + ah_gap))
+            fi
+            if [ -n "$ah_watch" ]; then
+                journal_save || true
+            fi
+        fi
+        ah_look=$ah_up
         if [ "$INIT" = "user" ] && valid_uint "$ah_up"; then
             # Nothing restarts a user agent: once none of the installation
             # has run for USER_GONE_GRACE seconds, the one started crashed.
@@ -2872,23 +3104,20 @@ agent_process_running() {
 start_health_window() {
     J_BOOT=$(boot_id)
     J_TIMEOUT=${1:-$(health_timeout)}
-    J_DEADLINE=$(($(uptime_s) + J_TIMEOUT))
+    HW_LOOK=$(uptime_s)
+    J_DEADLINE=$((HW_LOOK + J_TIMEOUT))
 }
 
 # Does the run that resumes a switch open the health window again? After a
 # reboot always: the deadline is on another boot's clock. On the same boot
-# when it ended while no run watched and the agent started too recently to
-# have made its reports: one look would hold a release that had no time
-# against it. That is once per switch (J_REOPENED, kept in the journal): an
-# agent that crashes in a loop still ends in a rollback. An agent must run
-# (one the init system is starting again gets a few seconds to appear).
+# once per switch (J_REOPENED, kept in the journal), while an agent of the
+# release runs: nobody watched it, and what is left of the window, or nothing,
+# says little of the time it had (the machine may have been suspended
+# meanwhile). An agent the init system is starting again gets a few seconds to
+# appear.
 window_to_reopen() {
     [ "$J_BOOT" = "$(boot_id)" ] || return 0
     [ -z "$J_REOPENED" ] || return 1
-    wtr_now=$(uptime_s)
-    if ! valid_uint "$wtr_now" || ! valid_uint "$J_DEADLINE" || [ "$wtr_now" -lt "$J_DEADLINE" ]; then
-        return 1
-    fi
     wtr_looks=0
     service_main_process
     while [ -n "$SM_ENDED" ] && [ "$wtr_looks" -lt 3 ]; do
@@ -2896,15 +3125,9 @@ window_to_reopen() {
         wtr_looks=$((wtr_looks + 1))
         service_main_process
     done
-    read_progress || true
-    # From its start to the last tick asked of it.
-    wtr_time=$((P_INTERVAL * ($(required_ticks "$P_INTERVAL") - 1) + TICK_MARGIN))
     # A user agent has no service: the installation's own processes.
     for wtr_pid in ${SM_PID:-$(own_agent_pids)}; do
-        agent_process_of "$wtr_pid" "$J_DIR" || continue
-        wtr_start=$(proc_start "$wtr_pid")
-        # In clock ticks, 100 a second on every architecture the agent has.
-        if valid_uint "$wtr_start" && [ "$(($(uptime_s) - wtr_start / 100))" -lt "$wtr_time" ]; then
+        if agent_process_of "$wtr_pid" "$J_DIR"; then
             J_REOPENED=1
             return 0
         fi
@@ -2928,6 +3151,7 @@ switch_to_target() {
         J_FROM_LINK="$LEGACY_LAUNCHER"
     fi
     J_UNIT_SAVED=""
+    SW_UNIT_REFUSED=""
     if [ -n "$AGENT_UNIT" ] && [ -f "$AGENT_UNIT" ]; then
         if cp "$AGENT_UNIT" "${STATE_DIR}/previous-unit" && sync; then
             J_UNIT_SAVED=1
@@ -3075,9 +3299,11 @@ finish_rolled_back() {
     last_record "$J_TARGET" "$J_FROM" "${J_RESULT:-rolled_back}" "$J_REASON" || return 1
     if [ "$J_REASON" = "disk_space" ] && counted_switch; then
         # Tried again by itself, less and less often, once there is room
-        # (room_for_switch), DISK_TRIES_MAX times in all: this one counts.
+        # (room_for_switch), and after days from DISK_TRIES_MAX on: this one
+        # counts.
         J_TRIES=""
-        if set_aside_for_disk "$J_TARGET"; then
+        if [ "$(disk_tries "$J_TARGET")" -ge "$DISK_TRIES_MAX" ]; then
+            back_off_disk "$J_TARGET" || true
             say_set_aside "$J_TARGET"
         else
             back_off_doubling "$J_TARGET" "$REFUSAL_BACKOFF" || true
@@ -3508,7 +3734,7 @@ reconcile() {
                 return 0
             fi
             if window_to_reopen; then
-                log "the health window of ${J_TARGET} ended before its agent had the time to report: opened again"
+                log "no run watched ${J_TARGET} meanwhile: its health window is opened again"
                 read_progress || true
                 start_health_window
                 # Watched to its end even when that cannot be noted (a full
@@ -3558,6 +3784,26 @@ run_switch() {
         refuse_for_disk
         return 1
     fi
+    # Since the run started: a download takes minutes.
+    rs_wait=""
+    if [ "$MODE" = "auto" ]; then
+        # The service first: one that is stopping is waited for.
+        if agent_stopped_by_hand; then
+            rs_wait="the agent's service was stopped meanwhile: ${TARGET} waits until it runs again"
+        elif ! request_stands; then
+            rs_wait="${TARGET} is no longer asked for: nothing was changed"
+        elif ! updater_enabled; then
+            rs_wait="automatic updates were turned off meanwhile: nothing was changed"
+        fi
+    fi
+    if [ -n "$rs_wait" ]; then
+        log "$rs_wait"
+        discard_staged
+        last_record "$TARGET" "$(live_version)" failed interrupted
+        return 0
+    fi
+    # The request read again above may carry a newer one.
+    note_retry
     J_TARGET="$TARGET"
     J_DIR="$STAGED_DIR"
     J_FROM=$(live_version)
@@ -3596,8 +3842,8 @@ run_switch() {
     fi
     switch_to_target || rs_rc=$?
     if [ "$rs_rc" -eq 2 ]; then
-        # Nothing live changed (the host's disk): closed, the release not
-        # held against.
+        # Nothing live changed (the host's disk, or its services directory):
+        # closed, the release not held against.
         log "switching to ${J_TARGET} failed before anything changed"
         drop_way_back
         discard_staged
@@ -3607,8 +3853,13 @@ run_switch() {
         if [ -n "$rs_live" ]; then
             load_release_policy "$rs_live"
         fi
-        last_record "$J_TARGET" "$J_FROM" failed disk_space
-        switch_back_off
+        if [ -n "$SW_UNIT_REFUSED" ]; then
+            last_record "$J_TARGET" "$J_FROM" failed interrupted
+            switch_back_off "$UNIT_BACKOFF_MAX"
+        else
+            last_record "$J_TARGET" "$J_FROM" failed disk_space
+            switch_back_off
+        fi
         J_PHASE=closed
         journal_save || true
         end_switch_hold
@@ -3706,6 +3957,31 @@ fetch_and_stage() {
     return 0
 }
 
+# True when the request carries another retry nonce than $1, at most once an
+# hour, and noted: one that cannot be would be honoured again at every run.
+retry_asked() {
+    if [ -z "$REQ_RETRY" ] || [ "$REQ_RETRY" = "$1" ]; then
+        return 1
+    fi
+    ra_seen=$(kv "${STATE_DIR}/retry_seen" at)
+    if valid_uint "$ra_seen" && [ "$(($(now) - ra_seen))" -lt "$RETRY_INTERVAL" ]; then
+        return 1
+    fi
+    state_write retry_seen 600 "nonce=${REQ_RETRY}
+at=$(now)
+"
+}
+
+# A try made under a retry nonce is the one it asks for, whether it ended a
+# wait or not: noted, so that it does not end the wait of that try too.
+note_retry() {
+    if [ -n "$REQ_RETRY" ] && [ "$REQ_RETRY" != "$(kv "${STATE_DIR}/retry_seen" nonce)" ]; then
+        state_write retry_seen 600 "nonce=${REQ_RETRY}
+at=$(kv "${STATE_DIR}/retry_seen" at)
+" || true
+    fi
+}
+
 # The decision for a requested version: refused, nothing to do, or a switch
 # (downloading first when the version is new here).
 handle_request() {
@@ -3713,8 +3989,13 @@ handle_request() {
     if [ "$TARGET" = "$hr_live" ] && [ -n "$(release_dir_of "$(live_target)")" ]; then
         return 0
     fi
-    # Below the oldest version the updaters accept: refused before anything
-    # else, committed here or not, asked by the server or by root.
+    if [ "$MODE" = "auto" ] && agent_stopped_by_hand; then
+        log "the agent's service is stopped: ${TARGET} waits until it runs again"
+        return 0
+    fi
+    # Below the oldest version the updaters accept: refused before the failed
+    # set and the backoffs, committed here or not, asked by the server or by
+    # root.
     if below_min_version "$TARGET"; then
         refuse "$TARGET" "$hr_live" below_min_version
         return 1
@@ -3733,18 +4014,25 @@ handle_request() {
             hr_nonce=$(failed_nonce "$TARGET")
         else
             hr_nonce=$(field_of disk_tries "$TARGET" 3)
+            # Its try may have ended before a switch, which counts it.
+            if [ "$REQ_RETRY" = "$(kv "${STATE_DIR}/retry_seen" nonce)" ]; then
+                hr_nonce=$REQ_RETRY
+            fi
         fi
-        hr_seen=$(kv "${STATE_DIR}/retry_seen" at)
-        if [ -n "$REQ_RETRY" ] && [ "$REQ_RETRY" != "$hr_nonce" ] \
-            && { ! valid_uint "$hr_seen" || [ "$(($(now) - hr_seen))" -ge "$RETRY_INTERVAL" ]; }; then
-            state_write retry_seen 600 "nonce=${REQ_RETRY}
-at=$(now)
-"
+        if retry_asked "$hr_nonce"; then
             clear_failed "$TARGET"
             clear_backoff "$TARGET"
             clear_disk_tries "$TARGET"
             log "retrying ${TARGET} (new retry nonce)"
         elif ! is_failed "$TARGET"; then
+            case "$(kv "${STATE_DIR}/last" version) $(kv "${STATE_DIR}/last" result) $(kv "${STATE_DIR}/last" reason)" in
+                "$TARGET failed disk_space") ;;
+                "$TARGET failed "* | "$TARGET refused "*)
+                    # Its last try met something else, which the record says:
+                    # only its wait holds it.
+                    return 0
+                    ;;
+            esac
             say_set_aside "$TARGET"
             if [ "$(kv "${STATE_DIR}/last" version) $(kv "${STATE_DIR}/last" reason)" != "$TARGET disk_space" ]; then
                 last_record "$TARGET" "$hr_live" failed disk_space
@@ -3763,8 +4051,29 @@ at=$(now)
     fi
     hr_until=$(backoff_until "$TARGET")
     if valid_uint "$hr_until" && [ "$(now)" -lt "$hr_until" ] && [ "$MODE" != "update-now" ]; then
-        return 0
+        # Whatever failed: a nonce not honoured yet does not wait. The line
+        # stays, so that the next wait goes on doubling from this one, and a
+        # run cut short is not started again by the same nonce.
+        if ! retry_asked "$(kv "${STATE_DIR}/retry_seen" nonce)"; then
+            return 0
+        fi
+        log "retrying ${TARGET} (new retry nonce)"
     fi
+    # A floor above TARGET may have been set aside: read again first. Said as
+    # a download that failed, never as this release's fault.
+    if floor_unproven "$TARGET"; then
+        if ! prove_floor; then
+            back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN" || true
+            log "update to ${TARGET}: failed (download)"
+            last_record "$TARGET" "$hr_live" failed download
+            return 1
+        fi
+        if below_min_version "$TARGET"; then
+            refuse "$TARGET" "$hr_live" below_min_version
+            return 1
+        fi
+    fi
+    note_retry
     # No high-water mark yet (a first switch that never committed): the live
     # version is the floor.
     hr_hw=$(high_water)
@@ -3823,7 +4132,8 @@ at=$(now)
 # Does the last record already say how version $1, in the failed set, failed
 # here? The refusals named are those that put a release in it before a switch.
 # Never a `failed` one: that is a later try an installer made of it, which
-# something else ended (a full disk, an interruption).
+# something else ended (a full disk, an interruption), or one closed by the
+# next run (close_last_record).
 failure_recorded() {
     [ "$(kv "${STATE_DIR}/last" version)" = "$1" ] || return 1
     case "$(kv "${STATE_DIR}/last" result) $(kv "${STATE_DIR}/last" reason)" in
@@ -4188,7 +4498,6 @@ prepare() {
     # each one 0700 root inside this root-owned directory.
     TMPDIR="$STATE_DIR"
     export TMPDIR
-    find "$STATE_DIR" -maxdepth 1 -type d -name 'tmp.*' -mmin +120 -exec rm -rf {} \; 2> /dev/null || true
     if command -v restorecon > /dev/null 2>&1; then
         restorecon -R "$STATE_DIR" > /dev/null 2>&1 || true
     fi
@@ -4236,6 +4545,13 @@ STATE_RECORDS="backoff committed disk_tries failed high_water journal last min_v
 clean_state_dir() {
     if [ "$USER_MODE" != "1" ]; then
         set_aside_foreign_state || return 1
+        # Old work directories (make_work_dir): a run that was killed leaves
+        # its own.
+        for csd_tmp in "$STATE_DIR"/tmp.*; do
+            if [ -n "$(find "$csd_tmp" -maxdepth 0 -type d -mmin +120 -print 2> /dev/null)" ]; then
+                remove_tree "$csd_tmp"
+            fi
+        done
     fi
     # A write cut before its rename (state_write); no other run writes now,
     # but --min-version-refresh, which takes no lock, may.
@@ -4264,7 +4580,8 @@ foreign_state() {
 # Moved unread into a directory of root's own, and said: each record then
 # reads as on a host where nothing ran yet, and the next run finds nothing to
 # say. The local veto is not here (UPDATER_CONF), and the oldest accepted
-# version is read again from the live release (seed_min_version).
+# version is read again from the live release (seed_min_version), then from
+# the latest one before a version it could refuse (floor_unproven).
 set_aside_foreign_state() {
     if ! sfs_names=$(foreign_state -print); then
         print_error "Could not check who owns the records in ${STATE_DIR}."
@@ -4354,12 +4671,22 @@ latest_version_hint() {
     return 1
 }
 
+# No transaction is open: an attempt still recorded in progress ended without
+# its word (a kill during the download, a disk that refused it). Else a server
+# would read it as running for as long as nothing new is asked for.
+close_last_record() {
+    clr_file="${STATE_DIR}/last"
+    [ "$(kv "$clr_file" result)" = "in_progress" ] || return 0
+    last_record "$(kv "$clr_file" version)" "$(kv "$clr_file" from)" failed interrupted || true
+}
+
 run_once() {
     if ! reconcile; then
         log "an earlier update is not closed yet (see above): nothing new starts"
         write_status
         return 1
     fi
+    close_last_record
     # After the reconcile, which downloads nothing: whatever is wrong with the
     # record, an update cut short is closed and the agent runs again.
     read_release_source
@@ -4424,14 +4751,16 @@ within() {
 
 min_version_read_due() {
     [ "$(kv "${STATE_DIR}/min_version_refresh" enabled)" = "1" ] || return 1
-    ! within "$(kv "${STATE_DIR}/min_version_checked" at)" "$MIN_VERSION_PERIOD" \
+    # A floor set aside since the last read does not wait for the day to pass.
+    { [ -n "$(set_aside_floors)" ] || ! within "$(kv "${STATE_DIR}/min_version_checked" at)" "$MIN_VERSION_PERIOD"; } \
         && ! within "$(kv "${STATE_DIR}/min_version_tried" at)" "$MIN_VERSION_RETRY"
 }
 
 # One read, when it is due (min_version_read_due): at the end of an automatic
 # run, whose request is dealt with by then. One small request
-# (latest/VERSION); only a release not read yet costs its manifest,
-# signature, VERSION and MIN_VERSION, checked as an update checks them.
+# (latest/VERSION); only a release not read yet, or a floor set aside since,
+# costs its manifest, signature, VERSION and MIN_VERSION, checked as an update
+# checks them.
 refresh_min_version() {
     rfm_seen=$(kv "${STATE_DIR}/min_version_tried" version)
     valid_version "$rfm_seen" || rfm_seen=""
@@ -4439,27 +4768,8 @@ refresh_min_version() {
     state_write min_version_tried 600 "at=$(now)
 version=${rfm_seen}
 " || return 1
-    if ! TARGET=$(latest_version_hint); then
-        log "could not read the latest release's version: tried again later"
-        return 1
-    fi
-    if [ -n "$rfm_seen" ] && version_newer "$rfm_seen" "$TARGET"; then
-        log "the latest release reads ${TARGET}, after ${rfm_seen}: tried again later"
-        return 1
-    fi
+    read_latest_min_version "$rfm_seen" || return 1
     if [ "$TARGET" != "$rfm_seen" ]; then
-        drop_work_dir
-        WORK=$(make_work_dir) || return 1
-        TXN_END=$(($(now) + MIN_VERSION_DEADLINE))
-        FAIL_RESULT=""
-        FAIL_REASON=""
-        rfm_ok=1
-        load_manifest || rfm_ok=0
-        drop_work_dir
-        if [ "$rfm_ok" = "0" ]; then
-            log "could not read release ${TARGET}'s MIN_VERSION: ${FAIL_RESULT} (${FAIL_REASON}), tried again later"
-            return 1
-        fi
         state_write min_version_tried 600 "at=$(now)
 version=${TARGET}
 " || return 1
@@ -4467,6 +4777,64 @@ version=${TARGET}
     state_write min_version_checked 600 "at=$(now)
 " || return 1
     write_status
+}
+
+# Raise the floor to what the latest release states. $1: the last one the
+# daily read found, if any. TARGET is the release read.
+read_latest_min_version() {
+    if ! TARGET=$(latest_version_hint); then
+        log "could not read the latest release's version: tried again later"
+        return 1
+    fi
+    rlm_seen=$1
+    if [ -n "$(set_aside_floors)" ]; then
+        # Nor does a release older than the live one or the highest version
+        # committed here answer for a floor.
+        for rlm_ran in "$(live_version)" "$(high_water)"; do
+            if valid_version "$rlm_ran" && { [ -z "$rlm_seen" ] || version_newer "$rlm_ran" "$rlm_seen"; }; then
+                rlm_seen=$rlm_ran
+            fi
+        done
+    fi
+    if [ -n "$rlm_seen" ] && version_newer "$rlm_seen" "$TARGET"; then
+        log "the latest release reads ${TARGET}, after ${rlm_seen}: tried again later"
+        return 1
+    fi
+    if [ "$TARGET" = "$1" ] && [ -z "$(set_aside_floors)" ]; then
+        return 0
+    fi
+    drop_work_dir
+    WORK=$(make_work_dir) || return 1
+    TXN_END=$(($(now) + MIN_VERSION_DEADLINE))
+    FAIL_RESULT=""
+    FAIL_REASON=""
+    rlm_ok=1
+    load_manifest || rlm_ok=0
+    drop_work_dir
+    if [ "$rlm_ok" = "0" ]; then
+        log "could not read release ${TARGET}'s MIN_VERSION: ${FAIL_RESULT} (${FAIL_REASON}), tried again later"
+        return 1
+    fi
+    if [ -z "$rsm_value" ] && [ -n "$(set_aside_floors)" ]; then
+        log "the latest release reads ${TARGET}, which states no MIN_VERSION: tried again later"
+        return 1
+    fi
+    answer_set_aside_floors
+}
+
+# A floor set aside could be above the version asked for (floor_unproven):
+# the latest release's, signed, answers it. Until it can be read, no request
+# and no --update-now installs anything below it (--install-tarball, root's own
+# choice, does not look at it).
+prove_floor() {
+    pf_target=$TARGET
+    pf_rc=0
+    pf_seen=$(kv "${STATE_DIR}/min_version_tried" version)
+    valid_version "$pf_seen" || pf_seen=""
+    log "the record of the oldest accepted version was set aside: read again from the latest release before ${TARGET}"
+    read_latest_min_version "$pf_seen" || pf_rc=1
+    TARGET=$pf_target
+    return "$pf_rc"
 }
 
 drop_work_dir() {
@@ -4479,6 +4847,13 @@ drop_work_dir() {
 # What tells one request of the agent's from the next, unread.
 request_stat() {
     LC_ALL=C stat -c '%i %Y %s' "${AGENT_CONFIG_DIR}/update_request" 2> /dev/null || echo none
+}
+
+# Did the host boot less than LOOP_BOOT_WAIT ago? No when its uptime cannot
+# be read.
+just_booted() {
+    jb_up=$(uptime_s)
+    [ "${jb_up:-$LOOP_BOOT_WAIT}" -lt "$LOOP_BOOT_WAIT" ]
 }
 
 install_tarball() {
@@ -4675,6 +5050,7 @@ updater_main() {
             # Stopped (supervise-daemon's TERM: an uninstall, a restart), the
             # loop ends its run too, which the journal resumes later.
             lp_seen="start"
+            lp_boot=$(request_stat)
             lp_last=0
             lp_child=""
             # Each run in a process group of its own (setsid: a background
@@ -4689,7 +5065,9 @@ updater_main() {
             trap 'if [ -n "$lp_child" ]; then kill -TERM "-$lp_child" 2> /dev/null || kill "$lp_child" 2> /dev/null; fi; exit 0' TERM INT HUP
             while :; do
                 lp_sig=$(request_stat)
-                if [ "$lp_sig" != "$lp_seen" ] || [ "$(($(now) - lp_last))" -ge "$LOOP_PERIOD" ]; then
+                if [ "$lp_seen" = "start" ] && [ "$lp_sig" = "$lp_boot" ] && just_booted; then
+                    : # A request that changes meanwhile is run at once.
+                elif [ "$lp_sig" != "$lp_seen" ] || [ "$(($(now) - lp_last))" -ge "$LOOP_PERIOD" ]; then
                     # shellcheck disable=SC2086 # setsid, or nothing
                     $lp_setsid sh "$ACTIVE_UPDATER" --once &
                     lp_child=$!
@@ -4816,21 +5194,26 @@ updater_main() {
     trap 'exit 1' INT TERM HUP
     clean_state_dir || return 1
     mr=0
+    mr_seen=$(request_stat)
     seed_min_version || log "could not record the oldest accepted version in ${STATE_DIR}"
     if [ "$MODE" = "install" ]; then
         install_tarball || mr=$?
     else
         run_once || mr=$?
     fi
-    if [ "$MODE" = "auto" ] && min_version_read_due; then
-        # After the request, and its outcome is its own, never the run's. A
-        # request the agent wrote meanwhile is dealt with now: the systemd
-        # path unit does not see a change made while the service runs.
-        mr_seen=$(request_stat)
-        drop_work_dir
-        refresh_min_version || true
-        if [ "$(request_stat)" != "$mr_seen" ]; then
-            mr=0
+    if [ "$MODE" = "auto" ]; then
+        if min_version_read_due; then
+            # After the request, and its outcome is its own, never the run's.
+            drop_work_dir
+            refresh_min_version || true
+        fi
+        # A request the agent wrote meanwhile is dealt with now: the systemd
+        # path unit does not see a change made while the service runs. Once: a
+        # request changed again waits for the next run. One removed asks nothing,
+        # and what failed before stays the run's result.
+        mr_now=$(request_stat)
+        if [ "$mr_now" != "$mr_seen" ] && [ "$mr_now" != "none" ]; then
+            drop_work_dir
             run_once || mr=$?
         fi
     fi
