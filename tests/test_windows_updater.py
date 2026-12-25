@@ -301,13 +301,14 @@ def test_request_rules():
     assert "Remove-KeptMsi $Target" not in body
     assert "Remove-FailedKeptMsi $Target" in body
     # Stopped by its operator (0), not started since the boot (1077) or
-    # disabled, never one that ended by itself (1067) or could not be read.
+    # disabled, never one that ended by itself (1067), nor one that could not
+    # be read unless a stop had just been seen under way.
     stopped = _function(UPDATER, "Test-AgentStoppedByHand")
     assert (
         '$service.State -eq "Stopped" -and\n        ($service.ExitCode -in 0, 1077'
         ' -or $service.StartMode -eq "Disabled")'
     ) in stopped
-    assert "return $false" in stopped
+    assert "return $left -lt $StopWait" in stopped
     # One that is stopping is waited for, and is a stop when it still is then.
     assert '$service.State -ne "Stop Pending") { break }' in stopped
     assert "if ($left -le 0) { return $true }" in stopped

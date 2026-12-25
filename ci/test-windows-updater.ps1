@@ -509,6 +509,56 @@ Check "health: time nobody ran is given back to the window, three times at most"
     Assert-Equal (Invoke-Health) "timeout" "verdict"
     Assert-Equal ($script:Now - $start) 300 "seconds waited, slow looks"
 }
+# Value: protects=the rollback of a release that never reports, on time whatever the clock does, and the whole hour given back to a machine really suspended; fails_when=a clock set back, or forward then corrected, leaves the window's end a day away (the silent release stays), in a rollback's wait too, or a real suspension loses its time; why_new=the end followed the clock forward and never came back; seam=the clock and the records are scripted; no_claim=how Windows corrects a clock
+Check "health: a clock set back never leaves more than one window to wait" {
+    Initialize-StateDirectory
+    foreach ($local in $false, $true) {
+        foreach ($case in @(
+                @{ What = "forward a day, then corrected"; Forward = 86400; Back = 86400; Waited = 350 },
+                @{ What = "set back a day"; Forward = 0; Back = 86400; Waited = 350 },
+                @{ What = "suspended for an hour"; Forward = 3600; Back = 0; Waited = 300 })) {
+            Reset-Health
+            $script:Sleeps = 0
+            $script:OnSleep = {
+                $script:Sleeps++
+                if ($script:Sleeps -eq 5) { $script:Now += $case.Forward }
+                if ($script:Sleeps -eq 10) { $script:Now -= $case.Back }
+            }
+            Assert-Equal (Invoke-Health -Local:$local) "timeout" "verdict ($($case.What), local: $local)"
+            Assert-Equal ($script:Sleeps * $HealthPoll) $case.Waited "seconds waited ($($case.What), local: $local)"
+        }
+    }
+    Clear-Journal
+}
+# Value: protects=the same, for a window whose start was written while the clock was ahead: at the install, or by a run that ended before the correction; fails_when=the start a run reads or wrote ahead of the clock is taken as it is; why_new=both writes of the start read the clock; seam=the service, the clock and the records are scripted; no_claim=how Windows corrects a clock
+Check "health: a window opened while the clock was ahead ends on time" {
+    Initialize-StateDirectory
+    function Get-InstalledAgent { return @{ Version = "1.2.4" } }
+    function Get-AgentServiceSid { return "S-1-5-21-1-2-3-1001" }
+    function Wait-AgentService { return $true }
+    function Invoke-Rollback { param($Journal, $Reason) $script:Reason = $Reason }
+    foreach ($case in @(
+            @{ What = "corrected after the install"; Phase = "installing"; Back = 86400; From = 0; Waited = 305 },
+            @{ What = "corrected between two runs"; Phase = "installed"; Back = 0; From = 86400; Waited = 300 })) {
+        Reset-Health
+        $journal = New-HealthJournal
+        $journal["phase"] = $case.Phase
+        $journal["account"] = "S-1-5-21-1-2-3-1001"
+        $journal["started"] = [string]$script:Now
+        $journal["window_from"] = [string]($script:Now + $case.From)
+        $script:Reason = ""
+        $script:Sleeps = 0
+        $script:OnSleep = {
+            $script:Sleeps++
+            if ($script:Sleeps -eq 1) { $script:Now -= $case.Back }
+        }
+        Confirm-InstalledRelease $journal
+        Assert-Equal $script:Reason "health_timeout" "reason of the rollback ($($case.What))"
+        Assert-Equal ($script:Sleeps * $HealthPoll) $case.Waited "seconds waited ($($case.What))"
+        Assert-Equal (Get-Journal)["window_from"] $journal["window_from"] "start of the window, in the journal ($($case.What))"
+    }
+    Clear-Journal
+}
 Check "health: an interval past the cap needs one tick" {
     Assert-Equal (Get-RequiredTicks 3500) 1 "ticks"
     Assert-Equal (Get-RequiredTicks 60) 2 "ticks"
@@ -563,7 +613,7 @@ Check "health: a rollback's wait counts no end" {
     }
     Assert-Equal (Invoke-Health -Local) "timeout" "verdict"
 }
-# Value: protects=a service that is stopping read by what comes next: stopped by its operator, running again after a restart, or ended by itself; and a stop that never ends counting as one, after $StopWait seconds; fails_when=a stop under way reads as an agent that runs (the install would start it again), or is waited for without end; why_new=a stop under way read as not stopped; seam=Win32_Service scripted, the clock too; no_claim=the word Windows gives that state (the real service below)
+# Value: protects=a service that is stopping read by what comes next: stopped by its operator, running again after a restart, or ended by itself; and a stop that never ends counting as one, after $StopWait seconds; fails_when=a stop under way reads as an agent that runs (the install would start it again), an unanswered look after it too, or is waited for without end; why_new=a stop under way read as not stopped, then one whose next look went unanswered; seam=Win32_Service scripted, the clock too; no_claim=the word Windows gives that state (the real service below)
 Check "a service that is stopping is waited for, two minutes at most" {
     $script:OnSleep = {}
     function Get-CimInstance {
@@ -580,7 +630,8 @@ Check "a service that is stopping is waited for, two minutes at most" {
             @{ States = @("Stop Pending", "Start Pending"); ExitCode = 0; Stopped = $false; Waited = 2 },
             @{ States = @("Stop Pending", "Running"); ExitCode = 0; Stopped = $false; Waited = 2 },
             @{ States = @("Stop Pending", "Stopped"); ExitCode = 1067; Stopped = $false; Waited = 2 },
-            @{ States = @("Stop Pending", "unreadable"); ExitCode = 0; Stopped = $false; Waited = 2 },
+            @{ States = @("Stop Pending", "unreadable"); ExitCode = 0; Stopped = $true; Waited = 2 },
+            @{ States = @("unreadable"); ExitCode = 0; Stopped = $false; Waited = 0 },
             @{ States = @("Stop Pending"); ExitCode = 0; Stopped = $true; Waited = 120 },
             @{ States = @("Running"); ExitCode = 0; Stopped = $false; Waited = 0 })) {
         $script:States = $case.States

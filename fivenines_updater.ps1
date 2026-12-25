@@ -138,7 +138,8 @@ $HealthPoll = 5
 # Two looks further apart than $HealthGap: the machine was suspended or
 # restored from a snapshot, or its clock set forward, and the agent may not
 # have run meanwhile. The window ends that much later, $HealthGapsMax times at most
-# in each wait, a rollback's too.
+# in each wait, a rollback's too. A clock set back, or forward then corrected,
+# never leaves more than one whole window to wait.
 $HealthGap = 60
 $HealthGapsMax = 3
 $AnswerFailuresMax = 3
@@ -1216,13 +1217,14 @@ function Wait-AgentService {
 # died) and is not stopped: the new version may be its cure, unless somebody
 # disabled the service since. 1077 is a service nothing has started since the
 # boot (its start is delayed, or it is disabled). A state that cannot be read
-# counts as not stopped.
+# counts as not stopped, unless a stop had just been seen under way.
 function Test-AgentStoppedByHand {
     for ($left = $StopWait; ; $left -= 2) {
         try {
             $service = Get-CimInstance Win32_Service -Filter ("Name = '{0}'" -f $ServiceName) -OperationTimeoutSec 30 -ErrorAction Stop
         } catch {
-            return $false
+            # Less than $StopWait is left only once a stop was seen under way.
+            return $left -lt $StopWait
         }
         if (-not $service -or $service.State -ne "Stop Pending") { break }
         if ($left -le 0) { return $true }
@@ -2176,8 +2178,9 @@ function Get-ServiceCrashCount {
 # after $Since (epoch: the agent records carry no boot id on Windows, so a
 # process older than the install, or a record it left, never counts), until
 # the journal's deadline (widened, never narrowed, to the new version's own
-# interval, and moved later by the time nothing ran here: $HealthGap). The
-# records are read at least once, even past the deadline: a
+# interval, and moved later by the time nothing ran here: $HealthGap; never
+# further than one window from now, whatever the clock did). The records are
+# read at least once, even past the deadline: a
 # run resuming the transaction late judges what the agent wrote meanwhile.
 # Returns healthy, unconfirmed, answer, timeout or crash_loop. -Local: one
 # tick or idle pass of progress alone (a rollback's wait: an API outage never
@@ -2237,6 +2240,13 @@ function Wait-AgentHealth {
             }
         }
         $look = $now
+        # The start of the window, with the time given back, is never ahead of
+        # the clock, unless the clock was set back since: it then starts now.
+        $localDeadline = [Math]::Min($localDeadline, $now + $RollbackWait)
+        if (-not $Local -and (ConvertTo-Count $Journal["window_from"]) -gt $now) {
+            $Journal["window_from"] = [string]$now
+            Save-Journal $Journal
+        }
         $deadline = (ConvertTo-Count $Journal["window_from"]) + (ConvertTo-Count $Journal["window"])
         if ($Local) { $deadline = $localDeadline }
         if ($now -ge $deadline) { break }

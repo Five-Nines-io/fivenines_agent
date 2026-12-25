@@ -521,7 +521,8 @@ function Get-AgentRunFault {
             $id = "{0} {1}" -f $agent.ProcessId, $agent.CreationDate.Ticks
             if ($id -cne $seen) {
                 $seen = $id
-                $seenAt = $elapsed
+                # After the queries, which can be slow: it lived from here on.
+                $seenAt = $watch.Elapsed.TotalSeconds
                 $processes++
             }
             if (($now - $agent.CreationDate).TotalSeconds -ge $HoldSeconds -or $elapsed - $seenAt -ge $HoldSeconds) { return "" }
