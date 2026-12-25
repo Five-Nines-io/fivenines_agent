@@ -36,9 +36,9 @@ FOR_SUDO = (
 )
 OUT_MOST = 131_072  # what waits for the agent, beside what the session keeps
 WRITE_MOST = 4096
-# Of 32,768 bytes each. The most that we saw a terminal hold: 22,508 bytes on Linux 6.8,
-# 20,480 on 5.14 and 6.1, and 69,376 on 3.10. Nothing is measured between 3.10 and 5.14.
-# A read can also come back short.
+# Of 32,768 bytes each. A terminal that nobody reads was seen to hold 69,376 bytes on
+# Linux 3.10, 25,644 on 6.8 and 20,480 on 5.14 and 6.1. These are no limits: other writes
+# can give more, and nothing is measured between 3.10 and 5.14. Four reads take 131,072.
 LAST_READS = 4
 END_EVERY = 0.05
 END_LIMIT = 10.0  # for a process that the kernel holds
