@@ -1172,6 +1172,13 @@ Check "a service the operator stopped is left alone until it runs again" {
     $script:StoppedByHand = $true
     Invoke-UpdaterRun -Now $true -NowVersion "1.2.4"
     Assert-Equal ($script:Installs -join ",") "1.2.4" "-UpdateNow on a stopped service"
+    # Stopped a second time before the same version could be installed.
+    Reset-Machine
+    foreach ($stopped in $true, $false, $true) {
+        $script:StoppedByHand = $stopped
+        Request-Version "1.9.9"
+    }
+    Assert-Equal @(Select-String -LiteralPath (Join-Path $StateDir "updater.log") -SimpleMatch "1.9.9 waits until it runs again").Count 2 "times two stops are said"
 }
 Check "an update withdrawn, replaced or left without its agent during the pre-flight installs nothing" {
     foreach ($case in @(
@@ -1402,6 +1409,15 @@ Check "a new retry nonce does not wait for the backoff, at most once an hour" {
     Assert-True ($script:Downloads.Count -gt $fetches) "a new nonce waited"
     Assert-Equal (Get-Backoffs)["1.9.9"].Count 7 "the count after another retry"
     Assert-Equal (Get-Backoffs)["1.9.8"].Until $other "another version's wait"
+    # An earlier updater noted the hour alone: it still counts.
+    foreach ($age in 0, $RetryInterval) {
+        Reset-Machine
+        Set-Backoff "1.9.9" 9999 1
+        Write-StateText "retry_seen" ("at={0}`n" -f ((Get-Epoch) - $age))
+        $fetches = $script:Downloads.Count
+        Request-Version "1.9.9" "n1"
+        Assert-Equal ($script:Downloads.Count -gt $fetches) ($age -gt 0) "tried $age seconds after an earlier updater's retry"
+    }
 }
 # Value: protects=one press of Retry never making two tries: the nonce of a try that ended no wait is noted, the hour not started, and so is one pressed during the pre-flight, which that try answers; fails_when=only a nonce that ended a wait is noted (the same one then ends the wait of its own try), or a note that cannot be written holds a try that needed none; why_new=the same nonce made a second try five minutes later; seam=as above; no_claim=none
 Check "the retry nonce of a try that ended no wait acts once too" {
@@ -1462,6 +1478,7 @@ Check "a retry nonce installs only the version still asked for" {
         Request-Version "1.2.4" "n1"
         Assert-Equal $script:Installs.Count 0 "installs after: $case"
         Assert-Last "1.2.4" "failed" "interrupted"
+        Assert-Equal (Get-Backoffs)["1.2.4"].Count 3 "the count an earlier failure left, after: $case"
     }
     Reset-Machine
     Set-MinVersion "1.2.5"
@@ -2100,14 +2117,18 @@ Check "a run that died before msiexec is not held against the release" {
     Assert-True ((Get-Backoffs)["1.2.6"].Until -gt (Get-Epoch)) "no backoff"
 }
 Check "a run that died after msiexec judges the release" {
-    Reset-Machine
-    Add-KeptMsi -Version "1.2.3" -Source (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName") -Sha (Get-Sha256 (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName")) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
-    $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" }
-    Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
-    $script:Verdicts["1.2.6"] = "answer"
-    Invoke-UpdaterRun -Now $false -NowVersion ""
-    Assert-Equal ($script:Installs -join ",") "1.2.3<" "installs"
-    Assert-Last "1.2.6" "rolled_back" "api_error"
+    # Its service running or stopped: an open update is always finished.
+    foreach ($stopped in $false, $true) {
+        Reset-Machine
+        $script:StoppedByHand = $stopped
+        Add-KeptMsi -Version "1.2.3" -Source (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName") -Sha (Get-Sha256 (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName")) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
+        $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" }
+        Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
+        $script:Verdicts["1.2.6"] = "answer"
+        Invoke-UpdaterRun -Now $false -NowVersion ""
+        Assert-Equal ($script:Installs -join ",") "1.2.3<" "installs"
+        Assert-Last "1.2.6" "rolled_back" "api_error"
+    }
 }
 Check "a service on another account after the install is rolled back" {
     Reset-Machine
