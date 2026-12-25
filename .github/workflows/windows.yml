@@ -1444,6 +1444,7 @@ jobs:
             @('Set-AgentServiceDemandStart', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Confirm-AgentServiceAccount', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Restore-AgentServiceAfterFailure', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-AgentRunFault', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Test-AgentToken', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-ReleaseSigningKey', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('ConvertFrom-DerEcdsaSignature', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1881,6 +1882,57 @@ jobs:
           $fault = Get-AgentFault @since
           if ("$fault" -notlike "*is gone*") { throw "an agent that ended during a slow read of the event log: expected [is gone], got [$fault]" }
           Write-Host "ok   an agent that ended during a slow read of the event log -> [$fault]"
+
+      # What the setup and update scripts ask before they say all is well, on
+      # scripted processes: an agent that ends at every start is said, one
+      # that stays, or ended once, is not.
+      - name: Verify the bootstrap's check of a running agent
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $m = [regex]::Match((Get-Content fivenines_setup.ps1 -Raw), "(?ms)^function Get-AgentRunFault \{.*?^\}")
+          if (-not $m.Success) { throw "Get-AgentRunFault not found in fivenines_setup.ps1" }
+          Invoke-Expression $m.Value
+          # One answer per look, the last one repeated: "stopped", "none" (the
+          # service runs, no agent) or "<PID> <age in seconds when first given>".
+          function Get-CimInstance {
+            param([Parameter(Position = 0)][string]$ClassName, [string]$Filter, [int]$OperationTimeoutSec)
+            if ($OperationTimeoutSec -ne 30) { throw "a query with no time limit: $ClassName" }
+            if ($ClassName -eq "Win32_Service") {
+              $script:Look++
+              $script:Now = $script:Looks[[Math]::Min($script:Look, $script:Looks.Count) - 1]
+              if ($script:Now -eq "stopped") { return [pscustomobject]@{ State = "Stopped"; ProcessId = 0 } }
+              return [pscustomobject]@{ State = "Running"; ProcessId = 42 }
+            }
+            if ($Filter -ne "ParentProcessId = 42 AND Name = 'fivenines-agent-windows-amd64.exe'") { throw "another process was asked for: $Filter" }
+            if ($script:Now -eq "none") { return }
+            $agent, $age = $script:Now -split " "
+            if (-not $script:Starts.ContainsKey($script:Now)) { $script:Starts[$script:Now] = (Get-Date).AddSeconds(-[double]$age) }
+            return [pscustomobject]@{ ProcessId = [int]$agent; CreationDate = $script:Starts[$script:Now] }
+          }
+          function Check-Run([string]$What, $Looks, [string]$Expected, [double]$AtLeast = 0, [double]$AtMost = 60) {
+            $script:Looks = @($Looks); $script:Look = 0; $script:Starts = @{}
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            $fault = Get-AgentRunFault -HoldSeconds 2 -WaitSeconds 4
+            $took = $watch.Elapsed.TotalSeconds
+            if ($(if ($Expected) { $fault -notlike "*$Expected*" } else { $fault -cne "" })) { throw "${What}: expected [$Expected], got [$fault]" }
+            if ($took -lt $AtLeast -or $took -gt $AtMost) { throw ("{0}: took {1:N1} s" -f $What, $took) }
+            Write-Host ("ok   {0} -> [{1}] in {2:N1} s" -f $What, $fault, $took)
+          }
+          # A look every half second: the ends below come before 2 seconds.
+          Check-Run "an agent that has been running" @("10 300") "" 0 2
+          Check-Run "an agent that has just started" @("none", "11 0") "" 2
+          Check-Run "one that is slow to start" @("none", "none", "none", "none", "none", "none", "15 0") "" 4.5
+          Check-Run "one that ended once, then stays" @("12 0", "none", "13 0") "" 2
+          Check-Run "one whose clock was set back" @("14 -3600") "" 2
+          Check-Run "one that ends at every start" @(@("20 0", "none", "21 0", "none", "22 0", "none", "23 0", "none", "24 0", "none", "25 0", "none") + @("none")) "ended within 2 seconds of each start" 4
+          Check-Run "one that ends at every start, never seen gone" @(30..59 | ForEach-Object { "$_ 0" }) "ended within 2 seconds of each start" 4
+          Check-Run "a service with no agent" @("none") "no agent process was seen" 4
+          Check-Run "a service that stopped" @("stopped") "no agent process was seen" 4
+          function Get-CimInstance { throw "WMI cannot answer" }
+          $said = ""
+          try { $null = Get-AgentRunFault } catch { $said = "$_" }
+          if ($said -ne "WMI cannot answer") { throw "a WMI that cannot answer reads as an answer: [$said]" }
 
       # fivenines_updater.ps1's functions, dot-sourced: the handle reader on
       # real files and links, signed releases on local mirrors, the
@@ -2741,6 +2793,22 @@ jobs:
           $agent = Get-AgentProcess
           if (Test-Path "update-right.log") { throw "msiexec ran although this version was already installed" }
           Write-Host "Right password applied to the installed agent by the MSI's own account step; the service restarts with it."
+
+          # Two things that are no fault of the agent and end with 0: a
+          # server it cannot reach (it keeps running and tries again), and a
+          # service somebody had stopped, which the script starts.
+          $envFile = Join-Path $env:ProgramData "fivenines_agent\.env"
+          Set-Content -LiteralPath $envFile -Value "API_URL=localhost:9" -Encoding ASCII
+          try {
+            Stop-Service -Name "fivenines-agent"
+            $began = Get-Date
+            Invoke-Update $password "update-unreachable.log"
+            Assert-AgentRunning "with a server it cannot reach, from a stopped service" -StartedAfter $began
+          } finally {
+            Remove-Item -LiteralPath $envFile -Force
+          }
+          $agent = Get-AgentProcess
+          Write-Host "An agent that reaches no server, on a service that was stopped: fivenines_update.ps1 ends with 0."
 
           # fivenines_setup.ps1 with a RELATIVE -MsiPath, from a location that
           # is not the process's working directory: the ProductCode read (COM)
@@ -4019,6 +4087,20 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "-MinVersionRefresh off failed" }
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installed -Enable
             if ($LASTEXITCODE -ne 0) { throw "-Enable failed" }
+
+            # The service stopped by its operator, B still asked for: nothing
+            # is installed and the agent stays stopped.
+            Stop-Service -Name $service
+            Invoke-UpdaterTask "the service stopped by its operator"
+            $products = @(Get-Products)
+            if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $va) { throw "a release was installed while the service was stopped" }
+            $stopped = Get-CimInstance Win32_Service -Filter "Name = '$service'"
+            Write-Host "stopped by its operator: $($stopped.State), exit code $($stopped.ExitCode)"
+            if ($stopped.State -ne "Stopped") { throw "the updater started a service its operator had stopped" }
+            $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
+            Start-Service -Name $service
+            Wait-Metrics $va $since
+            Wait-Request $vb
 
             # A -> B.
             $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds

@@ -109,6 +109,7 @@ def _constant(path, name):
         ("Set-AgentServiceDemandStart", SETUP, UPDATE),
         ("Confirm-AgentServiceAccount", SETUP, UPDATE),
         ("Restore-AgentServiceAfterFailure", SETUP, UPDATE),
+        ("Get-AgentRunFault", SETUP, UPDATE),
         ("Test-AgentToken", SETUP, UPDATE),
         ("Get-ReleaseSigningKey", SETUP, UPDATE),
         ("ConvertFrom-DerEcdsaSignature", SETUP, UPDATE),
@@ -1561,6 +1562,23 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
     # Under "Stop" a bare Write-Error ends the script with 1; the 3010 is
     # the script's own exit code once its work is done.
     assert outside.rstrip().endswith("if ($restartPending) { exit 3010 }")
+
+
+# Value: protects=an install or an update that says all is well only once one agent process has lived a while; fails_when=the call goes, comes before the service was started, is asked before the service's own answer, stops ending the script with 1, or a WMI that cannot answer ends it; why_new=windows.yml tests the function on scripted processes, and its installs an agent that runs; seam=none; no_claim=that an agent that lives 10 seconds stays afterwards
+@pytest.mark.parametrize("path", [SETUP, UPDATE])
+def test_bootstraps_end_well_only_on_an_agent_that_stays(path):
+    outside = _code_without(path, "Get-AgentRunFault")
+    assert len(re.findall("Get-AgentRunFault", outside)) == 1
+    asked = re.search(
+        r"try \{\n    \$runFault = Get-AgentRunFault\n\} catch \{\n"
+        r"    Write-Warning [^\n]+\n\}\n"
+        r"if \(\$runFault\) \{\n    Write-Warning [^\n]+\n    exit 1\n\}\n",
+        outside,
+    )
+    assert asked, path
+    started = outside.index('Start-Service -Name "fivenines-agent"')
+    answered = outside.index('if ($svc.Status -ne "Running") {')
+    assert started < answered < asked.start()
 
 
 # Value: protects=a setup or update that finds the Windows Installer service still busy during the preflight's msiexec /a: it stops before anything changes, with msiexec's code; fails_when=the busy check goes (the run falls through to msiexec /i without the account preflight, after a second retry budget), the preflight's catch swallows the busy error as a warning, or the caller exits 1 instead of the code; why_new=windows.yml tests Invoke-Msiexec alone, never the preflight around it; seam=none; no_claim=that msiexec returns 1601/1618 while another installation runs

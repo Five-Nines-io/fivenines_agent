@@ -491,6 +491,50 @@ function Restore-AgentServiceAfterFailure {
     }
 }
 
+# Why the agent does not keep running, "" when one of its processes has lived
+# $HoldSeconds. A service that reads Running says little: Windows starts an
+# agent that ended again after 10 seconds, so one that ends at every start
+# reads Running for a moment each time. An agent that ended once and then
+# stays is no fault. The seconds count from the process's own start (an agent
+# already running costs no wait), or from the first look at it, should the
+# clock have been set back meanwhile. A WMI that does not answer within 30
+# seconds throws, and never holds the script.
+function Get-AgentRunFault {
+    param([int]$HoldSeconds = 10, [int]$WaitSeconds = 60)
+
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $seen = ""
+    $seenAt = 0
+    $processes = 0
+    while ($true) {
+        # Before the look: a process seen after this moment was alive at it.
+        $now = Get-Date
+        $elapsed = $watch.Elapsed.TotalSeconds
+        $agent = $null
+        $service = Get-CimInstance Win32_Service -Filter "Name = 'fivenines-agent'" -OperationTimeoutSec 30 -ErrorAction Stop
+        if ($service -and $service.State -eq "Running" -and $service.ProcessId) {
+            # The service runs WinSW, whose child the agent is.
+            $agent = Get-CimInstance Win32_Process -Filter ("ParentProcessId = {0} AND Name = 'fivenines-agent-windows-amd64.exe'" -f $service.ProcessId) -OperationTimeoutSec 30 -ErrorAction Stop | Select-Object -First 1
+        }
+        if ($agent) {
+            # Its start too: Windows gives a process ID again.
+            $id = "{0} {1}" -f $agent.ProcessId, $agent.CreationDate.Ticks
+            if ($id -cne $seen) {
+                $seen = $id
+                $seenAt = $elapsed
+                $processes++
+            }
+            if (($now - $agent.CreationDate).TotalSeconds -ge $HoldSeconds -or $elapsed - $seenAt -ge $HoldSeconds) { return "" }
+        }
+        # One started right before the end still gets its seconds.
+        if ($elapsed -ge $WaitSeconds + $HoldSeconds -or ($elapsed -ge $WaitSeconds -and -not $agent)) {
+            if ($processes -eq 0) { return "The service started, but no agent process was seen in $WaitSeconds seconds." }
+            return "The agent does not keep running: it ended within $HoldSeconds seconds of each start ($processes seen in $([int]$elapsed) seconds)."
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 # The ProductCode of an MSI file, read from its Property table (read-only).
 # Equal to the installed agent's, msiexec /i only runs the MSI in maintenance
 # mode, which never reaches the account step.
@@ -1502,6 +1546,19 @@ $svc = Get-Service -Name "fivenines-agent"
 Write-Host ("Service status: {0}" -f $svc.Status)
 if ($svc.Status -ne "Running") {
     Write-Warning "Service did not reach Running state. Check the WinSW log at C:\ProgramData\fivenines_agent\logs\."
+    exit 1
+}
+
+# Running, on an agent that stays: see the function. A host whose WMI cannot
+# answer keeps the answer of the service alone.
+$runFault = ""
+try {
+    $runFault = Get-AgentRunFault
+} catch {
+    Write-Warning ("Could not check that the agent keeps running: {0}" -f $_.Exception.Message)
+}
+if ($runFault) {
+    Write-Warning "$runFault Its log, in C:\ProgramData\fivenines_agent\logs\, says why."
     exit 1
 }
 

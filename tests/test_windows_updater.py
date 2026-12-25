@@ -262,15 +262,27 @@ def test_every_journal_field_is_saved():
 # Value: protects=the request rules the Linux updater follows: the failed set retried only on a new nonce at most hourly, the backoff skipped under -UpdateNow only, nothing below the high-water mark that was not committed here; fails_when=a rule is dropped or reordered after the transaction starts; why_new=new script; seam=none; no_claim=that the rules are applied right at runtime
 def test_request_rules():
     body = _function(UPDATER, "Invoke-Request")
+    noted = 'Write-StateText "retry_seen" ("nonce={0}`nat={1}`n" -f $Nonce, $now)'
     order = [
-        "$failed.ContainsKey($Target)",
+        "if ($Target -eq $installed.Version) { return }",
+        'if ($Mode -ne "update_now" -and (Test-AgentStoppedByHand)) {',
+        "if (Test-BelowMinVersion $Target) {",
         "(Get-Backoffs)[$Target]",
+        "$failed.ContainsKey($Target)",
+        "if ($waits -and -not $asked) { return }",
+        # Noted before the try: a nonce acts once, whatever cuts the run.
+        noted,
         "Get-HighWater",
         "Invoke-Transaction -Target $Target",
     ]
     at = [body.index(step) for step in order]
     assert at == sorted(at), order
-    assert "$RetryInterval" in body
+    assert "$now - $lastRetry -ge $RetryInterval" in body
+    # The nonce of a try that ended no wait is noted too, the hour kept.
+    assert body.index("Save-TriedNonce $Nonce") > at[order.index(noted)]
+    tried = _function(UPDATER, "Save-TriedNonce")
+    assert '$Nonce, $retry["at"])' in tried
+    assert _read(UPDATER).count('Write-StateText "retry_seen"') == 2
     assert '"refused" "failed_before"' in body
     # A record of how that version failed is never replaced by it (#512).
     assert '$last["reason"] -notin "download", "locked", "disk_space"' in body
@@ -288,6 +300,19 @@ def test_request_rules():
     ) in body
     assert "Remove-KeptMsi $Target" not in body
     assert "Remove-FailedKeptMsi $Target" in body
+    # Stopped by its operator (0), not started since the boot (1077) or
+    # disabled, never one that ended by itself (1067) or could not be read.
+    stopped = _function(UPDATER, "Test-AgentStoppedByHand")
+    assert (
+        '$service.State -eq "Stopped" -and\n        ($service.ExitCode -in 0, 1077'
+        ' -or $service.StartMode -eq "Disabled")'
+    ) in stopped
+    assert "return $false" in stopped
+    # One that is stopping is waited for, and is a stop when it still is then.
+    assert '$service.State -ne "Stop Pending") { break }' in stopped
+    assert "if ($left -le 0) { return $true }" in stopped
+    # A suspended machine keeps what is left of the wait for its service.
+    assert "Get-Date" not in _function(UPDATER, "Wait-AgentService")
 
 
 # Value: protects=the health judgement shared with the Linux updater (2 ticks within max(5 min, 3 intervals) capped at an hour, 3 answer failures or 3 new processes roll back); fails_when=one updater's numbers change without the other's; why_new=new script; seam=none; no_claim=that the judgement fits Windows' agents
@@ -489,11 +514,18 @@ def test_state_directory_and_lock():
     assert "Is64BitProcess" in code
 
 
-# Value: protects=the parts of a transaction that guard its own records: the boot identity read before msiexec (a failure to read it never follows a 3010 left unrecorded) from a volatile key no clock change moves, the installed release and the service's account read again before msiexec, the agent's account granted the status file alone, the MSI logs bounded, and the SYSTEM task refused for a script others can change; fails_when=one is dropped or reordered; why_new=each was found missing in review; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks
+# Value: protects=the parts of a transaction that guard its own records: the boot identity read before msiexec (a failure to read it never follows a 3010 left unrecorded) from a volatile key no clock change moves, the installed release, the service's account, the request, the local setting and an operator's stop read again before msiexec, the agent's account granted the status file alone, the MSI logs bounded, and the SYSTEM task refused for a script others can change; fails_when=one is dropped or reordered; why_new=each was found missing in review; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks
 def test_transaction_guards():
     transaction = _function(UPDATER, "Invoke-Transaction")
     assert (
-        transaction.index('"refused" "installed_changed"')
+        transaction.index('$Mode -ne "update_now" -and (Test-AgentStoppedByHand)')
+        < transaction.index("$now = Get-InstalledAgent")
+        < transaction.index('"refused" "installed_changed"')
+        < transaction.index('if ($Mode -ne "update_now") {')
+        < transaction.index("$request.Version -ne $Target")
+        < transaction.index("if (-not (Test-UpdaterEnabled)) {")
+        < transaction.index("$Nonce = $request.Retry")
+        < transaction.index("nonce = $Nonce")
         < transaction.index("$boot = Get-BootId")
         < transaction.index("Save-Journal $journal")
         < transaction.index("Invoke-AgentInstall")
