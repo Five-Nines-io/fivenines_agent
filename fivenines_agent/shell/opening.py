@@ -1,7 +1,7 @@
 """From the agent's `start` to a request that is accepted, or to why it is not.
 
-Like `Session`, it opens no connection and waits for nothing but a place, 2 seconds
-at most: messages come in with the time, and what to send is in `to_agent`. It reads root's files, at the
+Like `Session`, it opens no connection and waits for nothing but a place, a little
+over 2 seconds at most: messages come in with the time, and what to send is in `to_agent`. It reads root's files, at the
 moment the protocol says, and writes in the system log what root can act on.
 """
 

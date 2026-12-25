@@ -36,8 +36,9 @@ T = TypeVar("T")
 
 
 def ask(limit: float) -> bool:
-    """Whether systemd starts a cleaner. Its own `systemctl` says why not in the log,
-    and none of it is left when the time is over."""
+    """Whether systemd starts a cleaner. Its own `systemctl` says why not in the log.
+    It is killed when the time is over; one that the kernel holds is left (`wait_for`).
+    """
     unit = f"fivenines-shell-reap@{os.getpid()}.service"
     command = [SYSTEMCTL, "--no-ask-password", "start", "--no-block", unit]
     try:
