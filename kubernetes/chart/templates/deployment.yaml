@@ -18,10 +18,15 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: fivenines-agent
-      {{- with .Values.apiCa }}
+      {{- if or .Values.apiCa .Values.apiUrl }}
       annotations:
-        # The agent reads it once, at start.
+        # The agent reads them once, at start.
+        {{- with .Values.apiCa }}
         checksum/authorities: {{ sha256sum . | quote }}
+        {{- end }}
+        {{- with .Values.apiUrl }}
+        checksum/api-url: {{ sha256sum . | quote }}
+        {{- end }}
       {{- end }}
     spec:
       serviceAccountName: fivenines-agent
@@ -58,10 +63,15 @@ spec:
             - name: CLUSTER_NAME
               value: {{ . | quote }}
             {{- end }}
-            {{- with .Values.apiUrl }}
+            # Beside the key, in the Secret that the pod waits for: written here,
+            # it could come after the key, which another server would then get.
             - name: API_URL
-              value: {{ . | quote }}
-            {{- end }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fivenines.keySecret" . | quote }}
+                  key: api-url
+                  # None is fivenines.io, which needs no authority of yours.
+                  optional: {{ not .Values.apiCa }}
             {{- if .Values.apiCa }}
             - name: API_CA_FILE
               value: /etc/fivenines/ca/ca.crt
@@ -100,12 +110,11 @@ spec:
             - name: run
               mountPath: /run/fivenines
       volumes:
-        # Not required to start: the agent says that the key is missing, and
-        # looks again each minute. Once enrolled it needs none.
+        # The pod does not start without it, even once enrolled: it also holds the
+        # address of the server.
         - name: key
           secret:
             secretName: {{ include "fivenines.keySecret" . | quote }}
-            optional: true
             # The rest of a Secret of yours is not the agent's to read.
             items:
               - {key: key, path: key}

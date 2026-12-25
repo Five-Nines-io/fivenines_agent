@@ -148,7 +148,21 @@ def agent_pods():
     ]
 
 
-def helm(verb, world, **values):
+def the_pod_waits(for_what):
+    """Kubernetes says why it does not start a pod, in these words."""
+
+    def look():
+        return any(
+            event["reason"] == "FailedMount" and for_what in event["message"]
+            for event in get("events") or []
+        )
+
+    until(for_what, look)
+    [status] = [it for pod in agent_pods() for it in pod["status"]["containerStatuses"]]
+    assert status["state"]["waiting"]["reason"] == "ContainerCreating"
+
+
+def helm(verb, world, wait=True, **values):
     values = {
         "enrollmentKey": KEY,
         "apiUrl": world.url,
@@ -166,8 +180,7 @@ def helm(verb, world, **values):
         AGENT,
         str(world.chart),
         *args,
-        "--wait",
-        "--timeout=180s",
+        *(["--wait", "--timeout=180s"] if wait else []),
         *options,
     )
     for hidden in filter(None, (KEY, values["enrollmentKey"], the_secret())):
@@ -199,7 +212,8 @@ def _the_next_version(world):
     args = [AGENT, str(chart), f"--namespace={NAMESPACE}", *options]
     given = json.loads(run(program, "upgrade", *args))["manifest"]
     assert image_of(given) == f"{repository}:{version}@{digest}"
-    assert world.url in given, "it lost the values"
+    address = base64.b64encode(world.url.encode()).decode()
+    assert address in given, "it lost the values"
 
 
 def uninstall():
@@ -280,13 +294,15 @@ def part_helm(world, say):
     run(*command.split())
     assert get("secret", AGENT) is None
 
-    # This time with a Secret of ours, which gets the key once the pod runs, and
-    # holds something else that the pod must not see.
+    # This time with a Secret of ours, which gets the key and the address once the
+    # pod waits for it, and holds something else that the pod must not see.
     create = ["-n", NAMESPACE, "create", "secret", "generic", "shop-key"]
     kubectl(*create, "--from-literal=other=shop")
-    helm(["install"], world, enrollmentKey="", existingKeySecret="shop-key")
+    ours = {"enrollmentKey": "", "apiUrl": "", "existingKeySecret": "shop-key"}
+    helm(["install"], world, wait=False, **ours)
+    the_pod_waits("references non-existent secret key: key")
     assert world.enrolled() == 1, "it enrolled without a key"
-    data = json.dumps({"stringData": {"key": KEY}})
+    data = json.dumps({"stringData": {"api-url": world.url, "key": KEY}})
     kubectl("-n", NAMESPACE, "patch", "secret", "shop-key", "-p", data)
     assert world.push(patience=300)["cluster"]["uid"] == uid
     assert the_secret() != secret and world.enrolled() == 2
@@ -302,7 +318,7 @@ def part_manifest(world, say):
     def apply(*options):
         kubectl("apply", *options, "-f", str(world.manifest))
 
-    # As the manifest says it, the key last: this is not fivenines.io.
+    # As the manifest says it, for another server than fivenines.io.
     apply()
     authorities = ["create", "configmap", "authorities"]
     kubectl("-n", NAMESPACE, *authorities, f"--from-file=ca.crt={world.ca}")
@@ -316,13 +332,12 @@ def part_manifest(world, say):
     pod = {"containers": [container], "volumes": [volume]}
     patch = json.dumps({"spec": {"template": {"spec": pod}}})
     kubectl("-n", NAMESPACE, "patch", f"deployment/{AGENT}", "-p", patch)
-    kubectl(
-        "-n", NAMESPACE, "set", "env", f"deployment/{AGENT}", f"API_URL={world.url}"
-    )
+    the_pod_waits('secret "fivenines-key" not found')
     assert world.calls() == [], "it spoke without a key"
-    literal = f"--from-literal=key={KEY}"
-    kubectl("-n", NAMESPACE, "create", "secret", "generic", "fivenines-key", literal)
-    # A Secret that comes after its pod is seen within two minutes.
+    literals = [f"--from-literal=api-url={world.url}", f"--from-literal=key={KEY}"]
+    kubectl("-n", NAMESPACE, "create", "secret", "generic", "fivenines-key", *literals)
+    # Kubernetes looks for a missing one less and less often, at worst every two
+    # minutes.
     first = world.push("the first push", patience=300)
     uid = first["cluster"]["uid"]
     assert first["agent"]["chart_version"] is None

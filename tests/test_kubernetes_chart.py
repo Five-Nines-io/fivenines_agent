@@ -298,8 +298,8 @@ def test_what_the_agent_reads_and_writes_is_where_it_looks(pod, monkeypatch, tmp
     """The settings the program makes of this pod's environment."""
     [agent] = pod["containers"]
     environ = {variable["name"]: variable for variable in agent["env"]}
-    # Left out rather than empty: an empty one is refused.
-    assert set(environ) == {"NODE_NAME"}
+    # The others are left out rather than empty: an empty one is refused.
+    assert set(environ) == {"NODE_NAME", "API_URL"}
     node = {"fieldRef": {"apiVersion": "v1", "fieldPath": "spec.nodeName"}}
     assert environ["NODE_NAME"]["valueFrom"] == node
     for name in (
@@ -330,7 +330,6 @@ def test_what_the_agent_reads_and_writes_is_where_it_looks(pod, monkeypatch, tmp
             {
                 "secret": {
                     "secretName": "fivenines-key",
-                    "optional": True,
                     # Not what else a person keeps in it.
                     "items": [
                         {"key": "key", "path": PurePosixPath(found.key_file).name}
@@ -394,10 +393,35 @@ def test_the_manifest_holds_all_but_the_key_and_says_how_to_make_it(manifest, po
     make = "kubectl -n fivenines create secret generic fivenines-key --from-literal=key=KEY"
     apply, own = re.findall(r"(?m)^#   (kubectl .*)$", text)
     assert apply == f"kubectl apply -f FILE && {make}"
-    # The key last: the agent would introduce itself to fivenines.io with it.
-    assert own.startswith("kubectl apply -f FILE && ") and own.endswith(f" && {make}")
-    assert f" set env deployment/{AGENT} API_URL=https://" in own
+    ours = " --from-literal=api-url=https://monitoring.example.com --from-literal=key="
+    assert own == apply.replace(" --from-literal=key=", ours)
     assert text.index("kind: Namespace") < text.index('namespace: "fivenines"\n')
+
+
+def test_the_pod_does_not_start_before_it_knows_its_address(pod):
+    """One that starts without it gives the key to fivenines.io, whatever the
+    server of the person who installs it. So the address is beside the key, in
+    the Secret that the pod waits for, and is written nowhere else."""
+    [agent] = pod["containers"]
+    [url] = [v for v in agent["env"] if v["name"] == "API_URL"]
+    # Without one, fivenines.io: that command gives the key alone.
+    said = {"name": "fivenines-key", "key": "api-url", "optional": True}
+    assert url == {"name": "API_URL", "valueFrom": {"secretKeyRef": said}}
+    [key] = [v["secret"] for v in pod["volumes"] if v["name"] == "key"]
+    assert key["secretName"] == said["name"] and "optional" not in key
+    # The other Secret is the agent's own.
+    named = re.findall(r'"(?:secretName|name)": "(fivenines-[^"]+)"', json.dumps(pod))
+    assert sorted(named) == [AGENT, "fivenines-key", "fivenines-key"]
+    for path in (MANIFEST, *(ROOT / "kubernetes/chart").rglob("*")):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            assert not re.search(r"\bset env\b", text), path
+
+
+def test_what_a_person_sees_without_the_key_s_secret_is_said():
+    readme = _words("kubernetes/chart/README.md")
+    for seen in ("`ContainerCreating`", "`FailedMount`", '`secret "fivenines-key" not'):
+        assert seen in readme
 
 
 # What installs it on a real cluster in CI

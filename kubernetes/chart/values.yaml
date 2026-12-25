@@ -7,13 +7,17 @@
 enrollmentKey: ""
 # A Secret of this namespace that holds it in its field "key", other than
 # "fivenines-agent". The chart makes none then, and the key is not in Helm's
-# history.
+# history. For a Fivenines server of your own, it also holds the server's address
+# in its field "api-url", and "apiUrl" stays empty here. Without that field the
+# agent writes to fivenines.io, which gets the key: the chart cannot see it. The
+# pod waits for this Secret, and reads the address once: restart it after a change.
 existingKeySecret: ""
 
 # What the cluster is called at first. It can be renamed on its page.
 clusterName: ""
 
-# Your own Fivenines server, "https://monitoring.example.com". Empty: fivenines.io.
+# Your own Fivenines server, "https://monitoring.example.com". Empty: fivenines.io,
+# or what the Secret of "existingKeySecret" says. The chart keeps it beside the key.
 apiUrl: ""
 # The authorities its certificate is checked against, when no public one signed
 # it, in PEM: --set-file apiCa=ca.pem
