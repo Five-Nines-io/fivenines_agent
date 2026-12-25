@@ -18,7 +18,14 @@ from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
 from fivenines_agent.debug import debug, debug_enabled, log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 from fivenines_agent.env import api_url, config_dir
-from fivenines_agent.logs import redact_tracked
+from fivenines_agent.logs import (
+    _CREDENTIAL_LABELS,
+    _LABEL_PREFIX,
+    _LABEL_START,
+    ARROW,
+    _hidden_spans,
+    redact_tracked,
+)
 from fivenines_agent.scrub import ERROR_PRE_REDACT_MAX_LEN, log_safe
 from fivenines_agent.server_address import (
     add_authorities,
@@ -250,25 +257,34 @@ ERROR_BODY_SCAN = 4096
 ERROR_BODY_READ_MAX = 65536
 
 
-# The keys redact()'s generic rule names (logs._REDACTIONS, which also reads
-# them as the last component of a longer label: access_token, x-api-key).
-_CREDENTIAL_LABELS = (
-    r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
-    r"authorization"
-)
-# A credential member with its WHOLE value: its key bare or quoted (single,
-# double or escaped quotes: JSON inside a JSON string), then `:` or `=`, then
-# a quoted string, escapes included and up to the text's end when the value
-# was cut (a dangling backslash too), or a bare value (a number, a word).
-# redact()'s generic rule stops a value at its first space or quote, and a
-# quote between a JSON key and its colon hides the member from it. No nested
-# quantifier: linear on the bounded text.
+# A credential member with its WHOLE value: a key redact()'s rules name, also as
+# the last component of a longer label (access_token, db_password), bare or
+# quoted (single, double or escaped quotes: JSON inside a JSON string), then
+# `:`, `=` or an ARROW, then a quoted string, escapes included and up to the
+# text's end when the value was cut (a dangling backslash too), or a bare
+# value (a number, a word). redact()'s generic rule stops a value at its first
+# space or quote, and a quote between a JSON key and its colon hides the member
+# from it. No nested quantifier; bounded: the text is at most 2,000 characters.
 _SECRET_MEMBER = re.compile(
-    r"(?i)(?:\\?[\"'])?\b(" + _CREDENTIAL_LABELS + r")\b(?:\\?[\"'])?\s*[:=]\s*"
+    r"(?i)(?:\\?[\"'])?("
+    + _LABEL_START
+    + _LABEL_PREFIX
+    + "(?:"
+    + _CREDENTIAL_LABELS
+    + r")|\b(?:"
+    + _CREDENTIAL_LABELS
+    + r"))\b(?:\\?[\"'])?\s*"
+    r"(?:(" + ARROW + r")|[:=])\s*"
     r"(?:\\?\"(?:[^\"\\]|\\.)*(?:\\?\"|\\?\Z)"
     r"|\\?'(?:[^'\\]|\\.)*(?:\\?'|\\?\Z)"
     r"|(?:(?:bearer|basic|digest|negotiate|token)\s+)?[^\s,;}\]\"'\\]+)"
 )
+# The keys whose marker counts in the length of an excerpt (_redacted), and what
+# is counted after an arrow, from its second character.
+_COUNTED_KEY = re.compile(
+    r"(?i)password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|authorization"
+)
+_COUNTED_RUN = re.compile(r"[^\s,;}\]\"'\\]+")
 # A copy of a text with its quotes and backslashes blanked character for
 # character: what redact() finds in it is at the same positions in the text,
 # and a quote between a JSON key and its colon (`"token":123`,
@@ -277,30 +293,46 @@ _UNQUOTED = str.maketrans({'"': " ", "'": " ", "\\": " "})
 
 
 def _redacted(text):
-    """*text* with the UNION of what every reading finds hidden, each run
-    of hidden characters shown as one [REDACTED]: what redact() drops from
-    the text and from its _UNQUOTED copy (logs.redact_tracked), and every
+    """*text* with each run of what redact()'s rules and the members of a
+    _COUNTED_KEY hide shown as one [REDACTED], and the spans there of the UNION
+    of what every reading finds hidden, those runs included: what redact() drops
+    from the text and from its _UNQUOTED copy (logs.redact_tracked), and every
     whole value _SECRET_MEMBER finds, overlapping matches included (an
     `Authorization: Token token="a b"` holds two). One reading can never
     undo what another hides, so a rule added to one never shows what
     another used to catch (each rewriting pass broke one the previous
-    caught: an apostrophe user, a backslash in a value, a bare value)."""
-    hidden = [False] * len(text)
+    caught: an apostrophe user, a backslash in a value, a bare value).
+
+    log_safe masks the spans once it cut the text, so that the end of an
+    excerpt never depends on how long a hidden value is."""
+    counted, hidden = bytearray(len(text)), bytearray(len(text))
     for reading in (text, text.translate(_UNQUOTED)):
-        for position in redact_tracked(reading)[1]:
-            hidden[position] = True
+        for position in redact_tracked(reading, [])[1]:
+            counted[position] = 1
+        for start, end in _hidden_spans(reading):
+            hidden[start:end] = b"\1" * (end - start)
     match = _SECRET_MEMBER.search(text)
     while match:
         value, end = match.end(1), match.end()
-        hidden[value:end] = [True] * (end - value)
+        hidden[value:end] = b"\1" * (end - value)
+        if _COUNTED_KEY.fullmatch(match[1]):
+            if match[2]:
+                end = _COUNTED_RUN.match(text, match.start(2) + 1).end()
+            counted[value:end] = b"\1" * (end - value)
         match = _SECRET_MEMBER.search(text, match.start() + 1)
-    shown = []
+    shown, spans, length = [], [], 0
     for at, char in enumerate(text):
-        if not hidden[at]:
-            shown.append(char)
-        elif not at or not hidden[at - 1]:
-            shown.append("[REDACTED]")
-    return "".join(shown)
+        if counted[at]:
+            char = "" if at and counted[at - 1] else "[REDACTED]"
+            hidden[at] = 1
+        shown.append(char)
+        if hidden[at]:
+            if at and hidden[at - 1]:
+                spans[-1][1] += len(char)
+            else:
+                spans.append([length, length + len(char)])
+        length += len(char)
+    return "".join(shown), [tuple(span) for span in spans]
 
 
 def _cut(text, cut_inside):
@@ -384,20 +416,20 @@ def _body_excerpt(body, complete=True, secret=None):
     if clipped:
         cut_inside = not _ends_run(text[ERROR_PRE_REDACT_MAX_LEN])
         text = _cut(text[:ERROR_PRE_REDACT_MAX_LEN], cut_inside)
-    text = _redacted(text)
-    excerpt = " ".join(log_safe(text).split())
+    text, spans = _redacted(text)
+    excerpt = " ".join(log_safe(text, ERROR_BODY_EXCERPT, spans).split())
     size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
     if not excerpt:
         if complete and len(body) <= ERROR_BODY_SCAN and not body.strip():
             return "(empty body)"
         return f"(nothing to show in its first {ERROR_BODY_SCAN} bytes, {size})"
     if (
-        len(excerpt) > ERROR_BODY_EXCERPT
+        len(text.encode("ascii", "backslashreplace")) > ERROR_BODY_EXCERPT
         or clipped
         or len(body) > ERROR_BODY_SCAN
         or not complete
     ):
-        excerpt = f"{excerpt[:ERROR_BODY_EXCERPT]}... ({size})"
+        excerpt = f"{excerpt}... ({size})"
     return excerpt
 
 

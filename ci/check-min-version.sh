@@ -13,8 +13,12 @@
 # version: the highest MIN_VERSION among them counts (none in the tag, or one
 # the updaters refuse, counts for nothing).
 #
+# HELD_AT is the highest value a release may state for now. Empty: no limit.
+#
 # Exit status: 0 it holds, 1 it does not, 2 it cannot be checked.
 set -eu
+
+HELD_AT=0.0.0
 
 fail() {
     echo "::error::$1" >&2
@@ -50,6 +54,9 @@ valid_version "$VERSION" || cannot "usage: check-min-version.sh X.Y.Z (got '${VE
 MIN=$(cat MIN_VERSION)
 if ! valid_version "$MIN" || ! printf '%s\n' "$MIN" | cmp -s - MIN_VERSION; then
     fail "MIN_VERSION must hold one version, X.Y.Z, a newline and nothing else (got '${MIN}')."
+fi
+if [ -n "$HELD_AT" ] && below "$HELD_AT" "$MIN"; then
+    fail "MIN_VERSION (${MIN}) must stay at ${HELD_AT} for now. See 'The oldest version the updaters accept' in CONTRIBUTING.md."
 fi
 if below "$VERSION" "$MIN"; then
     fail "MIN_VERSION (${MIN}) is above the release's own version (${VERSION}): the updaters would refuse this release."

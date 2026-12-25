@@ -62,6 +62,11 @@ def test_the_repository_states_one_version():
     assert VERSION_RE.fullmatch(stated)
     own = re.search(r'(?m)^version = "([^"]+)"', _read("pyproject.toml"))
     assert own and _parts(stated) <= _parts(own.group(1))
+    held_at = _held_at()
+    assert not held_at or _parts(stated) <= _parts(held_at), (
+        "MIN_VERSION cannot be raised yet: see 'The oldest version the updaters"
+        " accept' in CONTRIBUTING.md"
+    )
 
 
 def _git(repo, *args):
@@ -99,9 +104,24 @@ def _repository(tmp_path, releases, stated):
     return repo
 
 
-def _check(repo, version="1.30.0"):
+def _held_at():
+    """The highest value a release may state for now ("" = no such limit)."""
+    lines = re.findall(r"(?m)^HELD_AT=(.*)$", _read("ci/check-min-version.sh"))
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def _check(repo, version="1.30.0", held_at=""):
+    """Run the release job's check on `repo`, with the limit it is given in
+    place of the script's own."""
+    text = _read("ci/check-min-version.sh")
+    script = repo.parent / "check-min-version.sh"
+    script.write_text(
+        text.replace(f"\nHELD_AT={_held_at()}\n", f"\nHELD_AT={held_at}\n"),
+        encoding="utf-8",
+    )
     return subprocess.run(
-        ["sh", str(REPO_ROOT / "ci" / "check-min-version.sh"), version],
+        ["sh", str(script), version],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -156,6 +176,37 @@ def test_release_check(tmp_path, releases, stated, code, said):
     assert result.returncode == code, result.stdout + result.stderr
     assert re.search(said, result.stdout + result.stderr)
     assert ("::error::" in result.stderr) == (code != 0)
+
+
+# Value: protects=MIN_VERSION staying where the release job holds it for now; fails_when=the check takes a value above HELD_AT, or refuses HELD_AT itself; why_new=new limit; seam=HELD_AT replaced in a copy of the script; no_claim=when the limit may be lifted
+@_RUNS_SH
+@pytest.mark.parametrize(
+    "held_at, stated, code",
+    [
+        ("0.0.0", "0.0.0\n", 0),
+        ("0.0.0", "0.0.1\n", 1),
+        ("0.0.0", "1.30.0\n", 1),
+        ("1.20.0", "1.9.0\n", 0),
+        ("1.20.0", "1.20.0\n", 0),
+        ("1.20.0", "1.20.1\n", 1),
+        ("", "1.30.0\n", 0),
+    ],
+)
+def test_release_check_holds_the_value(tmp_path, held_at, stated, code):
+    result = _check(_repository(tmp_path, [], stated), held_at=held_at)
+    assert result.returncode == code, result.stdout + result.stderr
+    if code:
+        assert f"must stay at {held_at} for now" in result.stderr
+        assert "CONTRIBUTING.md" in result.stderr
+
+
+# Value: protects=the person about to raise MIN_VERSION, who reads this section first; fails_when=the guide's sentence and the script's limit no longer say the same, or one is lifted without the other; why_new=new limit; seam=none; no_claim=nothing about the script's own behaviour, checked above
+def test_the_guide_says_the_value_is_held():
+    held_at = _held_at()
+    guide = " ".join(_read("CONTRIBUTING.md").split())
+    said = f"**Do not raise it yet: it stays at `{held_at}`.**"
+    assert (said in guide) == bool(held_at)
+    assert ("Do not raise it yet" in guide) == bool(held_at)
 
 
 # Value: protects=a clone without every earlier tag never passing for one where no release stated anything; fails_when=the check passes in a shallow clone, or where the release's own tag is not there; why_new=new script; seam=none; no_claim=nothing about actions/checkout
@@ -284,17 +335,18 @@ def test_the_order_in_both_updaters():
             "Get-Download -Url ($base + $MsiName)",
         ],
     )
-    _in_order(
-        _ps_function("Invoke-Request"),
-        [
-            "$Target -eq $installed.Version",
-            "Test-BelowMinVersion $Target",
-            '"refused" "below_min_version"',
-            "Get-FailedSet",
-            "(Get-Backoffs)[$Target]",
-            "Invoke-Transaction -Target $Target",
-        ],
-    )
+    # The failed set and the backoffs come after the refusal, in any order.
+    for step in ("Get-FailedSet", "(Get-Backoffs)[$Target]"):
+        _in_order(
+            _ps_function("Invoke-Request"),
+            [
+                "$Target -eq $installed.Version",
+                "Test-BelowMinVersion $Target",
+                '"refused" "below_min_version"',
+                step,
+                "Invoke-Transaction -Target $Target",
+            ],
+        )
 
 
 # Value: protects=the rollback of an open transaction, which must work below the floor or a host stays without an agent; fails_when=a rollback or a reconcile starts reading it; why_new=new rule; seam=none; no_claim=that a rollback succeeds

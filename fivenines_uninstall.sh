@@ -462,6 +462,8 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
       echo "Removing fivenines-agent init script..."
       rm -f /etc/init.d/fivenines-agent || step_failed "could not remove /etc/init.d/fivenines-agent."
     fi
+    # The copy an interrupted switch left beside it.
+    rm -f /etc/init.d/fivenines-agent.fivenines-back
   else
     # systemd: Stop the service
     if systemctl is-active --quiet fivenines-agent.service; then
@@ -484,6 +486,8 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
       echo "Removing fivenines-agent.service file..."
       rm -f /etc/systemd/system/fivenines-agent.service || step_failed "could not remove /etc/systemd/system/fivenines-agent.service."
     fi
+    # The copy an interrupted switch left beside it.
+    rm -f /etc/systemd/system/fivenines-agent.service.fivenines-back
 
     # systemd: Reload daemon
     echo "Reloading systemd daemon..."
@@ -530,13 +534,20 @@ remove_agent_entries() {
   fi
   for rae_entry in "$rae_dir"/releases "$rae_dir"/fivenines_agent \
     "$rae_dir"/fivenines_agent.legacy "$rae_dir"/fivenines_agent.fivenines-new \
+    "$rae_dir"/fivenines_agent.fivenines-back \
     "$rae_dir"/fivenines-agent "$rae_dir"/fivenines-agent-linux-amd64 \
     "$rae_dir"/fivenines-agent-linux-arm64 "$rae_dir"/fivenines-agent-alpine-amd64 \
     "$rae_dir"/fivenines-agent-alpine-arm64 "$rae_dir"/release_version \
     "$rae_dir"/release_version.fivenines-new "$rae_dir"/run_agent.sh \
     "$rae_dir"/.fivenines-old.?????? "$rae_dir"/.fivenines-new.??????; do
-    # The two holders are directories install_agent_tree made (mktemp -d).
+    # The two holders are directories install_agent_tree made (mktemp -d);
+    # the way back is a link.
     case "${rae_entry##*/}" in
+      fivenines_agent.fivenines-back)
+        if [ ! -L "$rae_entry" ]; then
+          continue
+        fi
+        ;;
       .fivenines-old.* | .fivenines-new.*)
         if [ -L "$rae_entry" ] || [ ! -d "$rae_entry" ]; then
           continue

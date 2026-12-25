@@ -328,6 +328,11 @@ for name in $USER_INSTALL_FILES; do
     fi
     rm -f -- "${INSTALL_DIR:?}/${name:?}" || REMOVE_FAILED=1
 done
+# A link when the updater made it (a switch cut short leaves it), never a file
+# of the user's own of that name.
+if [ -L "$INSTALL_DIR/current.fivenines-back" ]; then
+    rm -f -- "$INSTALL_DIR/current.fivenines-back" || REMOVE_FAILED=1
+fi
 for agent_dir in "$INSTALL_DIR"/fivenines-agent-* "$INSTALL_DIR/releases" "$INSTALL_DIR/updater"; do
     case "$agent_dir" in
         "$INSTALL_DIR/releases" | "$INSTALL_DIR/updater")

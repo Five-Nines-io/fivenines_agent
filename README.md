@@ -299,6 +299,10 @@ digest with `$env:FIVENINES_AGENT_SHA256 = "<sha256>"` before running the
 script; `$env:FIVENINES_SKIP_VERIFY = "1"` installs without any check, loudly
 (the same two overrides as the Linux installers).
 
+`fivenines_setup.ps1` and `fivenines_update.ps1` end once the agent has run
+for 10 seconds. If it keeps ending, they say so after about a minute, name the
+folder of its log and exit with 1.
+
 > **The MSI is not code-signed yet.** SmartScreen will warn on a manual
 > double-click ("Windows protected your PC" -> **More info** -> **Run anyway**),
 > and a downloaded MSI carries Mark-of-the-Web, which makes a silent `/qn`
@@ -1208,7 +1212,8 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    fallback), or from [your own server](#reporting-to-your-own-fivenines-server)
    alone when the agent was installed for one, and checks it against the release's signed `SHA256SUMS`, the
    same check as the installer. A release older than one this host already
-   ran is refused, as is a release that failed here before.
+   ran is refused, unless it ran here too and is still on disk. A release
+   that failed here before is refused as well.
 2. It unpacks the release in its own directory under
    `/opt/fivenines/releases/` and runs its `--version` and `--check-imports`
    as the `fivenines` account, before anything changes.
@@ -1220,8 +1225,22 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    minutes, 3 collection intervals). If the agent crashes, or the fivenines
    API rejects what it sends, the updater puts the previous release back and
    restarts it. The release is then marked failed on this host.
+   If the server reboots during that check, the new agent gets that time
+   again. Known limit: a server that keeps rebooting faster than that keeps
+   a new release that does not report, without a verdict.
 
-The two previous releases stay on disk. The updater runs from a systemd
+A full disk is not held against the release. The updater needs 300 MB free
+in `/var/lib/fivenines-updater` for a download, and 20 MB and 100 inodes
+wherever the agent and the updater write, or it changes nothing (`failed` /
+`disk_space` in the status). If the disk fills up while the new release
+starts, the updater puts the previous one back, says the same, and tries
+again later, at most 5 times. After that, make room, then use "Retry" on the
+host's page, or `--update-now` below.
+
+The two previous releases stay on disk. Files named
+`fivenines-agent.service.fivenines-back` beside the unit, or
+`/etc/init.d/fivenines-agent.fivenines-back`, are the updater's own: it
+removes them. The updater runs from a systemd
 path unit (`fivenines-agent-updater.path`) and an hourly timer, or, on
 OpenRC, from the `fivenines-agent-updater` service. What it did last is
 in `/var/lib/fivenines-updater/status`, which the agent reports to the
@@ -1335,7 +1354,8 @@ rest:
    and its signed `VERSION`. An MSI that carries an Authenticode signature
    must have a valid one, and once the installed release's MSI was signed,
    an unsigned one is refused. A release older than one this host already
-   ran is refused, as is a release that failed here before.
+   ran is refused, unless it ran here too and is still on disk. A release
+   that failed here before is refused as well.
 2. Before anything changes, it extracts the MSI (`msiexec /a`), runs the
    release's agent with `--version` and `--check-imports`, and asks the
    release's account step what it would do with the service account. An
@@ -1355,6 +1375,11 @@ rest:
    minutes, 3 collection intervals). If the agent crashes, or the fivenines
    API rejects what it sends, it installs the previous release's MSI again,
    kept with its digest in `%ProgramData%\fivenines_updater\msi\`.
+
+While you keep the agent's service stopped, no automatic update installs a
+release or starts it again, unless one was interrupted halfway: the next run
+finishes or undoes it, and starts the agent. An update asked for meanwhile is
+installed within minutes of the service's next start.
 
 What it did last is in `%ProgramData%\fivenines_updater\status`, which the
 agent reports to the dashboard, and its log in
@@ -2156,7 +2181,7 @@ there is nothing to find.
 | CodeQL | Static analysis of the agent's Python code and of the CI workflows, with the `security-extended` queries. Runs on every pull request, every push to `main` and weekly. A run **fails** if it finds anything and lists each result in its run summary, because GitHub shows code scanning alerts only to maintainers. On a pull request it reports only results in the lines the pull request changes; the runs on `main` and the weekly run cover the whole codebase. | [CodeQL runs](https://github.com/Five-Nines-io/fivenines_agent/actions/workflows/codeql.yml?query=branch%3Amain) |
 | Bandit | Python security lint of the shipped code. Fails on any finding that is not suppressed under the [policy](CONTRIBUTING.md#findings-and-suppressions). Each run's summary lists every suppression with its reason. | [Bandit runs](https://github.com/Five-Nines-io/fivenines_agent/actions/workflows/bandit.yml?query=branch%3Amain) |
 | OpenSSF Scorecard | Repository and supply-chain practices (pinned dependencies, workflow token permissions, branch protection, code review, signed releases and more), each scored 0-10 with the reason. Runs weekly and on every push to `main`. | [scorecard.dev](https://scorecard.dev/viewer/?uri=github.com/Five-Nines-io/fivenines_agent) |
-| Dependabot | Security updates for the Python lockfile (`poetry.lock`, which every release build installs from) and for the pinned GitHub Actions. The alerts themselves are visible only to maintainers. | [configuration](.github/dependabot.yml) |
+| Dependabot | Security updates for the Python lockfile (`poetry.lock`, which every release build installs from) and for the pinned GitHub Actions, and version updates for the container base images that are pinned by digest. The alerts themselves are visible only to maintainers. | [configuration](.github/dependabot.yml) |
 | Signed checksums | ECDSA-signed `SHA256SUMS` over every release asset. The Linux install and update scripts check it before anything is unpacked, and the Windows `fivenines_setup.ps1` and `fivenines_update.ps1` before `msiexec` reads the MSI; an MSI installed with `msiexec` directly and the Synology packages are not verified automatically yet (Windows code signing: [#63](https://github.com/Five-Nines-io/fivenines_agent/issues/63)). | [Verifying a release artifact](#verifying-a-release-artifact) |
 | Build provenance | A signed attestation for every release asset (from v1.19.1) that ties it to the tag, commit and workflow that built it. | [attestations](https://github.com/Five-Nines-io/fivenines_agent/attestations), [how to verify](#build-provenance) |
 
@@ -2852,9 +2877,12 @@ A refused unit is reported once, at error level, rather than on every tick:
 counts, and for each fingerprint one *representative excerpt*, capped at 500
 characters and redacted first. The redaction pass masks PEM private-key headers,
 JWTs, AWS access keys, `Bearer` tokens, passwords embedded in connection strings
-(`scheme://user:pass@host`), generic `password=` / `secret=` / `token=` /
-`api_key=` / `authorization=` assignments, Ceph keyring material
-(`key = AQ...`), email addresses, and any opaque base64/hex run of 38
+(`scheme://user:pass@host`) and the same password wherever the text repeats it,
+generic `password=` / `secret=` / `token=` / `api_key=` / `authorization=`
+assignments (also `=>`, a quoted value whole; `passphrase`, `PGPASSWORD` and
+`DB_PASS` are read too), tokens known by their prefix (GitHub, GitLab, Slack,
+Stripe and others) without a label, Ceph keyring material (`key = AQ...`),
+email addresses, and any opaque base64/hex run of 38
 characters or more (key bodies, session blobs, hashes -- 38 is the exact
 length of a cephx key's base64 body, so one can never slip under it). The
 same redaction is applied to the journal tails collected by
