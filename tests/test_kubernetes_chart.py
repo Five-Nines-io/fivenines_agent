@@ -46,6 +46,9 @@ ARCHITECTURES = {
     }
 }
 OURS = "https://monitoring.example.com"
+# What the pod sees of the Secret that holds the key, in this test and, on a real
+# cluster, in tests/kubernetes_install.py. The rest is not the agent's to read.
+KEY_FILES = ["api-url", "key"]
 MARK = {vault.MARK: base64.b64encode(vault.MARKED.encode()).decode()}
 
 
@@ -172,6 +175,13 @@ def test_the_pod_has_no_more_than_it_needs(pod):
     assert agent["resources"]["limits"] == {"memory": "256Mi"}
     control_plane = "node-role.kubernetes.io/control-plane"
     assert control_plane in {taint["key"] for taint in pod["tolerations"]}
+
+
+def test_the_pod_sees_two_fields_of_the_keys_secret(pod):
+    [key] = [it["projected"] for it in pod["volumes"] if it["name"] == "key"]
+    sources = [source["secret"]["items"] for source in key["sources"]]
+    paths = [item["path"] for items in sources for item in items]
+    assert sorted(paths) == KEY_FILES
 
 
 def test_the_agent_leaves_a_dead_node_soon(pod):

@@ -37,7 +37,7 @@ import requests
 from fivenines_agent.machine_identity import BOOT_PREFIX, MACHINE_PREFIX, digest_of
 from tests import kubernetes_api, kubernetes_stub
 from tests.kubernetes_chart import GOES_ON
-from tests.test_kubernetes_chart import AGENT, NAMESPACE, ROOT, image_of
+from tests.test_kubernetes_chart import AGENT, KEY_FILES, NAMESPACE, ROOT, image_of
 
 KEY = "example-key-planted"
 CONTROL_PLANE = "node-role.kubernetes.io/control-plane"
@@ -362,7 +362,8 @@ def part_helm(world, say):
     look = "import os; print(*os.listdir('/etc/fivenines/key'))"
     pod = ["-n", NAMESPACE, "exec", f"deployment/{AGENT}", "--"]
     seen = kubectl(*pod, "python3.11", "-c", look).split()
-    assert [name for name in seen if not name.startswith("..")] == ["key"]
+    # Not `other`: the rest of that Secret is not the agent's to read.
+    assert sorted(name for name in seen if not name.startswith("..")) == KEY_FILES
     uninstall()
     forget()
 
