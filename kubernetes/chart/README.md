@@ -42,8 +42,7 @@ pod waits for it.
 `api-url` is the address of a Fivenines server of your own; leave it out for
 fivenines.io. **Without it, the agent writes to fivenines.io and sends it the
 key**, which the chart cannot see; with `apiCa` the pod does not start without it. The first lines of the agent's log
-name the server it writes to. The agent reads the address at start: after a
-change, `kubectl --namespace fivenines rollout restart deployment/fivenines-agent`.
+name the server it writes to. To change it later, see "Another address".
 
 The key may be the one that your servers enroll with too. Revoke it only when
 nothing else is to enroll with it: an agent that loses its Secret then needs a
@@ -81,13 +80,32 @@ cluster is refused.
       --namespace fivenines --reset-then-reuse-values
 
 Keep that option whenever you give a value: without it, Helm forgets all the
-others. An agent that loses `apiUrl` no longer writes to your own server but to
-fivenines.io, with the cluster's secret and the names of what runs in it.
+others. An agent that loses `apiUrl` sends nothing any more, and its log says why.
 
 To replace the key you gave before by a Secret of your own, make it as "Install"
 says, under another name than `fivenines-key`, which Helm deletes then. Then add
 `--set existingKeySecret=NAME --set enrollmentKey= --set apiUrl=` to that command.
 The earlier revisions in Helm's history still hold the key.
+
+## Another address
+
+The enrollment key and the cluster's secret each go to the server whose address
+is kept beside them, in the field `api-url` of their Secret, and to no other. So an
+agent that is given another address sends nothing, and says it in its log, with
+both addresses.
+
+**The same server under a new address:** give the agent that address, with
+`apiUrl` in an upgrade, or in the Secret of your own and then
+`kubectl --namespace fivenines rollout restart deployment/fivenines-agent`. Then
+correct the one that is kept with the cluster's secret:
+
+    kubectl --namespace fivenines patch secret fivenines-agent \
+      -p '{"stringData": {"api-url": "https://new.example.com"}}'
+
+The agent goes on by itself within about two minutes, as the same cluster.
+
+**Another server:** remove everything, as "Install" says, the Secret
+`fivenines-agent` included, then install with that server's address and key.
 
 ## Settings
 

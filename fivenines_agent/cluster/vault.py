@@ -1,4 +1,5 @@
-"""The one Secret the agent keeps the cluster's secret in.
+"""The one Secret the agent keeps the cluster's secret in, and the rule of where
+a credential may go (may_go).
 
 It reads it as a mounted file and writes it with a `patch` on its name, the
 only right its Role gives. The API answers a patch with the whole Secret: that
@@ -7,6 +8,8 @@ answer is never logged, and neither is the text of any exception met here.
 What installs the agent makes that Secret with MARK alone, and never carries the
 field `secret`: `kubectl apply` and `helm upgrade` put back the fields that they
 carry, so an empty one would erase the cluster's secret each time.
+
+Beside the secret stands the address of the server that gave it, written with it.
 """
 
 import base64
@@ -18,10 +21,13 @@ import uuid
 
 from fivenines_agent.cluster.api import read_token
 from fivenines_agent.cluster.door import CONNECT_TIMEOUT, SECRET, NoAnswer, send
+from fivenines_agent.cluster.settings import address
 
 # A field, and what it holds: this Secret is the agent's. With it, no `secret`
 # means that the cluster has none yet; without it, that something is wrong.
 MARK, MARKED = "kept_for", "fivenines-agent"
+# The field of a server's address, beside the enrollment key as beside the secret.
+ADDRESS = "api-url"
 MAX_FILE_BYTES = 4096
 # A Secret holds 1 MiB at most, a third more in base64.
 MAX_ANSWER_BYTES = 2 * 1024 * 1024
@@ -31,6 +37,10 @@ _UID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 class VaultError(Exception):
     """The Secret could not be read or written. The text is safe to log."""
+
+
+class Elsewhere(VaultError):
+    """The Secret holds the secret that another server gave."""
 
 
 class _NotASecret(VaultError):
@@ -51,6 +61,49 @@ def read_file(path):
     return data.decode("ascii").strip()
 
 
+def may_go(beside, url, unsaid):
+    """Whether a credential may go to `url`. The one rule, for the enrollment key
+    and for the cluster's secret: each goes to the server whose address stands
+    beside it, and nowhere else. `unsaid` is that server when no address does."""
+    try:
+        return address(unsaid if beside is None else beside) == url
+    except ValueError:
+        return False
+
+
+def shown(beside):
+    """An address to log: what is not one can be anything."""
+    try:
+        return address(beside)
+    except ValueError:
+        return "an address that cannot be read"
+
+
+def read_address(directory):
+    """The address in `directory`, None without one."""
+    try:
+        return read_file(os.path.join(directory, ADDRESS))
+    except FileNotFoundError:
+        return None
+
+
+def of_one_version(directory, read):
+    """read(), of files that Kubernetes mounts in `directory`. It replaces them
+    all at once, by a link, and the ones before go away: read again when that
+    came in the middle, so that no address is taken for another version's."""
+    link = os.path.join(directory, "..data")
+    while True:
+        version = os.path.realpath(link)
+        try:
+            found = read()
+        except VaultError:
+            if os.path.realpath(link) == version:
+                raise
+        else:
+            if os.path.realpath(link) == version:
+                return found
+
+
 def _encoded(text):
     return base64.b64encode(text.encode("ascii")).decode("ascii")
 
@@ -60,6 +113,8 @@ class Vault:
         self._dir = settings.secret_dir
         self._account = settings.service_account
         self._name = settings.secret_name
+        self._namespace = settings.namespace
+        self._server = settings.url
         self._url = (
             f"{settings.kubernetes_url}/api/v1/namespaces/{settings.namespace}"
             f"/secrets/{settings.secret_name}"
@@ -67,12 +122,18 @@ class Vault:
         # The version of the Secret its last answer showed; None when the last
         # write was refused or lost, and what it holds is not known any more.
         self._version = None
+        # The secret last found had no address beside it: a person put it there.
+        self.unsaid = False
 
     def read(self):
         """The cluster's secret, None when it has none: the file is there and
         empty, or is not there and MARK is."""
+        return of_one_version(self._dir, self._read)
+
+    def _read(self):
         try:
             secret = read_file(os.path.join(self._dir, "secret"))
+            beside = read_address(self._dir)
         except (OSError, ValueError) as e:
             if isinstance(e, FileNotFoundError) and self._marked():
                 return None
@@ -84,7 +145,26 @@ class Vault:
             raise VaultError(
                 f"What {self._dir} holds is not a cluster's secret: not enrolling"
             )
-        return secret or None
+        return self._ours(secret, beside)
+
+    def _ours(self, secret, beside):
+        """`secret`, None for an empty one; Elsewhere when it may not go to the
+        server of this agent, to which nothing is then sent."""
+        if not secret:
+            return None
+        if not may_go(beside, self._server, self._server):
+            self._version = None  # save() never writes over this one
+            fix = json.dumps({"stringData": {ADDRESS: self._server}})
+            raise Elsewhere(
+                f"The cluster's secret is for {shown(beside)}, and this agent "
+                f"reports to {self._server}: nothing is sent. If that is the same "
+                f"server under a new address: kubectl -n {self._namespace} patch "
+                f"secret {self._name} -p '{fix}'. If not, give the agent its "
+                f"address back; to enroll in another server, delete the Secret "
+                f"{self._name} and install again"
+            )
+        self.unsaid = beside is None
+        return secret
 
     def _marked(self):
         try:
@@ -113,8 +193,8 @@ class Vault:
         return self._secret_of(kept)
 
     def save(self, secret, uid, spent, now, timeout):
-        """Write `secret`, or return the other one that somebody put there
-        meanwhile; one of `spent` is not another one.
+        """Write `secret` and its server's address, or return the other secret
+        that somebody put there meanwhile; one of `spent` is not another one.
 
         The write names the version of the last answer: Kubernetes refuses it
         with a 409 when anything changed since. Without a version, or after
@@ -122,10 +202,11 @@ class Vault:
         the secret), it looks at what is there first. What is not a secret is
         written over. All of it within `timeout`."""
         deadline = time.monotonic() + timeout
-        values = {"secret": secret, "cluster_uid": uid}
+        values = {"secret": secret, "cluster_uid": uid, ADDRESS: self._server}
         if self._version is not None:
             try:
                 self._patch(values, deadline, self._version)
+                self.unsaid = False
                 return None
             except _Changed:
                 pass
@@ -140,6 +221,7 @@ class Vault:
             self._version = None
             return held
         self._patch(values, deadline, self._version)
+        self.unsaid = False
         return None
 
     def _try(self, now, deadline):
@@ -148,7 +230,7 @@ class Vault:
         return self._patch({"tried_at": f"{now} {uuid.uuid4()}"}, deadline)
 
     def _secret_of(self, kept):
-        held = kept.get("secret") or ""
+        held, beside = kept.get("secret") or "", kept.get(ADDRESS)
         try:
             secret = base64.b64decode(held, validate=True).decode("ascii").strip()
             usable = not secret or SECRET.fullmatch(secret)
@@ -159,7 +241,9 @@ class Vault:
                 f"The Secret {self._name} holds something that is not a "
                 "cluster's secret: leaving it as it is"
             )
-        return secret or None
+        if beside is not None:
+            beside = base64.b64decode(beside).decode("ascii", "replace")
+        return self._ours(secret, beside)
 
     def _patch(self, values, deadline, version=None):
         """Write `values`, over that `version` alone when it is given, and

@@ -329,12 +329,21 @@ def test_what_the_agent_reads_and_writes_is_where_it_looks(pod, monkeypatch, tmp
     assert mounts == {
         str(PurePosixPath(found.key_file).parent): (
             {
-                "secret": {
-                    "secretName": "fivenines-key",
-                    # Not what else a person keeps in it.
-                    "items": [
-                        {"key": "key", "path": PurePosixPath(found.key_file).name}
-                    ],
+                # Not what else a person keeps in it.
+                "projected": {
+                    "sources": [
+                        {
+                            "secret": {
+                                "name": "fivenines-key",
+                                "items": [{"key": field, "path": file}],
+                                **optional,
+                            }
+                        }
+                        for field, file, optional in (
+                            ("key", PurePosixPath(found.key_file).name, {}),
+                            ("api-url", vault.ADDRESS, {"optional": True}),
+                        )
+                    ]
                 }
             },
             True,
@@ -384,11 +393,7 @@ def test_the_image_has_its_address_in_one_place():
 
 def test_the_manifest_holds_all_but_the_key_and_says_how_to_make_it(manifest, pod):
     text = MANIFEST.read_text(encoding="utf-8")
-    names = {
-        volume["secret"]["secretName"]
-        for volume in pod["volumes"]
-        if "secret" in volume
-    }
+    names = set(re.findall(r"fivenines-[a-z]+", json.dumps(pod["volumes"])))
     held = {name for kind, name in manifest if kind == "Secret"}
     assert names - held == {"fivenines-key"}
     make = "kubectl -n fivenines create secret generic fivenines-key --from-literal=key=KEY"
@@ -408,11 +413,13 @@ def test_the_pod_does_not_start_before_it_knows_its_address(pod):
     # Without one, fivenines.io: that command gives the key alone.
     said = {"name": "fivenines-key", "key": "api-url", "optional": True}
     assert url == {"name": "API_URL", "valueFrom": {"secretKeyRef": said}}
-    [key] = [v["secret"] for v in pod["volumes"] if v["name"] == "key"]
-    assert key["secretName"] == said["name"] and "optional" not in key
+    [volume] = [v["projected"] for v in pod["volumes"] if v["name"] == "key"]
+    key, beside = (source["secret"] for source in volume["sources"])
+    assert key["items"][0]["key"] == "key" and "optional" not in key
+    assert beside["items"][0]["key"] == "api-url" and beside["optional"] is True
     # The other Secret is the agent's own.
     named = re.findall(r'"(?:secretName|name)": "(fivenines-[^"]+)"', json.dumps(pod))
-    assert sorted(named) == [AGENT, "fivenines-key", "fivenines-key"]
+    assert sorted(named) == [AGENT, *["fivenines-key"] * 3]
     for path in (MANIFEST, *(ROOT / "kubernetes/chart").rglob("*")):
         if path.is_file():
             text = path.read_text(encoding="utf-8")

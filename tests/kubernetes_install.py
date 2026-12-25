@@ -24,6 +24,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import ssl
 import subprocess
 import sys
@@ -186,6 +187,34 @@ def the_pod_waits(for_what):
     until(for_what, look)
 
 
+def another_address(world, uid, secret):
+    """The secret kept for a server that has another address now: the agent sends
+    nothing and stays, until the command of its log is run as it is written."""
+
+    def beside():
+        return base64.b64decode(get("secret", AGENT)["data"]["api-url"]).decode()
+
+    now = beside()
+    data = json.dumps({"stringData": {"api-url": "https://old.example.test"}})
+    kubectl("-n", NAMESPACE, "patch", "secret", AGENT, "-p", data)
+    kubectl("-n", NAMESPACE, "rollout", "restart", f"deployment/{AGENT}")
+    kubectl("-n", NAMESPACE, "rollout", "status", f"deployment/{AGENT}")
+    calls = world.calls()
+
+    def look():
+        said = kubectl("-n", NAMESPACE, "logs", f"deployment/{AGENT}")
+        return re.findall(r"kubectl -n .*? -p '[^']*'", said)
+
+    # A mounted file can be a minute and a half behind.
+    [command] = until("the log's command", look, 180)
+    assert world.calls() == calls, "it spoke to another server than the secret's"
+    run(*shlex.split(command))
+    assert beside() == now
+    the_same_cluster(world, uid, secret, 1, 300)
+    [status] = the_pod()["status"]["containerStatuses"]
+    assert status["restartCount"] == 0
+
+
 def helm(verb, world, wait=True, **values):
     values = {
         "enrollmentKey": KEY,
@@ -246,10 +275,10 @@ def uninstall():
     until("the end of the agent", lambda: not agent_pods())
 
 
-def the_same_cluster(world, uid, secret, enrolled):
+def the_same_cluster(world, uid, secret, enrolled, patience=PATIENCE):
     """The next push is of this cluster, with this secret and no other
     enrollment."""
-    assert world.push()["cluster"]["uid"] == uid
+    assert world.push(patience=patience)["cluster"]["uid"] == uid
     assert the_secret() == secret and world.enrolled() == enrolled
 
 
@@ -375,6 +404,7 @@ def part_manifest(world, say):
     kubectl("-n", NAMESPACE, "rollout", "restart", f"deployment/{AGENT}")
     kubectl("-n", NAMESPACE, "rollout", "status", f"deployment/{AGENT}")
     the_same_cluster(world, uid, secret, 1)
+    another_address(world, uid, secret)
 
     kubectl("delete", "-f", str(world.manifest), "--wait")
     assert get("namespace", NAMESPACE) is None

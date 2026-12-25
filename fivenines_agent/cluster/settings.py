@@ -1,5 +1,6 @@
 """What the pod's environment says. Read once, at start."""
 
+import ipaddress
 import os
 import ssl
 from typing import NamedTuple
@@ -15,6 +16,10 @@ from fivenines_agent.server_address import (
 
 # The one setting that weakens a check, off by default.
 SKIP_VERIFY = "KUBELET_INSECURE_SKIP_VERIFY"
+
+# Where an agent reports when nobody says it, as env.api_url() has it. It is kept
+# beside each cluster's secret: a version that moves it must know this one too.
+DEFAULT_SERVER = "api.fivenines.io"
 
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 TEXT_MAX = 255
@@ -41,6 +46,17 @@ class Settings(NamedTuple):
 def text(value):
     """`value` as the contract's strings are, None when nothing is left."""
     return (value or "").translate(_CONTROL_TO_SPACE).strip()[:TEXT_MAX] or None
+
+
+def address(value):
+    """An address as API_URL takes it, in one spelling: a host name in capitals,
+    a slash at the end or the usual port make no other server. ValueError when
+    `value` names none."""
+    found = parse_address(value)
+    host = found.host.lower()
+    if ":" in host:
+        host = str(ipaddress.ip_address(host))
+    return str(found._replace(host=host))
 
 
 def from_env():
@@ -74,9 +90,9 @@ def from_env():
 
 
 def _server():
-    """(API_URL as scheme://host:port, the authorities its certificate is
+    """(API_URL as address() spells it, the authorities its certificate is
     checked against), as the Linux agent reads API_URL and API_CA_FILE."""
-    url = str(parse_address(api_url()))
+    url = address(api_url())
     check_settings()
     tls = ssl.create_default_context(cafile=certifi.where())
     add_authorities(tls)

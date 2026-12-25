@@ -18,6 +18,7 @@ enrolls it or pushes its state, and does what the answer says
 """
 
 import math
+import os
 import re
 import time
 import traceback
@@ -29,7 +30,17 @@ from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
 from fivenines_agent.cluster import door
 from fivenines_agent.cluster.door import MINUTE, NoAnswer
-from fivenines_agent.cluster.vault import Vault, VaultError, read_file
+from fivenines_agent.cluster.settings import DEFAULT_SERVER
+from fivenines_agent.cluster.vault import (
+    Elsewhere,
+    Vault,
+    VaultError,
+    may_go,
+    of_one_version,
+    read_address,
+    read_file,
+    shown,
+)
 from fivenines_agent.debug import log
 
 SECTIONS = (
@@ -68,12 +79,21 @@ STUCK_SECONDS = 180
 REPEAT_SECONDS = 55 * MINUTE
 
 
+# Kubernetes renews a mounted file within a minute and a half. Until then it can
+# be behind the address this process started with; after it, that one is behind,
+# and one new start puts it right.
+MOVED_SECONDS = 120
+
 # What a header can carry.
 _KEY = re.compile(r"[!-~]+")
 
 
 class _Stuck(Exception):
     """A worker outlived its time, or one of an earlier turn still runs."""
+
+
+class _Moved(Exception):
+    """The enrollment key is for another server than this process's."""
 
 
 def failure(what, error):
@@ -180,23 +200,33 @@ class Loop:
         # (the first, the last) of the readings in a row that found no thread
         self._starved = None
         self._said = {}  # subject -> (text, when)
+        self._moved_since = None  # since when the key is for another server
         self._later = None  # the lines _logged_after() holds
 
     def run(self):
-        """For ever: a signal ends the process."""
+        """Until a signal, or until the enrollment key is for another server:
+        Kubernetes then starts the process again, with the address of now."""
         due = self._clock.monotonic()
-        while True:
-            now = self._clock.monotonic()
-            # From when it was due, so nothing drifts; from now when it starts
-            # late (a machine that was starved).
-            started = due if 0 <= now - due < 1 else now
-            self._touch()
-            try:
-                due = self._turn(started)
-            except Exception as e:
-                self._say("defect", failure("This turn failed", e))
-                due = started + MINUTE
-            due = self._wait(started, self._on_grid(started, due))
+        try:
+            while True:
+                due = self._turn_and_wait(due)
+        except _Moved as e:
+            log(str(e), "warn")
+
+    def _turn_and_wait(self, due):
+        now = self._clock.monotonic()
+        # From when it was due, so nothing drifts; from now when it starts late
+        # (a machine that was starved).
+        started = due if 0 <= now - due < 1 else now
+        self._touch()
+        try:
+            due = self._turn(started)
+        except _Moved:
+            raise
+        except Exception as e:
+            self._say("defect", failure("This turn failed", e))
+            due = started + MINUTE
+        return self._wait(started, self._on_grid(started, due))
 
     def _on_grid(self, started, due):
         """`due`, or the first turn after now when that one is past."""
@@ -235,6 +265,9 @@ class Loop:
             secret = self._vault.read()
             if self._secret is None:
                 return secret is not None or self._key() != self._sent
+        except Elsewhere as e:
+            self._say("secret", str(e))
+            return False
         except VaultError:
             return False  # what was refused stays, and is asked with again
         if secret in (None, self._secret) or secret in self._spent:
@@ -355,14 +388,35 @@ class Loop:
         return self._push(started, reading)
 
     def _key(self):
-        """The enrollment key, read each time: a person may correct it."""
-        path = self.settings.key_file
-        try:
-            key = read_file(path)
-        except (OSError, ValueError) as e:
-            raise VaultError(
-                f"Cannot read the enrollment key in {path} ({type(e).__name__})"
-            ) from None
+        """The enrollment key, read each time: a person may correct it. Not when
+        it is for another server, and _Moved once that lasts."""
+        path, url = self.settings.key_file, self.settings.url
+        directory = os.path.dirname(path)
+
+        def read():
+            try:
+                return read_file(path), read_address(directory)
+            except (OSError, ValueError) as e:
+                raise VaultError(
+                    f"Cannot read the enrollment key in {path} ({type(e).__name__})"
+                ) from None
+
+        key, beside = of_one_version(directory, read)
+        if not may_go(beside, url, DEFAULT_SERVER):
+            now = self._clock.monotonic()
+            if self._moved_since is None:
+                self._moved_since = now
+            there = shown(DEFAULT_SERVER if beside is None else beside)
+            why = (
+                f"The enrollment key is for {there}, and this process reports to {url}"
+            )
+            if now - self._moved_since < MOVED_SECONDS:
+                raise VaultError(f"{why}: not enrolling")
+            raise _Moved(
+                f"{why}: ending, for Kubernetes to start it again with the address "
+                "that is beside the key"
+            )
+        self._moved_since = None
         if not _KEY.fullmatch(key):
             raise VaultError(f"What {path} holds is not an enrollment key")
         return key
@@ -442,6 +496,8 @@ class Loop:
             if known:
                 self._spent.discard(credential)
                 self._set_aside = None
+                # Now that its server is known, its address goes beside it.
+                self._unsaved = self._unsaved or self._vault.unsaid
             elif known is False and self._set_aside is not None:
                 order = self._take_back()
         if order.secret is None:

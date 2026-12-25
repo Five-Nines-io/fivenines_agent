@@ -45,7 +45,7 @@ file. No message repeats a value here, since a refused install ends in logs.
 {{- if and $key .Values.existingKeySecret -}}
 {{- fail "Give enrollmentKey or existingKeySecret, not both. To replace the key given before by a Secret of yours, keep --reset-then-reuse-values and add --set enrollmentKey= --set apiUrl= once that Secret holds the address of your own server too, if you have one, in the field \"api-url\"." -}}
 {{- else if not (or $key .Values.existingKeySecret) -}}
-{{- fail "No enrollment key. To upgrade, add --reset-then-reuse-values: without it, Helm forgets every value that is not given again, apiUrl included, and the agent then writes to fivenines.io instead of your own server. To install, give the key with --set enrollmentKey=KEY, or the name of the Secret that holds it with --set existingKeySecret=NAME." -}}
+{{- fail "No enrollment key. To upgrade, add --reset-then-reuse-values: without it, Helm forgets every value that is not given again, apiUrl included, and the agent of your own server then sends nothing. To install, give the key with --set enrollmentKey=KEY, or the name of the Secret that holds it with --set existingKeySecret=NAME." -}}
 {{- else if eq .Values.existingKeySecret "fivenines-agent" -}}
 {{- fail "The Secret \"fivenines-agent\" is the one in which the agent keeps the cluster's identity. Put the enrollment key in another one, in the field \"key\", and give its name with --set existingKeySecret=NAME." -}}
 {{- else if and .Values.existingKeySecret .Values.apiUrl -}}

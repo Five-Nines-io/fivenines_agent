@@ -11,7 +11,8 @@
 #
 # The agent waits for that Secret, and does not start again without it: when you
 # replace it, give the address again. Without one the agent writes to fivenines.io.
-# It reads the address at start: after a change, restart the deployment.
+# It reads the address at start: after a change, restart the deployment, then do
+# what its log says: it sends a secret to the server that gave it, and to no other.
 #
 # The key stays valid, in the Secret "fivenines-key" and in your shell's history.
 # It may be the one that your servers enroll with too. Revoke it only when nothing
@@ -166,8 +167,8 @@ spec:
                   # Written out: a server-side apply conflicts without it.
                   apiVersion: v1
                   fieldPath: spec.nodeName
-            # Beside the key, in the Secret that the pod waits for: written here,
-            # it could come after the key, which another server would then get.
+            # Beside the key, in the Secret that the pod waits for. The agent sends
+            # the key to no other address than that one.
             - name: API_URL
               valueFrom:
                 secretKeyRef:
@@ -200,14 +201,21 @@ spec:
             - name: run
               mountPath: /run/fivenines
       volumes:
-        # The pod does not start without it, even once enrolled: it also holds the
-        # address of the server.
+        # The pod does not start without the key, even once enrolled. Beside it, the
+        # address that it may go to. The rest of a Secret of yours is not the
+        # agent's to read.
         - name: key
-          secret:
-            secretName: "fivenines-key"
-            # The rest of a Secret of yours is not the agent's to read.
-            items:
-              - {key: key, path: key}
+          projected:
+            sources:
+              - secret:
+                  name: "fivenines-key"
+                  items:
+                    - {key: key, path: key}
+              - secret:
+                  name: "fivenines-key"
+                  items:
+                    - {key: api-url, path: api-url}
+                  optional: true
         - name: secret
           secret:
             secretName: fivenines-agent

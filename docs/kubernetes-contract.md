@@ -81,6 +81,20 @@ and empty. `secret` missing without that `kept_for` says nothing: it may be anot
 Whatever else writes a secret there does it with a `patch`, as the agent does. After `kubectl create --dry-run | kubectl apply`,
 the next `kubectl apply` of the manifest would take the field for one of its own that is gone, and delete it.
 
+**Each credential goes to one server.** Beside the secret, in the field `api-url` of the same Secret and in the same write, the
+agent keeps the address of the server that gave it; what installs the agent puts the server's address beside the key in the same
+way, or no `api-url` for fivenines.io. A credential whose address is not the one the agent reports to is never sent, at start as
+when a file is read again. Two spellings of one address (capitals, a slash at the end, the usual port) are the same.
+
+- **The secret is another server's**: the agent calls no server, with no credential, and stays alive. It logs both addresses and
+  what to do, and looks again each minute.
+- **The key is another server's**: a person changed both, in one write. The agent sends nothing. After 2 minutes, in which the
+  file may be the one that is late, it ends, so that Kubernetes starts it again with the new address.
+- **A secret without `api-url`**: a person put it there. It goes to the server the agent reports to, and its address is written
+  as soon as an answer of 1.1 shows that this server knows it.
+- The address of fivenines.io is kept like any other. A version of the agent that moves the default address must take the former
+  one for the same server, or every cluster installed before stops reporting.
+
 - **Before it enrolls**, the agent tries a real write, under a key of its own in that Secret: an empty one would pass on a Secret
   that cannot be changed. Refused, it logs why and does not enroll.
 - **The answer to a write** is the whole object. When it holds a secret the agent does not have yet (the file is late),
@@ -435,7 +449,7 @@ It also asks `/version`, which every service account may read unless an administ
 
 In its own namespace, a Role lets it `patch` the one Secret that keeps the cluster's secret, by name. It has no `get`: it
 reads that Secret as a mounted file. But the answer to a `patch` shows the whole Secret, so nothing else may be kept in it but its
-`kept_for`, the enrollment key least of all. Never `nodes/proxy`, `exec`, ConfigMaps or any other Secret.
+`kept_for` and the server's address, the enrollment key least of all. Never `nodes/proxy`, `exec`, ConfigMaps or any other Secret.
 
 ## 7. Changing the contract
 

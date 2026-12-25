@@ -10,7 +10,8 @@ enrollmentKey: ""
 # history. For a Fivenines server of your own, it also holds the server's address
 # in its field "api-url", and "apiUrl" stays empty here. Without that field the
 # agent writes to fivenines.io, which gets the key: the chart cannot see it. The
-# pod waits for this Secret, and reads the address once: restart it after a change.
+# pod waits for this Secret. To change the address later: "Another address", in
+# the chart's README.
 existingKeySecret: ""
 
 # What the cluster is called at first. It can be renamed on its page.

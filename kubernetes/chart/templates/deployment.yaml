@@ -63,8 +63,8 @@ spec:
             - name: CLUSTER_NAME
               value: {{ . | quote }}
             {{- end }}
-            # Beside the key, in the Secret that the pod waits for: written here,
-            # it could come after the key, which another server would then get.
+            # Beside the key, in the Secret that the pod waits for. The agent sends
+            # the key to no other address than that one.
             - name: API_URL
               valueFrom:
                 secretKeyRef:
@@ -110,14 +110,21 @@ spec:
             - name: run
               mountPath: /run/fivenines
       volumes:
-        # The pod does not start without it, even once enrolled: it also holds the
-        # address of the server.
+        # The pod does not start without the key, even once enrolled. Beside it, the
+        # address that it may go to. The rest of a Secret of yours is not the
+        # agent's to read.
         - name: key
-          secret:
-            secretName: {{ include "fivenines.keySecret" . | quote }}
-            # The rest of a Secret of yours is not the agent's to read.
-            items:
-              - {key: key, path: key}
+          projected:
+            sources:
+              - secret:
+                  name: {{ include "fivenines.keySecret" . | quote }}
+                  items:
+                    - {key: key, path: key}
+              - secret:
+                  name: {{ include "fivenines.keySecret" . | quote }}
+                  items:
+                    - {key: api-url, path: api-url}
+                  optional: {{ not .Values.apiCa }}
         - name: secret
           secret:
             secretName: fivenines-agent

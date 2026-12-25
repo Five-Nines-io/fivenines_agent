@@ -123,6 +123,10 @@ def world(directory, largest=False):
         kubernetes_stub.KubernetesStub(key=KEY) as stub,
         kubernetes_api.KubernetesApi(parts["api"], "0.0.0.0") as cluster,
     ):
+        # The address that the key may go to stands beside it.
+        beside = parts["key"] / "api-url"
+        beside.write_text(stub.url)
+        beside.chmod(0o644)
         cluster.secret, cluster.version = {"secret": ""}, 1
         cluster._server.RequestHandlerClass = _WithSecret
         one_of_each(cluster)

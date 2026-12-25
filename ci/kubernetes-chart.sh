@@ -59,7 +59,8 @@ manifest() {
 #
 # The agent waits for that Secret, and does not start again without it: when you
 # replace it, give the address again. Without one the agent writes to fivenines.io.
-# It reads the address at start: after a change, restart the deployment.
+# It reads the address at start: after a change, restart the deployment, then do
+# what its log says: it sends a secret to the server that gave it, and to no other.
 #
 # The key stays valid, in the Secret "fivenines-key" and in your shell's history.
 # It may be the one that your servers enroll with too. Revoke it only when nothing

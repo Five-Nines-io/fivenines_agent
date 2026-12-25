@@ -162,17 +162,25 @@ def environ_of(found):
     return {v["name"]: v.get("value") for v in agent["env"] if v["name"] != "NODE_NAME"}
 
 
+def key_sources(found):
+    """What the pod mounts of the key's Secret, its two fields."""
+    sources = pod_of(found)["volumes"][0]["projected"]["sources"]
+    return [source["secret"] for source in sources]
+
+
 def address_of(found):
     """(the address the agent reports to, whether the pod starts without one).
     It is nowhere but beside the key, in the Secret that the pod waits for: an
     agent that starts without its address gives the key to another server."""
-    key = pod_of(found)["volumes"][0]["secret"]
-    assert "optional" not in key
+    [key, beside] = key_sources(found)
+    assert key["items"] == [{"key": "key", "path": "key"}] and "optional" not in key
+    assert beside["items"] == [{"key": "api-url", "path": "api-url"}]
     [agent] = pod_of(found)["containers"]
     [url] = [v for v in agent["env"] if v["name"] == "API_URL"]
     said = url["valueFrom"]["secretKeyRef"]
     assert "value" not in url and said["key"] == "api-url"
-    assert said["name"] == key["secretName"]
+    assert said["name"] == key["name"] == beside["name"]
+    assert said["optional"] == beside["optional"]
     held = found.get(("Secret", said["name"]), {"data": {}})["data"].get("api-url")
     address = held and base64.b64decode(held).decode()
     assert not address or address not in json.dumps(found["Deployment", AGENT])
@@ -210,8 +218,8 @@ def check_the_two_secrets():
 
     found = render(existingKeySecret="shop-key")
     assert ("Secret", "fivenines-key") not in found
-    names = [v["secret"]["secretName"] for v in pod_of(found)["volumes"][:2]]
-    assert names == ["shop-key", AGENT]
+    assert [source["name"] for source in key_sources(found)] == ["shop-key"] * 2
+    assert pod_of(found)["volumes"][1]["secret"]["secretName"] == AGENT
 
 
 def check_the_blanks_around_the_key_are_not_the_key():
@@ -387,7 +395,7 @@ def check_the_key_gives_way_to_a_secret_of_ones_own():
     found = objects(release["manifest"])
     assert address_of(found) == (None, True)
     assert ("Secret", "fivenines-key") not in found
-    assert pod_of(found)["volumes"][0]["secret"]["secretName"] == "shop-key"
+    assert key_sources(found)[0]["name"] == "shop-key"
     assert KEY not in json.dumps(release["config"])
 
 
@@ -402,7 +410,7 @@ def check_an_upgrade_keeps_what_the_install_was_given():
             assert done.returncode == 0, done.stderr
             found = objects(json.loads(done.stdout)["manifest"])
             assert address_of(found)[0] == OURS
-        # What the message and the README warn of.
+        # What the message and the README warn of: the agent then sends nothing.
         command.remove("--reset-then-reuse-values")
         done = helm(*command, *more, environ=environ, **tag)
         assert done.returncode, "it did not need the option"
@@ -623,7 +631,8 @@ def check_a_name_that_yaml_reads_as_something_else():
         for kind in ("RoleBinding", "ClusterRoleBinding"):
             places += [who["namespace"] for who in found[kind, AGENT]["subjects"]]
         pod = pod_of(found)
-        places += [pod["priorityClassName"], pod["volumes"][0]["secret"]["secretName"]]
+        places += [pod["priorityClassName"]]
+        places += [source["name"] for source in key_sources(found)]
         address_of(found)
         assert set(places) == {name}, places
         image = {"repository": name, "digest": "none"}
