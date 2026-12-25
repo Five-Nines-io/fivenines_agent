@@ -45,7 +45,7 @@ def _empty(fd: int, say: Callable[[str], None]) -> bool:
     try:
         os.ftruncate(fd, 0)
     except OSError as error:
-        say(f"a session's place cannot be emptied, and stays taken: {error}")
+        say(f"a session's place cannot be emptied: {error}")
         return False
     return True
 

@@ -221,7 +221,7 @@ def test_a_place_that_cannot_be_emptied(run, monkeypatch, who):
         every.take(3, 2, KEY).leave()
     assert len(os.listdir("/proc/self/fd")) == before - 1
     if who != "the cleaner":  # it says so itself, and tries again
-        assert "stays taken: [Errno 5] Input/output error" in lines.pop()
+        assert "cannot be emptied: [Errno 5] Input/output error" in lines.pop()
     assert not lines
     other = every.take(3, 5, KEY)
     assert text(run, 2) == f"pid 5\nkey {KEY}\n"

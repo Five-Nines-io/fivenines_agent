@@ -442,8 +442,8 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
 - A chunk leaves at the latest 5 seconds after the first of its text.
 - **What a crash of the machine loses**: up to 5 seconds of text not sealed yet, and what was sealed and not stored,
   which is 180 seconds at most, and 1,048,576 bytes at most, plus what one read of the terminal makes (under 200,000
-  bytes), and what the terminal held when the session ended, then once its programs had ended (four reads at most for
-  each): 2,850,000 bytes at most in all.
+  bytes), and what the terminal held when the shell ended by itself, when the session ended, then once its programs
+  had ended (four reads at most for each): 3,650,000 bytes at most in all.
   When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
   still be stored. The text stored since the last signature, 5 minutes at most, can be read but is not proven.
   Once the session has ended, the machine goes on trying to store what is left for 600 seconds: a crash in that time

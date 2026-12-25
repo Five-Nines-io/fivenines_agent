@@ -28,6 +28,7 @@ from fivenines_agent.shell import (
     relayed,
     running,
     session,
+    storage,
     terminal,
 )
 from fivenines_agent.shell.link import Link
@@ -848,10 +849,11 @@ def test_what_was_shown_before_the_close_is_recorded_whole(
     nothing_is_left(fake)
 
 
-def test_the_most_that_waits_for_the_server(fake, agent, lock, monkeypatch):
+@pytest.mark.parametrize("reads", [8, 12], ids=["a close", "the shell ends by itself"])
+def test_the_most_that_waits_for_the_server(fake, agent, lock, monkeypatch, reads):
     """The server stores nothing, a program never stops writing, of the characters that
     take the most room, and a package manager is waited for: section 10 says how much
-    is kept then."""
+    is kept then, 3,650,000 bytes at most."""
     made, real, read = [], running.Session, terminal.Terminal.read
     monkeypatch.setattr(
         running, "Session", lambda *a: made.append(real(*a)) or made[-1]
@@ -861,7 +863,11 @@ def test_the_most_that_waits_for_the_server(fake, agent, lock, monkeypatch):
     monkeypatch.setattr(terminal.Terminal, "read", lambda self: (read(self), full)[1])
     agent.type("stay")
     agent.until(lambda: made[0]._store_is_full)
-    agent.type("close")
+    if reads == 8:
+        agent.type("close")
+    else:
+        shell = next(line for line in agent.lines if "is process" in line)
+        os.kill(int(shell.split()[-1]), signal.SIGKILL)
     wait_for(lambda: any("may finish" in line for line in agent.lines))
     open(lock + ".go", "w").close()
     wait_for(lambda: made[0].recording_hash)
@@ -869,7 +875,9 @@ def test_the_most_that_waits_for_the_server(fake, agent, lock, monkeypatch):
     agent.stores = True
     agent.send(agent.store.stored())
     agent.end()
-    assert 2_600_000 < sealed - stored < 2_850_000
+    before = storage.FULL + 200_000  # and one read more
+    assert reads * 6 * terminal.READ_MOST < sealed - stored - storage.FULL
+    assert sealed - stored < before + reads * 200_000 <= 3_650_000
     assert agent.store.verdict()[0] == "whole"
     nothing_is_left(fake)
 
