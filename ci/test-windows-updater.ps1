@@ -471,6 +471,94 @@ Check "health: a longer interval widens the window" {
     Assert-Equal $journal["window"] "1800" "window"
     Assert-Equal $verdict "timeout" "verdict"
 }
+# Value: protects=a good release whose machine is suspended or restored while it is judged (its agent starts again then), and the rollback of one that never reports whatever the clock does; fails_when=the time nobody ran is counted in the window, given back without end, or not written to the journal a later run resumes; why_new=the window was the clock's alone; seam=the clock and the records are scripted; no_claim=what a real suspend does to the agent
+Check "health: time nobody ran is given back to the window, three times at most" {
+    Reset-Health
+    Initialize-StateDirectory
+    $journal = New-HealthJournal
+    $from = $script:Now
+    $script:Jumped = $false
+    $script:OnSleep = {
+        if (-not $script:Jumped) {
+            $script:Jumped = $true
+            $script:Now += 420
+            Set-Agent 11 -Ticks 1
+        } elseif ($script:Now -ge $script:Starts["11"] + 60) {
+            Set-Agent 11 -Ticks 2
+            $script:Acked = @{ Pid = 11; Version = "1.2.4"; ok = 1; network = 0; answer = 0 }
+        }
+    }
+    Assert-Equal (Wait-AgentHealth -Journal $journal -Want "1.2.4" -Since $from) "healthy" "verdict"
+    Assert-Equal $journal["window_from"] ([string]($from + 420)) "start of the window"
+    Assert-Equal (Get-Journal)["window_from"] $journal["window_from"] "start of the window, in the journal"
+    Clear-Journal
+
+    foreach ($local in $true, $false) {
+        Reset-Health
+        $script:OnSleep = { $script:Now += 95 }
+        $start = $script:Now
+        Assert-Equal (Invoke-Health -Local:$local) "timeout" "verdict (local: $local)"
+        # Looks 100 s apart, 95 s given back three times: the window ends at 585.
+        Assert-Equal ($script:Now - $start) 600 "seconds waited (local: $local)"
+    }
+    Clear-Journal
+
+    Reset-Health
+    $script:OnSleep = { $script:Now += 55 }
+    $start = $script:Now
+    Assert-Equal (Invoke-Health) "timeout" "verdict"
+    Assert-Equal ($script:Now - $start) 300 "seconds waited, slow looks"
+}
+# Value: protects=the rollback of a release that never reports, on time whatever the clock does, and the whole hour given back to a machine really suspended; fails_when=a clock set back, or forward then corrected, leaves the window's end a day away (the silent release stays), in a rollback's wait too, or a real suspension loses its time; why_new=the end followed the clock forward and never came back; seam=the clock and the records are scripted; no_claim=how Windows corrects a clock
+Check "health: a clock set back never leaves more than one window to wait" {
+    Initialize-StateDirectory
+    foreach ($local in $false, $true) {
+        foreach ($case in @(
+                @{ What = "forward a day, then corrected"; Forward = 86400; Back = 86400; Waited = 350 },
+                @{ What = "set back a day"; Forward = 0; Back = 86400; Waited = 350 },
+                @{ What = "suspended for an hour"; Forward = 3600; Back = 0; Waited = 300 })) {
+            Reset-Health
+            $script:Sleeps = 0
+            $script:OnSleep = {
+                $script:Sleeps++
+                if ($script:Sleeps -eq 5) { $script:Now += $case.Forward }
+                if ($script:Sleeps -eq 10) { $script:Now -= $case.Back }
+            }
+            Assert-Equal (Invoke-Health -Local:$local) "timeout" "verdict ($($case.What), local: $local)"
+            Assert-Equal ($script:Sleeps * $HealthPoll) $case.Waited "seconds waited ($($case.What), local: $local)"
+        }
+    }
+    Clear-Journal
+}
+# Value: protects=the same, for a window whose start was written while the clock was ahead: at the install, or by a run that ended before the correction; fails_when=the start a run reads or wrote ahead of the clock is taken as it is; why_new=both writes of the start read the clock; seam=the service, the clock and the records are scripted; no_claim=how Windows corrects a clock
+Check "health: a window opened while the clock was ahead ends on time" {
+    Initialize-StateDirectory
+    function Get-InstalledAgent { return @{ Version = "1.2.4" } }
+    function Get-AgentServiceSid { return "S-1-5-21-1-2-3-1001" }
+    function Wait-AgentService { return $true }
+    function Invoke-Rollback { param($Journal, $Reason) $script:Reason = $Reason }
+    foreach ($case in @(
+            @{ What = "corrected after the install"; Phase = "installing"; Back = 86400; From = 0; Waited = 305 },
+            @{ What = "corrected between two runs"; Phase = "installed"; Back = 0; From = 86400; Waited = 300 })) {
+        Reset-Health
+        $journal = New-HealthJournal
+        $journal["phase"] = $case.Phase
+        $journal["account"] = "S-1-5-21-1-2-3-1001"
+        $journal["started"] = [string]$script:Now
+        $journal["window_from"] = [string]($script:Now + $case.From)
+        $script:Reason = ""
+        $script:Sleeps = 0
+        $script:OnSleep = {
+            $script:Sleeps++
+            if ($script:Sleeps -eq 1) { $script:Now -= $case.Back }
+        }
+        Confirm-InstalledRelease $journal
+        Assert-Equal $script:Reason "health_timeout" "reason of the rollback ($($case.What))"
+        Assert-Equal ($script:Sleeps * $HealthPoll) $case.Waited "seconds waited ($($case.What))"
+        Assert-Equal (Get-Journal)["window_from"] $journal["window_from"] "start of the window, in the journal ($($case.What))"
+    }
+    Clear-Journal
+}
 Check "health: an interval past the cap needs one tick" {
     Assert-Equal (Get-RequiredTicks 3500) 1 "ticks"
     Assert-Equal (Get-RequiredTicks 60) 2 "ticks"
@@ -525,6 +613,56 @@ Check "health: a rollback's wait counts no end" {
     }
     Assert-Equal (Invoke-Health -Local) "timeout" "verdict"
 }
+# Value: protects=a service that is stopping read by what comes next: stopped by its operator, running again after a restart, or ended by itself; and a stop that never ends counting as one, after $StopWait seconds; fails_when=a stop under way reads as an agent that runs (the install would start it again), an unanswered look after it too, or is waited for without end; why_new=a stop under way read as not stopped, then one whose next look went unanswered; seam=Win32_Service scripted, the clock too; no_claim=the word Windows gives that state (the real service below)
+Check "a service that is stopping is waited for, two minutes at most" {
+    $script:OnSleep = {}
+    function Get-CimInstance {
+        $state = $script:States[[Math]::Min($script:Look, $script:States.Count - 1)]
+        $script:Look++
+        if ($state -eq "unreadable") { throw "no answer" }
+        return [pscustomobject]@{ State = $state; ExitCode = $script:ExitCode; StartMode = $script:StartMode }
+    }
+    foreach ($case in @(
+            @{ States = @("Stopped"); ExitCode = 1067; Stopped = $false; Waited = 0 },
+            @{ States = @("Stopped"); ExitCode = 1067; StartMode = "Disabled"; Stopped = $true; Waited = 0 },
+            @{ States = @("Running"); ExitCode = 0; StartMode = "Disabled"; Stopped = $false; Waited = 0 },
+            @{ States = @("Stop Pending", "Stop Pending", "Stopped"); ExitCode = 0; Stopped = $true; Waited = 4 },
+            @{ States = @("Stop Pending", "Start Pending"); ExitCode = 0; Stopped = $false; Waited = 2 },
+            @{ States = @("Stop Pending", "Running"); ExitCode = 0; Stopped = $false; Waited = 2 },
+            @{ States = @("Stop Pending", "Stopped"); ExitCode = 1067; Stopped = $false; Waited = 2 },
+            @{ States = @("Stop Pending", "unreadable"); ExitCode = 0; Stopped = $true; Waited = 2 },
+            @{ States = @("unreadable"); ExitCode = 0; Stopped = $false; Waited = 0 },
+            @{ States = @("Stop Pending"); ExitCode = 0; Stopped = $true; Waited = 120 },
+            @{ States = @("Running"); ExitCode = 0; Stopped = $false; Waited = 0 })) {
+        $script:States = $case.States
+        $script:ExitCode = $case.ExitCode
+        $script:StartMode = if ($case.StartMode) { $case.StartMode } else { "Auto" }
+        $script:Look = 0
+        $start = $script:Now
+        $label = "{0}, exit code {1}, {2}" -f ($case.States -join " then "), $case.ExitCode, $script:StartMode
+        Assert-Equal (Test-AgentStoppedByHand) $case.Stopped "read as stopped: $label"
+        Assert-Equal ($script:Now - $start) $case.Waited "seconds waited: $label"
+    }
+}
+# Value: protects=a release that starts while its machine is suspended: the wait for its service keeps what was left of it; fails_when=the wait ends on the clock (a good release would be rolled back as service_account and held); why_new=the wait read the clock; seam=the service and the clock scripted, a sleep that lasts an hour; no_claim=a machine really suspended
+Check "the wait for the service counts its looks, not the clock" {
+    function Test-ServiceRunsAsAgentAccount { return $true }
+    function Get-Date { return [datetime]::new(2026, 1, 1).AddSeconds($script:Now - 1800000000) }
+    function Get-Service {
+        $script:Look++
+        return [pscustomobject]@{ Status = $(if ($script:Look -ge $script:RunsAt) { "Running" } else { "StartPending" }) }
+    }
+    $script:Look = 0
+    $script:RunsAt = 4
+    $script:OnSleep = { if ($script:Look -eq 2) { $script:Now += 3600 } }
+    Assert-True (Wait-AgentService -Seconds 20) "a service that started after the suspension was given up"
+    $script:Look = 0
+    $script:RunsAt = 1000
+    $script:OnSleep = {}
+    $start = $script:Now
+    Assert-True (-not (Wait-AgentService -Seconds 20)) "a service that never runs read as running"
+    Assert-Equal ($script:Now - $start) 20 "seconds waited for a service that never runs"
+}
 foreach ($name in $realHealth.Keys) { Set-Item -Path ("function:" + $name) -Value $realHealth[$name] }
 Remove-Item -Path function:Start-Sleep
 
@@ -555,19 +693,38 @@ public class CrashService : ServiceBase {
         thread.IsBackground = true;
         thread.Start();
     }
+    protected override void OnStop() {
+        string dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        if (File.Exists(Path.Combine(dir, "slow"))) { Thread.Sleep(10000); }
+    }
     public static void Main() { ServiceBase.Run(new CrashService()); }
 }
 '@
     try {
         New-Service -Name $ServiceName -DisplayName "Fnupd Crash Test Service" -BinaryPathName "`"$exe`"" -StartupType Manual | Out-Null
         & sc.exe failure $ServiceName reset= 3600 actions= restart/1000/restart/1000/restart/1000 | Out-Null
+        Assert-True (Test-AgentStoppedByHand) "a service nothing has started yet was not read as stopped"
         $since = Get-Epoch
         Start-Service -Name $ServiceName
         Restart-Service -Name $ServiceName
         Restart-Service -Name $ServiceName
+        Assert-True (-not (Test-AgentStoppedByHand)) "a running service read as stopped"
         Stop-Service -Name $ServiceName
         Start-Sleep -Seconds 2
         Assert-Equal (Get-ServiceCrashCount $since) 0 "an operator's restarts and stop"
+        Assert-True (Test-AgentStoppedByHand) "an operator's stop was not read"
+        # A stop under way: waited for, and a stop when it still is then.
+        $slow = Join-Path $dir "slow"
+        [System.IO.File]::WriteAllText($slow, "")
+        Start-Service -Name $ServiceName
+        & sc.exe stop $ServiceName | Out-Null
+        $StopWait = 0
+        Assert-True (Test-AgentStoppedByHand) "a stop still under way after the wait was not read"
+        Assert-Equal (Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'").State "Stop Pending" "the state of a service that is stopping"
+        $StopWait = 120
+        Assert-True (Test-AgentStoppedByHand) "a stop that ends during the wait was not read"
+        Assert-Equal (Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'").State "Stopped" "the state after the wait"
+        Remove-Item -LiteralPath $slow -Force
         [System.IO.File]::WriteAllText($flag, "")
         $since = Get-Epoch
         Start-Service -Name $ServiceName
@@ -590,10 +747,26 @@ public class CrashService : ServiceBase {
         $first = @(Get-ServiceEnds $since)[0]
         Assert-Equal (Get-ServiceCrashCount $since -LastSeen @($first) -ReportedOnly) 1 "the end of the one process that reported"
         $CrashGapMax = 120
+        # No restart any more: it stays ended, by itself.
+        & sc.exe failure $ServiceName reset= 0 actions= '""' | Out-Null
+        # A restart already due (1 s) may still come: stopped 4 looks in a row.
+        $still = 0
+        for ($i = 0; $i -lt 30 -and $still -lt 4; $i++) {
+            Start-Sleep -Seconds 1
+            $ended = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'"
+            $still = if ($ended.State -eq "Stopped") { $still + 1 } else { 0 }
+        }
+        Write-Host ("  ended by itself: {0}, exit code {1}" -f $ended.State, $ended.ExitCode)
+        Assert-Equal $ended.State "Stopped" "the state of a service that ended by itself"
+        Assert-Equal $ended.ExitCode 1067 "the exit code of a service that ended by itself"
+        Assert-True (-not (Test-AgentStoppedByHand)) "a service that ended by itself read as an operator's stop"
+        & sc.exe config $ServiceName start= disabled | Out-Null
+        Assert-True (Test-AgentStoppedByHand) "a service disabled after it ended by itself was not read as stopped"
         Remove-Item -LiteralPath $flag -Force
         Start-Sleep -Seconds 3
         Assert-Equal (Get-ServiceCrashCount ((Get-Epoch) + 60)) 0 "ends before the time asked for"
         $ServiceName = "fnupd-no-such-service"
+        Assert-True (-not (Test-AgentStoppedByHand)) "a service that does not exist read as stopped"
         Assert-Equal (Get-ServiceCrashCount $since) 0 "a service that does not exist"
     } finally {
         Stop-Service -Name "fnupd-crash-test" -Force -ErrorAction SilentlyContinue
@@ -971,6 +1144,10 @@ function Set-FakeVolumes {
     })
 }
 
+$script:StoppedByHand = $false
+$script:StopLook = {}
+function Test-AgentStoppedByHand { & $script:StopLook; return $script:StoppedByHand }
+
 function Reset-Machine {
     param([string]$Installed = "1.2.3")
 
@@ -990,6 +1167,8 @@ function Reset-Machine {
     $script:Boot = "boot-1"
     $script:FakeVolumes = $null
     $script:ServiceRuns = $true
+    $script:StoppedByHand = $false
+    $script:StopLook = {}
     $script:ServiceCrashes = 0
     $script:CountedCrashes = @{}
     Set-UpdaterEnabled $true
@@ -1026,6 +1205,85 @@ Check "A to B: installed, committed, kept for a later rollback" {
     Assert-Equal $status["on_disk"] "1.2.3 1.2.4" "status on_disk"
     Request-Version "1.2.4"
     Assert-Equal $script:Installs.Count 1 "the installed version installed again"
+}
+Check "a service the operator stopped is left alone until it runs again" {
+    Reset-Machine
+    $script:StoppedByHand = $true
+    Request-Version "1.2.4"
+    Request-Version "1.2.4"
+    Assert-Equal $script:Installs.Count 0 "installs while the service is stopped"
+    Assert-Equal @(Select-String -LiteralPath (Join-Path $StateDir "updater.log") -SimpleMatch "1.2.4 waits until it runs again").Count 1 "times it is said"
+    Assert-True ($null -eq (Get-Last)["version"]) "an outcome recorded for an update that only waits"
+    $script:StoppedByHand = $false
+    Request-Version "1.2.4"
+    Assert-Equal ($script:Installs -join ",") "1.2.4" "installs once it runs again"
+    Assert-Last "1.2.4" "installed" ""
+    # An administrator who asks for it here gets it.
+    Reset-Machine
+    $script:StoppedByHand = $true
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.4"
+    Assert-Equal ($script:Installs -join ",") "1.2.4" "-UpdateNow on a stopped service"
+    # Stopped a second time before the same version could be installed.
+    Reset-Machine
+    foreach ($stopped in $true, $false, $true) {
+        $script:StoppedByHand = $stopped
+        Request-Version "1.9.9"
+    }
+    Assert-Equal @(Select-String -LiteralPath (Join-Path $StateDir "updater.log") -SimpleMatch "1.9.9 waits until it runs again").Count 2 "times two stops are said"
+}
+Check "an update withdrawn, replaced or left without its agent during the pre-flight installs nothing" {
+    foreach ($case in @(
+            { Remove-Item -LiteralPath (Join-Path $AgentConfigDir "update_request") -Force },
+            { Write-AgentTestFile "update_request" "version=1.2.5`n" | Out-Null },
+            { $script:StoppedByHand = $true },
+            { Set-UpdaterEnabled $false },
+            # While a service that is stopping is waited for.
+            { $script:StopLook = { Remove-Item -LiteralPath (Join-Path $AgentConfigDir "update_request") -Force } })) {
+        Reset-Machine
+        $script:PreflightHook = $case
+        Request-Version "1.2.4"
+        Assert-Equal $script:Installs.Count 0 "installs after: $case"
+        Assert-Last "1.2.4" "failed" "interrupted"
+        Assert-True ($null -eq (Get-Journal)) "a journal is open after: $case"
+        Assert-True (-not (Get-KeptMsis).ContainsKey("1.2.4")) "its MSI is kept after: $case"
+        $script:PreflightHook = $null
+        $script:StoppedByHand = $false
+        $script:StopLook = {}
+        Set-UpdaterEnabled $true
+        Request-Version "1.2.4"
+        Assert-Equal ($script:Installs -join ",") "1.2.4" "installs without a wait after: $case"
+    }
+    # An administrator's own update has no request.
+    Reset-Machine
+    $script:PreflightHook = { $script:StoppedByHand = $true; Set-UpdaterEnabled $false }
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.4"
+    Assert-Equal ($script:Installs -join ",") "1.2.4" "-UpdateNow"
+}
+# Value: protects=a release whose machine is suspended while its service starts: it gets its whole health window after that wait; fails_when=the window counts from before the wait (over before the first look: a sound release rolled back and held), or a run that resumes an open window opens it again (a journal that never ends); why_new=the window opened before the wait for the service; seam=the clock, the service and the health scripted; no_claim=a machine really suspended
+Check "the health window opens once the agent's service runs" {
+    Reset-Machine
+    function Get-Epoch { return $script:Now }
+    function Wait-AgentService {
+        param([int]$Seconds, [long]$CrashesSince = 0)
+
+        $script:Now += 3600
+        return $true
+    }
+    function Wait-AgentHealth {
+        param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local, [switch]$CountCrashes)
+
+        $script:Windows = @($Journal["window_from"], (Get-Journal)["window_from"])
+        return "healthy"
+    }
+    Request-Version "1.2.4"
+    Assert-Last "1.2.4" "installed" ""
+    Assert-Equal ($script:Windows -join " ") ("{0} {0}" -f $script:Now) "start of the window, and in the journal"
+
+    # A run that resumes a window already open leaves its start alone.
+    $opened = [string]($script:Now - 100)
+    Save-Journal @{ phase = "installed"; target = "1.2.4"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = $opened; window_from = $opened; window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal ($script:Windows -join " ") ("{0} {0}" -f $opened) "start of a window already open"
 }
 Check "a release the API refuses is rolled back to the kept MSI, then held" {
     Reset-Machine
@@ -1165,6 +1423,136 @@ Check "a download failure backs off, doubling, and is never held against the rel
     $before = Get-Epoch
     Request-Version "1.9.9"
     Assert-True ((Get-Backoffs)["1.9.9"].Until -le (Get-Epoch) + 21600 -and (Get-Backoffs)["1.9.9"].Until -ge $before + 21600) "the backoff is not capped at 6 h"
+}
+# The hour after the last honoured nonce, passed.
+function Skip-RetryHour {
+    $seen = Get-StateValues "retry_seen"
+    Write-StateText "retry_seen" ("nonce={0}`nat={1}`n" -f $seen["nonce"], ([long]$seen["at"] - $RetryInterval))
+}
+# Value: protects=the "Retry" of the host's page after any failed attempt: a nonce not honoured yet does not wait for the backoff, once an hour at most, and acts once; fails_when=a wait swallows the nonce, ten clicks make ten tries, the same nonce acts again (after a reboot too), or the count that lengthens the waits starts again; why_new=only a version marked failed was retried on a nonce; seam=a version no mirror serves, the hour taken off the record; no_claim=what the server's button writes
+Check "a new retry nonce does not wait for the backoff, at most once an hour" {
+    Reset-Machine
+    Request-Version "1.9.9"
+    Assert-Equal (Get-Backoffs)["1.9.9"].Count 0 "the count after one failure"
+    $fetches = $script:Downloads.Count
+    Request-Version "1.9.9" "n1"
+    Assert-True ($script:Downloads.Count -gt $fetches) "the nonce waited"
+    Assert-Last "1.9.9" "failed" "download"
+    Assert-Equal (Get-StateValues "retry_seen")["nonce"] "n1" "the nonce honoured"
+    $backoff = (Get-Backoffs)["1.9.9"]
+    Assert-Equal $backoff.Count 1 "the count after the retry"
+    Assert-True ($backoff.Until -ge (Get-Epoch) + 600 - 5) "the wait after the retry is not the longer one"
+    # Ten clicks within the hour.
+    $fetches = $script:Downloads.Count
+    foreach ($i in 1..10) { Request-Version "1.9.9" "n$i" }
+    Assert-Equal $script:Downloads.Count $fetches "fetched again within the hour"
+    # The hour passed, its wait not yet: the same nonce is done, a reboot
+    # between them or not, and a new one is not.
+    Skip-RetryHour
+    $other = (Get-Epoch) + 7777
+    Save-Backoffs @{ "1.9.9" = @{ Until = (Get-Epoch) + 9999; Count = 6 }; "1.9.8" = @{ Until = $other; Count = 2 } }
+    Request-Version "1.9.9" "n1"
+    $script:Boot = "boot-2"
+    Request-Version "1.9.9" "n1"
+    Request-Version "1.9.9"
+    Assert-Equal $script:Downloads.Count $fetches "the same nonce acted twice, or none acted"
+    Request-Version "1.9.9" "n11"
+    Assert-True ($script:Downloads.Count -gt $fetches) "a new nonce waited"
+    Assert-Equal (Get-Backoffs)["1.9.9"].Count 7 "the count after another retry"
+    Assert-Equal (Get-Backoffs)["1.9.8"].Until $other "another version's wait"
+    # An earlier updater noted the hour alone: it still counts.
+    foreach ($age in 0, $RetryInterval) {
+        Reset-Machine
+        Set-Backoff "1.9.9" 9999 1
+        Write-StateText "retry_seen" ("at={0}`n" -f ((Get-Epoch) - $age))
+        $fetches = $script:Downloads.Count
+        Request-Version "1.9.9" "n1"
+        Assert-Equal ($script:Downloads.Count -gt $fetches) ($age -gt 0) "tried $age seconds after an earlier updater's retry"
+    }
+}
+# Value: protects=one press of Retry never making two tries within the hour: the nonce of a try that ended no wait is noted, the hour not started, and so is one pressed during the pre-flight, which that try answers; fails_when=only a nonce that ended a wait is noted (the same one then ends the wait of its own try), or a note that cannot be written holds a try that needed none; why_new=the same nonce made a second try five minutes later; seam=as above; no_claim=none
+Check "the retry nonce of a try that ended no wait acts once too" {
+    Reset-Machine
+    Request-Version "1.9.9" "n1"
+    Assert-Last "1.9.9" "failed" "download"
+    Assert-Equal (Get-StateValues "retry_seen")["nonce"] "n1" "the nonce noted"
+    Assert-Equal (Get-StateValues "retry_seen")["at"] "" "the hour of a try that ended no wait"
+    $fetches = $script:Downloads.Count
+    Request-Version "1.9.9" "n1"
+    Assert-Equal $script:Downloads.Count $fetches "the same nonce made a second try"
+    Request-Version "1.9.9" "n2"
+    Assert-True ($script:Downloads.Count -gt $fetches) "a new nonce waited"
+    # Pressed during the pre-flight: the release that then fails was tried
+    # for it.
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:PreflightHook = { Write-AgentTestFile "update_request" "version=1.2.5`nretry=n2`n" | Out-Null }
+    Request-Version "1.2.5" "n1"
+    $script:PreflightHook = $null
+    Assert-Last "1.2.5" "rolled_back" "api_error"
+    Assert-Equal (Get-FailedSet)["1.2.5"] "n2" "the nonce the release failed with"
+    Request-Version "1.2.5" "n2"
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "installs on a nonce pressed during the pre-flight"
+    # Not noted: a try that waited for nothing goes on.
+    Reset-Machine
+    New-Item -ItemType Directory -Path (Join-Path $StateDir ".retry_seen.tmp") | Out-Null
+    Request-Version "1.2.4" "n1"
+    Assert-Equal ($script:Installs -join ",") "1.2.4" "installs when the nonce cannot be noted"
+}
+# Value: protects=a Retry on a version marked failed that also waits: not swallowed by the wait, and its nonce not burnt by one it does not pass; fails_when=retry_seen is written and the run then returns on the backoff; why_new=both rules on one version; seam=as above; no_claim=none
+Check "a retry nonce on a failed version that also waits" {
+    Reset-Machine
+    Add-Failed "1.9.9" "n1"
+    Set-Backoff "1.9.9" 9999 4
+    $fetches = $script:Downloads.Count
+    Request-Version "1.9.9" "n1"
+    Assert-Last "1.9.9" "refused" "failed_before"
+    Assert-Equal $script:Downloads.Count $fetches "retried on the nonce it failed with"
+    Request-Version "1.9.9" "n2"
+    Assert-True ($script:Downloads.Count -gt $fetches) "the nonce waited"
+    Assert-Equal (Get-Backoffs)["1.9.9"].Count 5 "the count after the retry"
+    $fetches = $script:Downloads.Count
+    Skip-RetryHour
+    $seen = Read-StateText "retry_seen"
+    Request-Version "1.9.9" "n2"
+    Assert-Equal $script:Downloads.Count $fetches "the same nonce did not wait"
+    Assert-Equal (Read-StateText "retry_seen") $seen "the hour starts again on a nonce that waits"
+}
+# Value: protects=what a Retry never does: install a release withdrawn, replaced or below the oldest accepted version, or run when it needs its nonce noted and cannot; and what it does on a release that works; fails_when=a nonce passes one of those checks, or a wait stays after the commit; why_new=the new way past the backoff; seam=msiexec and health scripted; no_claim=none
+Check "a retry nonce installs only the version still asked for" {
+    foreach ($case in @(
+            { Remove-Item -LiteralPath (Join-Path $AgentConfigDir "update_request") -Force },
+            { Write-AgentTestFile "update_request" "version=1.2.5`n" | Out-Null })) {
+        Reset-Machine
+        Set-Backoff "1.2.4" 9999 3
+        $script:PreflightHook = $case
+        Request-Version "1.2.4" "n1"
+        Assert-Equal $script:Installs.Count 0 "installs after: $case"
+        Assert-Last "1.2.4" "failed" "interrupted"
+        Assert-Equal (Get-Backoffs)["1.2.4"].Count 3 "the count an earlier failure left, after: $case"
+    }
+    Reset-Machine
+    Set-MinVersion "1.2.5"
+    Set-Backoff "1.2.4" 9999 3
+    Request-Version "1.2.4" "n1"
+    Assert-Last "1.2.4" "refused" "below_min_version"
+    Assert-Equal $script:Installs.Count 0 "installs below the oldest accepted version"
+    # A directory where the record is prepared: nothing can be noted.
+    Reset-Machine
+    Set-Backoff "1.2.4" 9999 3
+    $blocked = Join-Path $StateDir ".retry_seen.tmp"
+    New-Item -ItemType Directory -Path $blocked | Out-Null
+    $stopped = $false
+    try { Request-Version "1.2.4" "n1" } catch { $stopped = $true }
+    Assert-True $stopped "a nonce that cannot be noted was honoured"
+    Assert-Equal $script:Installs.Count 0 "installs on a nonce that cannot be noted"
+    Remove-Item -LiteralPath $blocked -Force
+    Request-Version "1.2.4"
+    Assert-Equal $script:Installs.Count 0 "installs during the wait"
+    Request-Version "1.2.4" "n1"
+    Assert-Equal ($script:Installs -join ",") "1.2.4" "installs"
+    Assert-Last "1.2.4" "installed" ""
+    Assert-True (-not (Get-Backoffs).ContainsKey("1.2.4")) "the wait of a committed release"
 }
 # --- Room on the disk (the volumes scripted, then a real disk image). --------
 
@@ -1736,15 +2124,19 @@ Check "a committed release that fails once stays reachable, and the mark is fetc
     Assert-True (-not ($script:Downloads | Where-Object { $_ -like "*/v1.2.6/*" })) "a committed release above the floor was downloaded again"
     Assert-True ((Get-KeptMsis)["1.2.6"].Committed) "a committed release above the floor lost its MSI"
 }
-# Value: protects=an install an operator makes while the updater downloads and checks a release (minutes) never being replaced, nor rolled back to what was there before; fails_when=the updater runs msiexec on the version and account it read before the pre-flight; why_new=nothing read them again; seam=the scripted pre-flight changes the installed release; no_claim=the window between the check and msiexec, which msiexec's own lock covers
+# Value: protects=an install an operator makes while the updater downloads and checks a release (minutes) never being replaced, nor rolled back to what was there before; fails_when=the updater runs msiexec on the version and account it read before the pre-flight, or before the wait for a service that is stopping; why_new=nothing read them again; seam=the scripted pre-flight changes the installed release; no_claim=the window between the check and msiexec, which msiexec's own lock covers
 Check "an install made during the pre-flight is left as it is" {
-    Reset-Machine
-    $script:PreflightHook = { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.5"); Version = "1.2.5" } }
-    Request-Version "1.2.4"
-    Assert-Last "1.2.4" "refused" "installed_changed"
-    Assert-Equal $script:Installs.Count 0 "msiexec ran"
-    Assert-True ($null -eq (Get-Journal)) "a journal was left"
-    Assert-Equal $script:Installed.Version "1.2.5" "installed"
+    $theirs = { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.5"); Version = "1.2.5" } }
+    # The second: while the service their own install stops is waited for.
+    foreach ($case in @($theirs, { $script:StopLook = $theirs })) {
+        Reset-Machine
+        $script:PreflightHook = $case
+        Request-Version "1.2.4"
+        Assert-Last "1.2.4" "refused" "installed_changed"
+        Assert-Equal $script:Installs.Count 0 "msiexec ran"
+        Assert-True ($null -eq (Get-Journal)) "a journal was left"
+        Assert-Equal $script:Installed.Version "1.2.5" "installed"
+    }
 }
 Check "a kept MSI whose digest changed is never installed" {
     Reset-Machine
@@ -1776,14 +2168,18 @@ Check "a run that died before msiexec is not held against the release" {
     Assert-True ((Get-Backoffs)["1.2.6"].Until -gt (Get-Epoch)) "no backoff"
 }
 Check "a run that died after msiexec judges the release" {
-    Reset-Machine
-    Add-KeptMsi -Version "1.2.3" -Source (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName") -Sha (Get-Sha256 (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName")) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
-    $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" }
-    Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
-    $script:Verdicts["1.2.6"] = "answer"
-    Invoke-UpdaterRun -Now $false -NowVersion ""
-    Assert-Equal ($script:Installs -join ",") "1.2.3<" "installs"
-    Assert-Last "1.2.6" "rolled_back" "api_error"
+    # Its service running or stopped: an open update is always finished.
+    foreach ($stopped in $false, $true) {
+        Reset-Machine
+        $script:StoppedByHand = $stopped
+        Add-KeptMsi -Version "1.2.3" -Source (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName") -Sha (Get-Sha256 (Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName")) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
+        $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" }
+        Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
+        $script:Verdicts["1.2.6"] = "answer"
+        Invoke-UpdaterRun -Now $false -NowVersion ""
+        Assert-Equal ($script:Installs -join ",") "1.2.3<" "installs"
+        Assert-Last "1.2.6" "rolled_back" "api_error"
+    }
 }
 Check "a service on another account after the install is rolled back" {
     Reset-Machine
@@ -1984,12 +2380,14 @@ Check "the recorded version goes up, as numbers, and never down" {
     Reset-Machine
     Assert-Equal (Get-MinVersion) "" "nothing recorded"
     Assert-True (-not (Test-BelowMinVersion "0.0.1")) "refused with nothing recorded"
+    foreach ($text in @("", "latest", "1.9", "1.9.0.1", "01.9.0", "1.9.0 ", "99999999999.0.0")) { Assert-True (Test-BelowMinVersion $text) "accepted with nothing recorded: [$text]" }
     foreach ($case in @(@("1.9.0", "1.9.0"), @("1.10.0", "1.10.0"), @("1.9.9", "1.10.0"), @("0.0.0", "1.10.0"), @("1.10.0", "1.10.0"))) {
         Set-MinVersion $case[0]
         Assert-MinVersion $case[1] "after $($case[0])"
     }
     Assert-True (Test-BelowMinVersion "1.9.9") "1.9.9 accepted"
     Assert-True (-not (Test-BelowMinVersion "1.10.0")) "the version itself refused"
+    foreach ($text in @("", "latest", "1.11", "1.11.0.1", "01.11.0")) { Assert-True (Test-BelowMinVersion $text) "accepted: [$text]" }
     # A damaged record starts again, and says so.
     Write-StateText "min_version" "version=1.x`n"
     $script:StateReady = $true

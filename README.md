@@ -299,6 +299,10 @@ digest with `$env:FIVENINES_AGENT_SHA256 = "<sha256>"` before running the
 script; `$env:FIVENINES_SKIP_VERIFY = "1"` installs without any check, loudly
 (the same two overrides as the Linux installers).
 
+`fivenines_setup.ps1` and `fivenines_update.ps1` end once the agent has run
+for 10 seconds. If it keeps ending, they say so after about a minute, name the
+folder of its log and exit with 1.
+
 > **The MSI is not code-signed yet.** SmartScreen will warn on a manual
 > double-click ("Windows protected your PC" -> **More info** -> **Run anyway**),
 > and a downloaded MSI carries Mark-of-the-Web, which makes a silent `/qn`
@@ -1371,6 +1375,11 @@ rest:
    minutes, 3 collection intervals). If the agent crashes, or the fivenines
    API rejects what it sends, it installs the previous release's MSI again,
    kept with its digest in `%ProgramData%\fivenines_updater\msi\`.
+
+While you keep the agent's service stopped, no automatic update installs a
+release or starts it again, unless one was interrupted halfway: the next run
+finishes or undoes it, and starts the agent. An update asked for meanwhile is
+installed within minutes of the service's next start.
 
 What it did last is in `%ProgramData%\fivenines_updater\status`, which the
 agent reports to the dashboard, and its log in
