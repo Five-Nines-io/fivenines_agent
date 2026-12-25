@@ -64,11 +64,6 @@ def test_a_whole_session():
     assert [left for _, left in page.keepalives] == list(range(3600, 3190, -10))
 
 
-def test_the_longest_session_is_far_from_too_many_signatures():
-    every = handshake.MAX_MINUTES * 60 // module.SIGN_EVERY
-    assert every + 1 == 289 < reference.MAX_SIGNATURES
-
-
 def test_nothing_is_said_or_shown_before_the_two_that_start_it():
     session = open_session()
     assert not session.wants_terminal and not session.reads_terminal

@@ -17,6 +17,7 @@ if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
 from fivenines_agent.shell import (
+    handshake,
     kernel,
     local,
     opening,
@@ -757,6 +758,8 @@ ENDS = {
     "the person closed": lambda agent: agent.type("close"),
     "our server, for the person": lambda agent: agent.lose(1, 4003, "ended"),
     "our server cannot say": lambda agent: agent.lose(1, 4003, "server_unreachable"),
+    "the instance is deleted": lambda agent: agent.lose(1, 4003, "host_deleted"),
+    "the plan ended": lambda agent: agent.lose(1, 4003, "plan"),
     "not stored": lambda agent: agent.lose(local.RECORDING, 4004, "disk_full"),
 }
 
@@ -777,6 +780,11 @@ def test_a_package_manager_finishes(fake, agent, lock, ends):
         verdict, text = agent.store.verdict()[:2]
         assert verdict == "whole" and b"all is set up" in text
     nothing_is_left(fake)
+
+
+def test_the_longest_session_is_far_from_too_many_signatures():
+    longest = handshake.MAX_MINUTES * 60 + running.FINISH_LIMIT
+    assert longest // session.SIGN_EVERY + 1 == 291 < reference.MAX_SIGNATURES
 
 
 AT_ONCE = {
