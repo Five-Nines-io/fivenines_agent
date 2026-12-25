@@ -144,7 +144,10 @@ def test_there_is_one_agent_and_never_two_at_once(manifest):
     spec = manifest["Deployment", AGENT]["spec"]
     assert (spec["replicas"], spec["strategy"]) == (1, {"type": "Recreate"})
     labels = spec["template"]["metadata"]["labels"]
+    # Kubernetes refuses to change a selector: a version in it would stop the
+    # next upgrade.
     assert spec["selector"]["matchLabels"] == labels
+    assert labels == {"app.kubernetes.io/name": AGENT}
 
 
 def test_the_pod_has_no_more_than_it_needs(pod):
@@ -271,6 +274,7 @@ def test_the_oldest_helm_the_readme_accepts_is_tried():
 def test_the_readme_checks_the_chart_as_it_is_attested():
     """By the workflow that makes it, from the release's own tag."""
     readme = _words("kubernetes/chart/README.md").replace("\\ ", "")
+    named = re.findall(r"oci://([^\s:]+)", readme)
     [command] = re.findall(
         r"gh attestation verify .*?--deny-self-hosted-runners", readme
     )
@@ -278,6 +282,8 @@ def test_the_readme_checks_the_chart_as_it_is_attested():
     release = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
     job = yaml.safe_load(release)["jobs"]["publish-kubernetes-chart"]
     address = job["env"]["CHART"]
+    # Installed, upgraded, checked.
+    assert named == [address] * 3
     [attest] = [s for s in job["steps"] if "/attest@" in s.get("uses", "")]
     assert attest["with"]["subject-name"] == "${{ env.CHART }}"
     assert command == (

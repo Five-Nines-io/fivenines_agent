@@ -127,6 +127,30 @@ def refused(**values):
     return done.stderr
 
 
+def check_the_names_are_not_the_release_s():
+    """So Helm refuses a second one in the same cluster."""
+    args = ["--namespace=fivenines", f"--set=enrollmentKey={KEY}"]
+    done = helm("template", "another", CHART, *args, apiCa=PEM)
+    assert done.returncode == 0, done.stderr
+    assert objects(done.stdout).keys() == render(enrollmentKey=KEY, apiCa=PEM).keys()
+
+
+def check_the_manifest_is_compared():
+    """tests/test_kubernetes_chart.py reads the manifest for the chart."""
+    with tempfile.TemporaryDirectory() as directory:
+        for name in ("ci/kubernetes-chart.sh", "kubernetes"):
+            copy = shutil.copytree if (ROOT / name).is_dir() else shutil.copy
+            (Path(directory) / name).parent.mkdir(exist_ok=True)
+            copy(ROOT / name, Path(directory) / name)
+        check = ["sh", f"{directory}/ci/kubernetes-chart.sh", "check"]
+        assert subprocess.run(check, capture_output=True).returncode == 0
+        rights = Path(directory) / "kubernetes/chart/templates/rights.yaml"
+        said = rights.read_text(encoding="utf-8")
+        rights.write_text(said.replace("pods", "secrets", 1), encoding="utf-8")
+        done = subprocess.run(check, capture_output=True, text=True)
+        assert done.returncode == 1 and "is not what the chart gives" in done.stdout
+
+
 def pod_of(found):
     return found["Deployment", AGENT]["spec"]["template"]["spec"]
 
@@ -389,7 +413,11 @@ def check_an_authority_is_kept_byte_for_byte():
 
 
 def check_the_image():
-    image = {"repository": "registry.example.com/fivenines", "tag": "1.2.3"}
+    image = {
+        "repository": "registry.example.com/fivenines",
+        "tag": "1.2.3",
+        "pullPolicy": "Always",
+    }
     for more, end in (({}, ""), ({"digest": DIGEST}, f"@{DIGEST}")):
         found = render(
             enrollmentKey=KEY,
@@ -398,6 +426,7 @@ def check_the_image():
         )
         pod = pod_of(found)
         assert pod["containers"][0]["image"] == f"{image['repository']}:1.2.3{end}"
+        assert pod["containers"][0]["imagePullPolicy"] == "Always"
         assert pod["imagePullSecrets"] == [{"name": "registry"}]
 
 
@@ -533,6 +562,8 @@ def check_the_notes_say_when_the_key_will_not_serve():
 def check_the_notes_never_take_a_namespace_away():
     """It may hold other applications, and their volumes."""
     said = notes(enrollmentKey=KEY)
+    assert 'change it to "-n monitoring"' in said
+    assert "change it to" not in notes("--namespace=fivenines", enrollmentKey=KEY)
     assert re.findall(r"(?m)^ +(kubectl .*)$", said) == [
         f"kubectl -n monitoring logs deployment/{AGENT}",
         f"kubectl -n monitoring delete secret {AGENT}",
