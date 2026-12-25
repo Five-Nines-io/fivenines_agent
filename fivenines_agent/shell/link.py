@@ -1,4 +1,4 @@
-"""Our end of the agent's connection, and the one place where we wait."""
+"""Our end of the agent's connection, and where the loop waits."""
 
 import select
 import socket

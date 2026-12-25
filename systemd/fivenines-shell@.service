@@ -31,8 +31,8 @@ StandardError=journal
 # throws away the older lines of the whole machine. With it, a line of ours can
 # be missing after such a flood; the recording has all of it.
 # The program is told first, says goodbye to the page and ends what it started
-# itself. It leaves 10 seconds later at the latest. Whatever is left then is
-# killed.
+# itself. It leaves about 10 seconds later, some more if it was opening a session.
+# Whatever is left then is killed.
 KillMode=mixed
 TimeoutStopSec=20
 # When the memory is full the kernel kills one program of the person, and the

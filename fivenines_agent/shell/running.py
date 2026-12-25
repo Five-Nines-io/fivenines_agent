@@ -333,7 +333,8 @@ class Running:
 
     def _end(self, now: float) -> None:
         """Nobody types any more, then nothing of it is left, then its place is
-        another's. The recording can still be on its way."""
+        another's. A process that the kernel holds is waited for until `END_LIMIT`, and
+        the place stays taken. The recording can still be on its way."""
         self._more_dead = False
         if self._finish_until == NEVER:
             self._finish_until = now + FINISH_LIMIT
@@ -361,7 +362,8 @@ class Running:
         self._leave_place(left)
 
     def _seal(self, now: float) -> None:
-        """What was shown until the last program ended is in the recording."""
+        """What was shown until the last program ended, or until `SEAL_LIMIT`, is in the
+        recording."""
         self._read_last(now, LAST_READS)
         self._close_terminal()
         self._session.seal(now)

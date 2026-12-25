@@ -293,7 +293,7 @@ def test_one_who_has_room_opens_whatever_becomes_of_the_cleaner(
     agent = Agent(fake)
     began = time.monotonic()
     agent.hello()
-    assert time.monotonic() - began < 10  # nothing to wait for
+    assert time.monotonic() - began < 10  # only for its answer
     assert ask.limits == [20.0]
     said = [line for line in agent.lines if "no cleaner could be started" in line]
     assert len(said) == (not answer)

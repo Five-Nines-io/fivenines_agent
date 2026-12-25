@@ -108,7 +108,7 @@ def test_the_cleaner_has_no_limit_and_no_start_for_nothing(monkeypatch, capsys):
 def test_the_program_ends_what_it_started_itself():
     said = settings(SERVICE, "Service")
     assert said["KillMode"] == "mixed"
-    # It leaves 10 seconds after the TERM at the latest.
+    # It leaves about 10 seconds after the TERM.
     assert 10 < int(said["TimeoutStopSec"]) <= 30
     assert settings(SERVICE, "Unit")["After"] == "fivenines-agent.service"
 

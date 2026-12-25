@@ -76,8 +76,8 @@ class Program:
             self.wake.close()
 
     def _open(self, link: Link) -> None:
-        # None when systemd started us. Taken before the opening: a `systemctl` that it
-        # starts can end late, and a dead child that is spared hides the next ones.
+        # Nobody, when systemd started us. Taken before the opening: a `systemctl` that
+        # it starts can end late, and a dead child that is spared hides the next ones.
         spare = children()
         opening = Opening(self._machine, self._say, self._clock())
         while not opening.over:

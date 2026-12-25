@@ -1,8 +1,9 @@
 """From the agent's `start` to a request that is accepted, or to why it is not.
 
-Like `Session`, it opens no connection and waits for nothing but a place, a little
-over 2 seconds at most: messages come in with the time, and what to send is in `to_agent`. It reads root's files, at the
-moment the protocol says, and writes in the system log what root can act on.
+Like `Session`, it opens no connection: messages come in with the time, and what to
+send is in `to_agent`. It waits for a place, a little over 2 seconds at most, and for
+the locks of the places and of the sockets. It reads root's files, at the moment the
+protocol says, and writes in the system log what root can act on.
 """
 
 import os
@@ -36,7 +37,7 @@ from fivenines_agent.shell.webauthn import Refused
 NEVER = float("inf")
 FIRST_LIMIT = 10.0  # for the agent's first message
 DIAL_LIMIT = 120.0  # for the connection to the relay
-REQUEST_LIMIT = 120.0  # for the person, from the hello
+REQUEST_LIMIT = 120.0  # for the person, from the connection
 ROOM_LIMIT, ROOM_EVERY = 2.0, 0.05  # for a place that a killed session left
 
 SHELL_OFF, KEY_REMOVED, MACHINE_STOPPING = 7, 8, 11
@@ -249,8 +250,8 @@ class Opening:
 
     def _find_room(self, places: Places, most: int) -> None:
         """Nothing is ended here: a place that a killed session left is the cleaner's,
-        and systemd is asked for one each time. With room there is nothing to wait
-        for, and whatever becomes of the cleaner, the session opens."""
+        and systemd is asked for one each time. With room, only the answer to that is
+        waited for, and whatever becomes of the cleaner, the session opens."""
         until = time.monotonic() + ROOM_LIMIT
         count, asked = places.count(), True
         if count.left:

@@ -7,7 +7,7 @@ change: the directory, a number as a name, the lock (flock), and `pid`, `key`,
 whose lock is free is no session's any more. When it says a number of the audit
 then, something of that session may still run: the place stays taken until the
 cleaner (`cleaner.py`), which alone empties it, finds nothing of it any more. It
-says `late` there when it is at that for long.
+says `late` there when it is at that for long, or cannot begin.
 """
 
 import errno
@@ -220,8 +220,9 @@ class Places:
                 os.close(fd)
 
     def take(self, most: int, pid: int, key: str) -> Place | None:
-        """A place with these two lines written in it, None when all are taken.
-        Whoever takes one reads `authorized_keys` only after."""
+        """A place with these two lines written in it, None when all are taken
+        or none of the others can be emptied. Whoever takes one reads `authorized_keys`
+        only after."""
         directory = self._open()
         try:
             taken = self._taken(directory)
