@@ -135,6 +135,13 @@ $HealthMin = 300
 $HealthMax = 3600
 $TickMargin = 120
 $HealthPoll = 5
+# Two looks further apart than $HealthGap: the machine was suspended or
+# restored from a snapshot, or its clock set forward, and the agent may not
+# have run meanwhile. The window ends nearly that much later, $HealthGapsMax times
+# at most in each wait, a rollback's too. A clock set back, or forward then corrected,
+# never leaves more than one whole window to wait.
+$HealthGap = 60
+$HealthGapsMax = 3
 $AnswerFailuresMax = 3
 $CrashPidsMax = 3
 # Two ends of the service's process this close together (the SCM starts it
@@ -144,6 +151,9 @@ $CrashGapMax = 120
 # An end this long after a process that reported was last seen alive is that
 # process's: three looks ($HealthPoll), one of them slow.
 $SeenMargin = 15
+# How long a service that is stopping is waited for (WinSW gives the agent 10
+# seconds).
+$StopWait = 120
 # A rollback waits this long for one tick of the version it restored.
 $RollbackWait = 300
 # The service must reach Running within this after msiexec.
@@ -930,9 +940,12 @@ function Set-MinVersion {
     }
 }
 
+# What is not a version is refused: every caller has checked it already, and
+# this holds without them.
 function Test-BelowMinVersion {
     param([string]$Version)
 
+    if (-not (Test-ReleaseVersion $Version)) { return $true }
     $floor = Get-MinVersion
     return [bool]($floor -and (Compare-ReleaseVersion $Version $floor) -lt 0)
 }
@@ -1176,13 +1189,13 @@ function Test-InstallInProgress {
 # stopped and registered to run as its own account. $true when it runs as
 # that account. -CrashesSince (epoch): given up as soon as the service ended
 # by itself $CrashPidsMax times since (an agent that ends right after its
-# start is never seen Running).
+# start is never seen Running). The looks are counted, not the clock read: a
+# machine suspended meanwhile keeps what is left of the wait.
 function Wait-AgentService {
     param([int]$Seconds = $ServiceWait, [long]$CrashesSince = 0)
 
-    $deadline = (Get-Date).AddSeconds($Seconds)
     $started = $false
-    while ((Get-Date) -lt $deadline) {
+    for ($left = $Seconds; $left -gt 0; $left -= 2) {
         $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         if (-not $service -or -not (Test-ServiceRunsAsAgentAccount)) { return $false }
         if ($service.Status -eq "Running") { return $true }
@@ -1194,6 +1207,31 @@ function Wait-AgentService {
         Start-Sleep -Seconds 2
     }
     return $false
+}
+
+# Did somebody stop the agent's service? An install would start it again.
+# One that is stopping is waited for, $StopWait seconds at most: a stop, a
+# restart and a crash are told apart by what comes next, and one still
+# stopping then counts as stopped.
+# One that ended by itself keeps another exit code (1067 for a process that
+# died) and is not stopped: the new version may be its cure, unless somebody
+# disabled the service since. 1077 is a service nothing has started since the
+# boot (its start is delayed, or it is disabled). A state that cannot be read
+# counts as not stopped, unless a stop had just been seen under way.
+function Test-AgentStoppedByHand {
+    for ($left = $StopWait; ; $left -= 2) {
+        try {
+            $service = Get-CimInstance Win32_Service -Filter ("Name = '{0}'" -f $ServiceName) -OperationTimeoutSec 30 -ErrorAction Stop
+        } catch {
+            # Less than $StopWait is left only once a stop was seen under way.
+            return $left -lt $StopWait
+        }
+        if (-not $service -or $service.State -ne "Stop Pending") { break }
+        if ($left -le 0) { return $true }
+        Start-Sleep -Seconds 2
+    }
+    return [bool]($service -and $service.State -eq "Stopped" -and
+        ($service.ExitCode -in 0, 1077 -or $service.StartMode -eq "Disabled"))
 }
 
 # ---------------------------------------------------------------------------
@@ -2140,7 +2178,9 @@ function Get-ServiceCrashCount {
 # after $Since (epoch: the agent records carry no boot id on Windows, so a
 # process older than the install, or a record it left, never counts), until
 # the journal's deadline (widened, never narrowed, to the new version's own
-# interval). The records are read at least once, even past the deadline: a
+# interval, and moved later by the time nothing ran here: $HealthGap; never
+# further than one window from now, whatever the clock did). The records are
+# read at least once, even past the deadline: a
 # run resuming the transaction late judges what the agent wrote meanwhile.
 # Returns healthy, unconfirmed, answer, timeout or crash_loop. -Local: one
 # tick or idle pass of progress alone (a rollback's wait: an API outage never
@@ -2154,7 +2194,9 @@ function Wait-AgentHealth {
 
     $seen = @{}
     $last = $null
-    $localDeadline = (Get-Epoch) + $RollbackWait
+    $look = Get-Epoch
+    $gaps = 0
+    $localDeadline = $look + $RollbackWait
     while ($true) {
         $progress = Read-Progress
         $start = if ($progress) { Get-AgentProcessStart $progress.Pid } else { $null }
@@ -2186,9 +2228,28 @@ function Wait-AgentHealth {
                 return "crash_loop"
             }
         }
+        $now = Get-Epoch
+        if ($now - $look -gt $HealthGap -and $gaps -lt $HealthGapsMax) {
+            $gaps++
+            $gap = $now - $look - $HealthPoll
+            Write-UpdaterLog ("nothing ran here for {0} seconds: the health window ends that much later" -f $gap)
+            $localDeadline += $gap
+            if (-not $Local) {
+                $Journal["window_from"] = [string]((ConvertTo-Count $Journal["window_from"]) + $gap)
+                Save-Journal $Journal
+            }
+        }
+        $look = $now
+        # The start of the window, with the time given back, is never ahead of
+        # the clock, unless the clock was set back since: it then starts now.
+        $localDeadline = [Math]::Min($localDeadline, $now + $RollbackWait)
+        if (-not $Local -and (ConvertTo-Count $Journal["window_from"]) -gt $now) {
+            $Journal["window_from"] = [string]$now
+            Save-Journal $Journal
+        }
         $deadline = (ConvertTo-Count $Journal["window_from"]) + (ConvertTo-Count $Journal["window"])
         if ($Local) { $deadline = $localDeadline }
-        if ((Get-Epoch) -ge $deadline) { break }
+        if ($now -ge $deadline) { break }
         Start-Sleep -Seconds $HealthPoll
     }
     Write-UpdaterLog ("health window over: progress pid={0} ticks={1} idle={2}, agent processes seen {3}" -f
@@ -2423,7 +2484,8 @@ function Confirm-InstalledRelease {
         Invoke-Rollback $Journal "interrupted"
         return
     }
-    if ($Journal["phase"] -ne "installed") {
+    $opens = $Journal["phase"] -ne "installed"
+    if ($opens) {
         # The window opens now (after a reboot the install asked for, too).
         $Journal["phase"] = "installed"
         $Journal["window_from"] = [string](Get-Epoch)
@@ -2441,6 +2503,12 @@ function Confirm-InstalledRelease {
         $crashed = $Fresh -and (Get-ServiceCrashCount $started) -ge $CrashPidsMax
         Invoke-Rollback $Journal $(if ($crashed) { "crash_loop" } else { "service_account" })
         return
+    }
+    if ($opens) {
+        # Its whole length from here: the machine can be suspended during the
+        # wait for the service.
+        $Journal["window_from"] = [string](Get-Epoch)
+        Save-Journal $Journal
     }
     # The new agent starts during msiexec (the MSI's StartAgentService).
     $verdict = Wait-AgentHealth -Journal $Journal -Want $target -Since $started -CountCrashes:$Fresh
@@ -2505,15 +2573,38 @@ function Invoke-Transaction {
     if (-not (Get-VerifiedKeptMsi $Target)) {
         throw (New-UpdaterFailure "failed" "download" "the kept copy of the release's MSI is gone")
     }
-    # The download and the pre-flight take minutes: an operator's own install
-    # meanwhile is never replaced, nor rolled back to what was there before.
+    # The download and the pre-flight take minutes: an agent its operator stopped
+    # meanwhile is not started again. First: a service that is stopping is waited
+    # for, and its operator may be installing a release themselves.
+    if ($Mode -ne "update_now" -and (Test-AgentStoppedByHand)) {
+        throw (New-UpdaterFailure "failed" "interrupted" "the agent's service was stopped meanwhile: waiting until it runs again")
+    }
+    # Nor is an operator's own install replaced, nor rolled back to what was
+    # there before.
     $now = Get-InstalledAgent
     if (-not $now -or $now.ProductCode -ne $Installed.ProductCode -or $now.Version -ne $Installed.Version -or (Get-AgentServiceSid) -ne $account.Sid) {
         throw (New-UpdaterFailure "refused" "installed_changed" "the installed agent or its service account changed during the pre-flight")
     }
+    # Nor is a release installed that the server no longer asks for, nor one
+    # once automatic updates were turned off here.
+    if ($Mode -ne "update_now") {
+        $request = Read-UpdateRequest
+        if (-not $request -or $request.Version -ne $Target) {
+            throw (New-UpdaterFailure "failed" "interrupted" "it is no longer asked for: nothing was changed")
+        }
+        if (-not (Test-UpdaterEnabled)) {
+            throw (New-UpdaterFailure "failed" "interrupted" "automatic updates were turned off meanwhile: nothing was changed")
+        }
+    }
     # The image is gone: the install's own room, once more, before anything
     # changes (the pre-flight took minutes).
     Assert-DiskRoom (Get-TransactionNeeds -Package $packageBytes -Files $filesBytes -Install)
+
+    # Asked for again meanwhile: this try is the one that asks for.
+    if ($Mode -ne "update_now" -and $request.Retry) {
+        $Nonce = $request.Retry
+        Save-TriedNonce $Nonce
+    }
 
     $progress = Read-Progress
     $journal = @{
@@ -2657,6 +2748,20 @@ function Get-LatestReleaseVersion {
     return $text
 }
 
+# A try made under a retry nonce is the one it asks for, whether it ended a
+# wait or not: noted, so that it does not end the wait of that try too.
+function Save-TriedNonce {
+    param([string]$Nonce)
+
+    $retry = Get-StateValues "retry_seen"
+    if (-not $Nonce -or $Nonce -ceq $retry["nonce"]) { return }
+    try {
+        Write-StateText "retry_seen" ("nonce={0}`nat={1}`n" -f $Nonce, $retry["at"])
+    } catch {
+        Write-UpdaterLog ("could not note the retry nonce: {0}" -f $_.Exception.Message)
+    }
+}
+
 function Invoke-Request {
     param([string]$Target, [string]$Nonce, [string]$Mode)
 
@@ -2666,8 +2771,18 @@ function Invoke-Request {
         return
     }
     if ($Target -eq $installed.Version) { return }
-    # Below the oldest version the updaters accept: refused before anything
-    # else, committed here or not, asked by the server or by an administrator.
+    # Said once a version: the task comes back every five minutes.
+    if ($Mode -ne "update_now" -and (Test-AgentStoppedByHand)) {
+        if ((Get-StateValues "stopped_seen")["version"] -ne $Target) {
+            Write-UpdaterLog ("the agent's service is stopped: {0} waits until it runs again" -f $Target)
+            Write-StateText "stopped_seen" ("version={0}`n" -f $Target)
+        }
+        return
+    }
+    Remove-StateFile "stopped_seen"
+    # Below the oldest version the updaters accept: refused before the failed
+    # set and the backoffs, committed here or not, asked by the server or by
+    # an administrator.
     if (Test-BelowMinVersion $Target) {
         $last = Get-StateValues "last"
         if ($last["version"] -ne $Target -or $last["reason"] -ne "below_min_version" -or $Mode -eq "update_now") {
@@ -2678,16 +2793,25 @@ function Invoke-Request {
     }
     $now = Get-Epoch
 
+    # A retry nonce not honoured yet, at most once an hour: it does not wait
+    # for a backoff either, whatever failed.
+    $retry = Get-StateValues "retry_seen"
+    $lastRetry = ConvertTo-Count $retry["at"]
+    $hourPassed = $null -eq $lastRetry -or $now - $lastRetry -ge $RetryInterval
+    $asked = $Nonce -and $Nonce -cne $retry["nonce"] -and $hourPassed
+    $backoff = (Get-Backoffs)[$Target]
+    $waits = $Mode -ne "update_now" -and $backoff -and $backoff.Until -gt $now
+
     $failed = Get-FailedSet
-    if ($failed.ContainsKey($Target) -and $Mode -ne "update_now") {
-        $retry = Get-StateValues "retry_seen"
-        $lastRetry = ConvertTo-Count $retry["at"]
-        if (-not $Nonce -or $Nonce -eq $failed[$Target] -or ($null -ne $lastRetry -and $now - $lastRetry -lt $RetryInterval)) {
+    $held = $failed.ContainsKey($Target) -and $Mode -ne "update_now"
+    if ($held) {
+        if (-not $Nonce -or $Nonce -eq $failed[$Target] -or -not $hourPassed) {
             # A last record that says how this version failed is kept whole,
             # its time included: the agent may not have reported it yet
             # (#512). Not the host's or a mirror's failure of a later attempt
-            # (-UpdateNow, a new nonce), which reads as one tried again. Said
-            # once: the task comes back every five minutes.
+            # (-UpdateNow, a new nonce), which reads as one tried again; one
+            # that was interrupted is kept as it is. Said once: the task comes
+            # back every five minutes.
             $last = Get-StateValues "last"
             $said = $last["result"] -eq "rolled_back" -or $last["reason"] -eq "failed_before" -or
                 ($last["result"] -eq "failed" -and $last["reason"] -notin "download", "locked", "disk_space")
@@ -2697,14 +2821,17 @@ function Invoke-Request {
             }
             return
         }
-        Write-StateText "retry_seen" ("at={0}`n" -f $now)
+    }
+    if ($waits -and -not $asked) { return }
+    if ($held -or $waits) {
+        # Noted before the try, so that a run cut short is not started again
+        # by the same nonce (within the hour, for a version of the failed
+        # set): one that cannot be noted ends the run here. The backoff's
+        # line stays, and the next wait can go on doubling from it.
+        Write-StateText "retry_seen" ("nonce={0}`nat={1}`n" -f $Nonce, $now)
         Write-UpdaterLog ("{0} failed here before: retried (new retry nonce)" -f $Target)
     }
-
-    if ($Mode -ne "update_now") {
-        $backoff = (Get-Backoffs)[$Target]
-        if ($backoff -and $backoff.Until -gt $now) { return }
-    }
+    Save-TriedNonce $Nonce
 
     # Below the highest version committed healthy here, or below the
     # installed one (an operator's own update leaves the mark behind it):
@@ -2755,7 +2882,12 @@ function Invoke-Request {
                 Set-DoublingBackoff $Target $DownloadBackoffMin
             }
             "locked" { Set-Backoff $Target $DownloadBackoffMin }
-            # Refused at once by the next run, which reads the record first.
+            # Withdrawn, its agent stopped or automatic updates turned off,
+            # before anything changed: no wait of its own once that is over
+            # (one that an earlier failure left still counts).
+            "interrupted" { Remove-FailedKeptMsi $Target }
+            # Refused by the next run too, before the failed set and the
+            # backoffs.
             "below_min_version" { }
             # The release itself failed here (not a mirror serving
             # another release's files, which is refused/version_mismatch).

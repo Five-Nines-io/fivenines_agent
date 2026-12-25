@@ -335,17 +335,18 @@ def test_the_order_in_both_updaters():
             "Get-Download -Url ($base + $MsiName)",
         ],
     )
-    _in_order(
-        _ps_function("Invoke-Request"),
-        [
-            "$Target -eq $installed.Version",
-            "Test-BelowMinVersion $Target",
-            '"refused" "below_min_version"',
-            "Get-FailedSet",
-            "(Get-Backoffs)[$Target]",
-            "Invoke-Transaction -Target $Target",
-        ],
-    )
+    # The failed set and the backoffs come after the refusal, in any order.
+    for step in ("Get-FailedSet", "(Get-Backoffs)[$Target]"):
+        _in_order(
+            _ps_function("Invoke-Request"),
+            [
+                "$Target -eq $installed.Version",
+                "Test-BelowMinVersion $Target",
+                '"refused" "below_min_version"',
+                step,
+                "Invoke-Transaction -Target $Target",
+            ],
+        )
 
 
 # Value: protects=the rollback of an open transaction, which must work below the floor or a host stays without an agent; fails_when=a rollback or a reconcile starts reading it; why_new=new rule; seam=none; no_claim=that a rollback succeeds
