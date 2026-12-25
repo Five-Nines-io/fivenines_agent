@@ -1170,6 +1170,30 @@ def test_read_once_sends_a_flat_repository_s_folder_as_a_mark(root):
     assert [s["dist"] for s in read(root, "", norel).suites] == ["(a6130c7f)"]
 
 
+def test_read_once_folds_the_targets_whose_components_are_not_sent(root):
+    # A row says a component or null. Two of them left out say the same thing of
+    # one repository, and the server is told once.
+    base = "https://packages.example.test/apt/dists/stable/"
+    repo = "https://packages.example.test/apt/"
+    prefix = LISTS + "packages.example.test_apt_dists_stable_"
+    norel = "\n".join(
+        target(
+            base,
+            component + "/binary-amd64/Packages",
+            repo,
+            prefix + component.replace("/", "_") + "_binary-amd64_Packages",
+            Release="stable",
+            Component=component,
+        )
+        for component in ["team/a", "team/b", "main"]
+    )
+    rows = read(root, "", norel).targets_without_index
+    assert [(m["dist"], m["component"]) for m in rows] == [
+        ("stable", None),
+        ("stable", "main"),
+    ]
+
+
 def test_read_once_never_fetched_suite_lists_every_target(root, monkeypatch):
     monkeypatch.setattr(apt_state, "_running_release", lambda: "x")
     repo = "https://enterprise.proxmox.com/debian/pve/"
