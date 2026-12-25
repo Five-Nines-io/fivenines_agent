@@ -141,6 +141,7 @@ def our_server(release):
 
 
 def agent_pods():
+    """Those that Kubernetes is removing included."""
     return [
         pod
         for pod in get("pods") or []
@@ -148,18 +149,41 @@ def agent_pods():
     ]
 
 
-def the_pod_waits(for_what):
-    """Kubernetes says why it does not start a pod, in these words."""
+def the_pod():
+    """The agent's, once it is the one that the Deployment asks for now: a change
+    removes the pod before, then makes another."""
 
     def look():
-        return any(
-            event["reason"] == "FailedMount" and for_what in event["message"]
+        wanted = get("deployment", AGENT)
+        status, pods = wanted["status"], agent_pods()
+        if (
+            status.get("observedGeneration") == wanted["metadata"]["generation"]
+            and status.get("updatedReplicas") == 1
+            and len(pods) == 1
+            and "deletionTimestamp" not in pods[0]["metadata"]
+        ):
+            return pods[0]
+
+    return until("the agent's pod", look)
+
+
+def the_pod_waits(for_what):
+    """Kubernetes says why it does not start this pod, in these words."""
+
+    def look():
+        pod = the_pod()
+        waiting = [
+            it["state"].get("waiting", {}).get("reason")
+            for it in pod["status"].get("containerStatuses", [])
+        ]
+        return waiting == ["ContainerCreating"] and any(
+            event["involvedObject"].get("uid") == pod["metadata"]["uid"]
+            and event["reason"] == "FailedMount"
+            and for_what in event["message"]
             for event in get("events") or []
         )
 
     until(for_what, look)
-    [status] = [it for pod in agent_pods() for it in pod["status"]["containerStatuses"]]
-    assert status["state"]["waiting"]["reason"] == "ContainerCreating"
 
 
 def helm(verb, world, wait=True, **values):
@@ -262,17 +286,17 @@ def part_helm(world, say):
         if first[name]["status"] != "ok"
     }
     assert failed == {}
-    [pod] = agent_pods()
+    pod = the_pod()
     assert pod["spec"]["containers"][0]["image"] == world.image
 
     assert GOES_ON not in helm(INSTALL, world, clusterName="shop")
     the_same_cluster(world, uid, secret, 1)
-    [same] = agent_pods()
+    same = the_pod()
     assert same["metadata"]["uid"] == pod["metadata"]["uid"], "restarted for nothing"
 
     helm(INSTALL, world, clusterName="shop", resources={"limits": {"memory": "300Mi"}})
     the_same_cluster(world, uid, secret, 1)
-    [other] = agent_pods()
+    other = the_pod()
     assert other["metadata"]["uid"] != pod["metadata"]["uid"]
     _the_next_version(world)
 
@@ -413,7 +437,7 @@ def _what_the_token_opens():
                 timeout=30,
             ).status_code
 
-        [pod] = agent_pods()
+        pod = the_pod()
         node, ours = pod["spec"]["nodeName"], f"/api/v1/namespaces/{NAMESPACE}"
         name = pod["metadata"]["name"]
         asked = {
