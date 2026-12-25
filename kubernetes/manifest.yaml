@@ -11,6 +11,7 @@
 #
 # The agent waits for that Secret, and does not start again without it: when you
 # replace it, give the address again. Without one the agent writes to fivenines.io.
+# It reads the address at start: after a change, restart the deployment.
 #
 # The key stays valid, in the Secret "fivenines-key" and in your shell's history.
 # It may be the one that your servers enroll with too. Revoke it only when nothing

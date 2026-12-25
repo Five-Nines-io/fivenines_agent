@@ -24,8 +24,20 @@ Secret `fivenines-key` and in Helm's history: `helm get values` and `helm get
 manifest` show it to whoever can read the Secrets of the namespace. Helm also
 prints it with `helm template`, `--dry-run` and `--debug`. So do `helm install`,
 `helm upgrade` and `helm status` with `-o json` or `-o yaml`, even when the key is
-not given again. `existingKeySecret` keeps it out of Helm. "A Secret of
-your own", below, says how.
+not given again. `existingKeySecret` keeps it out of Helm.
+
+For that, give `--set existingKeySecret=NAME` instead of `enrollmentKey` and
+`apiUrl`. Then make the Secret, once `helm install` has made the namespace: the
+pod waits for it.
+
+    kubectl --namespace fivenines create secret generic NAME \
+      --from-literal=api-url=https://monitoring.example.com --from-literal=key=KEY
+
+`api-url` is the address of a Fivenines server of your own; leave it out for
+fivenines.io. **Without it, the agent writes to fivenines.io and sends it the
+key**, which the chart cannot see; with `apiCa` the pod does not start without it. The first lines of the agent's log
+name the server it writes to. The agent reads the address at start: after a
+change, `kubectl --namespace fivenines rollout restart deployment/fivenines-agent`.
 
 The key may be the one that your servers enroll with too. Revoke it only when
 nothing else is to enroll with it: an agent that loses its Secret then needs a
@@ -38,8 +50,9 @@ key without the address.
 
 Without that Secret, `kubectl --namespace fivenines get pods` shows the pod in
 `ContainerCreating`, and `kubectl --namespace fivenines describe pod` a
-`FailedMount` that ends with `secret "fivenines-key" not found`. Create the
-Secret: the pod then starts by itself, within about two minutes.
+`FailedMount` that ends with `secret "fivenines-key" not found`, sometimes after
+one that says `failed to sync secret cache`, which is harmless. Create the Secret:
+the pod then starts by itself, within about two minutes.
 
 Give the agent a namespace of its own: whoever can create a pod there can run it
 with the agent's account, and read all that the agent may read.
@@ -56,21 +69,6 @@ after `helm uninstall`, since the agent's rights on the cluster are not in it.
 One cluster has one agent: the names are fixed, and a second release in the same
 cluster is refused.
 
-## A Secret of your own
-
-Instead of `enrollmentKey` and `apiUrl`, `--set existingKeySecret=NAME` names a
-Secret that you make, in the agent's namespace. It holds the key in its field
-`key` and, for a Fivenines server of your own, its address in the field `api-url`:
-
-    kubectl --namespace fivenines create secret generic NAME \
-      --from-literal=api-url=https://monitoring.example.com --from-literal=key=KEY
-
-**Without `api-url`, the agent writes to fivenines.io and sends it the key.** The
-chart cannot see that, but with `apiCa` the pod then does not start. The first
-lines of the agent's log name the server it writes to. The agent reads the
-address at start: after a change,
-`kubectl --namespace fivenines rollout restart deployment/fivenines-agent`.
-
 ## Upgrade
 
     helm upgrade fivenines-agent oci://ghcr.io/five-nines-io/charts/fivenines-agent \
@@ -80,10 +78,10 @@ Keep that option whenever you give a value: without it, Helm forgets all the
 others. An agent that loses `apiUrl` no longer writes to your own server but to
 fivenines.io, with the cluster's secret and the names of what runs in it.
 
-To replace the key you gave before by a Secret of your own, as above, add
+To replace the key you gave before by a Secret of your own, make it as "Install"
+says, under another name than `fivenines-key`, which Helm deletes then. Then add
 `--set existingKeySecret=NAME --set enrollmentKey= --set apiUrl=` to that command.
-Give it another name than `fivenines-key`, which Helm deletes then. The earlier
-revisions in Helm's history still hold the key.
+The earlier revisions in Helm's history still hold the key.
 
 ## Settings
 
@@ -92,7 +90,7 @@ revisions in Helm's history still hold the key.
 | Setting | When |
 | --- | --- |
 | `existingKeySecret` | The key is in a Secret of your own, in the field `key`, with the address of your own server, if you have one, in the field `api-url`. |
-| `apiUrl`, `apiCa` | You run your own Fivenines server; its certificate authority, in PEM. `apiUrl` is refused with `existingKeySecret`, whose Secret holds it. |
+| `apiUrl`, `apiCa` | You run your own Fivenines server; its certificate authority, in PEM. `apiCa` needs the address. `apiUrl` is refused with `existingKeySecret`, whose Secret holds it. |
 | `httpsProxy` | The cluster reaches the Internet through a proxy. Whoever can read the Deployment reads it: rather a proxy without a password. Give a password in a file, with `-f`: Helm repeats a command line that it cannot read. |
 | `kubeletInsecureSkipVerify` | The kubelets sign their own certificate (kubeadm's default) and you want disk usage. Without it, CPU and memory come from metrics-server. The agent's token then goes to whatever answers at a node's address. With it, one can read all that the agent may read, such as the pods and the environment variables written in them, and read or change the Secret that keeps the cluster's secret. |
 | `podSecurityContext.fsGroup=null` | OpenShift, which chooses the group itself. |
