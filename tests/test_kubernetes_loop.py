@@ -1441,11 +1441,10 @@ def test_a_secret_replaced_right_before_the_next_try(world):
     "answer, wait",
     [
         ({"http_status": 429, "headers": {"Retry-After": "600"}}, 600),
-        ("410_ignored", DAY),
         ({"http_status": 200, "body": {"config": {"interval_seconds": 900}}}, 900),
     ],
 )
-def test_another_secret_shortens_only_the_wait_of_a_401(world, answer, wait):
+def test_another_secret_shortens_no_wait_after_the_one_of_a_401(world, answer, wait):
     world.hold()
     world.stub.answer("collect", "401_unauthorized", times=1)
     world.stub.answer("collect", answer, times=1)
@@ -1459,6 +1458,174 @@ def test_another_secret_shortens_only_the_wait_of_a_401(world, answer, wait):
         world.loop._turn(world.loop._wait(asked, asked + wait))
         world.clock.sleep(2)
     assert world.calls[-1][0] == asked + wait
+
+
+def at(world, moments):
+    """Do each thing of `moments`, {seconds from now: what}, once its time has
+    come, in the middle of the agent's waits."""
+    sleep, begin, left = world.clock.sleep, world.clock.now, dict(moments)
+
+    def slept(seconds):
+        sleep(seconds)
+        for when in [when for when in left if world.clock.now >= begin + when]:
+            left.pop(when)()
+
+    world.clock.sleep = slept
+
+
+def install(world, secret):
+    world.api.put(secret)
+    world.api.sync()
+
+
+@pytest.mark.parametrize(
+    "refusal, changed, asked",
+    [("401", 1000, 1020), ("410_ignored", 1000, 1020), ("401", 10, 60)],
+)
+def test_another_key_is_used_at_once(world, refusal, changed, asked):
+    """A key cut short, corrected in the middle of the hour, or of the first
+    minute; no file, an empty one and the same key change nothing."""
+    world.key_file.write_text(OLD)
+    if refusal != "401":
+        world.stub.key = OLD
+        world.stub.answer("enroll", refusal, times=1)
+
+    def correct():
+        world.stub.key = KEY
+        world.key_file.write_text(KEY)
+
+    middle = {
+        300: world.key_file.unlink,
+        500: lambda: world.key_file.write_text(""),
+        700: lambda: world.key_file.write_bytes(b"\xff"),
+        900: lambda: world.key_file.write_text(OLD + "\n"),
+    }
+    at(world, {**(middle if changed > 900 else {}), changed: correct})
+    assert world.run(asked + 1) == [
+        (0, "enroll"),
+        (asked, "enroll"),
+        (asked, "collect"),
+    ]
+    assert [credential for *_, credential in world.calls[:2]] == [OLD, KEY]
+    # The refusal alone is said, nothing of what the file went through.
+    assert len(texts(world, "error")) + len(texts(world, "warn")) == 1
+
+
+def test_a_second_key_refused_is_said_too(world):
+    world.key_file.write_text(OLD)
+    at(world, {100: lambda: world.key_file.write_text(OTHER)})
+    assert world.run(HOUR) == [(0, "enroll"), (120, "enroll")]
+    assert len(texts(world, "error")) == 2
+
+
+def test_a_secret_put_there_after_a_refused_key_is_used_at_once(world):
+    world.key_file.write_text(OLD)
+    world.stub.add_cluster(OTHER)
+    at(world, {1000: lambda: install(world, OTHER)})
+    assert world.run(1021) == [(0, "enroll"), (1020, "collect")]
+    assert world.calls[-1][2] == OTHER
+
+
+def test_an_ignored_cluster_uses_another_secret_at_once(world):
+    world.hold()
+    world.stub.answer("collect", "410_ignored", times=1)
+    world.stub.add_cluster(OTHER)
+    at(world, {1000: lambda: install(world, OTHER)})
+    assert world.run(1021) == [(0, "collect"), (1020, "collect")]
+    assert [credential for *_, credential in world.calls] == [OLD, OTHER]
+
+
+def test_nothing_new_in_the_files_makes_no_call(world):
+    """A day of each refusal, the files read all along."""
+    world.key_file.write_text(OLD)
+    assert world.run(DAY + 1) == [(at * HOUR, "enroll") for at in range(25)]
+    world.stub.answer("enroll", "410_ignored")
+    world.stub.key = OLD
+    assert world.run(DAY + 1) == [(0, "enroll"), (DAY, "enroll")]
+    world.hold()
+    world.stub.answer("collect", "410_ignored")
+    # An emptied Secret does not bring the key back.
+    at(world, {1000: lambda: install(world, "")})
+    assert world.run(DAY + 1) == [(0, "collect"), (DAY, "collect")]
+
+
+@pytest.mark.parametrize(
+    "answer, wait",
+    [
+        ("402_subscription_inactive", PERSON),
+        ("403_disabled", PERSON),
+        ("collect_403_no_room", PERSON),
+        ("collect_202_pending", PERSON),
+        ("202_verifying", MINUTE),
+        ({"http_status": 429, "headers": {"Retry-After": "600"}}, 600),
+    ],
+)
+def test_a_secret_the_server_knows_is_kept_whatever_the_file_holds(world, answer, wait):
+    """Two agents of one cluster: the server took one for a copy, which wrote
+    the copy's secret in the Secret. The other keeps its own while a person has
+    the cluster disabled, or the cluster stays silent once enabled again."""
+    world.hold()
+    world.stub.answer("collect", answer, times=2)
+    world.stub.add_cluster(OTHER, pending=True)
+    at(world, {20: lambda: install(world, OTHER)})
+    calls = world.run(2 * wait + 61)
+    assert calls == [(when, "collect") for when in (0, wait, 2 * wait, 2 * wait + 60)]
+    assert {credential for *_, credential in world.calls} == {OLD}
+    assert world.answers()[-1] == "collect_200_stored"
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_an_ignored_copy_never_takes_the_originals_secret_again(world, late):
+    """The original's is still in the file, or is put back in the Secret."""
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=1)
+    world.stub.answer("collect", "410_ignored")
+    if not late:
+        at(world, {90: world.api.sync, 1000: lambda: install(world, OLD)})
+    calls = world.run(60 + PERSON + DAY + 1)
+    assert calls == [
+        (0, "collect"),
+        (60, "enroll"),
+        (60 + PERSON, "collect"),
+        (60 + PERSON + DAY, "collect"),
+    ]
+    own = world.calls[-1][2]
+    assert OLD not in [credential for *_, credential in world.calls[2:]]
+    assert (world.api.mounted / "secret").read_text() == OLD
+    assert world.api.held() == (own if late else OLD)
+
+
+def test_an_ignored_copy_enrolls_as_a_copy_again(world):
+    world.hold()
+    world.stub.answer("collect", "409_copy", times=1)
+    world.stub.answer("enroll", "410_ignored", times=1)
+    assert world.run(60 + DAY + 1) == [
+        (0, "collect"),
+        (60, "enroll"),
+        (60 + DAY, "enroll"),
+    ]
+    assert world.last_body("enroll")["reason"] == "copy"
+    assert {credential for *_, credential in world.calls} == {OLD}
+
+
+def test_an_ignored_secret_that_is_not_kept_yet_is_not_lost(world):
+    """Another one is found in the Secret, which the server refuses: the agent
+    goes back to the one it alone has."""
+    world.hold()
+    world.api.only_tries = True
+    world.stub.answer("collect", "409_copy", times=1)
+    world.stub.answer("collect", "410_ignored", times=1)
+
+    def another():
+        world.api.only_tries = False
+        install(world, OTHER)
+
+    at(world, {1000: another})
+    world.run(1300)
+    own = world.calls[2][2]
+    asked = [credential for *_, credential in world.calls[:5]]
+    assert asked == [OLD, OLD, own, OTHER, own]
+    assert world.api.held() == own
 
 
 def test_a_secret_put_back_after_its_own_401_is_not_used(world):

@@ -63,6 +63,7 @@ class Order(NamedTuple):
     push: bool = False  # what was read can be pushed at once
     copy: bool = False  # the next call enrolls as a copy
     retry_after: int = 0  # seconds from now, when that is later
+    refused: bool = False  # what was sent is refused: another one goes at once
 
 
 class _Checked(HTTPAdapter):
@@ -269,7 +270,11 @@ _REFUSALS = {
         f"This cluster is disabled in Fivenines; {_AGAIN}",
     ),
     410: Order(
-        DAY, "This cluster is ignored in Fivenines; asking again once a day", "warn"
+        DAY,
+        "This cluster is ignored in Fivenines; asking again once a day, or as "
+        "soon as the agent is given another secret",
+        "warn",
+        refused=True,
     ),
     413: Order(MINUTE, "What the agent read is past the 8 MB the server takes"),
 }
@@ -335,7 +340,9 @@ def _enroll_order(status, body):
         return Order(
             HOUR,
             "The enrollment key is refused: unknown or revoked. Put a valid one "
-            "in its Secret; asking again each hour",
+            "in its Secret; asking again each hour, or as soon as another key "
+            "is there",
+            refused=True,
         )
     return None
 
@@ -359,6 +366,7 @@ def _collect_order(status, body):
             "The server no longer knows this cluster: it was deleted or its "
             "secret revoked in Fivenines. The agent stopped reporting and will "
             "not enroll again by itself; asking again each hour",
+            refused=True,
         )
     if status == 403 and body.get("error") == "no_room":
         return Order(

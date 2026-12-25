@@ -164,7 +164,8 @@ class Loop:
         # does not serve again in this process.
         self._secret = None
         self._unsaved = False  # it is not in the Secret yet
-        self._refused = False  # the last answer to it was a 401
+        self._sent = None  # the credential of the last call
+        self._refused = False  # and its answer refused that one
         self._copy = False  # the next call enrolls as a copy
         # The secrets that got a 401, and no answer that knows them since, or
         # gave way to another one. The mounted file can still hold one of them,
@@ -212,10 +213,11 @@ class Loop:
         write = started + MINUTE
         while (left := due - self._clock.monotonic()) > 0:
             self._touch()
-            # Only what a 401 has it wait is cut short: another answer since
-            # keeps its own delay.
-            refused = self._refused
-            if refused and self._replaced():
+            # Only a refusal's wait is cut short: any other answer keeps its own
+            # delay, and the secret that the server knows.
+            if self._refused and self._replaced():
+                self._refused = False
+                self._fine("server")  # a second refusal is said too
                 due = max(started + MINUTE, self._clock.monotonic())
             elif self._unsaved and self._clock.monotonic() >= write:
                 write = self._clock.monotonic() + MINUTE
@@ -226,13 +228,19 @@ class Loop:
         return due
 
     def _replaced(self):
-        """After a 401, take the secret a person put in the Secret since."""
+        """After a refusal: whether the next call has something else to send
+        than what was refused. A secret that a person put in the Secret since
+        is taken here; the next turn reads the key again by itself."""
         try:
             secret = self._vault.read()
+            if self._secret is None:
+                return secret is not None or self._key() != self._sent
         except VaultError:
-            return False  # the refused one stays, and is asked about each hour
-        if secret is None or secret in self._spent:
+            return False  # what was refused stays, and is asked with again
+        if secret in (None, self._secret) or secret in self._spent:
             return False
+        if self._unsaved and self._secret not in self._spent:
+            return False  # known to the server and here alone: _save() decides
         self._take_other(secret)
         return True
 
@@ -405,7 +413,7 @@ class Loop:
         # body stops in the middle and the worker outlives its time.
         arrived = []
         lost = None
-        self._refused = False
+        self._sent, self._refused = credential, False
         try:
             # One that outlives its time can still be sent later: its `seq` is
             # then behind what the server has, which stores nothing of it.
@@ -425,10 +433,10 @@ class Loop:
             # secret, not the key, and is handled as one to a push.
             with_secret = credential == self._secret and answer.http_status == 401
             order = door.order("collect" if with_secret else call, answer, credential)
+            self._refused = order.refused
             if with_secret:
                 self._copy = False
                 self._spent.add(credential)
-                self._refused = True
             # Which of two secrets serves is the server's own word, both ways.
             known = door.knows_secret(answer)
             if known:

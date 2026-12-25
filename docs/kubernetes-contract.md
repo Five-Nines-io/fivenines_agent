@@ -38,12 +38,12 @@ The HTTP status decides; the body's `status` and `error` make it precise.
 | 202 | `pending` | collect | nobody has decided yet; nothing stored | a push again in 5 min |
 | 202 | `verifying` | both | another agent reports for this cluster, or did a moment ago; nothing stored, no secret | the same call again in 60 s |
 | 400 | `bad_json` | both | the body is not JSON | logs it, tries again next minute |
-| 401 | `unauthorized` | both | credential unknown or revoked | says so in its log, asks again each hour (1.3) |
+| 401 | `unauthorized` | both | credential unknown or revoked | says so in its log, asks again each hour, or as soon as it has another credential (1.3) |
 | 402 | `subscription_inactive` | both | | asks again every 5 min |
 | 403 | `disabled` | both | a person disabled this cluster | asks again every 5 min |
 | 403 | `no_room` | collect | no room left for this cluster | asks again every 5 min |
 | 409 | `copy` | collect | this cluster is a copy of another one | enrolls with its secret and `reason: "copy"` |
-| 410 | `ignored` | both | a person ignored this cluster | asks again once a day |
+| 410 | `ignored` | both | a person ignored this cluster | asks again once a day, or as soon as it has another credential (1.3) |
 | 413 | `too_large` | both | the body is past 8 MB | logs it, tries again next minute |
 | 422 | `invalid`, `fields` | both | a push's envelope, or an `enroll`, does not follow the schema, unknown fields aside: `fields` holds up to 5 JSON pointers, never a value | logs it, tries again next minute |
 | 429 | `rate_limited` | both | | next minute, honouring `Retry-After` |
@@ -108,12 +108,15 @@ the next `kubectl apply` of the manifest would take the field for one of its own
 - A copy that restarts before its own secret is in the file finds the original's there: it gets a 409 and enrolls as the copy
   again.
 - **The enrollment key is never used while the Secret holds a secret**, whatever the server answers.
-- **A 401 to `enroll`** refuses the key: the same enroll again each hour, reading the key's file again each time, so that a
-  corrected key works without a restart.
+- **After a 401 or a 410 the agent looks at its files again while it waits**, every minute: when the next call has another
+  credential to carry than the one that was refused, it is made at once, by 1.2's turns. That is another secret in the Secret or,
+  for an agent that never had a secret, another key. Nothing else shortens a wait: after any other answer, a 402, a 403 or a
+  `pending` included, the server knows the secret, and the agent keeps it whatever the file holds.
+- **A 401 to `enroll`** refuses the key: the same enroll again each hour, or at once with another key, so that a corrected key
+  works without a restart.
 - **A 401 to `collect`** says that the cluster was deleted or revoked: a push again each hour, with the same secret. The agent
   never enrolls again by itself. A person can give the cluster a new secret from its page: the command there writes it in that
-  Secret and restarts the agent. Meanwhile the agent also reads the file every minute, and uses another secret at once when it
-  finds one. That shortens this hour alone: any other answer since keeps its own delay.
+  Secret and restarts the agent.
 - **A 401 to an `enroll` with `reason: "copy"`** refuses the secret, not the key: the agent does as for a 401 to `collect`, and
   does not read the key's file.
 
