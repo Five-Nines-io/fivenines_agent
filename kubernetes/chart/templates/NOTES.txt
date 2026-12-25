@@ -13,3 +13,24 @@ The certificates of the kubelets are not checked: the agent's token goes to what
 "helm uninstall" keeps the Secret "fivenines-agent": installed again under the same release name, the cluster is the same one. To remove everything, delete that Secret after "helm uninstall":
 
   kubectl -n {{ .Release.Namespace }} delete secret fivenines-agent
+{{- /*
+A person who installs again to repair an agent whose secret is refused would wait
+for nothing. An upgrade that keeps the key it had says nothing, nor does one
+without a cluster to look at. Neither the secret nor the key is ever written.
+*/}}
+{{- $kept := lookup "v1" "Secret" .Release.Namespace "fivenines-agent" }}
+{{- if index ($kept.data | default dict) "secret" }}
+{{- $given := true }}
+{{- if .Release.IsUpgrade }}
+{{- $key := include "fivenines.enrollmentKey" . }}
+{{- $given = false }}
+{{- if $key }}
+{{- $before := lookup "v1" "Secret" .Release.Namespace "fivenines-key" }}
+{{- $given = ne ($key | b64enc) (index ($before.data | default dict) "key" | default "") }}
+{{- end }}
+{{- end }}
+{{- if $given }}
+
+This cluster already has a secret, in the Secret "fivenines-agent": the agent goes on with it and does not use the enrollment key. If the agent's log says that the server no longer knows this cluster, choose "New key" in the cluster's settings in Fivenines.
+{{- end }}
+{{- end }}

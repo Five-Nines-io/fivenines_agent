@@ -35,6 +35,7 @@ import requests
 
 from fivenines_agent.machine_identity import BOOT_PREFIX, MACHINE_PREFIX, digest_of
 from tests import kubernetes_api, kubernetes_stub
+from tests.kubernetes_chart import GOES_ON
 from tests.test_kubernetes_chart import AGENT, NAMESPACE, ROOT, image_of
 
 KEY = "example-key-planted"
@@ -169,8 +170,10 @@ def helm(verb, world, **values):
         "--timeout=180s",
         *options,
     )
-    coded = base64.b64encode(KEY.encode()).decode()
-    assert KEY not in said and coded not in said, "Helm shows the key"
+    for hidden in filter(None, (KEY, values["enrollmentKey"], the_secret())):
+        coded = base64.b64encode(hidden.encode()).decode()
+        assert hidden not in said and coded not in said, "Helm shows what it hides"
+    return said
 
 
 INSTALL = ["upgrade", "--install"]
@@ -229,7 +232,8 @@ def measured(source, names):
 
 
 def part_helm(world, say):
-    helm(["install"], world, clusterName="shop")
+    said = helm(["install"], world, clusterName="shop")
+    assert "NOTES:" in said and GOES_ON not in said
     first = world.push("the first push")
     uid, secret = first["cluster"]["uid"], the_secret()
     assert uid == get("namespace", "kube-system")["metadata"]["uid"]
@@ -247,7 +251,7 @@ def part_helm(world, say):
     [pod] = agent_pods()
     assert pod["spec"]["containers"][0]["image"] == world.image
 
-    helm(INSTALL, world, clusterName="shop")
+    assert GOES_ON not in helm(INSTALL, world, clusterName="shop")
     the_same_cluster(world, uid, secret, 1)
     [same] = agent_pods()
     assert same["metadata"]["uid"] == pod["metadata"]["uid"], "restarted for nothing"
@@ -258,9 +262,13 @@ def part_helm(world, say):
     assert other["metadata"]["uid"] != pod["metadata"]["uid"]
     _the_next_version(world)
 
+    # Another key is not what an agent that has a secret needs.
+    assert GOES_ON in helm(INSTALL, world, enrollmentKey="example-key-other")
+    the_same_cluster(world, uid, secret, 1)
+
     uninstall()
     assert the_secret() == secret
-    helm(["install"], world)
+    assert GOES_ON in helm(["install"], world)
     the_same_cluster(world, uid, secret, 1)
 
     # Without its secret, the agent enrolls again: the cluster is the same one.

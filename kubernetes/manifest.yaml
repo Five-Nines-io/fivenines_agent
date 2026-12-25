@@ -14,7 +14,11 @@
 # else is to enroll with it: an agent that loses its Secret then needs a new key.
 #
 # FILE is https://releases.fivenines.io/latest/kubernetes.yaml or your copy of it.
-# Update: apply the new one. Remove everything: kubectl delete -f FILE
+# Update: apply the new one. An agent that already has a secret goes on with it
+# and does not use the key. If its log says that the server no longer knows this
+# cluster, choose "New key" in the cluster's settings in Fivenines.
+#
+# Remove everything: kubectl delete -f FILE
 # That deletes the namespace "fivenines" with everything in it, what is not the
 # agent's included.
 ---

@@ -42,6 +42,7 @@ KEY = "example-key"
 PLANTED = "planted7351"
 NUMBER = 735173
 DIGEST = "sha256:" + "0123456789abcdef" * 4
+GOES_ON = "goes on with it and does not use the enrollment key"
 PEM = "-----BEGIN CERTIFICATE-----\nZXhhbXBsZQ==\n-----END CERTIFICATE-----\n"
 
 
@@ -471,19 +472,67 @@ def check_a_release():
         assert image(chart) == wanted
 
 
-def check_the_notes_never_take_a_namespace_away():
-    """It may hold other applications, and their volumes."""
+def notes(*options, there=None, **values):
+    """What an install says at its end; `there`: what the Secrets of these names
+    hold in the namespace "monitoring"."""
+    there = {AGENT: {}, "fivenines-key": {}} | {
+        name: {
+            "data": {k: base64.b64encode(v.encode()).decode() for k, v in it.items()}
+        }
+        for name, it in (there or {}).items()
+    }
     with tempfile.TemporaryDirectory() as directory:
-        # Helm 3 shows them with a cluster alone: here they are a value.
+        # Helm 3 shows them with a cluster alone: here they are a value, and so
+        # is what they look up.
         chart = shutil.copytree(ROOT / "kubernetes/chart", Path(directory) / "chart")
+        (chart / "values.schema.json").unlink()
         text = (chart / "templates/NOTES.txt").read_text(encoding="utf-8")
+        lookup = 'lookup "v1" "Secret" .Release.Namespace '
+        assert text.count("lookup ") == text.count(lookup) == 2
+        text = text.replace(lookup, "index .Values.there ")
         text = '{{ define "notes" }}' + text + "{{ end }}"
         text += 'said: {{ include "notes" . | quote }}'
         (chart / "templates/notes.yaml").write_text(text, encoding="utf-8")
-        args = ["--namespace=monitoring", "--show-only=templates/notes.yaml"]
-        done = helm("template", AGENT, str(chart), *args, enrollmentKey=KEY)
+        args = ["--namespace=monitoring", "--show-only=templates/notes.yaml", *options]
+        done = helm("template", AGENT, str(chart), *args, there=there, **values)
     assert done.returncode == 0, done.stderr
-    said = yaml.safe_load(done.stdout)["said"]
+    assert _shown(done) == []
+    return yaml.safe_load(done.stdout)["said"]
+
+
+def check_the_notes_say_when_the_key_will_not_serve():
+    """An agent that has a secret goes on with it, even refused. The secret and
+    the key are planted: notes() looks for them."""
+    kept = {"kept_for": AGENT, "secret": PLANTED}
+    ours, used = {AGENT: kept}, {"fivenines-key": {"key": PLANTED}}
+    own = {"existingKeySecret": "shop-key"}
+    key, other = {"enrollmentKey": PLANTED}, {"enrollmentKey": f"{PLANTED}-2"}
+    for wanted, there, *options, values in (
+        (False, {}, key),
+        (False, {AGENT: {"kept_for": AGENT}}, key),
+        (False, {AGENT: {**kept, "secret": ""}}, key),
+        # The Secret that an uninstall leaves.
+        (True, ours, key),
+        (True, ours, own),
+        # An upgrade that keeps the key, or gives the same one again.
+        (False, ours | used, "--is-upgrade", key),
+        (False, ours | used, "--is-upgrade", {"enrollmentKey": f"{PLANTED}\n"}),
+        (True, ours | used, "--is-upgrade", other),
+        (True, ours, "--is-upgrade", key),
+        (False, used, "--is-upgrade", other),
+        # What a Secret of a person's held before, nobody knows.
+        (False, ours | used, "--is-upgrade", own),
+    ):
+        said = notes(*options, there=there, **values)
+        assert said.count(GOES_ON) == wanted, (there, options, values)
+        assert said.count("New key") == wanted
+        # The last thing they say.
+        assert not wanted or said.partition(GOES_ON)[2].count("\n") <= 1
+
+
+def check_the_notes_never_take_a_namespace_away():
+    """It may hold other applications, and their volumes."""
+    said = notes(enrollmentKey=KEY)
     assert re.findall(r"(?m)^ +(kubectl .*)$", said) == [
         f"kubectl -n monitoring logs deployment/{AGENT}",
         f"kubectl -n monitoring delete secret {AGENT}",

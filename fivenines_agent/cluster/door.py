@@ -365,7 +365,12 @@ def _collect_order(status, body):
             HOUR,
             "The server no longer knows this cluster: it was deleted or its "
             "secret revoked in Fivenines. The agent stopped reporting and will "
-            "not enroll again by itself; asking again each hour",
+            "not enroll again by itself; asking again each hour, or as soon as "
+            "another secret is there. Installing again, even with a new enrollment "
+            "key, changes nothing while the agent's Secret holds the refused one. "
+            'If Fivenines still lists this cluster, choose "New key" in its '
+            "settings. If it does not, remove the agent and its Secret "
+            '"fivenines-agent", then install it again.',
             refused=True,
         )
     if status == 403 and body.get("error") == "no_room":

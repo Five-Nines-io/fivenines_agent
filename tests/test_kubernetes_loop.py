@@ -1023,6 +1023,27 @@ def test_a_restart_with_the_secret_filled_never_uses_the_key(world):
     assert world.api.requests == []
 
 
+def test_what_a_refused_agent_says_to_do(world):
+    """Another secret, or no agent and no Secret. Installing again is a new pod
+    with the same Secret."""
+    world.hold()
+    world.stub.revoke()
+    world.stub.key = KEY
+    assert world.run(1) == [(0, "collect")]
+    [said] = texts(world)
+    steps = ["Installing again,", '"New key" in its settings', "remove the agent"]
+    places = [said.index(step) for step in steps]
+    assert places == sorted(places)
+    world.start()
+    assert world.run(1) == [(0, "collect")]
+    assert KEY not in [credential for *_, credential in world.calls]
+    del world.api.data["secret"]
+    (world.api.mounted / "secret").unlink()
+    world.start()
+    assert world.run(1) == [(0, "enroll"), (0, "collect")]
+    assert world.answers()[-1] == "collect_200_stored"
+
+
 @pytest.mark.parametrize("shown", [None, ""])
 def test_a_restart_before_the_mounted_file_follows(world, shown):
     """The container restarts right after it enrolled: its files still show no
