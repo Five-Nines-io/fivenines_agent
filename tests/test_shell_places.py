@@ -36,6 +36,10 @@ def places(run):
     return Places(run, run, os.getuid())
 
 
+def free(every, audit=77, ends=None):
+    return every.free(1, {audit}, ends)
+
+
 def text(run, number):
     with open(f"{run}/places/{number}", encoding="ascii") as f:
         return f.read()
@@ -122,7 +126,7 @@ def test_a_place_that_a_killed_session_left(run):
     assert every.count() == (2, 1, 1) and every.left() == {1: {77}}
     assert text(run, 1) == f"pid 1\nkey {KEY}\naudit 77\nlate 1\n"
     assert not every.has_room(2) and every.take(2, 1, KEY) is None
-    assert every.free(1) and text(run, 1) == ""
+    assert free(every) and text(run, 1) == ""
     assert every.has_room(2) and "audit 78" in text(run, 2)
     # One of which something still runs, though its program ended by itself.
     open_one.leave(clean=False)
@@ -135,7 +139,7 @@ def test_nothing_is_written_in_a_place_that_was_freed_since(run, monkeypatch, no
     A byte of ours in the line of the audit, and nobody finds what that session left."""
     every = places(run)
     killed(run, 1, 77)
-    assert every.free(1)
+    assert free(every)
     place = None if now == "free" else every.take(3, 1, KEY)
     if now == "open":
         place.add(audit=78)
@@ -160,6 +164,21 @@ def test_nobody_takes_a_place_while_it_is_written_in(run, monkeypatch):
     assert tried == [False] and every.count() == (1, 1, 1)
 
 
+def test_nobody_takes_a_place_while_it_is_freed(run):
+    """It is emptied last: what is named after its session is taken away before, and
+    until then the place is not free."""
+    every, tried = places(run), []
+    killed(run, 1, 77, "session 0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64\n")
+
+    def ends(session):
+        other = os.open(f"{run}/places/1", os.O_RDWR)
+        tried.append((session, module._lock(other), every.has_room(1)))
+        os.close(other)
+
+    assert free(every, ends=ends) and every.has_room(1)
+    assert tried == [("0b8f3a52-6c1d-4e7a-9f20-5d3c8e1a7b64", False, False)]
+
+
 def test_one_that_only_looks_takes_no_place(run):
     """The opening that counts and the cleaner that reads, at the same moment."""
     every = places(run)
@@ -167,7 +186,7 @@ def test_one_that_only_looks_takes_no_place(run):
     looks = os.open(f"{run}/places/1", os.O_RDWR)
     module.fcntl.flock(looks, module.fcntl.LOCK_SH)
     assert every.left() == {1: {77}} and every.count() == (1, 1, 0)
-    assert every.free(1) and every.has_room(1)
+    assert free(every) and every.has_room(1)
     os.close(looks)
 
 
@@ -191,14 +210,18 @@ def test_a_place_that_cannot_be_emptied(run, monkeypatch, who):
         assert every.left() == {1: {77}}
     elif who == "the cleaner":
         place.leave(clean=False)
-        assert not every.free(1) and every.left() == {1: {77}}
+        with pytest.raises(OSError, match="Input/output error"):
+            free(every)
+        assert every.left() == {1: {77}}
     else:
         os.close(place._fd)  # killed at its hello
         with open(f"{run}/places/1", "w") as f:
             f.write("pid 1\n")
         every.take(3, 2, KEY).leave()
     assert len(os.listdir("/proc/self/fd")) == before - 1
-    assert len(lines) == 1 and "stays taken: [Errno 5] Input/output error" in lines[0]
+    if who != "the cleaner":  # it says so itself, and tries again
+        assert "stays taken: [Errno 5] Input/output error" in lines.pop()
+    assert not lines
     other = every.take(3, 5, KEY)
     assert text(run, 2) == f"pid 5\nkey {KEY}\n"
     other.leave()

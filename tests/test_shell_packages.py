@@ -79,8 +79,10 @@ def test_nobody(fake):
 
 def test_a_child_that_holds_it(fake, lock):
     with worker(lock) as child:
+        fake.reads_locks_of_the_kernel(child.pid)
         assert held(fake.machine) == {child.pid: lock}
         open(lock + ".go", "w").close()
+    object.__setattr__(fake.machine, "locks", "/proc/locks")
     assert held(fake.machine) == {}
 
 
@@ -143,12 +145,16 @@ def test_very_many_locks_on_a_file_with_that_number(fake, lock, monkeypatch):
 
 
 @pytest.mark.parametrize("sure", [False, True])
-def test_two_that_hold_two_locks(fake, lock, sure):
+def test_two_that_hold_two_locks(fake, lock, sure, monkeypatch):
+    """By the kernel's own table alone: the files of a process say nothing here."""
+    monkeypatch.setattr(packages, "LOCKED", re.compile(b"nothing"))
     other = lock + "-2"
     open(other, "w").close()
     object.__setattr__(fake.machine, "package_locks", (lock, other))
     with worker(lock) as one, worker(other) as two:
         both = {one.pid: lock, two.pid: other}
+        if not sure:  # by one reading alone
+            fake.reads_locks_of_the_kernel(*both)
         assert held(fake.machine, sure) == both
         for path in both.values():
             open(path + ".go", "w").close()
@@ -189,7 +195,6 @@ def test_the_table_is_read_again(fake, lock, monkeypatch, at):
     """Three times in a row, before the look and after it. A kernel before 4.1 does
     not say it with the files of a process."""
     says = ["/dev/null"] * (6 if at < 3 else 9)
-    says[at] = "/proc/locks"
     tables = iter(says)
     monkeypatch.setattr(packages, "LOCKED", re.compile(b"nothing"))
     real = open
@@ -202,6 +207,7 @@ def test_the_table_is_read_again(fake, lock, monkeypatch, at):
         raising=False,
     )
     with worker(lock) as child:
+        says[at] = fake.locks_of_the_kernel(child.pid)
         assert held(fake.machine, sure=True) == {child.pid: lock}
         assert next(tables, None) is None
         open(lock + ".go", "w").close()
@@ -262,6 +268,7 @@ def test_a_process_with_very_many_files(fake, lock, monkeypatch):
 def test_only_root_s_processes_are_looked_at(fake, lock, monkeypatch):
     """The person's can have so many files that a look at them never ends."""
     with worker(lock) as child:
+        fake.reads_locks_of_the_kernel(child.pid)
         assert held(fake.machine) == {child.pid: lock}
         object.__setattr__(fake.machine, "root", os.getuid() + 1)
         looked, real = [], os.listdir
@@ -386,6 +393,7 @@ def test_two_locks_with_the_same_number(fake, lock, monkeypatch):
         return other if path == away else real(path, *arguments)
 
     with worker(lock) as child:
+        fake.reads_locks_of_the_kernel(child.pid)
         monkeypatch.setattr(packages.os, "stat", two)
         for paths in ((lock, away), (away, lock)):
             object.__setattr__(fake.machine, "package_locks", paths)
@@ -910,6 +918,59 @@ def test_an_error_about_one_session_is_that_one_s_alone(monkeypatch):
     )
     answers = look_after_look(processes.killed_session, numbers)
     assert answers == {AUDIT: (0, None), AUDIT + 1: (0, None)}
+
+
+def cannot(error):
+    def asked(*_):
+        raise error
+
+    return asked
+
+
+@pytest.mark.parametrize("what", ["where it is", "who started it", "where that one is"])
+def test_one_of_whom_not_all_can_be_read_is_its_session_s(monkeypatch, what):
+    """Its number was read: whatever cannot be after that, on the way up too, says
+    nothing of another session. And it is not looked at without a rest for that."""
+    tree(monkeypatch, {6: 5, 5: 1})
+    denied = cannot(PermissionError(13, "Permission denied"))
+    if what == "who started it":
+        monkeypatch.setattr(processes, "_fields", denied)
+    else:
+        who = 6 if what == "where it is" else 5
+        monkeypatch.setattr(
+            processes, "ends_with_sessions", lambda p: p != who or denied()
+        )
+    monkeypatch.setattr(processes, "signal_one", lambda *_: True)
+    ending, each, free = (
+        processes.Ending(processes.killed_session),
+        {AUDIT, AUDIT + 1},
+        [],
+    )
+    for _ in range(6):
+        free.append(ending.look(each))
+        each -= free[-1]
+    assert free == [set(), set(), {AUDIT + 1}, set(), set(), set()]
+    assert ending.still
+
+
+def test_a_chain_of_one_session_delays_no_other(monkeypatch):
+    """A new one in each look, that ended after its number was read. It may have
+    started the next: no rest, for its own session."""
+    looks = []
+    tree(monkeypatch, {pid: 1 for pid in range(100, 200)})
+    runs(monkeypatch, lambda: looks.append(1) or [99 + len(looks)])
+    gone = cannot(ProcessLookupError(3, "No such process"))
+    monkeypatch.setattr(processes, "ends_with_sessions", gone)
+    ending, each, free = (
+        processes.Ending(processes.killed_session),
+        {AUDIT, AUDIT + 1},
+        [],
+    )
+    for _ in range(5):
+        free.append(ending.look(each))
+        each -= free[-1]
+        assert not ending.still
+    assert free == [set(), set(), {AUDIT + 1}, set(), set()]
 
 
 def test_a_place_that_is_nearly_free_does_not_wait_for_signals(monkeypatch):

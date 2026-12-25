@@ -3,13 +3,13 @@ again after a restart. The directory and the names are a frozen form: the
 agent lists them, and can be one version older or newer.
 """
 
+import contextlib
 import errno
 import fcntl
 import os
 import socket
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
 
 from fivenines_agent.shell.files import Unusable, open_directory
 from fivenines_agent.shell.machine import Machine
@@ -17,7 +17,7 @@ from fivenines_agent.shell.machine import Machine
 WAIT_TRIES, WAIT_EACH = 100, 0.01
 
 
-@contextmanager
+@contextlib.contextmanager
 def _sessions(machine: Machine) -> Iterator[int]:
     """The directory, locked: root's, and the agent's account may list it."""
     path = os.path.join(machine.run, "sessions")
@@ -67,6 +67,14 @@ def _answers(directory: int, name: str) -> bool:
 def is_open(machine: Machine, session: str) -> bool:
     with _sessions(machine) as directory:
         return _answers(directory, session + ".sock")
+
+
+def take_away(machine: Machine, session: str) -> None:
+    """The socket of this one, that was killed."""
+    name = session + ".sock"
+    with _sessions(machine) as directory, contextlib.suppress(FileNotFoundError):
+        if not _answers(directory, name):
+            os.unlink(name, dir_fd=directory)
 
 
 def sweep(machine: Machine) -> None:

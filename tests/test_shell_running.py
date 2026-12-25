@@ -1127,7 +1127,7 @@ def test_the_idle_clock_stands_still_meanwhile(agent, lock, monkeypatch):
     assert held[0] is False
 
 
-def test_the_idle_clock_while_no_look_is_whole(agent, lock, monkeypatch):
+def test_the_idle_clock_while_no_look_is_whole(fake, agent, lock, monkeypatch):
     """The last one that was seen holds it for as long as it runs, and no longer: a
     page that somebody left open ends."""
     monkeypatch.setattr(running, "LOCKS_EVERY", 0.0)
@@ -1140,6 +1140,7 @@ def test_the_idle_clock_while_no_look_is_whole(agent, lock, monkeypatch):
 
     monkeypatch.setattr(Session, "hold_idle", hold)
     pid = works(agent, lock)
+    fake.reads_locks_of_the_kernel(pid)
     wait_for(lambda: held[-1:] == [True])
     monkeypatch.setattr(running, "holders", lambda *_: FAILED)
     held.clear()

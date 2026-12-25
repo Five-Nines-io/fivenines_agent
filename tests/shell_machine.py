@@ -115,6 +115,22 @@ class FakeMachine:
             f.write(data)
         os.chmod(self.path(name), mode)
 
+    def locks_of_the_kernel(self, *pids):
+        """Its own table, whole, in a file: read until it names each of them. One
+        reading can leave out a lock that is held, on a computer that is busy."""
+        until, said = time.monotonic() + 20, b""
+        while not all(b" %d " % pid in said for pid in pids):
+            assert time.monotonic() < until, said
+            with open("/proc/locks", "rb") as f:
+                said = f.read()
+        self.write("etc/locks", said)
+        return self.path("etc/locks")
+
+    def reads_locks_of_the_kernel(self, *pids):
+        """For a test that counts on one reading of the program."""
+        locks = self.locks_of_the_kernel(*pids)
+        object.__setattr__(self.machine, "locks", locks)
+
     def config(self, **more):
         said = {
             "rp_id": reference.RP_ID,

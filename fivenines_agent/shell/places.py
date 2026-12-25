@@ -3,7 +3,7 @@ has it. It is how `remove` finds a session that is still being opened.
 
 `remove` can be one version older or newer than a session, so this cannot
 change: the directory, a number as a name, the lock (flock), and `pid`, `key`,
-`user`, `audit`, one a line, a line that is not known being ignored. A place
+`user`, `session`, `audit`, one a line, a line that is not known being ignored. A place
 whose lock is free is no session's any more. When it says a number of the audit
 then, something of that session may still run: the place stays taken until the
 cleaner (`cleaner.py`), which alone empties it, finds nothing of it any more. It
@@ -23,6 +23,7 @@ from fivenines_agent.shell.files import Unusable, open_directory
 WAIT_TRIES, WAIT_EACH = 100, 0.01
 # A line without its end was not written whole: its number can be another's.
 AUDIT = re.compile(rb"^audit ([0-9]{1,10})\n", re.MULTILINE)
+SESSION = re.compile(rb"^session ([0-9a-f-]{36})\n", re.MULTILINE)
 LATE = re.compile(rb"^late 1\n", re.MULTILINE)
 
 
@@ -48,6 +49,10 @@ def _empty(fd: int, say: Callable[[str], None]) -> bool:
         say(f"a session's place cannot be emptied, and stays taken: {error}")
         return False
     return True
+
+
+def _audits(said: bytes) -> set[int]:
+    return {int(audit) for audit in AUDIT.findall(said)}
 
 
 class Count(NamedTuple):
@@ -155,11 +160,7 @@ class Places:
 
     def left(self) -> dict[int, set[int]]:
         """The places that killed sessions left, and their numbers in the audit."""
-        return {
-            number: {int(audit) for audit in AUDIT.findall(said)}
-            for number, said in self._look().items()
-            if said
-        }
+        return {number: _audits(said) for number, said in self._look().items() if said}
 
     def _of(self, number: int, does: Callable[[int], bool]) -> bool:
         """For the cleaner alone: a place that says a number of the audit is nobody
@@ -170,9 +171,23 @@ class Places:
         finally:
             os.close(directory)
 
-    def free(self, number: int) -> bool:
-        """Nothing is left of that session. Whether the place is free now."""
-        return self._of(number, lambda fd: _empty(fd, self._say))
+    def free(self, number: int, audits: set[int], ends: Callable[[str], None]) -> bool:
+        """Nothing is left of the session with these numbers in the audit: `ends` takes
+        away what is named after it, and its place is free. Not when the place is no
+        longer that one's: it is read again under its lock."""
+
+        def frees(fd: int) -> bool:
+            said = os.pread(fd, 4096, 0) if _is_free(fd) else b""
+            if _audits(said) != audits:
+                return False
+            try:
+                for session in SESSION.findall(said):
+                    ends(session.decode("ascii"))
+            finally:
+                os.ftruncate(fd, 0)  # last: nobody takes it before
+            return True
+
+        return self._of(number, frees)
 
     def say_late(self, number: int) -> None:
         """For those that are told no meanwhile. A cleaner without its turn says it too:

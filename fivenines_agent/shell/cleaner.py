@@ -7,6 +7,7 @@ of sessions that end together would load it once for each.
 """
 
 import contextlib
+import functools
 import os
 import resource
 import signal
@@ -52,37 +53,40 @@ def _processor() -> float:
     return sum(one.ru_utime + one.ru_stime for one in both)
 
 
-def clean(places: Places, say: Callable[[str], None]) -> None:
+def clean(
+    places: Places, say: Callable[[str], None], ends: Callable[[str], None]
+) -> None:
     """Until nothing is left of any killed session. The places are read again before
-    each look, so one that is killed meanwhile is seen too."""
+    each look, so one that is killed meanwhile is seen too. `ends` takes away what is
+    named after a session, as soon as its place is freed. An error about one place goes
+    up when all the others of that look had their turn."""
     ending = Ending(killed_session)
     says_at: dict[int, float] = {}  # of each place, when root is told that it lasts
-    given_up: set[int] = set()  # those that cannot be emptied
     looks, rest = 0, REST
-
-    def read() -> dict[int, set[int]]:
-        return {n: said for n, said in places.left().items() if n not in given_up}
-
-    while left := read():
+    failed: Exception | None = None
+    while left := places.left():
         looks, before = looks + 1, _processor()
         now = time.monotonic()
         says_at = {number: says_at.get(number, now + MINUTE) for number in left}
         ended = ending.look(set().union(*left.values()))
         for number, audits in list(left.items()):
             many = sum(ending.many[audit] for audit in audits)
-            if audits <= ended:
-                if places.free(number):
-                    say(f"a session left {many} of its processes: ended")
-                else:
-                    given_up.add(number)
-                del left[number], says_at[number]
-            elif time.monotonic() >= says_at[number]:
-                says_at[number] = time.monotonic() + HOUR
-                say(
-                    f"what a session left does not end ({many} of its processes were "
-                    f"told to): place {number} stays taken, and this goes on"
-                )
-                places.say_late(number)
+            try:
+                if audits <= ended:
+                    if places.free(number, audits, ends):
+                        say(f"a session left {many} of its processes: ended")
+                    del left[number], says_at[number]
+                elif time.monotonic() >= says_at[number]:
+                    says_at[number] = time.monotonic() + HOUR
+                    say(
+                        f"what a session left does not end ({many} of its processes "
+                        f"were told to): place {number} stays taken, and this goes on"
+                    )
+                    places.say_late(number)
+            except Exception as error:
+                failed = error
+        if failed:
+            raise failed
         if looks <= FREE_LOOKS:
             time.sleep(REST)
             continue
@@ -93,7 +97,7 @@ def clean(places: Places, say: Callable[[str], None]) -> None:
         until = time.monotonic() + rest
         while (wait := until - time.monotonic()) > 0:
             time.sleep(min(wait, WATCH_EVERY))
-            if read() != left:
+            if places.left() != left:
                 rest = REST
                 break
 
@@ -114,7 +118,7 @@ def _keep_at_it(machine: Machine, places: Places, say: Callable[[str], None]) ->
     while True:
         began = time.monotonic()
         try:
-            clean(places, say)
+            clean(places, say, functools.partial(wayback.take_away, machine))
             wayback.sweep(machine)
             if since is not None:
                 say("what a session left was looked for again, and nothing is left")

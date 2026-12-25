@@ -3,7 +3,6 @@ back, and the three calls of the kernel."""
 
 import errno
 import os
-import resource
 import signal
 import socket
 import subprocess
@@ -15,6 +14,8 @@ import pytest
 
 if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
+
+import resource
 
 from fivenines_agent.shell import kernel, processes, terminal, wayback
 from fivenines_agent.shell.files import Unusable

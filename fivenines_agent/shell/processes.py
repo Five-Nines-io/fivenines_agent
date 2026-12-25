@@ -28,6 +28,7 @@ T = TypeVar("T")
 # What one look found on the way up, by number and start: its session, whether it ends
 # with it, and its parent.
 Known = dict[tuple[int, bytes], tuple[Any, bool, bytes]]
+SAYS = "session"  # of an error about a process: which of the sessions it is of
 # What /proc says of one that ended. Any other error says nothing of it.
 GONE = (FileNotFoundError, ProcessLookupError)
 # In systemd's own hierarchy: the one that it names, or on newer machines the only one.
@@ -323,8 +324,18 @@ def killed_session(pid: int, known: Known, numbers: Collection[int]) -> int | No
     stays with it here too, for as long as that one runs: once it ended, nothing says
     who started whom."""
     number = _session_of(pid)
-    if number not in numbers or not ends_with_sessions(pid):
+    if number not in numbers:
         return None
+    try:
+        return number if _ends_with_its_own(pid, number, known) else None
+    except OSError as error:
+        setattr(error, SAYS, number)
+        raise
+
+
+def _ends_with_its_own(pid: int, number: int, known: Known) -> bool:
+    if not ends_with_sessions(pid):
+        return False
     way: dict[tuple[int, bytes], bytes] = {}
     ends = True
     try:
@@ -340,7 +351,7 @@ def killed_session(pid: int, known: Known, numbers: Collection[int]) -> int | No
     except GONE:
         pass
     known.update({one: (number, ends, parent) for one, parent in way.items()})
-    return number if ends else None
+    return ends
 
 
 def _moved(known: Known) -> set[Any]:
@@ -372,7 +383,8 @@ class Ending(Generic[T]):
     known of one counts for that one alone, and a process that could not be asked
     counts for all.
 
-    `whose` raises an OSError for one that it cannot ask. One that only starts another
+    `whose` raises an OSError for one that it cannot ask, which says in `SAYS` whose it
+    is when that is known: then it counts for that one alone. One that only starts another
     and ends, again and again, has often ended when it is asked, but the kernel lists
     one of such a chain each time. So a look counts only when all that are new since
     the look before could be asked: those are few, and asked at once. More than one
@@ -448,10 +460,13 @@ class Ending(Generic[T]):
                 else:
                     self._tell(one, pid, start)
             except OSError as error:
+                gone = isinstance(error, GONE)
+                if one is None and (new or not gone):
+                    one = getattr(error, SAYS, None)
+                    counts &= one is not None  # the others are looked at all the same
+                    self.still &= not gone
                 if one is not None:
                     runs.add(one)
-                elif new or not isinstance(error, GONE):
-                    counts = False  # the others are looked at all the same
         if counts and quiet.keys() - runs:
             if moved := _moved(known):
                 runs |= moved
