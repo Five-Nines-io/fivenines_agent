@@ -3180,7 +3180,7 @@ else
   # stop's loop, never goes on beside the rollback (it could kill the agent
   # the rollback's start.sh started again).
   # Value: protects=an as_user call a signal interrupted is ended before exit_with_contact's rollback runs;
-  #   fails_when=exit_with_contact stops ending the pending call, or as_user stops recording it;
+  #   fails_when=exit_with_contact stops ending the pending call, as_user stops recording it, or the command was never seen running;
   #   why_new=new; seam=the rollback is a stub that reports whether the interrupted command still runs; no_claim=util-linux su
   sed -n '/^AS_USER_TIMEOUT=/p;/^exit_with_contact()/,/^}/p;/^as_user()/,/^}/p;/^end_pending_as_user()/,/^}/p' \
     "$ROOT/fivenines_setup.sh" > "$MOVE/pending.sh"
@@ -3198,14 +3198,16 @@ else
     as_user "sleep \"\$1\"" "$OWN_SLEEP" > /dev/null 2>&1' sh "$MOVE/pending.sh" "$MOVE/pending.out" "$MOVE/gone-work" "$_own_sleep" &
   _pend=$!
   _tries=0
-  # shellcheck disable=SC2009
-  while ! ps -eo args | grep -qx "sleep $_own_sleep" && [ "$_tries" -lt 10 ]; do
-    sleep 1
+  _seen=no
+  while [ "$_seen" = no ] && [ "$_tries" -lt 10 ]; do
+    # shellcheck disable=SC2009
+    if ps -eo args | grep -qx "sleep $_own_sleep"; then _seen=yes; else sleep 1; fi
     _tries=$((_tries + 1))
   done
   kill -HUP "$_pend" 2> /dev/null
   wait "$_pend" 2> /dev/null
-  check "a signal during an as_user call ends that call before the rollback runs" "$(cat "$MOVE/pending.out" 2> /dev/null)" "ended"
+  check "a signal during an as_user call ends that call before the rollback runs" \
+    "seen=$_seen|$(cat "$MOVE/pending.out" 2> /dev/null)" "seen=yes|ended"
   # shellcheck disable=SC2009
   _left=$(ps -eo pid,args | awk -v own="$_own_sleep" '$2 == "sleep" && $3 == own { print $1 }')
   # shellcheck disable=SC2086
