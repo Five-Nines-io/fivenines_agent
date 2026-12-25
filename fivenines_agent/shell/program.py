@@ -16,23 +16,14 @@ from collections.abc import Callable
 
 from fivenines_agent.shell import kernel, local
 from fivenines_agent.shell.link import Link, Wake, wait
+from fivenines_agent.shell.machine import Machine, log
 from fivenines_agent.shell.opening import Accepted, Opening
+from fivenines_agent.shell.processes import children
 from fivenines_agent.shell.rehearse import refuse_imports, rehearse
 from fivenines_agent.shell.running import Running
-from fivenines_agent.shell.settings import Machine
 
 CONNECTION = 3
 LEAVE_LIMIT = 10.0  # for the agent to take our last words
-
-
-def log(text: str) -> None:
-    """One line of the system log. Whatever `text` holds, it stays one line."""
-    safe = "".join(c if c.isprintable() else " " for c in text)
-    line = safe.encode("ascii", "backslashreplace")[:2000]
-    try:
-        os.write(2, b"fivenines-shell: " + line + b"\n")
-    except OSError:
-        pass  # a full disk ends no session
 
 
 def now() -> float:
@@ -85,6 +76,9 @@ class Program:
             self.wake.close()
 
     def _open(self, link: Link) -> None:
+        # Nobody, when systemd started us. Taken before the opening: a `systemctl` that
+        # it starts can end late, and a dead child that is spared hides the next ones.
+        spare = children()
         opening = Opening(self._machine, self._say, self._clock())
         while not opening.over:
             self._wait(link, opening.next_time())
@@ -97,18 +91,24 @@ class Program:
             stopped = self.wake.told_to_stop()
             if opening.accepted:
                 # What came right behind the request is the session's.
-                self._serve(opening.accepted, link, messages, stopped)
+                self._serve(opening.accepted, link, spare, messages, stopped)
                 return
             if stopped:
                 opening.stop()
             link.say(opening.to_agent)
 
     def _serve(
-        self, accepted: Accepted, link: Link, messages: list[bytes], stopped: bool
+        self,
+        accepted: Accepted,
+        link: Link,
+        spare: set[int],
+        messages: list[bytes],
+        stopped: bool,
     ) -> None:
         running = Running(
             accepted,
             link,
+            spare,
             self.wake,
             self._machine,
             self._network,
@@ -145,6 +145,9 @@ def serve(
     if os.geteuid() != machine.root:
         say("this runs as root, started by fivenines-shell.socket")
         return 1
+    # A TERM is how it is told to stop. These would end it without a last word.
+    for number in (signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, signal.SIG_IGN)
     os.chdir("/")
     os.umask(0o077)
     try:
@@ -169,7 +172,7 @@ def serve(
 def main(arguments: list[str]) -> int:
     """What follows `shell` on the command line. systemd adds the name of the
     instance, which says nothing."""
-    if arguments[:1] != ["session"] or len(arguments) > 2:
-        sys.stderr.write("usage: fivenines_agent shell session\n")
-        return 2
-    return serve(CONNECTION, Machine())
+    if len(arguments) <= 2 and arguments[:1] == ["session"]:
+        return serve(CONNECTION, Machine())
+    sys.stderr.write("usage: fivenines_agent shell session\n")
+    return 2

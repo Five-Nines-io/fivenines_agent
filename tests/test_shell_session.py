@@ -64,11 +64,6 @@ def test_a_whole_session():
     assert [left for _, left in page.keepalives] == list(range(3600, 3190, -10))
 
 
-def test_the_longest_session_is_far_from_too_many_signatures():
-    every = handshake.MAX_MINUTES * 60 // module.SIGN_EVERY
-    assert every + 1 == 289 < reference.MAX_SIGNATURES
-
-
 def test_nothing_is_said_or_shown_before_the_two_that_start_it():
     session = open_session()
     assert not session.wants_terminal and not session.reads_terminal
@@ -417,6 +412,7 @@ def test_it_hangs_up_when_the_close_is_acknowledged():
     both = Both().start()
     session, page = both.session, both.page
     session.end(5.0, 3)
+    session.seal(5.0)
     messages = empty(session.to_page)
     assert not session.page_over and session.next_time() == 185.0
     session.page_message(6.0, page.ack())  # not of the close
@@ -768,6 +764,97 @@ def test_the_last_output_comes_between_the_end_and_the_seal():
     verdict, text = both.store.verdict()[:2]
     assert verdict == "whole" and b"what it held" in text
     assert b"what it held" not in both.page.shown
+
+
+def test_the_recording_goes_on_after_the_end_until_the_seal():
+    """A package manager may finish: what it shows leaves within 5 seconds, the
+    signatures go on, and the time to send the rest counts from the seal."""
+    both = Both().start()
+    session, page = both.session, both.page
+    session.end(2.0, 2)
+    for message in empty(session.to_page):
+        page.read(message)
+    session.page_message(2.0, page.ack())
+    assert session.page_over
+    session.last_output(3.0, b"Unpacking")
+    now, times = 3.0, []
+    while now < 700.0:
+        now = session.next_time()
+        session.tick(now)
+        if messages := empty(session.to_store):
+            times.append(now)
+        for message in messages:
+            both.store.read(message)
+        session.store_message(now, both.store.stored())
+    assert times[0] == 5.0 and times[1:3] == [305.0, 605.0]
+    assert session.store_until == 1202.0
+    session.last_output(now, b"Setting up")
+    session.seal(now)
+    assert session.store_until == 1202.0  # 20 minutes after the end, never more
+    both.carry(now)
+    verdict, text, _ = both.store.verdict()
+    assert verdict == "whole" and outputs(text) == "UnpackingSetting up"
+    assert session.to_page == [] and session.next_time() == float("inf")
+
+
+def test_what_has_no_room_after_the_end_is_left_out_with_a_mark():
+    """A package manager is read whatever comes, or it would wait for ever."""
+    both = Both().start()
+    session, late = both.session, b"x" * 32_768
+
+    def stores():
+        for message in empty(session.to_store):
+            both.store.read(message)
+        session.store_message(2.0, both.store.stored())
+
+    session.end(2.0, 2)
+    for _ in range(50):  # the server that stores is slow
+        session.last_output(2.0, late, whole=False)
+    recorded = session._last // len(late)
+    assert recorded < 40
+    stores()
+    while recorded < 256:
+        session.last_output(2.0, late, whole=False)
+        recorded += 1
+        stores()
+    for _ in range(9):  # 8 MiB, and the server has it all
+        session.last_output(2.0, late, whole=False)
+    session.last_output(2.0, b"the very end")
+    session.seal(2.0)
+    assert session.store_until == 602.0
+    both.carry(2.0)
+    verdict, text, _ = both.store.verdict()
+    assert verdict == "whole" and marks(text) == ["output_left_out"] * 2
+    assert outputs(text) == "x" * (256 * len(late)) + "the very end"
+
+
+def test_what_is_left_out_never_makes_a_character():
+    """Half of one before the gap, half of another one after it."""
+    both = Both().start()
+    session = both.session
+    session.end(2.0, 2)
+    session.last_output(2.0, b"\xe2")
+    session._last = module.LAST_MOST
+    session.last_output(2.0, b"\x82\xac", whole=False)
+    session.last_output(2.0, b"\x82\xac")
+    session.seal(2.0)
+    both.carry(2.0)
+    verdict, text, _ = both.store.verdict()
+    assert verdict == "whole" and marks(text) == ["output_left_out"]
+    assert outputs(text) == "\ufffd" * 3
+
+
+def test_the_allowance_after_the_end_is_never_passed():
+    both = Both().start()
+    session = both.session
+    session.end(2.0, 2)
+    session._last = module.LAST_MOST - 3
+    session.last_output(2.0, b"four", whole=False)
+    session.last_output(2.0, b"two", whole=False)  # it stays full
+    session.seal(2.0)
+    both.carry(2.0)
+    _, text, _ = both.store.verdict()
+    assert marks(text) == ["output_left_out"] and outputs(text) == ""
 
 
 def test_the_last_chunk_is_the_only_last_one():

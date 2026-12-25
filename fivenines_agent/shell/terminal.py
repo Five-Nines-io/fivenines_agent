@@ -10,16 +10,19 @@ import os
 import pwd
 import re
 import signal
+import socket
 import struct
 import termios
+from collections.abc import Callable
 
 from fivenines_agent.shell import kernel
 from fivenines_agent.shell.files import Unusable, read_file
-from fivenines_agent.shell.settings import Machine
+from fivenines_agent.shell.machine import Machine
 
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LANG = re.compile(r"""LANG=(["']?)([A-Za-z0-9_.@-]{1,64})\1""")
 READ_MOST = 32_768  # what one message of the output holds
+WORD_LIMIT = 10.0  # for the new process, which has some calls of the kernel to make
 
 
 def _language(machine: Machine) -> str:
@@ -72,15 +75,30 @@ def _signals_as_new() -> None:
     signal.pthread_sigmask(signal.SIG_SETMASK, [])
 
 
-def _become(account: pwd.struct_passwd, groups: list[int]) -> None:
-    try:  # the audit then names this account, under sudo too
+def _name_in_the_audit(account: pwd.struct_passwd) -> None:
+    """The audit then names this account, under sudo too."""
+    try:
         with open("/proc/self/loginuid", "w") as f:
             f.write(str(account.pw_uid))
     except OSError:
-        pass  # a kernel without audit
+        pass  # it has no number of its own then, and `note` refuses it
+
+
+def _wait_for_the_word(gate: int) -> None:
+    """The audit has a number for this process now. It runs nothing before whoever
+    started it wrote that number down: one that is gone never will."""
+    os.write(gate, b"1")
+    if not os.read(gate, 1):
+        raise ConnectionAbortedError("the program is gone")
+
+
+def _become(account: pwd.struct_passwd, groups: list[int]) -> None:
+    """The memory is still that of the program that was root. It is not the account's
+    to read: the kernel may allow it with the change of account, so right after it."""
     os.setgroups(groups)
     os.setresgid(account.pw_gid, account.pw_gid, account.pw_gid)
     os.setresuid(account.pw_uid, account.pw_uid, account.pw_uid)
+    kernel.keep_memory()
 
 
 def _run_shell(
@@ -89,6 +107,7 @@ def _run_shell(
     groups: list[int],
     variables: dict[str, str],
     network: int | None,
+    gate: int,
 ) -> None:
     """In the new process, which becomes the shell. It never returns."""
     try:
@@ -99,7 +118,12 @@ def _run_shell(
             os.dup2(slave, fd)
         if network is not None:
             kernel.enter_network(network)
+        _name_in_the_audit(account)
+        _wait_for_the_word(gate)
         os.closerange(3, 1024)  # each is closed by the exec too
+        # The account can signal it from here on. A signal waits until the memory is
+        # kept.
+        signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
         _become(account, groups)
         os.umask(0o022)
         try:
@@ -109,6 +133,7 @@ def _run_shell(
         shell = variables["SHELL"]
         # With "-" before its name it is a login shell.
         name = "-" + os.path.basename(shell)
+        signal.pthread_sigmask(signal.SIG_SETMASK, [])  # the shell inherits it
         os.execve(shell, [name], variables)  # nosec B606  # the account's own shell
     except BaseException as error:
         text = f"[fivenines] The shell cannot start: {error}\r\n"
@@ -166,13 +191,21 @@ class Terminal:
 
 
 def start_shell(
-    machine: Machine, name: str, size: tuple[int, int], network: int | None
+    machine: Machine,
+    name: str,
+    size: tuple[int, int],
+    network: int | None,
+    note: Callable[[int, pwd.struct_passwd, list[int]], tuple[int, int]],
 ) -> Terminal:
     """A login shell of the account, on a terminal of its own. `network` is the
-    machine's, when this program left it."""
+    machine's, when this program left it. `note` gets the number of the process, and
+    the account and the groups that it is about to take, before that process runs
+    anything, and says the size that the terminal has by then: getting there takes
+    time."""
     account = machine.user(name)
     groups = os.getgrouplist(name, account.pw_gid)
     variables = environment(machine, account)
+    ours, gate = socket.socketpair()
     master, slave = os.openpty()
     try:
         os.set_blocking(master, False)
@@ -180,10 +213,19 @@ def start_shell(
         _give(slave, account)
         pid = os.fork()
         if pid == 0:
-            _run_shell(slave, account, groups, variables, network)
+            ours.close()
+            _run_shell(slave, account, groups, variables, network, gate.fileno())
+        gate.close()
+        ours.settimeout(WORD_LIMIT)
+        if ours.recv(1):  # else it ended, and the terminal shows why
+            size = note(pid, account, groups)
+            _set_size(master, size)
+            ours.send(b"1")
     except BaseException:
         os.close(master)
         raise
     finally:
         os.close(slave)
+        ours.close()
+        gate.close()
     return Terminal(master, pid, size)

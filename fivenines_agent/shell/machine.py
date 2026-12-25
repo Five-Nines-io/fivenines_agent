@@ -1,0 +1,74 @@
+"""Where things are on this machine, and its log. For the programs that load no
+cryptography too (`cleaner.py`).
+"""
+
+import os
+import pwd
+import socket
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from fivenines_agent.shell.files import Unusable, read_file, read_mark
+
+
+def log(text: str) -> None:
+    """One line of the system log. Whatever `text` holds, it stays one line."""
+    safe = "".join(c if c.isprintable() else " " for c in text)
+    line = safe.encode("ascii", "backslashreplace")[:2000]
+    try:
+        os.write(2, b"fivenines-shell: " + line + b"\n")
+    except OSError:
+        pass  # a full disk ends no session
+
+
+@dataclass(frozen=True)
+class Machine:
+    """Where things are. The caller says it: a test gives its own directory, and
+    no variable of the environment changes any of it."""
+
+    top: str = "/"
+    root: int = 0
+    settings: str = "/etc/fivenines_shell"
+    run: str = "/run/fivenines-shell"
+    machine_id: str = "/etc/machine-id"
+    product_uuid: str = "/sys/class/dmi/id/product_uuid"
+    shadow: str = "/etc/shadow"
+    languages: tuple[str, ...] = ("/etc/locale.conf", "/etc/default/locale")
+    locks: str = "/proc/locks"
+    package_locks: tuple[str, ...] = (
+        "/var/lib/dpkg/lock-frontend",
+        "/var/lib/dpkg/lock",
+        "/var/lib/rpm/.rpm.lock",
+        "/usr/lib/sysimage/rpm/.rpm.lock",
+    )
+    agent: str = "fivenines"
+    user: Callable[[str], pwd.struct_passwd] = pwd.getpwnam
+    host_name: Callable[[], str] = socket.gethostname
+    date: Callable[[], float] = time.time
+
+    def file(self, name: str) -> str:
+        return os.path.join(self.settings, name)
+
+    def read(self, name: str, private: bool = False) -> bytes | None:
+        return read_file(self.file(name), self.top, self.root, private)
+
+    def is_off(self) -> bool:
+        """The mark that `off` leaves, whatever it is made of. One that cannot be
+        looked at is not "on"."""
+        path = self.file("off")
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return False
+        except OSError as error:
+            raise Unusable(f"{path} cannot be read ({error.strerror})") from None
+        return True
+
+    def marks(self) -> dict[str, str]:
+        """What tells this machine from a copy of it."""
+        found = {
+            "machine_id": read_mark(self.machine_id),
+            "product_uuid": read_mark(self.product_uuid),
+        }
+        return {name: value for name, value in found.items() if value is not None}

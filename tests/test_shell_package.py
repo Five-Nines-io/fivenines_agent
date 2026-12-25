@@ -18,7 +18,17 @@ if sys.platform != "linux":  # the protocol alone loads there
         name
         for name in MODULES
         if name
-        not in ("kernel", "opening", "places", "processes", "program", "running")
+        not in (
+            "cleaner",
+            "kernel",
+            "machine",
+            "opening",
+            "packages",
+            "places",
+            "processes",
+            "program",
+            "running",
+        )
         + ("settings", "terminal", "wayback")
     ]
 

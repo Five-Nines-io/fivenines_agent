@@ -1,0 +1,26 @@
+[Unit]
+Description=Five Nines remote shell, ending what a killed session left
+# One that failed leaves no unit behind.
+CollectMode=inactive-or-failed
+# It is started again for as long as it takes, whatever the number of times.
+StartLimitIntervalSec=0
+
+[Service]
+# The link of the live release, as in fivenines-shell@.service. Of many that are
+# started, one works, one waits, and the others leave at once. It has no limit: it
+# stops when nothing is left, and a program that cannot be ended costs it a look
+# every 30 seconds. When a place cannot be emptied or a socket cannot be taken away
+# it fails after ten minutes, an hour at the latest, and is started again: an update
+# can have corrected it since.
+ExecStart=/opt/fivenines/fivenines_agent shell reap %i
+WorkingDirectory=/
+Environment=OPENSSL_CONF=/dev/null
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+Restart=on-failure
+RestartSec=10
+# 2: it could not begin, and the next session or opening asks for one. It is also
+# what a release says that does not know the word, when an update was taken back:
+# it is not started every ten seconds then.
+RestartPreventExitStatus=2

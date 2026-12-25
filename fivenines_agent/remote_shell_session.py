@@ -64,9 +64,11 @@ PATIENCE_SENDING = 60
 TLS_MAX_BYTES = 1 << 20
 TLS_GIVES_BACK = 1 + 3
 
-# Messages waiting for the relay to read them, in bytes. The root side has at
-# most 256 KB and 1 MB on their way: past these it does not keep its word.
-WAITING_MAX = {MACHINE: 1 << 19, RECORDING: 1 << 21}
+# Messages waiting for the relay to read them, in bytes: past these the root side
+# does not keep its word. It has at most 256 KB of the session on their way. Of the
+# recording it keeps at most 3,650,000 bytes, and sends them all again on a new
+# connection, 3,650,514 with their heads and the end.
+WAITING_MAX = {MACHINE: 1 << 19, RECORDING: 1 << 22}
 
 GOODBYE = 10  # to send what waits, then close
 JOIN_TIMEOUT = 10  # to reach the root side

@@ -3,21 +3,21 @@ again after a restart. The directory and the names are a frozen form: the
 agent lists them, and can be one version older or newer.
 """
 
+import contextlib
 import errno
 import fcntl
 import os
 import socket
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
 
 from fivenines_agent.shell.files import Unusable, open_directory
-from fivenines_agent.shell.settings import Machine
+from fivenines_agent.shell.machine import Machine
 
 WAIT_TRIES, WAIT_EACH = 100, 0.01
 
 
-@contextmanager
+@contextlib.contextmanager
 def _sessions(machine: Machine) -> Iterator[int]:
     """The directory, locked: root's, and the agent's account may list it."""
     path = os.path.join(machine.run, "sessions")
@@ -69,6 +69,21 @@ def is_open(machine: Machine, session: str) -> bool:
         return _answers(directory, session + ".sock")
 
 
+def sweep(machine: Machine) -> None:
+    """Takes away the sockets of the sessions that were killed. One that cannot be
+    taken away raises its error when all the others had their turn."""
+    failed: OSError | None = None
+    with _sessions(machine) as directory:
+        for name in os.listdir(directory):
+            try:
+                if name.endswith(".sock") and not _answers(directory, name):
+                    os.unlink(name, dir_fd=directory)
+            except OSError as error:
+                failed = error
+    if failed:
+        raise failed
+
+
 class WayBack:
     def __init__(self, machine: Machine, session: str) -> None:
         self._name = session + ".sock"
@@ -118,6 +133,6 @@ class WayBack:
                 self._listener.close()
                 os.unlink(self._name, dir_fd=directory)
         except (OSError, KeyError, Unusable):
-            pass  # it refuses: the next one of this name takes it away
+            pass  # it refuses: the cleaner takes it away, or the next one of its name
         finally:
             self._listener.close()

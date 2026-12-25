@@ -3,16 +3,75 @@
 import json
 import os
 import pwd
+import time
 
 from fivenines_agent.shell import local
 from fivenines_agent.shell.forms import write_key_line
-from fivenines_agent.shell.settings import Machine, write_identity
+from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.settings import write_identity
 from tests import remote_shell_reference as reference
 
 RECORDING_KEY = write_key_line(reference.point(reference.RECIPIENT), "x").split()[0]
 MARKS = {"machine_id": "3f" * 16, "product_uuid": "4c4c4544-0042-3510-8052-b4c04f"}
 DAY = 86_400
 SESSION_RAW = bytes.fromhex(reference.SESSION.replace("-", ""))
+
+
+# What apt does when the terminal of its person closes: it goes on.
+WORKS = """
+import fcntl, os, signal, sys, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+held = open(sys.argv[1], sys.argv[2])
+getattr(fcntl, sys.argv[3])(held, fcntl.LOCK_EX if sys.argv[2] != "r" or
+    sys.argv[3] == "flock" else fcntl.LOCK_SH)
+daemon = 0
+if os.path.exists(sys.argv[1] + ".daemon"):
+    daemon = int(os.popen("setsid sleep 60 > /dev/null 2>&1 & echo $!").read())
+print(f"pid={os.getpid()}=", flush=True)
+until = time.monotonic() + 60  # a test that failed never says it
+while not os.path.exists(sys.argv[1] + ".go") and time.monotonic() < until:
+    if os.path.exists(sys.argv[1] + ".say"):
+        print("said while" + " it works", flush=True)
+        os.unlink(sys.argv[1] + ".say")
+    time.sleep(0.01)
+while os.path.exists(sys.argv[1] + ".after"):
+    held.close()  # and it works on, without the lock
+    time.sleep(0.01)
+if os.path.exists(sys.argv[1] + ".more"):
+    print("more" * 50_000, flush=True)  # over what a terminal keeps
+if daemon:  # as the script of a package that stops what it started
+    os.kill(daemon, signal.SIGTERM)
+    while os.path.exists(f"/proc/{daemon}"):
+        time.sleep(0.01)
+print("all is set" + " up", flush=True)
+open(sys.argv[1] + ".done", "w").close()
+"""
+
+
+class EndlessTable:
+    """The kernel's table of locks when it is very long: as slow to read, and its
+    end never comes."""
+
+    def __init__(self, *_, **__):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def read(self, _):
+        time.sleep(0.001)
+        return b"1: POSIX  ADVISORY  WRITE 4194305 fe:01:7 0 EOF\n" * 80
+
+
+def endless(monkeypatch, module):
+    def opens(path, *how, **more):
+        there = EndlessTable if path == "/proc/locks" else open
+        return there(path, *how, **more)
+
+    monkeypatch.setattr(module, "open", opens, raising=False)
 
 
 class FakeMachine:
@@ -35,6 +94,7 @@ class FakeMachine:
             product_uuid=self.path("sys/product_uuid"),
             shadow=self.path("etc/shadow"),
             languages=(self.path("etc/locale.conf"), self.path("etc/default/locale")),
+            package_locks=(self.path("etc/lock-frontend"),),
             user=self._user,
             host_name=lambda: "Web-1.",
             date=lambda: self.day * DAY + 1.0,
@@ -57,6 +117,22 @@ class FakeMachine:
         with open(self.path(name), "wb") as f:
             f.write(data)
         os.chmod(self.path(name), mode)
+
+    def locks_of_the_kernel(self, *pids):
+        """Its own table, whole, in a file: read until it names each of them. One
+        reading can leave out a lock that is held, on a computer that is busy."""
+        until, said = time.monotonic() + 20, b""
+        while not all(b" %d " % pid in said for pid in pids):
+            assert time.monotonic() < until, said
+            with open("/proc/locks", "rb") as f:
+                said = f.read()
+        self.write("etc/locks", said)
+        return self.path("etc/locks")
+
+    def reads_locks_of_the_kernel(self, *pids):
+        """For a test that counts on one reading of the program."""
+        locks = self.locks_of_the_kernel(*pids)
+        object.__setattr__(self.machine, "locks", locks)
 
     def config(self, **more):
         said = {

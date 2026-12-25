@@ -18,6 +18,10 @@ DIAL_EVERY = 1.0  # each connection that comes back is written in the recording
 WORDS_LIMIT = 10.0  # for the agent to take what is left for a page that is over
 STOP_LIMIT = 10.0  # for the end of the recording to leave, after a TERM
 
+# What our server says of an end that leaves the person trusted. For any other
+# word, one that we do not know included, nothing of the session goes on.
+TRUSTED = ("ended", "host_deleted", "plan", "server_unreachable")
+
 ENDED, ENDED_BY_US, NOT_WRITTEN, NEVER_CAME = 1000, 4003, 4004, 4005
 # A message that is not allowed, or too big. Others below 4000 are drops.
 BROKEN = (1008, 1009)
@@ -50,6 +54,9 @@ class Relayed:
         self._session = session
         self._say = say
         self.leave_at = self._words_until = NEVER  # `leave_at`: after a TERM
+        # Whether nothing of the session may go on after its end, not even a
+        # package manager at work.
+        self.all_at_once = False
         # The request came on the first one, which is up then.
         self._machine = _Side(True, NEVER)
         self._recording = _Side(False, now)
@@ -117,6 +124,8 @@ class Relayed:
             # works or we hang up. We ask once.
             return
         final = not is_drop(code)
+        if code == ENDED_BY_US and reason not in TRUSTED:
+            self.all_at_once = True
         # A session that is ended by our server still sends its recording.
         side.done = final and (which == MACHINE or code != ENDED_BY_US)
         self._down(now, which)
@@ -156,6 +165,7 @@ class Relayed:
     def stop(self, now: float, reason: int) -> None:
         """A TERM: the session ends, and we leave soon, whatever is left."""
         self.leave_at = min(self.leave_at, now + STOP_LIMIT)
+        self.all_at_once = True
         if self._session.reason is None:
             self._session.end(now, reason)
 

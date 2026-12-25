@@ -3,6 +3,7 @@
 root side is what the test says, message by message."""
 
 import asyncio
+import os
 import shutil
 import socket
 import ssl
@@ -23,6 +24,7 @@ from fivenines_agent import remote_shell_session as session_module
 from fivenines_agent.remote_shell import LineState, Settings
 from fivenines_agent.remote_shell_relay import Worker
 from fivenines_agent.remote_shell_session import Pace, Sessions
+from fivenines_agent.shell.storage import STORED, Storage
 from tests import remote_shell_fakes as fakes
 
 RINGING = fakes.RAILS["collect"]["config_ringing"]["remote_shell"]
@@ -639,7 +641,7 @@ def slow_relay(monkeypatch):
     monkeypatch.setattr(relay_module.Link, "send", full)
 
 
-@pytest.mark.parametrize("which, most", [(MACHINE, 1 << 19), (RECORDING, 1 << 21)])
+@pytest.mark.parametrize("which, most", [(MACHINE, 1 << 19), (RECORDING, 1 << 22)])
 def test_a_relay_that_reads_nothing_costs_a_bounded_memory(
     certificate, monkeypatch, which, most
 ):
@@ -658,6 +660,46 @@ def test_a_relay_that_reads_nothing_costs_a_bounded_memory(
         for _ in range(3):
             root.carry(message)
         assert await root.lost(which) == (1006, "")
+
+    play(certificate, scenario)
+
+
+def test_a_relay_that_reads_late_gets_the_whole_recording(certificate, monkeypatch):
+    """All that the root side may keep, on a connection that reads nothing, then
+    again on the next one."""
+    kept, file, reads, given = Storage(), os.urandom(fakes.KEPT), asyncio.Event(), []
+    kept.add(0.0, file)
+    kept.finish(1)
+    send, give = relay_module.Link.send, session_module.Wire.send
+
+    async def late(link, message):
+        await reads.wait()
+        await send(link, message)
+
+    monkeypatch.setattr(relay_module.Link, "send", late)
+    monkeypatch.setattr(
+        session_module.Wire, "send", lambda *a: given.append(a[1]) or give(*a)
+    )
+
+    async def scenario(world):
+        root = await world.started()
+        for count in 1, 2:
+            given.clear()
+            await root.dial(RECORDING)
+            messages = kept.read(bytes([STORED]) + bytes(8))
+            for message in messages:
+                root.carry(message)
+            await eventually(lambda: len(given) == len(messages))
+            await asyncio.sleep(0.1)
+            link = await world.link(count)
+            assert link.state.name == "OPEN"
+            if count == 1:
+                link.transport.abort()
+                assert await root.lost(RECORDING) == (1006, "")
+                kept.lost()
+        reads.set()
+        assert [await link.recv() for _ in messages] == messages
+        assert b"".join(message[9:] for message in messages[:-1]) == file
 
     play(certificate, scenario)
 
@@ -1187,7 +1229,7 @@ def test_the_limits_of_a_session():
     """As they ship: the tests shorten them."""
     assert session_module.TLS_MAX_BYTES == 1024 * 1024
     assert session_module.TLS_GIVES_BACK == 4
-    assert session_module.WAITING_MAX == {1: 512 * 1024, 2: 2048 * 1024}
+    assert session_module.WAITING_MAX == {1: 512 * 1024, 2: 4096 * 1024}
     assert session_module.GOODBYE == session_module.JOIN_TIMEOUT == 10
     assert session_module.IDLE == 60
     assert (session_module.SESSIONS_MAX, session_module.STARTS_MAX) == (10, 64)

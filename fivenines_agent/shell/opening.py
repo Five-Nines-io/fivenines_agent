@@ -1,17 +1,19 @@
 """From the agent's `start` to a request that is accepted, or to why it is not.
 
-Like `Session`, it opens no connection and waits for nothing: messages come in
-with the time, and what to send is in `to_agent`. It reads root's files, at the
-moment the protocol says, and writes in the system log what root can act on.
+Like `Session`, it opens no connection: messages come in with the time, and what to
+send is in `to_agent`. It waits for a place, a little over 2 seconds at most, and for
+the locks of the places and of the sockets. It reads root's files, at the moment the
+protocol says, and writes in the system log what root can act on.
 """
 
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from fivenines_agent.shell import local
+from fivenines_agent.shell import cleaner, local
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import Fault, fingerprint
 from fivenines_agent.shell.handshake import (
@@ -20,9 +22,9 @@ from fivenines_agent.shell.handshake import (
     cut_request,
     refusal,
 )
-from fivenines_agent.shell.places import Place, Places
+from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.places import Count, Place, Places
 from fivenines_agent.shell.settings import (
-    Machine,
     Settings,
     read_identity,
     read_people,
@@ -35,7 +37,8 @@ from fivenines_agent.shell.webauthn import Refused
 NEVER = float("inf")
 FIRST_LIMIT = 10.0  # for the agent's first message
 DIAL_LIMIT = 120.0  # for the connection to the relay
-REQUEST_LIMIT = 120.0  # for the person, from the hello
+REQUEST_LIMIT = 120.0  # for the person, from the connection
+ROOM_LIMIT, ROOM_EVERY = 2.0, 0.05  # for a place that a killed session left
 
 SHELL_OFF, KEY_REMOVED, MACHINE_STOPPING = 7, 8, 11
 
@@ -79,11 +82,11 @@ def _said(error: Exception) -> tuple[str, str]:
 def why_stopped(machine: Machine, key: str) -> int:
     """What a TERM means. It does not say: `off` and `remove` write their file
     first and signal after, so root's files do. `key` is a fingerprint."""
-    if machine.is_off():
-        return SHELL_OFF
     try:
+        if machine.is_off():
+            return SHELL_OFF
         people, _ = read_people(machine)
-    except Unusable:
+    except (Unusable, OSError):
         return MACHINE_STOPPING
     if key not in {fingerprint(one.point) for one in people}:
         return KEY_REMOVED
@@ -172,7 +175,7 @@ class Opening:
         would take the place of the one it has."""
         try:
             opened = is_open(self._machine, self._session)
-        except (Unusable, OSError):
+        except (Unusable, OSError, KeyError):
             opened = False  # it cannot be told: the page hears of it at the hello
         if opened:
             self.to_agent.append(local.hang_up(local.MACHINE, 1000, "already_open"))
@@ -184,10 +187,13 @@ class Opening:
         """A TERM came before a request was accepted."""
         if self.over or self.accepted:
             return
-        if self._ready and self._machine.is_off():
-            self._refuse("off", "the shell was turned off")
-        elif self._ready:
-            self._refuse("error", "this program was told to stop")
+        if self._ready:
+            try:
+                word = "off" if self._machine.is_off() else "error"
+            except Unusable:
+                word = "error"
+            why = "the shell was turned off" if word == "off" else None
+            self._refuse(word, why or "this program was told to stop")
         else:
             if self._session:
                 self.to_agent.append(local.hang_up(local.MACHINE, 1000, "stopping"))
@@ -226,9 +232,8 @@ class Opening:
                 f"{changed} is not the one the machine's key was made with: this "
                 "machine is a copy (`fivenines_agent shell on` makes a key of its own)",
             )
-        places = Places(machine.run, machine.top, machine.root)
-        if not places.has_room(settings.max_sessions):
-            raise Stop("busy", self._busy(settings))
+        places = Places(machine.run, machine.top, machine.root, self._log)
+        self._find_room(places, settings.max_sessions)
         offer = Offer(
             identity,
             self._session,
@@ -243,9 +248,34 @@ class Opening:
     def _off(self) -> Stop:
         return Stop("off", f"root turned the shell off ({self._machine.file('off')})")
 
+    def _find_room(self, places: Places, most: int) -> None:
+        """Nothing is ended here: a place that a killed session left is the cleaner's,
+        and systemd is asked for one each time. With room, only the answer to that is
+        waited for, and whatever becomes of the cleaner, the session opens."""
+        until = time.monotonic() + ROOM_LIMIT
+        count, asked = places.count(), True
+        if count.left:
+            asked = cleaner.ask(ROOM_LIMIT)
+            if not asked:
+                self._log("what a killed session left: no cleaner could be started")
+            count = places.count()
+        while count.left and count.taken >= most and time.monotonic() < until:
+            time.sleep(ROOM_EVERY)
+            count = places.count()
+        if count.taken >= most:
+            raise self._full(count, asked)
+
     @staticmethod
-    def _busy(settings: Settings) -> str:
-        return f"{settings.max_sessions} sessions are open already (max_sessions)"
+    def _full(count: Count, asked: bool = True) -> Stop:
+        """`cleaning` when it is worth to try again in a few seconds."""
+        if not count.left:
+            why = f"{count.taken} sessions are open already (max_sessions)"
+            return Stop("busy", why)
+        why = f"killed sessions left {count.left} of the {count.taken} places taken"
+        if asked and count.late < count.left:
+            return Stop("cleaning", f"{why}, and they are being ended")
+        look = "systemctl status 'fivenines-shell-reap@*'"
+        return Stop("not_cleaned", f"{why}, and they do not end (`{look}`)")
 
     # --- the request ------------------------------------------------------------
 
@@ -262,11 +292,11 @@ class Opening:
         try:
             place = ready.places.take(ready.settings.max_sessions, os.getpid(), key)
             if place is None:
-                raise Stop("busy", self._busy(ready.settings))
+                raise self._full(ready.places.count())
             opened = self._accept(ready.offer, message)
             place.add(user=opened.account.user)
             way_back = WayBack(self._machine, self._session)
-        except (Stop, Refused, Unusable, OSError) as error:
+        except (Stop, Refused, Unusable, OSError, KeyError) as error:
             if place:
                 place.leave()
             self._refuse(*_said(error), f" (the key SHA256:{key})")

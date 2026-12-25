@@ -15,7 +15,15 @@ if sys.platform != "linux":
     pytest.skip("the remote shell is for Linux", allow_module_level=True)
 
 from fivenines_agent import __main__ as entry
-from fivenines_agent.shell import kernel, link, local, opening, program, rehearse
+from fivenines_agent.shell import (
+    cleaner,
+    kernel,
+    link,
+    local,
+    opening,
+    program,
+    rehearse,
+)
 from tests import remote_shell_reference as reference
 from tests.shell_machine import FakeMachine, connected, request_for, start
 
@@ -155,6 +163,39 @@ def test_many_terms_block_nothing(fake):
     assert agent.lines == ["session (none): this program was told to stop"]
 
 
+def test_a_close_behind_a_socket_that_was_full():
+    """The smallest messages, as many as the page sends before it waits for us: one
+    socket does not hold them. The agent writes the others once we have read."""
+    ours, theirs = socket.socketpair()
+    theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 106_496)  # Linux's own size
+    theirs.setblocking(False)
+    end, heard = link.Link(ours), []
+    left = [local.pack(b"\x10" + bytes(152))] * (65_536 // 153) + [b"\x11\0\0\0\0"]
+    for is_full in True, False:
+        try:
+            while left:
+                theirs.send(left[0])
+                del left[0]
+        except BlockingIOError:
+            pass
+        assert bool(left) == is_full
+        heard += end.heard()
+    assert heard[-1] == b"\x11" and len(heard) == 429
+    ours.close()
+    theirs.close()
+
+
+def test_one_that_never_stops_writing_keeps_nobody(monkeypatch):
+    monkeypatch.setattr(link, "READS_MOST", 2)
+    ours, theirs = socket.socketpair()
+    theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 200_000)
+    theirs.sendall(local.pack(b"\x10" + bytes(49_999)) * 3)
+    end = link.Link(ours)
+    assert [len(end.heard()) for _ in range(3)] == [2, 1, 0]
+    ours.close()
+    theirs.close()
+
+
 def test_a_term_behind_many_children_is_heard():
     """Its socket is full of them: the word of the TERM does not fit."""
     wake = link.Wake()
@@ -259,6 +300,8 @@ def put_back(monkeypatch):
     os.umask(mask)
     signal.signal(signal.SIGTERM, term)
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def test_serve(fake, put_back):
@@ -271,6 +314,8 @@ def test_serve(fake, put_back):
     assert isinstance(sys.meta_path[0], rehearse.NoMoreImports)
     assert signal.getsignal(signal.SIGTERM).__name__ == "stop"
     assert signal.getsignal(signal.SIGCHLD).__name__ == "child"
+    for number in (signal.SIGHUP, signal.SIGINT):  # a TERM is how it is stopped
+        assert signal.getsignal(number) == signal.SIG_IGN
     with pytest.raises(ImportError, match="no import is allowed"):
         importlib.import_module("this")
     assert lines[-1] == "a late import was refused: this"
@@ -322,7 +367,7 @@ def test_the_command_line(monkeypatch, capsys):
     )
     assert program.main(["session"]) == program.main(["session", "0-12-0"]) == 0
     assert calls[0][0] == 3 and calls[0][1].top == "/" and calls[0][1].root == 0
-    for wrong in ([], ["x"], ["session", "a", "b"]):
+    for wrong in ([], ["x"], ["session", "a", "b"], ["reap"]):
         assert program.main(wrong) == 2
         assert "usage" in capsys.readouterr().err
     assert len(calls) == 2
@@ -337,6 +382,11 @@ def test_the_agent_starts_it_before_anything_else(monkeypatch):
     assert ended.value.code == 1 and os.environ == entry.SHELL_ENVIRONMENT
     # Nothing of the caller, and an OpenSSL that reads no settings of a stranger.
     assert os.environ["OPENSSL_CONF"] == "/dev/null"
+    monkeypatch.setattr(cleaner, "main", lambda arguments: arguments)
+    monkeypatch.setattr(sys, "argv", ["agent", "shell", "reap", "0-12-0"])
+    with pytest.raises(SystemExit) as ended:
+        entry.start()
+    assert ended.value.code == ["reap", "0-12-0"]
 
 
 # --- in a fresh interpreter -------------------------------------------------------------

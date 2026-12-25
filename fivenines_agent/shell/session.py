@@ -60,6 +60,8 @@ TYPING_MOST = TYPING_WAITS + 65_536
 # What was displayed, and the sealed file: the first of the two that is reached.
 SHOWN_WARN, SHOWN_MAX = 400_000_000, 500_000_000
 FILE_WARN, FILE_MAX = 1_500_000_000, 1_900_000_000
+LAST_MOST = 8 << 20  # shown after the end: what is full then still has room for it
+LAST_TRY = 1200.0  # to store the recording, from the end, whatever came between
 CHARACTER_MAX = 4  # bytes, in UTF-8
 NEAR_LIMIT = (
     b"\r\n[fivenines] The recording of this session is almost full. "
@@ -95,8 +97,11 @@ class Session:
         self.to_store: list[bytes] = []
         self.to_terminal = bytearray()
         self.size: tuple[int, int] = (80, 24)
-        self.reason: int | None = None  # why it ended: the terminal is closed then
+        self.reason: int | None = None  # why it ended: nothing is typed any more
         self.recording_hash = ""  # once it is sealed
+        self._last = 0  # shown after the end, and recorded
+        self._left_out = False  # what came last was not
+        self._last_try = NEVER
         self.page_over = False  # nothing more to say to the page: hang up
         self.store_over = False  # the server that stores broke the protocol
 
@@ -166,18 +171,19 @@ class Session:
     @property
     def store_until(self) -> float:
         """When to stop trying to store what is left, once the session ended."""
-        return self._ended_at + STORE_AFTER_END
+        if self._text is not None and not self.recording_hash:
+            return self._last_try  # a package manager still shows what it does
+        return min(self._ended_at + STORE_AFTER_END, self._last_try)
 
     def next_time(self) -> float:
         """When `tick` has something to do, if nothing arrives before."""
-        if self.page_over:
-            return NEVER
-        if self._sending.over:
-            return self._closed_at + CLOSE_LIMIT
-        times = [at for at, _ in self._limits()]
-        return min(
-            *times, self._keepalive_at, self._ack_at, self._sign_at, self._chunk_at
-        )
+        times = [self._sign_at, self._chunk_at]
+        if not self._sending.over:
+            times += [at for at, _ in self._limits()]
+            times += [self._keepalive_at, self._ack_at]
+        elif not self.page_over:
+            times.append(self._closed_at + CLOSE_LIMIT)
+        return min(times)
 
     # --- the time ---------------------------------------------------------------
 
@@ -232,6 +238,10 @@ class Session:
 
     def tick(self, now: float) -> None:
         self._look(now)
+        if self._text is not None and now >= self._sign_at:
+            self._sign_at = now + SIGN_EVERY
+            self._text.sign(now)
+        self._record(now)
         if self._sending.over:
             return
         if now >= self._keepalive_at:
@@ -241,10 +251,6 @@ class Session:
             idle = max(0, int(self._idle_limit - idle_from))
             self.to_page += self._sending.keepalive(now, idle, left)
             self._clock.keepalive(now, left)
-        if self._text is not None and now >= self._sign_at:
-            self._sign_at = now + SIGN_EVERY
-            self._text.sign(now)
-        self._record(now)
         self._acknowledge(now)
 
     # --- the end ------------------------------------------------------------------
@@ -253,23 +259,36 @@ class Session:
         """Nothing is typed any more. The recording waits for its last output."""
         self._say_size(now)  # the last one may still wait for room in the store
         self.reason, self._ended_at = reason, now
-        self._sign_at = NEVER
+        self._last_try = now + LAST_TRY
         self.to_terminal.clear()
         if self._text is None:
             self.to_store += self._storage.finish(reason)
 
-    def last_output(self, now: float, data: bytes) -> None:
-        """What the terminal still held at the end: the page has its `close`."""
+    def last_output(self, now: float, data: bytes, whole: bool = True) -> None:
+        """What the terminal shows after the end: the page has its `close`.
+
+        Not `whole`: a package manager is at work, which would wait for ever if
+        nobody read it. What there is no room for is left out, and the recording
+        says so."""
         check_output(data)
         if self.reason is None or self._text is None or self.recording_hash:
             raise ValueError("not the time of the last output")
-        self._text.output(now, data)
+        if not whole and self._last + len(data) > LAST_MOST:
+            self._last = LAST_MOST  # full from now on, for a shorter one too
+        room = self._last < LAST_MOST and not self._store_is_full
+        if whole or room:
+            self._last += len(data)
+            self._text.output(now, data)
+        elif not self._left_out:
+            self._text.left_out(now)
+        self._left_out = not (whole or room)
         self._record(now)
 
     def seal(self, now: float) -> None:
         """Nobody can show anything more: the recording ends, once."""
         if self.reason is None or self._text is None or self.recording_hash:
             return
+        self._ended_at, self._sign_at = now, NEVER
         self.recording_hash = self._text.end(now)
         self._record(now)
         self.to_store += self._storage.finish(self.reason)

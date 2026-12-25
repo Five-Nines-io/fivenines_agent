@@ -204,8 +204,11 @@ signature counter is ignored too: a synced passkey sends 0, and the nonce alread
 for one hello only. **A hello takes one request**: whatever the answer, its nonce and its `once_key`
 are never used again.
 
-**The other words.** In place of the hello: `off`, `no_key`, `machine_changed`, `busy`, `error`. After a
-request: `timeout` (none came in 120 seconds), `account`, `busy`, `error`. A recording that cannot start is
+**The other words.** In place of the hello: `off`, `no_key`, `machine_changed`, `busy`, `cleaning`,
+`not_cleaned`, `error`. After a request: `timeout` (none came in 120 seconds), `account`, `busy`, `cleaning`,
+`not_cleaned`, `error`. `busy`: every place is a session that is open. The other two: a session that was killed
+left a place, and the machine ends what still runs of it. `cleaning`: another try in a few seconds can pass.
+`not_cleaned`: it lasts for more than a minute, or it could not be started. A recording that cannot start is
 `close` 9, since the machine's first frame leaves before it. A page that does not know a word says that the shell
 could not be opened, without the word: a refusal is not signed, and the servers between could have written it.
 
@@ -259,9 +262,11 @@ the zeros and their number.
   has all the bytes that the page got. It has more when the page did not get them all: what was sent and never
   arrived, a window at most (section 8), the output that waited when a `close` left at once, and what the terminal
   still held then. A character that is cut where the page stops is a U+FFFD on the page, and whole in the recording if the terminal gave its end.
-- **The machine puts one text of its own in the output**, once: the recording is almost full (`near_limit`, section 9).
-  When a read cut a character, it waits for the end of that one, at most 3 more bytes. It can still cut a color or
-  cursor sequence, or a character that follows bytes that are none: that one is lost, on the page as in the recording.
+- **The machine puts two texts of its own in the output**, each once: the first lines, before anything of the shell,
+  which say that the session is recorded and that all that is started there ends with it, and, later, that the
+  recording is almost full (`near_limit`, section 9). When a read cut a character, that second one waits for its end,
+  at most 3 more bytes. It can still cut a color or cursor sequence, or a character that follows bytes that are none:
+  that one is lost, on the page as in the recording.
 - **`typed` and `answer` both reach the program.** Only `typed` and `stay` count as a person for the idle
   limit. The page tells them apart.
 - **One clock, the machine's.** The page counts down between two keepalives, and takes each new one as it
@@ -339,7 +344,8 @@ It brings the frames across a connection that drops. It knows nothing of what is
   (section 10). So nothing that a person types runs with an output that nobody would record.
 - **When the session ends, for any reason, the typing that still waits is thrown away**, never given to the terminal.
   The machine then ends the programs, reads what the terminal still holds, and only then ends the recording. A program
-  that the kernel does not let go is waited for 2 seconds, no more.
+  that the kernel does not let go is waited for 2 seconds, no more. A package manager at work may finish first
+  (section 10).
 - **The page acknowledges output once the terminal has drawn it**, and at the latest when a message arrives 60
   seconds or more after that output, drawn or not.
 
@@ -367,13 +373,14 @@ millisecond from the start of the session, then subtracted, so that the errors d
 |---|---|
 | `o` | output. A character cut between two reads waits for its end; bytes that are not UTF-8 become U+FFFD, as in the page (section 7) |
 | `r` | the new size, `COLUMNSxROWS`, when it is not the one before |
-| `m` | a mark: `connection_lost`, `connection_back` or `near_limit` |
+| `m` | a mark: `connection_lost`, `connection_back`, `near_limit`, or `output_left_out` (section 10: what came next after the end had no room). A reader shows one it does not know as it is |
 | `s` | the lasting key's signature, 64 bytes, of `label \|\| SHA-256(every byte of the file before this line)`, the line feeds and the earlier `s` lines included |
 
 An `s` line comes every 5 minutes under the label `recording`, and **the last line of the file is one under
 the label `recording-end`**. Without the second label, a file cut right after a signature would look whole.
 **A file holds 1,000 `s` lines at most**, the last one included, since each costs its reader a check; one more is
-`changed`. The longest session, a day, makes 289 at most.
+`changed`. The longest session, a day, makes 291 at most: one each 5 minutes, two more while a package manager
+finishes (section 10), and the last one.
 
 A reader is given three things: the file, the session it asked for, and the machine's fingerprint **from elsewhere**
 than the file. Without the fingerprint it can still read, but the file alone does not say who made it. It answers:
@@ -435,10 +442,24 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
 - A chunk leaves at the latest 5 seconds after the first of its text.
 - **What a crash of the machine loses**: up to 5 seconds of text not sealed yet, and what was sealed and not stored,
   which is 180 seconds at most, and 1,048,576 bytes at most, plus what one read of the terminal makes (under 200,000
-  bytes), and at the end what the terminal still held (one read more). When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
+  bytes), and what the terminal held when the shell ended by itself, when the session ended, then once its programs
+  had ended (four reads at most for each): 3,650,000 bytes at most in all.
+  When only the root-side program is killed, the same is lost, less the bytes already on their way, which can
   still be stored. The text stored since the last signature, 5 minutes at most, can be read but is not proven.
   Once the session has ended, the machine goes on trying to store what is left for 600 seconds: a crash in that time
   can lose more than 180 seconds of it, within the same bytes.
+- **After the `close`, a package manager may finish**, 600 seconds at most: stopped in the middle of its work, it
+  leaves the machine half configured. Nobody types any more, but the recording goes on with what the terminal shows,
+  and its last chunk comes only then. The 600 seconds above count from that chunk. **From the end of the session to the
+  last try to store, 1,200 seconds at most, whatever drops or starts again in between.** What the terminal held when
+  the session ended is recorded whole (131,072 bytes at most), whatever room there is, and so is what it still holds
+  once the programs have ended. Of the output between the two, the text over 8 MiB, counted from the end of the
+  session, or that comes while 1,048,576 bytes wait for their `stored`, is read and thrown away, under one mark
+  `output_left_out` each time it begins (a character that is cut there is a U+FFFD, before the mark): a program that
+  nobody reads would wait, and be stopped after all. Nothing is waited for when the machine stops, the key is
+  removed, the shell is turned off, or our server does not say that it ended the session for the person. **Once a
+  session has ended, a right that is taken away may not shorten these 600 seconds**; `off` and `remove` always end
+  what is still at work.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says

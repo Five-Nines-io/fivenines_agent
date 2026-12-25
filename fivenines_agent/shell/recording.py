@@ -22,7 +22,7 @@ from fivenines_agent.shell.signing import sign
 
 MAGIC = b"FNSHELL1"
 MORE, LAST = 0x01, 0x02
-MARKS = ("connection_lost", "connection_back", "near_limit")
+MARKS = ("connection_lost", "connection_back", "near_limit", "output_left_out")
 SUITE = hpke.Suite(hpke.KEM.P256, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
 
 
@@ -115,6 +115,16 @@ class Text:
             raise ValueError("not a mark")
         self._event(now, "m", word)
 
+    def _cut(self, now: float) -> None:
+        """What a character that is not whole shows, now that its end is not read."""
+        if rest := self._characters.read(b"", last=True):
+            self._event(now, "o", rest)
+
+    def left_out(self, now: float) -> None:
+        """The two sides of what is missing never make one character."""
+        self._cut(now)
+        self.mark(now, "output_left_out")
+
     def _sign(self, now: float, label: bytes) -> None:
         signature = sign(self._identity, label + self._hash.digest())
         self._event(now, "s", to_base64url(signature))
@@ -124,9 +134,7 @@ class Text:
 
     def end(self, now: float) -> str:
         """The last lines. The hash of the whole text, for the machine's own log."""
-        rest = self._characters.read(b"", last=True)
-        if rest:
-            self._event(now, "o", rest)
+        self._cut(now)
         self._sign(now, LABEL_RECORDING_END)
         return self._hash.hexdigest()
 
