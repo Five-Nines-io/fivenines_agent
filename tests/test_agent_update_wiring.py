@@ -218,9 +218,10 @@ def test_a_dry_run_tick_leaves_the_services_request_alone(tmp_path):
 def test_each_pass_gives_the_user_updater_a_look(_dr, enabled):
     agent = make_agent({"enabled": enabled})
     agent.update_request.apply.return_value = True
+    agent.update_request.asked = False
     agent.user_updater = MagicMock()
     run_one_tick(agent)
-    agent.user_updater.poll.assert_called_once_with(True)
+    agent.user_updater.poll.assert_called_once_with(True, asked=False)
 
 
 def test_init_starts_no_user_updater_outside_a_user_installation(tmp_path):

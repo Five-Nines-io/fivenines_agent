@@ -43,12 +43,13 @@ METRICS = QueuedPayload(b"blob", 1.0)
 
 def test_a_metrics_payload_answered_with_a_config_is_ok(monkeypatch):
     sync = _sync()
-    monkeypatch.setattr(sync, "get_conn", lambda: _conn(200, b'{"config": {"a": 1}}'))
+    body = b'{"config": {"enabled": true}}'
+    monkeypatch.setattr(sync, "get_conn", lambda: _conn(200, body))
     sync.send_metrics(METRICS)
     sync.health.metrics_sent.assert_called_once_with("ok")
     # Installed with the current request_options: the answer carries none.
     assert sync.config == {
-        "a": 1,
+        "enabled": True,
         "request_options": {"timeout": 5, "retry": 1, "retry_interval": 0},
     }
 
@@ -68,7 +69,7 @@ def test_the_startup_config_fetch_never_counts(monkeypatch):
     # and never reached either branch (sync.config stayed unchanged);
     # seam=none (_discard_conn is the synchronizer's own method);
     # no_claim=how the config is kept.
-    served = {"a": 1, "request_options": sync.config["request_options"]}
+    served = {"enabled": False, "request_options": sync.config["request_options"]}
     body = json.dumps({"config": served}).encode()
     sync._discard_conn()
     monkeypatch.setattr(sync, "get_conn", lambda: _conn(200, body))

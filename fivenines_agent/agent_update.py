@@ -238,6 +238,8 @@ class UpdateRequest:
         self._current = None
         self._known = False
         self._last_invalid = None
+        # Whether the config applied last asks for a request.
+        self.asked = False
 
     def _log_invalid_once(self, what):
         if what != self._last_invalid:
@@ -280,11 +282,17 @@ class UpdateRequest:
 
     def apply(self, config):
         """Write or remove the request for this config; True when a new
-        request was written. A config the server never sent (the agent's
-        defaults before the first fetch) changes nothing."""
-        if not isinstance(config, dict) or config.get("enabled") is None:
+        request was written. The agent's defaults, before any answer of
+        the server, change nothing: they have no agent_update. After three
+        refusals, or a config of the server without `enabled`, it is there,
+        null (Synchronizer): no request."""
+        self.asked = False
+        if not isinstance(config, dict) or (
+            config.get("enabled") is None and "agent_update" not in config
+        ):
             return False
         wanted = self.content_for(config.get("agent_update"))
+        self.asked = wanted is not None
         if not self._known:
             self._current = self._read_current()
             self._known = True
@@ -412,9 +420,10 @@ class UserUpdater:
     When asked (a new request written), and when the hourly look finds work
     (a request still there, an open journal; the first look is at the
     agent's first loop pass, so a run killed mid-way is reconciled at the
-    next start). Never while the one started last still runs, nor twice
-    within USER_UPDATER_GAP seconds. The updater takes its own lock and
-    decides everything; the agent only starts it.
+    next start). A request is work only while a config of the server asks for
+    one. Never while the one started last still runs, nor twice within
+    USER_UPDATER_GAP seconds. The updater takes its own lock and decides
+    everything; the agent only starts it.
     """
 
     def __init__(self, install, request_path, clock=time.monotonic):
@@ -425,15 +434,24 @@ class UserUpdater:
         self._clock = clock
         self._child = None
         self._wanted = False
+        self._asked = False
         self._looked_at = None
         self._started_at = None
 
     def _has_work(self):
-        return os.path.lexists(self.request_path) or user_journal_open(self.install)
+        if self._asked and os.path.lexists(self.request_path):
+            return True
+        return user_journal_open(self.install)
 
-    def poll(self, request_written=False):
-        """One look, each loop pass; True when the updater was started."""
+    def poll(self, request_written=False, asked=True):
+        """One look, each loop pass; True when the updater was started. *asked*:
+        whether a config of the server asks for an update."""
         now = self._clock()
+        if asked != self._asked:
+            # A request already there is work from now on, or no longer is.
+            self._asked = asked
+            self._wanted = False
+            self._looked_at = None
         # Reaped as soon as it ended, whatever else this pass does: never a
         # zombie left until the next request.
         if self._child is not None and self._child.poll() is not None:

@@ -488,7 +488,9 @@ class Agent:
                     if self.update_request is not None:
                         requested = self.update_request.apply(self.config)
                         if self.user_updater is not None:
-                            self.user_updater.poll(requested)
+                            self.user_updater.poll(
+                                requested, asked=self.update_request.asked
+                            )
                     if not self.config.get("enabled", False):
                         # The apt state worker schedules itself: tell it the
                         # host is off, or it keeps reading and posting.
