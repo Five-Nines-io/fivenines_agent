@@ -248,12 +248,18 @@ def _failure_class(error):
 class QueuedPayload(NamedTuple):
     """A serialize_payload blob and the time.monotonic() at which its tick
     started, from which QUEUED_MS_HEADER counts. `settled`, when set, is
-    called once its send ended, answered or given up, or once the full queue
-    dropped it unsent (uptime_checks.Link)."""
+    called once its send ended, with whether the server took it, or with None
+    once the full queue dropped it unsent (uptime_checks.Link,
+    prometheus_lookup)."""
 
     body: bytes
     waiting_since: float
-    settled: Optional[Callable[[], None]] = None
+    settled: Optional[Callable[[Optional[bool]], None]] = None
+
+
+def _has_config(response):
+    """Whether a /collect answer is the server's, not a proxy's page."""
+    return isinstance(response, dict) and isinstance(response.get("config"), dict)
 
 
 # How much of an error answer's body a log line quotes (#288): its first
@@ -597,8 +603,8 @@ class Synchronizer(Thread):
         produced by serialize_payload (metric payloads are compressed at
         enqueue time so the buffering queue stays small). *waiting_since*,
         the time.monotonic() from which QUEUED_MS_HEADER counts, adds that
-        header to each attempt. *held*, the caller's ExitStack: from an attempt
-        that was refused on, this send's lines are written once the caller
+        header to each attempt. *held*, the caller's ExitStack: once an attempt
+        is refused, the lines this send still logs are written when the caller
         leaves it.
         """
         if isinstance(data, (bytes, bytearray)):
@@ -820,17 +826,18 @@ class Synchronizer(Thread):
         waiting_since = settled = None
         if isinstance(data, QueuedPayload):
             data, waiting_since, settled = data
-        # What the answer brings is done, and a refusal counted (_post), before any
-        # line about it: a stdout nobody reads would hold this thread at the line
-        # until a stop's limit ends the agent.
+        # What the answer brings is done, and a refusal counted (_take_in; _post
+        # holds its lines), before any line about it: a stdout nobody reads would
+        # hold this thread at the line until a stop's limit ends the agent.
         with ExitStack() as held:
+            response = None
             try:
                 response = self._post(
                     "/collect", data, waiting_since=waiting_since, held=held
                 )
             finally:
                 if settled is not None:
-                    settled()
+                    settled(_has_config(response))
             held.enter_context(lines_later())
             self._take_in(response, waiting_since)
             self._say_sync_time()
@@ -845,9 +852,7 @@ class Synchronizer(Thread):
             if waiting_since is not None:
                 self._record_send(getattr(self._conn_local, "failure", SEND_NETWORK))
             return
-        if not isinstance(response, dict) or not isinstance(
-            response.get("config"), dict
-        ):
+        if not _has_config(response):
             if waiting_since is not None:
                 self._record_send(SEND_ANSWER)
             # A 200 whose body is not a config (a proxy or maintenance page

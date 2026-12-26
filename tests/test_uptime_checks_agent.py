@@ -268,8 +268,11 @@ class Conn:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
+        body = b'{"config": {"enabled": true}}'
+        if isinstance(answer, bytes):
+            answer, body = 200, answer
         response = MagicMock(status=answer, length=0, chunked=False)
-        response.read.return_value = b'{"config": {"enabled": true}}'
+        response.read.return_value = body
         response.isclosed.return_value = True
         return response
 
@@ -334,12 +337,24 @@ def test_only_collect_counts(synchronizer):
     assert told(synchronizer) == []
 
 
-@pytest.mark.parametrize("answers", [[200], [503], [TimeoutError()]])
-def test_a_payload_is_settled_answered_or_given_up(synchronizer, answers):
+@pytest.mark.parametrize(
+    "answers, taken",
+    [
+        ([200], True),
+        ([503], False),
+        ([TimeoutError()], False),
+        # The page of something between the agent and the server.
+        ([b"<html>"], False),
+        ([b"null"], False),
+        ([b"[]"], False),
+        ([b'{"config": null}'], False),
+    ],
+)
+def test_a_payload_is_settled_answered_or_given_up(synchronizer, answers, taken):
     settled = MagicMock()
     with patch.object(synchronizer, "get_conn", return_value=Conn(*answers)):
         synchronizer.send_metrics(QueuedPayload(b"x", 0.0, settled))
-    settled.assert_called_once_with()
+    settled.assert_called_once_with(taken)
 
 
 def test_a_payload_is_settled_when_its_send_breaks(synchronizer):
@@ -347,7 +362,7 @@ def test_a_payload_is_settled_when_its_send_breaks(synchronizer):
     with patch.object(synchronizer, "_post", side_effect=KeyError("x")):
         with pytest.raises(KeyError):
             synchronizer.send_metrics(QueuedPayload(b"x", 0.0, settled))
-    settled.assert_called_once_with()
+    settled.assert_called_once_with(False)
 
 
 def test_a_payload_the_full_queue_drops_is_settled():
@@ -357,9 +372,10 @@ def test_a_payload_the_full_queue_drops_is_settled():
     queue.put(QueuedPayload(b"1", 0.0, first))
     first.assert_not_called()
     # Called with the queue's lock free: it may take another.
-    first.side_effect = lambda: queue.qsize()
+    first.side_effect = lambda _taken: queue.qsize()
     queue.put(QueuedPayload(b"2", 0.0, second))
-    first.assert_called_once_with()
+    # Not False: it was not sent.
+    first.assert_called_once_with(None)
     second.assert_not_called()
 
 

@@ -62,6 +62,7 @@ from fivenines_agent.packages import packages_sync
 from fivenines_agent.pbs import reset_timeout_holds as reset_pbs_timeout_holds
 from fivenines_agent.permissions import get_permissions, print_capabilities_banner
 from fivenines_agent.ping import tcp_ping
+from fivenines_agent.prometheus_lookup import PrometheusLookup, without_addresses
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.server_address import load_env_file
 from fivenines_agent.signal_flag import SignalFlag
@@ -302,6 +303,8 @@ class Agent:
     uptime_checks = None
     # The neighbours' node_exporters it reads.
     node_exporters = None
+    # The Prometheus it is asked to look in.
+    prometheus_lookup = None
 
     def __init__(self):
         setup_signals()
@@ -360,6 +363,7 @@ class Agent:
         self.uptime_checks = UptimeChecks()
         # The node_exporters it reads, on threads of their own too.
         self.node_exporters = NodeExporters()
+        self.prometheus_lookup = PrometheusLookup()
 
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
@@ -524,6 +528,8 @@ class Agent:
                             self.uptime_checks.forget()
                         if self.node_exporters is not None:
                             self.node_exporters.forget()
+                        if self.prometheus_lookup is not None:
+                            self.prometheus_lookup.forget()
                         # Poll through the queue only once a config fetch has
                         # succeeded (enabled is False, not still None). Before
                         # that, self.token may still be an enrollment token,
@@ -571,6 +577,7 @@ class Agent:
                 # read once everything else is done.
                 self._begin_uptime_checks(data, start)
                 self._begin_node_exporters(data, start)
+                self._begin_prometheus_lookup(start)
                 self._collect_metrics(data, start)
                 # The four that send apart from the round's payload begin
                 # nothing once a stop is asked: no send of theirs would start.
@@ -592,6 +599,7 @@ class Agent:
                 # One wait for both: they share its deadline.
                 self._finish_uptime_checks(data, start)
                 self._finish_node_exporters(data, start)
+                self._finish_prometheus_lookup(data)
                 data["_telemetry"] = self._telemetry
 
                 # Running time and enqueue
@@ -631,9 +639,7 @@ class Agent:
                         # it (#246) makes an age read older than it is,
                         # not fresher (QUEUED_MS_HEADER names what it
                         # cannot measure).
-                        settled = None
-                        if data.get("uptime_checks"):
-                            settled = self.uptime_checks.link.carry()
+                        settled = self._carried_by(data)
                         self.queue.put(QueuedPayload(blob, start, settled))
                         # Only a tick whose payload was queued counts: a
                         # release whose payload never serializes is not
@@ -772,6 +778,49 @@ class Agent:
             exit_event.is_set,
             self.queue.weight(),
         )
+
+    def _begin_prometheus_lookup(self, tick_started):
+        """Start the lookup the config asks for, on threads of its own."""
+        if self.prometheus_lookup is None:
+            return
+        entry = self.config.get("prometheus_lookup")
+        if entry is None:
+            self.prometheus_lookup.forget()
+            return
+        self._collect(
+            "prometheus_lookup_begin",
+            self.prometheus_lookup.begin,
+            entry,
+            tick_started,
+        )
+
+    def _finish_prometheus_lookup(self, data):
+        """data["prometheus_lookup"] exists in the first payload after the
+        lookup ended, and in a later one only when that one was not taken. Never
+        waited for."""
+        if (
+            self.prometheus_lookup is None
+            or self.config.get("prometheus_lookup") is None
+        ):
+            return
+        answer = self._collect("prometheus_lookup", self.prometheus_lookup.answer)
+        if answer is not None:
+            data["prometheus_lookup"] = answer
+
+    def _carried_by(self, data):
+        """What to call once the payload of `data` was sent or given up, with
+        whether the server took it. None when nobody asks."""
+        carried = []
+        if data.get("uptime_checks"):
+            carried.append(self.uptime_checks.link.carry())
+        if data.get("prometheus_lookup"):
+            carried.append(self.prometheus_lookup.carry())
+
+        def settled(taken):
+            for one in carried:
+                one(taken)
+
+        return settled if carried else None
 
     def _collect_metrics(self, data, tick_started=None):
         # Core metrics (always enabled). load_average is Linux-only - psutil's
@@ -1212,8 +1261,12 @@ class Agent:
     def _show_payload(data):
         """Log the whole payload. One that cannot be written as JSON costs this
         line alone: whether it leaves is serialize_payload's to say. A dry run
-        is there to print it, and fails on it."""
+        is there to print it, and fails on it. The addresses that a lookup found
+        in a Prometheus are left out: there can be thousands."""
         try:
+            found = data.get("prometheus_lookup")
+            if found:
+                data = {**data, "prometheus_lookup": without_addresses(found)}
             log(json.dumps(data, indent=2), "debug")
         except Exception as e:
             if dry_run():
