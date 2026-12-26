@@ -650,8 +650,11 @@ def test_each_service_s_automatic_search_is_the_event_at_windows_date():
     ids=["10s_before", "10s_after", "11s_before", "11s_after"],
 )
 def test_the_automatic_search_s_event_is_within_ten_seconds(ago, matches):
-    found = _searches((ago, 26, WU, "4"))[WU]["automatic_success"]
-    assert found == ({"age_s": ago, "found": 4} if matches else None)
+    entry = _searches((ago, 26, WU, "4"))[WU]
+    search = {"age_s": ago, "found": 4}
+    assert entry["automatic_success"] == (search if matches else None)
+    # No other client searched since: the same event is the newest one too.
+    assert entry["last_success"] == search
 
 
 @pytest.mark.parametrize(
