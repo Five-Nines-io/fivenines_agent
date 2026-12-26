@@ -244,10 +244,11 @@ def test_its_time_counts_from_the_round_that_begins_it(agent, looks, monkeypatch
     # What a later round says of it does not start it again.
     new_config(agent)
     look_once(agent)
-    assert 8 < looks["left"] <= 8.7
+    # 0.3 s less, a step of Windows' clock (16 ms) allowed for.
+    assert 8 < looks["left"] < 8.75
     new_config(agent, version="2")
     assert answer(agent)["version"] == "2"
-    assert 8 < looks["left"] <= 8.7
+    assert 8 < looks["left"] < 8.75
 
 
 def test_a_name_that_takes_all_its_time(agent, monkeypatch):

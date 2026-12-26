@@ -95,7 +95,7 @@ _URL = re.compile(
     r"(/(?:[A-Za-z0-9._~!$'()*+,/-]|:(?!/)){0,1023})?"
     # A query and a fragment, dropped. A password with a '?' or a '#' ends there,
     # and its machine with it: no '@', however it is written.
-    r"(?:[?#](?:[!-$&-?A-~]|%(?!25|40)[0-9A-Fa-f]{2})*)?"
+    r"(?:[?#](?:(?![%@])[!-~]|%(?!25|40)[0-9A-Fa-f]{2})*)?"
 )
 # A job's name: letters of any language, digits, '_' and these.
 _NAME = re.compile(r"[\w .,+*()\[\]/-]+")

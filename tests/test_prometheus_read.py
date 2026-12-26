@@ -433,6 +433,8 @@ def test_the_unanswered():
         ("http://a/m#x", ("http", "a", 80, "/m")),
         ("http://user:12?planted%252540a:9100/metrics", None),
         ("http://user:12?planted%4", None),
+        # Refused at its end, and at once however long it is.
+        pytest.param("http://a?" + "%20" * 100_000 + "%4", None, id="long query"),
         ("http://user:12?planted\uff20a", None),
         ("http://a/x=planted/m", None),
         ("http://a/m&planted", None),
@@ -577,7 +579,10 @@ def test_a_list_however_it_is_written_and_cut(size, separators):
         b'{"status":"success","data":{"activeTargets":[{"labels":{}} {"labels":{}}]}}',
         b'{"status":"success","data":{"activeTargets":[{"labels":{}},]}}',
         b'{"status":"success","data":{"activeTargets":[{"labels":{}}',
-        b'{"status":"success","data":{"activeTargets":' + b"[" * 100_000,
+        pytest.param(
+            b'{"status":"success","data":{"activeTargets":' + b"[" * 100_000,
+            id="deep",
+        ),
         b'{"status":"error","data":{"activeTargets":[]}}',
         b'{"data":{"activeTargets":[]}}',
         b'{"status":"error","data":{"activeTargets":[{"labels":{"a":"b"}}]',
@@ -957,7 +962,9 @@ def test_more_bytes_than_the_connection_may_bring(monkeypatch):
         (ok(b"", status=206), {"error": "http_error", "http_status": 206}),
         (b"SSH-2.0-OpenSSH_9.6\r\n", {"error": "not_prometheus"}),
         (b"", {"error": "refused"}),
-        (HEAD + b"X: " + b"x" * 70_000, {"error": "not_prometheus"}),
+        pytest.param(
+            HEAD + b"X: " + b"x" * 70_000, {"error": "not_prometheus"}, id="long header"
+        ),
     ],
 )
 def test_why_there_is_no_list(answer, expected):
