@@ -13,8 +13,8 @@ downloaded yet, on both generations, with exit 0 and no word of it.
 Everything else is read from files: the repositories (two grammars, `_v2_line`
 and `_v3_file`), /etc/apk/world, /etc/apk/arch, /lib/apk/db/installed, the
 first members of each index and the kernel's own release file. The files that
-make one answer (_snapshot) are the same before and after the read; one retry,
-then `busy`.
+make one answer (_watched and the indexes) are the same before and after the
+read, the kernel's within it; one retry, then `busy`.
 
 Never sent: an address, a path, a user or a password, an output line.
 
@@ -83,7 +83,7 @@ _CONFIG_CHANGES_READ = frozenset(
 _WORLD = re.compile(r"([^@<>=~!]+)(@[^<>=~]+)?([<>=~].*)?")
 _ROW = re.compile(
     r"\(\s*\d+/\d+\) (Upgrading|Installing|Purging|Replacing|Reinstalling"
-    r"|Downgrading|Updating pinning) (\S+?)(?:@\S+)?"
+    r"|Downgrading|Updating pinning) (\S+?)(?:@(\S+))?"
     r" \((\S+)(?: -> (\S+))?\)"
 )
 # apk's two warnings that itself, or what it upgrades first, has an update: the
@@ -123,6 +123,15 @@ def choice(osr):
     if osr.get("ID") != ALPINE:
         return None
     return (MANAGER, None) if found else ("unavailable", naming())
+
+
+def _config(path):
+    """A file of apk's configuration whole, None when it is not there or cannot
+    be read. Over the limit the read ends: apk goes by lines not read here."""
+    data = apt_state._read_file(_path(path), CONFIG_MAX_BYTES + 1)
+    if data is not None and len(data) > CONFIG_MAX_BYTES:
+        raise AptStateError("parse_failed")
+    return data
 
 
 # --- Repositories -------------------------------------------------------------
@@ -303,7 +312,7 @@ def read_repositories(major, arch):
     variables = {"APK_ARCH": arch or ""}
     found = []
     for name in files:
-        data = apt_state._read_file(_path(name), CONFIG_MAX_BYTES)
+        data = _config(name)
         if data is None:
             unreadable += not dnf_state._absent(_path(name))
             continue
@@ -327,7 +336,7 @@ def _configuration_changes_read(major):
     if major == 2:
         return False
     for name in CONFIG_FILES:
-        data = apt_state._read_file(_path(name), CONFIG_MAX_BYTES)
+        data = _config(name)
         if data is None:
             if dnf_state._absent(_path(name)):
                 continue
@@ -376,10 +385,17 @@ def _regular(path):
     return st if st is not None and stat.S_ISREG(st.st_mode) else None
 
 
+def _watched(major):
+    """The files, beside the indexes, that move when apk works or an
+    administrator edits its configuration."""
+    files, _unlisted = _repository_files(major)
+    return [INSTALLED, WORLD, ARCH, *CONFIG_FILES, *REPOSITORY_DIRS, *files]
+
+
 def _snapshot(paths):
-    """What moves when apk works or an administrator edits its files."""
+    """What a change to one of these files moves."""
     marks = []
-    for path in (INSTALLED, WORLD, ARCH, REPOSITORIES, *REPOSITORY_DIRS, *paths):
+    for path in paths:
         st = apt_state._stat(_path(path)) if path is not None else None
         marks.append(None if st is None else (st.st_mtime_ns, st.st_size, st.st_ino))
     return marks
@@ -392,24 +408,31 @@ class _State:
         self.version = None
         self.arch = None
         self.repositories = []
+        self.index_paths = []
         self.indexes = []
         self.unreadable = 0
         self.packages = {}
         self.upgrade = None
         self.policy = None
+        # The reboot block, and when the kernel it names was installed.
+        self.reboot = (None, None)
 
 
 # --- Packages -----------------------------------------------------------------
 
 
 def read_installed():
-    """{name: (version, architecture)} of apk's own list."""
+    """{name: (version, architecture)} of apk's own list. Damaged or empty (apk
+    is a package itself), it is not read: a list cut short would say that the
+    rest was removed."""
     packages, stanza = {}, {}
 
     def close():
-        if "P" in stanza and "V" in stanza:
+        if stanza:
+            if "P" not in stanza or "V" not in stanza:
+                raise AptStateError("apk_failed")
             packages[stanza["P"]] = (stanza["V"], stanza.get("A"))
-        stanza.clear()
+            stanza.clear()
 
     try:
         with open(_path(INSTALLED), "rb") as lines:
@@ -422,13 +445,15 @@ def read_installed():
     except OSError:
         raise AptStateError("apk_failed")
     close()
+    if not packages:
+        raise AptStateError("apk_failed")
     return packages
 
 
 def read_world():
     """{name: (tag, constraint)} of what an administrator asked for, None when
     it cannot be read. A conflict (`!name`) holds no version."""
-    data = apt_state._read_file(_path(WORLD), CONFIG_MAX_BYTES)
+    data = _config(WORLD)
     if data is None:
         return None
     world = {}
@@ -441,17 +466,17 @@ def read_world():
 
 
 def parse_simulation(stdout, stderr):
-    """[(name, from, to)] of what an upgrade would bring, None on a line that
-    is not known: a list half understood is no list."""
+    """[(name, from, to, tag)] of what an upgrade would bring, None on a line
+    that is not known: a list half understood is no list."""
     rows, done = [], False
     for line in stdout.splitlines():
         match = _ROW.fullmatch(line)
         if match:
-            word, name, first, second = match.groups()
+            word, name, tag, first, second = match.groups()
             if word == "Upgrading" and second:
-                rows.append((name, first, second))
+                rows.append((name, first, second, tag))
             elif word == "Installing" and not second:
-                rows.append((name, None, first))
+                rows.append((name, None, first, tag))
         elif line.startswith("OK: "):
             done = True
         elif not _known_note(line):
@@ -504,26 +529,38 @@ def _failed(section, why):
     log(f"apk_state: {section} not read: {why}", "info")
 
 
-def _read_policy(reader, names):
+def _ask(reader, state, *argv):
+    """One of the three commands, the indexes looked at again just before: apk
+    3 fetches one that went since."""
+    if any(_regular(path) is None for path in state.index_paths):
+        raise AptStateError("apk_failed")
+    return reader.run(["apk", *argv])
+
+
+def _read_policy(reader, state, names):
     if any(name.startswith("-") for name in names):
         _failed("policy", "a name apk would read as an option")
         return None
     if not names:
         return {}
-    code, out, _err = reader.run(["apk", "policy", *names])
-    table = parse_policy(out) if code == 0 else None
+    code, out, err = _ask(reader, state, "policy", *names)
+    # A warning is a repository apk could not read: its packages would be said
+    # to have none.
+    table = parse_policy(out) if code == 0 and not err.strip() else None
     if table is None or not set(names) <= set(table):
         _failed("policy", f"apk policy ended in {code}")
         return None
     return table
 
 
-def _pending_row(name, before, after, arch, table, world, sent):
+def _pending_row(name, before, after, tag, arch, table, world, sent):
+    """tag: the one apk takes it by, that of what asks for it when world does
+    not name it."""
     keys = None
     if table is not None:
-        tagged = world.get(name, (None, None))[0]
+        taken = (None, tag, world.get(name, (None, None))[0])
         offers = table.get(name, {}).get(after, [])
-        keys = {k for tag, k in offers if k in sent and tag in (None, tagged)}
+        keys = {k for offered, k in offers if k in sent and offered in taken}
         keys = sorted(keys)[:MAX_KEYS]
     return {
         "name": apt_state._scrub(name),
@@ -535,11 +572,11 @@ def _pending_row(name, before, after, arch, table, world, sent):
 
 
 def _upgrade_section(state, install, newer, table, world, sent):
-    def row(name, before, after):
+    def row(name, before, after, tag=None):
         arch = state.packages.get(name, (None, state.arch))[1]
-        return _pending_row(name, before, after, arch, table, world, sent)
+        return _pending_row(name, before, after, tag, arch, table, world, sent)
 
-    coming = {name for name, _before, _after in install}
+    coming = {change[0] for change in install}
     rows = [row(*change) for change in sorted(install)]
     held = []
     for name in sorted(set(newer) - coming):
@@ -561,7 +598,7 @@ def _policy_section(state, install, table):
     listed = {r.key for r in state.repositories}
     coming = None
     if install is not None:
-        coming = {name: after for name, _before, after in install}
+        coming = {name: after for name, _before, after, _tag in install}
     rows = []
     for name, (version, arch) in sorted(state.packages.items()):
         offered = any(
@@ -586,17 +623,17 @@ def _read_pending(reader, state):
     world = read_world()
     install = newer = None
     if state.repositories:
-        code, out, _err = reader.run(["apk", "version", "-l", "<"])
+        code, out, _err = _ask(reader, state, "version", "-l", "<")
         if code != 0:
             raise AptStateError("apk_failed")
         newer = parse_newer(out, state.packages)
-        code, out, err = reader.run(["apk", "upgrade", "--simulate"])
+        code, out, err = _ask(reader, state, "upgrade", "--simulate")
         install = parse_simulation(out, err) if code == 0 else None
         if install is None or newer is None or world is None:
             _failed("upgrade", f"apk upgrade --simulate ended in {code}")
             install = None
-    names = set(state.packages) | {name for name, _b, _a in install or ()}
-    table = _read_policy(reader, sorted(names))
+    names = set(state.packages) | {change[0] for change in install or ()}
+    table = _read_policy(reader, state, sorted(names))
     if install is not None:
         sent = {r.key for r in _sent(state.repositories)}
         state.upgrade = _upgrade_section(state, install, newer, table, world, sent)
@@ -621,7 +658,7 @@ def read_version(reader):
 
 
 def _read_arch():
-    data = apt_state._read_file(_path(ARCH), CONFIG_MAX_BYTES)
+    data = _config(ARCH)
     words = data.decode("utf-8", "replace").split() if data else []
     return words[0] if words else None
 
@@ -631,13 +668,17 @@ def _read_once(reader, version):
     text, major = version
     state = _State()
     state.version = text
+    # Before the first of them is read.
+    files = _watched(major)
+    before = _snapshot(files)
     state.arch = _read_arch()
     state.repositories, state.unreadable = read_repositories(major, state.arch)
     configured = _configuration_changes_read(major)
     state.unreadable += configured
     cache_dir = _cache_dir()
     paths = [r.index_path(state.arch, cache_dir) for r in state.repositories]
-    before = _snapshot(paths)
+    state.index_paths = paths
+    indexes = _snapshot(paths)
     for path in paths:
         st = _regular(path)
         built, description = _index_head(path) if st is not None else (None, None)
@@ -645,7 +686,8 @@ def _read_once(reader, version):
     state.packages = read_installed()
     if not configured and all(st is not None for st, _b, _d in state.indexes):
         _read_pending(reader, state)
-    return state, _snapshot(paths) != before
+    state.reboot = _read_reboot(state.packages)
+    return state, _snapshot(files) != before or _snapshot(paths) != indexes
 
 
 def _consistent_read(reader, version):
@@ -674,17 +716,19 @@ def _sent(repositories):
 # --- Reboot -------------------------------------------------------------------
 
 
-def _reboot(state, now, identities):
-    """{kernel}, None when a file could not be read. The running kernel is
-    compared with the release its own flavor's package installed; without a
-    kernel package, or in a container, there is no reboot to speak of."""
+def _read_reboot(packages):
+    """({kernel}, when that kernel was installed); None for the first when a
+    file could not be read. The running kernel is compared with the release its
+    own flavor's package installed; without a kernel package, or in a
+    container, there is no reboot to speak of."""
     try:
         flavors = os.listdir(_path(KERNELS))
     except OSError:
-        return {"kernel": None} if dnf_state._absent(_path(KERNELS)) else None
-    flavors = [f for f in flavors if f"linux-{f}" in state.packages]
+        absent = dnf_state._absent(_path(KERNELS))
+        return ({"kernel": None} if absent else None), None
+    flavors = [f for f in flavors if f"linux-{f}" in packages]
     if not flavors or apt_state._container() is not None:
-        return {"kernel": None}
+        return {"kernel": None}, None
     running = apt_state._running_release()
     flavor = running.rpartition("-")[2]
     kernel = {
@@ -695,20 +739,27 @@ def _reboot(state, now, identities):
         "version": None,
         "installed_age_s": None,
     }
-    if flavor in flavors:
-        path = _path(f"{KERNELS}/{flavor}/kernel.release")
-        release = (apt_state._read_file(path, FIELD_MAX) or b"").strip()
-        release = release.decode("utf-8", "replace")
-        if not _RELEASE.fullmatch(release):
-            return None
-        package = f"linux-{flavor}"
-        version = apt_state._scrub(state.packages[package][0])
-        kernel.update(installed=release, package=package, version=version)
-        st = apt_state._stat(_path(f"{MODULES}/{release}"))
-        if st is not None:
-            identities["kernel"] = int(st.st_mtime)
-            kernel["installed_age_s"] = apt_state._age(st.st_mtime, now)
-    return {"kernel": kernel}
+    if flavor not in flavors:
+        return {"kernel": kernel}, None
+    path = _path(f"{KERNELS}/{flavor}/kernel.release")
+    release = (apt_state._read_file(path, FIELD_MAX) or b"").strip()
+    release = release.decode("utf-8", "replace")
+    if not _RELEASE.fullmatch(release):
+        return None, None
+    package = f"linux-{flavor}"
+    version = apt_state._scrub(packages[package][0])
+    kernel.update(installed=release, package=package, version=version)
+    st = apt_state._stat(_path(f"{MODULES}/{release}"))
+    return {"kernel": kernel}, None if st is None else st.st_mtime
+
+
+def _reboot(state, now, identities):
+    """The read's own reboot block, its age as of now."""
+    block, installed_at = state.reboot
+    if installed_at is not None:
+        identities["kernel"] = int(installed_at)
+        block["kernel"]["installed_age_s"] = apt_state._age(installed_at, now)
+    return block
 
 
 # --- The repository checks ----------------------------------------------------

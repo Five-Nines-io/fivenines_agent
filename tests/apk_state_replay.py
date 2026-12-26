@@ -205,8 +205,7 @@ def replayed(name, root, seen=None, change=None):
     dnf_state_replay.materialize(str(root), scenario_dir, inputs)
     snapshot = apk_state._snapshot
     if inputs.get("moves"):
-        moments = iter(range(100))
-        snapshot = lambda paths: next(moments)  # noqa: E731
+        snapshot = mock.Mock(side_effect=range(100))
     with mock.patch.object(apt_state, "_ROOT", str(root)), mock.patch.object(
         apt_state.subprocess, "run", _fake_run(scenario_dir, inputs, seen)
     ), mock.patch.object(

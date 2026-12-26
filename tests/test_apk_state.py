@@ -397,13 +397,23 @@ def test_installed(root):
         root,
         "/lib/apk/db/installed",
         "C:Q1x=\nP:zlib\nV:1.4-r0\nA:x86_64\nS:1\nF:lib\nR:libz.so\na:0:0:755\n"
-        "Z:Q1\n\nP:.build-deps\nV:20261226.1\nA:noarch\n\nP:cut\n\nP:last\nV:1-r0\n",
+        "Z:Q1\n\nP:.build-deps\nV:20261226.1\nA:noarch\n\n\nP:last\nV:1-r0\n",
     )
     assert apk_state.read_installed() == {
         "zlib": ("1.4-r0", "x86_64"),
         ".build-deps": ("20261226.1", "noarch"),
         "last": ("1-r0", None),
     }
+
+
+@pytest.mark.parametrize(
+    "text", ["", "P:a\nV:1-r0\n\nP:busybox", "P:a\n\nP:b\nV:1-r0\n", "V:1-r0\nA:x\n"]
+)
+def test_a_damaged_list_is_not_read(root, text):
+    """What is left of it would say that the rest was removed."""
+    put(root, "/lib/apk/db/installed", text)
+    with pytest.raises(AptStateError, match="apk_failed"):
+        apk_state.read_installed()
 
 
 def test_world(root):
@@ -443,9 +453,9 @@ def test_simulation_rows():
         "OK: 24.6 MiB in 31 packages\n"
     )
     assert apk_state.parse_simulation(text, f"{RELIABLE}\n{PREUPGRADE}\n") == [
-        ("musl", "1.2.5-r13", "1.2.6-r7"),
-        ("jq", "1.7-r0", "1.8-r0"),
-        ("oniguruma", None, "6.9.10-r0"),
+        ("musl", "1.2.5-r13", "1.2.6-r7", None),
+        ("jq", "1.7-r0", "1.8-r0", "edge"),
+        ("oniguruma", None, "6.9.10-r0", None),
     ]
 
 
@@ -496,13 +506,18 @@ class FakeReader:
 
 
 def test_policy_names():
-    reader = FakeReader((0, "a policy:\n", ""), (0, "a policy:\n", ""))
-    assert apk_state._read_policy(reader, []) == {}
-    assert apk_state._read_policy(reader, ["-x"]) is None
+    text, state = "a policy:\n", apk_state._State()
+    warned = "WARNING: opening /srv/a: No such file or directory\n"
+    reader = FakeReader((0, text, "\n"), (0, text, ""), (0, text, warned))
+    assert apk_state._read_policy(reader, state, []) == {}
+    assert apk_state._read_policy(reader, state, ["-x"]) is None
     assert reader.seen == []
-    assert apk_state._read_policy(reader, ["a"]) == {"a": {}}
+    assert apk_state._read_policy(reader, state, ["a"]) == {"a": {}}
     # A name apk said nothing of.
-    assert apk_state._read_policy(reader, ["a", "b"]) is None
+    assert apk_state._read_policy(reader, state, ["a", "b"]) is None
+    # A repository it could not read: its packages would be said to have none.
+    assert apk_state._read_policy(reader, state, ["a"]) is None
+    assert reader.answers == []
 
 
 def state_of(packages, *repositories):
@@ -522,10 +537,15 @@ def test_a_tagged_repository_counts_only_for_what_is_taken_by_its_tag(root):
         (
             0,
             "(1/3) Upgrading a (1-r0 -> 2-r0)\n(2/3) Upgrading b@edge (1-r0 -> 2-r0)\n"
-            "(3/3) Installing new (1-r0)\nOK: 1 MiB in 3 packages\n",
+            "(3/3) Installing dep@edge (2-r0)\nOK: 1 MiB in 3 packages\n",
             "",
         ),
-        (0, f"a policy:\n{offers}b policy:\n{offers}new policy:\nold policy:\n", ""),
+        (
+            0,
+            f"a policy:\n{offers}b policy:\n{offers}dep policy:\n  2-r0:\n"
+            f"    @edge {MAIN}\nold policy:\n",
+            "",
+        ),
     )
     packages = {n: ("1-r0", "noarch") for n in ("a", "b", "old")}
     state = state_of(packages, main, edge)
@@ -533,20 +553,21 @@ def test_a_tagged_repository_counts_only_for_what_is_taken_by_its_tag(root):
     rows = {r["name"]: r for r in state.upgrade["install"]}
     assert rows["a"]["keys"] == [main.key]
     assert rows["b"]["keys"] == sorted([main.key, edge.key])
-    # Not installed yet: its architecture is the machine's.
-    assert rows["new"] == {
-        "name": "new",
+    # Not installed yet: its architecture is the machine's. World does not name
+    # it: it is taken by the tag of what asks for it.
+    assert rows["dep"] == {
+        "name": "dep",
         "arch": "x86_64",
         "from": None,
-        "to": "1-r0",
-        "keys": [],
+        "to": "2-r0",
+        "keys": [edge.key],
     }
     assert rows["a"]["arch"] == "noarch"
     held = {r["name"]: r for r in state.policy["rows"]}
     assert sorted(held) == ["a", "b", "old"]
     assert [held[n]["no_repository"] for n in sorted(held)] == [False, False, True]
     assert [held[n]["candidate"] for n in sorted(held)] == ["2-r0", "2-r0", "1-r0"]
-    assert reader.seen[-1] == ["apk", "policy", "a", "b", "new", "old"]
+    assert reader.seen[-1] == ["apk", "policy", "a", "b", "dep", "old"]
 
 
 def test_without_a_readable_world_no_upgrade(root):
@@ -566,7 +587,7 @@ def test_caps(root, monkeypatch):
     packages = {n: ("1-r0", "x") for n in "abcd"}
     repositories = [apk_state._Repository(None, u) for u in (MAIN, MAIN, COMMUNITY)]
     state = state_of(packages, *repositories)
-    install = [("a", "1-r0", "2-r0"), ("b", "1-r0", "2-r0")]
+    install = [("a", "1-r0", "2-r0", None), ("b", "1-r0", "2-r0", None)]
     newer = dict.fromkeys("abcd", "2-r0")
     upgrade = apk_state._upgrade_section(state, install, newer, None, {}, set())
     assert [r["name"] for r in upgrade["install"]] == ["a"]
@@ -642,13 +663,105 @@ def test_one_moment(monkeypatch, outcomes, reason):
 
 
 def test_what_moves_a_read(root):
-    put(root, "/lib/apk/db/installed", "a")
     put(root, "/i", "x")
     before = apk_state._snapshot(["/i", None])
     assert apk_state._snapshot(["/i", None]) == before
     put(root, "/i", "x", NOW + 1)
     assert apk_state._snapshot(["/i", None]) != before
     assert apk_state._regular("/etc") is None
+
+
+EDITED = [
+    "/etc/apk/repositories",
+    "/etc/apk/repositories.d/own.list",
+    "/etc/apk/config",
+    "/etc/apk/world",
+]
+
+
+@pytest.mark.parametrize(
+    "moment, path",
+    [
+        *[("read_repositories", path) for path in EDITED],
+        *[("read_installed", path) for path in EDITED],
+        ("read_installed", apk_state_replay.COMMUNITY),
+    ],
+)
+def test_a_file_edited_during_the_read(tmp_path, monkeypatch, moment, path):
+    """From before the first file is read; in place, its folder says nothing."""
+    listed = tmp_path / "etc/apk/repositories.d/own.list"
+    real, times = getattr(apk_state, moment), [NOW]
+
+    def edited(*args):
+        found = real(*args)
+        times.append(times[-1] + 1)
+        put(tmp_path, path, "# edited\n" * len(times), times[-1])
+        return found
+
+    def with_a_list(inputs):
+        spec = {"content": "# mine\n", "mtime_ns": NOW * 10**9}
+        inputs["files"]["/etc/apk/repositories.d/own.list"] = spec
+
+    monkeypatch.setattr(apk_state, moment, edited)
+    message = apk_state_replay.collect(
+        apk_state_replay.BASE, tmp_path, change=with_a_list
+    )
+    assert listed.exists() and len(times) == 3
+    assert message == {"status": "error", "reason": "busy", "manager": "apk"}
+
+
+def test_an_index_gone_before_a_command(tmp_path, monkeypatch):
+    """apk 3 would fetch it: nothing is asked."""
+    real, seen = apk_state.read_installed, []
+
+    def cleaned():
+        (tmp_path / apk_state_replay.COMMUNITY.lstrip("/")).unlink(missing_ok=True)
+        return real()
+
+    monkeypatch.setattr(apk_state, "read_installed", cleaned)
+    payload = apk_state_replay.collect(apk_state_replay.BASE, tmp_path, seen)
+    assert seen == ["apk --version"]
+    assert payload["status"] == "ok"
+    assert payload["upgrade"] is None and payload["policy"] is None
+
+
+@pytest.mark.parametrize(
+    "path", ["/etc/apk/repositories", "/etc/apk/config", "/etc/apk/world"]
+)
+def test_a_configuration_over_the_limit_ends_the_read(tmp_path, monkeypatch, path):
+    """apk goes by the lines past the cut."""
+
+    def long(inputs):
+        spec = {"content": "#" * 300, "mtime_ns": NOW * 10**9}
+        inputs["files"][path] = spec
+
+    seen = []
+    monkeypatch.setattr(apk_state, "CONFIG_MAX_BYTES", 299)
+    message = apk_state_replay.collect(
+        apk_state_replay.BASE, tmp_path, seen, change=long
+    )
+    assert message == {"status": "error", "reason": "parse_failed", "manager": "apk"}
+    assert seen == ["apk --version"]
+
+
+def test_the_kernel_is_the_read_s_own(tmp_path, monkeypatch):
+    """The checks last up to ten minutes: a kernel installed meanwhile is the
+    next read's."""
+    seen = []
+    monkeypatch.setattr(
+        apk_state,
+        "_read_reboot",
+        lambda packages: seen.append("kernel") or (None, None),
+    )
+    real = apk_state.RepositoryChecks.run
+
+    def run(self, *args):
+        seen.append("checks")
+        return real(self, *args)
+
+    monkeypatch.setattr(apk_state.RepositoryChecks, "run", run)
+    apk_state_replay.collect(apk_state_replay.BASE, tmp_path)
+    assert seen == ["kernel", "checks"]
 
 
 # --- Reboot -------------------------------------------------------------------
@@ -664,7 +777,8 @@ def kernel(root, monkeypatch):
 
 def reboot(*packages):
     identities = {}
-    state = state_of({p: ("7.3.11-r0", "x86_64") for p in packages})
+    state = apk_state._State()
+    state.reboot = apk_state._read_reboot({p: ("7.3.11-r0", "x") for p in packages})
     return apk_state._reboot(state, NOW + 60, identities), identities
 
 
