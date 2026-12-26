@@ -18,11 +18,13 @@ posts {status: "unavailable"} once a day. A read that fails posts
 
 The payload never carries a URL, a credential, a file name or a raw journal
 line: a repository is its host plus the sha256 of its URI with the scheme,
-userinfo and query stripped (`repository_identity`). Every list is capped and
-a cut list is named in `truncated`. Ages, never timestamps: the agent's clock
-is only ever used to measure an age, and the hash covers the identities the
-ages are measured from (file mtimes, journal timestamps), never the ages, so an
-unchanged ping never hides a new event.
+userinfo and query stripped (`repository_identity`), and its suite, sent as it
+is written when it is a word, a path we know or a folder made of plain words,
+and as a mark otherwise (`suite_label`). Every list is capped and a cut list is
+named in `truncated`. Ages, never timestamps: the agent's clock is only ever
+used to measure an age, and the hash covers the identities the ages are measured
+from (file mtimes, journal timestamps), never the ages, so an unchanged ping
+never hides a new event.
 
 Step 2 (#350) adds what is pending: `upgrade`, from one `apt-get -s
 dist-upgrade` (a simulation, with locking off even as root), its Inst rows, the packages
@@ -46,6 +48,7 @@ The contract is tests/fixtures/apt_state_contract_payload.json.
 """
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -54,6 +57,7 @@ import shutil
 import stat
 import subprocess
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from email.utils import formatdate, parsedate_to_datetime
@@ -454,6 +458,134 @@ class RepositoryIdentity:
         self.skip_detail = skip_detail
 
 
+# How apt, dnf and yum fetch a repository, word for word: what stands before the
+# first ":" of an address is not always a scheme. The server keeps the same ones
+# (tests/fixtures/dnf_state/repository_labels.json, its copy), and the same signs.
+SCHEMES = frozenset(
+    "http https ftp file copy cdrom ssh rsh s3 mirror tor ar".split()
+    + [
+        f"{by}+{to}"
+        for by in ("mirror", "tor", "ar", "tor+mirror")
+        for to in ("http", "https", "ftp", "file", "copy")
+    ]
+)
+# The signs a host's words take beside any script's letters, marks and digits: ours,
+# then those an internationalized name takes (RFC 5892: CONTEXTJ, CONTEXTO and its
+# exceptions).
+_HOST_SIGNS = frozenset(
+    "_-\u00b7\u0375\u05f3\u05f4\u06fd\u06fe\u0f0b\u200c\u200d\u30fb"
+)
+# A DNS name's word is never longer.
+_HOST_WORD_MAX = 63
+# Those of a suite and of a component.
+_SUITE_SIGNS = frozenset("._+~/-")
+# An "@" that begins no folder of a path (a COPR group's "/@group/" does).
+_AT = re.compile(r"[^/]@")
+
+
+def _word(text, signs):
+    """Whether a text is made of letters, their marks, digits and these signs."""
+    return all(c in signs or unicodedata.category(c)[0] in "LMN" for c in text)
+
+
+def is_host(host):
+    """Whether a host is made as one is: words between dots, or an IPv6 address."""
+    if ":" in host:
+        try:
+            return "%" not in host and bool(ipaddress.IPv6Address(host))
+        except ValueError:
+            return False
+    words = host.removesuffix(".").split(".")
+    return all(0 < len(w) <= _HOST_WORD_MAX and _word(w, _HOST_SIGNS) for w in words)
+
+
+def host_label(split):
+    """The host of an address (its SplitResult), None when it has none we can read:
+    made as no host is, or followed by an "@" or a wrong port, which say that the
+    address was cut in the wrong place."""
+    host = (split.hostname or "").lower()
+    after = "".join((split.path, "?", split.query, "#", split.fragment))
+    try:
+        split.port
+    except ValueError:
+        return None
+    if _AT.search(after) or ("/@" in after and "." not in host):
+        return None
+    return _scrub(host) if is_host(host) else None
+
+
+def scheme_label(scheme):
+    """A scheme we know, else None."""
+    scheme = (scheme or "").lower()
+    return scheme if scheme in SCHEMES else None
+
+
+# The Debian and Ubuntu releases since 2012, and the folders CRAN serves
+# (https://cloud.r-project.org/bin/linux/, read 2026-12-25).
+_RELEASES = (
+    "wheezy jessie stretch buster bullseye bookworm trixie forky sid"
+    " precise quantal raring saucy trusty utopic vivid wily xenial yakkety zesty"
+    " artful bionic cosmic disco eoan focal groovy hirsute impish jammy kinetic lunar"
+    " mantic noble oracular plucky questing resolute stonking tenacious"
+    " stretch-cran35 buster-cran35 buster-cran40 bullseye-cran40 bookworm-cran40"
+    " bookworm-cran46 trixie-cran40 trixie-cran46 trusty-cran35 xenial-cran35"
+    " xenial-cran40 bionic-cran35 bionic-cran40 focal-cran40 hirsute-cran40"
+    " impish-cran40 jammy-cran40 noble-cran40 resolute-cran40"
+).split()
+# The folders of a flat repository that say nothing of whose it is, word for word:
+# plain words and those. The server keeps the same ones
+# (tests/fixtures/dnf_state/repository_labels.json, its copy).
+PLAIN_FOLDERS = frozenset(
+    ". binary stable testing unstable main all deb debian ubuntu amd64 arm64 release"
+    " releases".split() + _RELEASES
+)
+# The suites and the components of several words that are no piece of an address: a
+# release's ("jammy/mongodb-org/7.0", "bookworm/updates"), and Debian's and Ubuntu's
+# own components ("main/debian-installer", "updates/main").
+_KNOWN_PATHS = re.compile(
+    rf"(?:{'|'.join(_RELEASES)})(?:-(?:updates|security|proposed|backports))?/.*"
+    r"|(?:(?:old)*stable|testing)/updates"
+    r"|(?:updates/)?(?:main|contrib|non-free|non-free-firmware|restricted|universe"
+    r"|multiverse)(?:/(?:debug|debian-installer))?"
+)
+# The ends of a suite that the server reads: a mark keeps them.
+_KINDS = re.compile(r"-backports(?:-sloppy)?\Z|-security\Z")
+
+
+def is_suite_word(text):
+    """Whether a suite or a component is a word, or a path we know."""
+    if not _word(text, _SUITE_SIGNS):
+        return False
+    return "/" not in text or _KNOWN_PATHS.fullmatch(text) is not None
+
+
+def component_label(component):
+    """A component as it is written when it is a word or a path we know, else None. It
+    is judged whole, and one as long as NAME_MAX is none, as a suite is then a mark."""
+    component = _scrub(component) or ""
+    fits = 0 < len(component) < NAME_MAX
+    return component if fits and is_suite_word(component) else None
+
+
+def suite_label(release):
+    """The suite as written in sources, when it is a word or a path we know. A flat
+    repository has a folder there, which ends with "/": sent as it is when each of its
+    parts is a word we know ("./", "stable/", "jammy-cran40/"). Any other is a mark of
+    eight characters that tells two of one host apart (by their first 64 characters),
+    and so is one as long as that: cut, its last word may be the start of another."""
+    dist = _scrub(release, NAME_MAX)
+    if dist is None:
+        return None
+    if len(dist) < NAME_MAX:
+        if is_suite_word(dist) and not dist.endswith("/"):
+            return dist
+        if all(part in PLAIN_FOLDERS for part in dist.split("/") if part):
+            return dist
+    mark = hashlib.sha256(dist.encode("utf-8")).hexdigest()[:8]
+    kind = _KINDS.search(dist)
+    return f"({mark}){kind.group() if kind else ''}"
+
+
 def repository_identity(repo_uri, base_uri):
     """The identity of the suite apt lists at base_uri (indextargets'
     Base-URI) under repo_uri (its Repo-URI), or None when apt printed a URI
@@ -472,7 +604,9 @@ def repository_identity(repo_uri, base_uri):
     if scheme.split("+")[-1] in _HOSTLESS:
         rest = rest.split("?", 1)[0].split("#", 1)[0].rstrip("/")
         key_string = f"{scheme}:{rest}{suite_suffix}"
-        return RepositoryIdentity(scheme, scheme, key_string, None, "scheme")
+        return RepositoryIdentity(
+            scheme_label(scheme), scheme, key_string, None, "scheme"
+        )
     try:
         split = urlsplit(repo_uri)
         hostname = split.hostname
@@ -499,7 +633,11 @@ def repository_identity(repo_uri, base_uri):
     if detail is None:
         suite_dir = suite_path + "/" if suite_path else ""
         check_base = f"{scheme}://{split.netloc}{path}/{suite_dir}"
-    return RepositoryIdentity(host, scheme, key_string, check_base, detail)
+    # An "@" in the suite: the line was cut inside its address, the host too.
+    label = host_label(split) if "@" not in suite_path else None
+    return RepositoryIdentity(
+        label or scheme_label(scheme), scheme, key_string, check_base, detail
+    )
 
 
 # --- Release files ------------------------------------------------------------
@@ -1337,10 +1475,10 @@ def _read_once(reader, dirs):
                 continue
             entry = {
                 "key": identity.key,
-                "host": _scrub(identity.host),
-                "scheme": _scrub(identity.scheme),
-                "dist": _scrub(target.get("Release"), NAME_MAX),
-                "component": _scrub(target.get("Component"), NAME_MAX),
+                "host": identity.host,
+                "scheme": scheme_label(identity.scheme),
+                "dist": suite_label(target.get("Release")),
+                "component": component_label(target.get("Component")),
                 "identifier": _scrub(target.get("Identifier"), NAME_MAX),
                 "architecture": _scrub(target.get("Architecture"), NAME_MAX),
                 "language": _scrub(target.get("Language"), NAME_MAX),
@@ -1374,7 +1512,7 @@ def _merge_suite(suites, identity, group, release, fields):
     """Add a suite, or merge one apt reaches twice (http and https of one
     repository share one key and one release file)."""
     path, name, st = release
-    components = {_scrub(t.get("Component"), NAME_MAX) for t in group["targets"]}
+    components = {component_label(t.get("Component")) for t in group["targets"]}
     components.discard(None)
     check = {
         "key": identity.key,
@@ -1392,9 +1530,9 @@ def _merge_suite(suites, identity, group, release, fields):
         return
     suites[identity.key] = {
         "key": identity.key,
-        "host": _scrub(identity.host),
-        "scheme": _scrub(identity.scheme),
-        "dist": _scrub(group["targets"][0].get("Release"), NAME_MAX),
+        "host": identity.host,
+        "scheme": scheme_label(identity.scheme),
+        "dist": suite_label(group["targets"][0].get("Release")),
         "origin": _scrub(fields.get("origin")),
         "label": _scrub(fields.get("label")),
         "suite": _scrub(fields.get("suite")),
@@ -1636,7 +1774,7 @@ def _check_result(
 ):
     return {
         "outcome": outcome,
-        "scheme": scheme,
+        "scheme": scheme_label(scheme),
         "status": status,
         "remote_date": remote_date,
         "reason": reason,

@@ -51,8 +51,19 @@ MACHINES = ("centos7_vm_booted", "centos7_vm_pending", "centos7_vm_rebooted")
 CHECKED = ("al2_https_list", "centos7_vault", "ol7", "ubi7")
 
 
+# What a report says of the repositories whose ids no list holds. CentOS 7's `base` has
+# two sources here: the stock mirror list and the vault.
+MARKS = {
+    "(8aadf0f9)": "base",
+    "(092921e5)": "base",
+    "(4439cb3b)": "deadprobe",
+    "(c0aaeeff)": "nocacheprobe",
+    "(79e31cc8)": "amzn2-core-cdn",
+}
+
+
 def by_id(payload):
-    return {r["id"]: r for r in payload["repositories"]}
+    return {MARKS.get(r["id"], r["id"]): r for r in payload["repositories"]}
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
@@ -122,7 +133,7 @@ def test_releasever_and_basearch_from_the_expansion():
     assert stock["basearch"] == "x86_64"
     assert {r["releasever"] for r in stock["repositories"]} == {"7"}
     assert {r["has_metadata"] for r in stock["repositories"]} == {False}
-    assert [r["id"] for r in stock["repositories"]] == ["base", "extras", "updates"]
+    assert list(by_id(stock)) == ["base", "extras", "updates"]
     assert {r["releasever"] for r in SCENARIOS["ubi7"]["payload"]["repositories"]} == {
         "7Server"
     }

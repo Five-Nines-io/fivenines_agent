@@ -25,9 +25,9 @@ cache), /etc/yum/vars, the cache files by stat (Y5: the cookie is yum's
 confirmation, never repomd.xml's mtime, which is the source's
 Last-Modified), and rpm for the reboot (Y12) and the .repo files' owners.
 
-A repository is its id, its scrubbed name (E13), its host and dnf_state's key
-(E16, Y6: the word "dnf" in the key is the rpm family's, not the manager's),
-from its source as the configuration names it with yum's variables expanded,
+A repository is its id or a mark in its place, its scrubbed name (E13), its
+host and dnf_state's key (E16, Y6: the word "dnf" in the key is the rpm
+family's, not the manager's), from its source as the configuration names it with yum's variables expanded,
 one expansion that also gives the payload's releasever and basearch (Y21).
 
 The contract is tests/fixtures/yum_state_contract_payload.json.
@@ -836,7 +836,8 @@ def _repository(repo_id, state):
         repo.config_time = expansion.config_time(conf.file.mtime, raw)
         if listed is not None and listed.suffix != _ui_suffix(conf.raw, expansion):
             log(
-                f"yum_state: yum lists {log_safe(repo_id)} with another "
+                "yum_state: yum lists "
+                f"{log_safe(dnf_state.repository_label(repo)[0])} with another "
                 "releasever or basearch than the agent expands",
                 "info",
             )
@@ -914,16 +915,14 @@ def _repository_row(repo, config, owners, releasever, now, identities):
     """A row with the wire keys Rpm::StateFields reads (Y48); never `loaded`
     (it proves a bare 0, and yum has no pending list)."""
     key = dnf_state.repository_key(repo.id, repo.source or "")
-    split = dnf_state._split(repo.source)
+    repo_id, name = dnf_state.repository_label(repo)
     identities.setdefault("repositories", {})[key] = [repo.date, repo.cookie_mtime]
     return {
         "key": key,
-        "id": dnf_state._scrub(repo.id),
-        "name": dnf_state.repository_name(repo.name, repo.id),
+        "id": repo_id,
+        "name": name,
         "host": dnf_state.repository_host(repo.source),
-        "scheme": dnf_state._scrub(
-            (split.scheme.lower() if split is not None else "") or None, NAME_MAX
-        ),
+        "scheme": dnf_state.repository_scheme(repo.source),
         "url_kind": repo.url_kind,
         "release_package": owners.get(repo.file),
         "releasever": dnf_state._scrub(releasever, NAME_MAX),
