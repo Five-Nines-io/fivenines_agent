@@ -3072,6 +3072,32 @@ one, the agent reads nobody.
   minutes or so. The tests asked for in the dashboard have threads of their own
   too, up to 25 while they run: 65 connections at once is the most.
 
+**Finding them in your Prometheus.** When it is asked to from fivenines, the
+agent looks once in the Prometheus (or VictoriaMetrics, or vmagent) that already
+reads these servers, and reports which ones it found. It reads none of them, and
+never looks by itself.
+
+- **What it asks.** Six `GET`: the list of active targets
+  (`/api/v1/targets?state=active`), two queries and two questions to
+  `/api/v1/targets/metadata` that tell which of them are a `node_exporter`, and
+  `/metrics` for the version of the Prometheus. The addresses it refuses and the
+  rules for passwords are those above.
+- **What it sends to fivenines.** The address (scheme, host, port and path) of
+  each `node_exporter`, and of each target that does not answer Prometheus and is
+  on port 9100 or in the same job as one. The names of these jobs, three totals,
+  and the product with its version. Of the other targets, only how many there
+  are. When nothing tells a `node_exporter` from the rest (behind a vmagent), each
+  target on port 9100 is taken for one. When the lookup fails, only why: a code,
+  an HTTP status, or the fingerprint of the certificate it refused. Never another
+  label, an error text or a query string.
+  A user and a password in an address are taken off. An address with a page made
+  of anything but letters, digits and a few signs (a `%` or a `=`, say) is only
+  counted, since a password could be there, and a job's name with such a sign,
+  a `:` included, is not sent.
+- **Limits.** 5,000 addresses and 900 kB sent. It stops reading the list at 64 MB or
+  100,000 targets, and reports what it found until then. Five connections at
+  once to that Prometheus, once its list is read.
+
 To refuse all of this on a machine, whatever the dashboard says, add
 `NODE_EXPORTER_TARGETS=off`, on a line of its own, to the agent's `.env`
 (`/etc/fivenines_agent/.env`, `~/.config/fivenines_agent/.env` for a user-level
