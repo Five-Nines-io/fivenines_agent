@@ -478,19 +478,23 @@ class Agent:
                     # the collection after it gets a window of its own.
                     if wd is not None:
                         wd.notify()
+                    # Whether monitoring is enabled or not: the request
+                    # follows the server's config (absent key, no request).
+                    # First, on the config just read: the refresh below can
+                    # take seconds.
+                    if self.update_request is not None:
+                        requested = self.update_request.apply(self.config)
+                        if self.user_updater is not None:
+                            self.user_updater.poll(
+                                requested,
+                                asked=self.update_request.asked,
+                                leftover=self.update_request.leftover,
+                            )
                     # Run config-driven permission refresh in BOTH the enabled
                     # and the disabled branch so the on-demand recheck token and
                     # fast gap detection work for not-yet-enabled onboarding
                     # hosts too.
                     self._apply_config_driven_refresh(self.config)
-                    # Whether monitoring is enabled or not: the request
-                    # follows the server's config (absent key, no request).
-                    if self.update_request is not None:
-                        requested = self.update_request.apply(self.config)
-                        if self.user_updater is not None:
-                            self.user_updater.poll(
-                                requested, asked=self.update_request.asked
-                            )
                     if not self.config.get("enabled", False):
                         # The apt state worker schedules itself: tell it the
                         # host is off, or it keeps reading and posting.

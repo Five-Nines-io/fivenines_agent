@@ -238,8 +238,10 @@ class UpdateRequest:
         self._current = None
         self._known = False
         self._last_invalid = None
-        # Whether the config applied last asks for a request.
+        # Whether the config applied last asks for a request, and whether the
+        # file holds anything else than what it asks for.
         self.asked = False
+        self.leftover = False
 
     def _log_invalid_once(self, what):
         if what != self._last_invalid:
@@ -286,7 +288,7 @@ class UpdateRequest:
         the server, change nothing: they have no agent_update. After three
         refusals, or a config of the server without `enabled`, it is there,
         null (Synchronizer): no request."""
-        self.asked = False
+        self.asked = self.leftover = False
         if not isinstance(config, dict) or (
             config.get("enabled") is None and "agent_update" not in config
         ):
@@ -304,6 +306,7 @@ class UpdateRequest:
             done = write_state_file(self.path, wanted)
             if done:
                 log(f"agent_update: requested {wanted.splitlines()[0]}", "info")
+        self.leftover = not done and self._current is not None
         if done:
             self._current = wanted
         return done and wanted is not None
@@ -421,9 +424,10 @@ class UserUpdater:
     (a request still there, an open journal; the first look is at the
     agent's first loop pass, so a run killed mid-way is reconciled at the
     next start). A request is work only while a config of the server asks for
-    one. Never while the one started last still runs, nor twice within
-    USER_UPDATER_GAP seconds. The updater takes its own lock and decides
-    everything; the agent only starts it.
+    one, and nothing starts while the file holds anything else. Never while
+    the one started last still runs, nor twice within USER_UPDATER_GAP
+    seconds. The updater takes its own lock and decides everything; the agent
+    only starts it.
     """
 
     def __init__(self, install, request_path, clock=time.monotonic):
@@ -443,9 +447,9 @@ class UserUpdater:
             return True
         return user_journal_open(self.install)
 
-    def poll(self, request_written=False, asked=True):
-        """One look, each loop pass; True when the updater was started. *asked*:
-        whether a config of the server asks for an update."""
+    def poll(self, request_written=False, asked=True, leftover=False):
+        """One look, each loop pass; True when the updater was started. *asked*
+        and *leftover*: UpdateRequest's, as of this pass."""
         now = self._clock()
         if asked != self._asked:
             # A request already there is work from now on, or no longer is.
@@ -456,6 +460,8 @@ class UserUpdater:
         # zombie left until the next request.
         if self._child is not None and self._child.poll() is not None:
             self._child = None
+        if leftover:
+            return False
         if request_written:
             self._wanted = True
         if self._looked_at is None or now - self._looked_at >= USER_UPDATER_RECHECK:

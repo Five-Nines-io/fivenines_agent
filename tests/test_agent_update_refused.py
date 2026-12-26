@@ -351,6 +351,66 @@ def test_a_request_still_there_after_the_third_refusal_starts_nothing(host):
     assert not host.request.exists()
 
 
+def test_a_file_that_holds_another_request_starts_nothing(host):
+    _asked(host)
+    host.now += agent_update.USER_UPDATER_RECHECK
+    host.send(_config(enabled=True, agent_update={"version": "9.9.10"}))
+    with patch(
+        "fivenines_agent.agent_update.replace_file", side_effect=OSError("full")
+    ):
+        host.loop(2)
+    assert host.request.read_text() == ASKED
+    assert host.updater_starts == 1
+    # Asked for again, it is work again.
+    host.send(ASKS)
+    host.loop()
+    assert host.updater_starts == 2
+    host.now += agent_update.USER_UPDATER_GAP
+    host.send(_config(enabled=True, agent_update={"version": "9.9.10"}))
+    host.loop()
+    assert host.request.read_text() == "version=9.9.10\nretry=\n"
+    assert host.updater_starts == 3
+
+
+def test_an_unfinished_install_waits_while_the_file_holds_another_request(host):
+    _asked(host)
+    (host.directory / "updater").mkdir()
+    (host.directory / "updater" / "journal").write_text("phase=switching\n")
+    host.now += agent_update.USER_UPDATER_RECHECK
+    host.refuse(3)
+    with patch("fivenines_agent.agent_update._remove", return_value=False):
+        host.loop(2)
+    assert host.request.exists()
+    assert host.updater_starts == 1
+    host.loop()
+    assert not host.request.exists()
+    assert host.updater_starts == 2
+
+
+def test_an_unfinished_install_is_taken_up_when_there_is_no_file(host):
+    (host.directory / "updater").mkdir()
+    (host.directory / "updater" / "journal").write_text("phase=switching\n")
+    host.send(ASKS)
+    with patch(
+        "fivenines_agent.agent_update.replace_file", side_effect=OSError("full")
+    ):
+        host.loop()
+    assert not host.request.exists()
+    assert host.updater_starts == 1
+
+
+def test_the_request_follows_the_config_before_the_permissions_are_probed(host):
+    seen = []
+    host.send(ASKS)
+    with patch.object(
+        host.agent,
+        "_apply_config_driven_refresh",
+        side_effect=lambda _config: seen.append(host.request.exists()),
+    ):
+        host.loop()
+    assert seen == [True]
+
+
 def test_a_server_that_never_sends_the_key_asks_for_nothing_as_before(host):
     """No key means no request, refused or not."""
     host.request.write_bytes(ASKED.encode())
