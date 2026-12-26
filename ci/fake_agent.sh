@@ -8,8 +8,8 @@
 # next an hour on; slow: every send acked, a tick every 10 s; hang: never reports; slowstart: healthy,
 # its first report after 8 s; crashtwice: exits at once twice, then healthy;
 # longcrash: exits after 5 s without a report), FAKE_CHECK_FAIL
-# (--check-imports fails), FAKE_CHECK_KILLED (a KILL ends it, as the kernel's
-# does out of memory) and FAKE_SLOW (the option it names never ends).
+# (--check-imports fails), FAKE_CHECK_SIGNAL (the signal it names ends it at
+# once: KILL, as the kernel's does out of memory) and FAKE_SLOW (the option it names never ends).
 parent="$1"
 shift
 dir=$(dirname "$0")
@@ -23,8 +23,8 @@ case "${1:-}" in
         exit 0
         ;;
     --check-imports)
-        if [ -f "$dir/FAKE_CHECK_KILLED" ]; then
-            kill -KILL "$parent"
+        if [ -f "$dir/FAKE_CHECK_SIGNAL" ]; then
+            kill -s "$(cat "$dir/FAKE_CHECK_SIGNAL")" "$parent"
         fi
         if [ -f "$dir/FAKE_CHECK_FAIL" ]; then
             echo "ImportError: no module named pymongo" >&2

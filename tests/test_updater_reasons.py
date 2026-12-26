@@ -8,6 +8,10 @@ shared fixture documents (payload_contract.last).
 import json
 import os
 import re
+import subprocess
+import sys
+
+import pytest
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -69,6 +73,34 @@ def test_a_check_out_of_time_never_enters_the_failed_set():
     assert after.index('back_off_doubling "$TARGET" "$REFUSAL_BACKOFF"') < after.index(
         "set_backoff"
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the shell's function")
+@pytest.mark.parametrize(
+    "status, seconds, timed_out",
+    [
+        (124, 120, True),
+        (143, 121, True),
+        (124, 119, False),
+        (143, 0, False),
+        (137, 200, False),
+        (1, 200, False),
+        (0, 200, False),
+    ],
+)
+def test_a_check_ran_out_of_time_only_once_its_limit_passed(status, seconds, timed_out):
+    # Value: protects=a check that exits with timeout's own status before the
+    # limit staying a failed check; fails_when=the status alone decides, or
+    # KILL counts as the limit; seam=none (uptime_s is the script's own);
+    # no_claim=what timeout answers, which ci/test-updater.sh proves
+    body = UPDATER.split("\nran_out_of_time() {", 1)[1].split("\n}\n", 1)[0]
+    limit = re.search(r"^SMOKE_TIMEOUT=(\d+)$", UPDATER, re.M).group(1)
+    script = (
+        f"SMOKE_TIMEOUT={limit}\nuptime_s() {{ echo {1000 + seconds}; }}\n"
+        f"ran_out_of_time() {{{body}\n}}\nran_out_of_time {status} 1000\n"
+    )
+    answer = subprocess.run(["/bin/sh", "-c", script], capture_output=True)
+    assert (answer.returncode, answer.stderr) == (0 if timed_out else 1, b"")
 
 
 def test_every_reason_the_updater_writes_is_in_the_contract():

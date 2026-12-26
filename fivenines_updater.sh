@@ -2435,12 +2435,15 @@ check_artifact() {
     return 0
 }
 
-# Did `timeout`, whose exit status is $1, end the command at its limit? 124
-# from coreutils; BusyBox's leaves the status of a command its TERM ended,
-# 143. Not 137: this script never has a check killed with KILL, so that one
-# was, by the kernel out of memory for example: a check that failed.
+# Did `timeout`, whose exit status is $1 and which began at uptime $2, end the
+# command at its limit? 124 from coreutils; BusyBox's leaves the status of a
+# command its TERM ended, 143. A command can also exit with either by itself,
+# so only once SMOKE_TIMEOUT has passed: before, the check failed. Not 137:
+# this script never has a check killed with KILL, so that one was, by the
+# kernel out of memory for example: a check that failed.
 ran_out_of_time() {
-    [ "$1" -eq 124 ] || [ "$1" -eq 143 ]
+    [ "$1" -eq 124 ] || [ "$1" -eq 143 ] || return 1
+    [ $(($(uptime_s) - $2)) -ge "$SMOKE_TIMEOUT" ]
 }
 
 # The new binary's check $1 did not end within SMOKE_TIMEOUT: a busy host's
@@ -2533,9 +2536,10 @@ stage_tarball() {
     fi
     # The version the binary itself prints, as the agent account: it binds
     # the release to the binary (D5).
+    st_began=$(uptime_s)
     st_out=$(as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --version 2> /dev/null)
     st_code=$?
-    if ran_out_of_time "$st_code"; then
+    if ran_out_of_time "$st_code" "$st_began"; then
         rm -rf "${st_staging:?}"
         check_timed_out --version
         return 1
@@ -2573,12 +2577,13 @@ stage_tarball() {
         return 1
     fi
     st_modules=$(tr ' ' '\n' < "$st_list" | grep -Ex '[A-Za-z_][A-Za-z0-9_.]{0,99}' | head -n 32 | tr '\n' ' ')
+    st_began=$(uptime_s)
     # shellcheck disable=SC2086 # a list of module names, checked above
     as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --check-imports $st_modules > /dev/null 2>&1
     st_code=$?
     if [ "$st_code" -ne 0 ]; then
         rm -rf "${st_staging:?}"
-        if ran_out_of_time "$st_code"; then
+        if ran_out_of_time "$st_code" "$st_began"; then
             check_timed_out --check-imports
             return 1
         fi

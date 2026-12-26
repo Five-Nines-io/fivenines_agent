@@ -406,7 +406,7 @@ sha() {
     sha256sum "$1" | cut -d' ' -f1
 }
 
-# make_release VERSION BEHAVIOR [checkfail|checkkilled|slowversion|slowcheck|migratefail]
+# make_release VERSION BEHAVIOR [checkfail|checkkilled|checkended|slowversion|slowcheck|migratefail]
 # [printed-version]: a signed release on both mirrors, stating $STATED_MIN as its MIN_VERSION when that is
 # set.
 STATED_MIN=""
@@ -424,7 +424,8 @@ make_release() {
     printf 'library\n' > "$mr_tree/$BIN/_internal/base_library.zip"
     case "${3:-}" in
         checkfail) : > "$mr_tree/$BIN/FAKE_CHECK_FAIL" ;;
-        checkkilled) : > "$mr_tree/$BIN/FAKE_CHECK_KILLED" ;;
+        checkkilled) echo KILL > "$mr_tree/$BIN/FAKE_CHECK_SIGNAL" ;;
+        checkended) echo TERM > "$mr_tree/$BIN/FAKE_CHECK_SIGNAL" ;;
         slowversion) echo "--version" > "$mr_tree/$BIN/FAKE_SLOW" ;;
         slowcheck) echo "--check-imports" > "$mr_tree/$BIN/FAKE_SLOW" ;;
     esac
@@ -587,6 +588,7 @@ make_release 1.30.10 healthy migratefail
 make_release 1.30.11 healthy slowversion
 make_release 1.30.12 healthy slowcheck
 make_release 1.30.13 healthy checkkilled
+make_release 1.30.14 healthy checkended
 make_release 1.30.5 healthy
 sign_release 1.30.5 other
 cp "$MIRROR/r2/v1.30.5/SHA256SUMS.sig" "$MIRROR/gh/v1.30.5/SHA256SUMS.sig"
@@ -717,9 +719,13 @@ run_updater
 check "past its wait it is tried again by itself, then waits twice as long" "last_is 1.30.12 refused check_timeout && grep -q 'did not end within' '$RUN_LOG' && waits_seconds 1.30.12 7200"
 check "no staging directory is left behind by a check cut short" "! ls -A '$INSTALL/releases' | grep -q '^\.staging'"
 sed -i 's/^SMOKE_TIMEOUT=.*/SMOKE_TIMEOUT=20/' "$UPDATER"
-request 1.30.13
-run_updater
-check "a check that a KILL ended failed: check_imports, in the failed set" "live_is 1.30.1 && last_is 1.30.13 refused check_imports && grep -q '^1.30.13 ' '$STATE/failed'"
+for case in "1.30.13 KILL" "1.30.14 TERM"; do
+    # shellcheck disable=SC2086 # two words
+    set -- $case
+    request "$1"
+    run_updater
+    check "a check that a $2 ended before its time failed: check_imports, in the failed set" "live_is 1.30.1 && last_is $1 refused check_imports && grep -q '^$1 ' '$STATE/failed'"
+done
 make_release 1.30.12 healthy
 sed -i 's/^1.30.12 [0-9]*/1.30.12 0/' "$STATE/backoff"
 request 1.30.12
