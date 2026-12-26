@@ -2435,17 +2435,29 @@ check_artifact() {
     return 0
 }
 
-# Did `timeout`, whose exit status is $1 and which began at uptime $2, end the
-# command at its limit? Asked right after it, before anything that takes time.
-# 124 from coreutils; BusyBox's leaves the status of a command its TERM ended,
-# 143. A command can also exit with either by itself: before SMOKE_TIMEOUT has
-# passed, the check failed (an uptime that cannot be read leaves the status
-# alone to tell). Not 137: this script never has a check killed with KILL, so
-# that one was, by the kernel out of memory for example: a check that failed.
-ran_out_of_time() {
-    ro_now=$(uptime_s)
-    [ "$1" -eq 124 ] || [ "$1" -eq 143 ] || return 1
-    [ -z "$2" ] || [ -z "$ro_now" ] || [ $((ro_now - $2)) -ge "$SMOKE_TIMEOUT" ]
+# Runs the new binary ($2 and its arguments) as the agent account, at most
+# SMOKE_TIMEOUT seconds; what it prints goes to the file $1. CHECK_ENDED says
+# how it went: the binary's exit status, "cut" when our timer ended it, empty
+# when nothing ran (the change of account failed). The shell around the binary
+# says so itself, on an output the binary does not have: no clock, and not
+# the status of `timeout`, which a command can exit with too. A binary that is
+# cut gets a KILL, so that none stays behind, whatever it does with a TERM.
+run_check() {
+    rc_output="$1"
+    shift
+    # shellcheck disable=SC2016 # expanded by the shell around the binary
+    rc_words=$(as_agent timeout "$SMOKE_TIMEOUT" sh -c '
+        trap "kill -KILL \"\$p\" 2> /dev/null; exit 1" TERM
+        echo started
+        "$@" >&2 2> /dev/null &
+        p=$!
+        wait "$p"
+        echo "ended $?"
+    ' sh "$@" 2> "$rc_output")
+    CHECK_ENDED=$(printf '%s\n' "$rc_words" | sed -n 's/^ended \([0-9]*\)$/\1/p')
+    if [ -z "$CHECK_ENDED" ] && printf '%s\n' "$rc_words" | grep -qx started; then
+        CHECK_ENDED="cut"
+    fi
 }
 
 # The new binary's check $1 did not end within SMOKE_TIMEOUT: a busy host's
@@ -2538,15 +2550,17 @@ stage_tarball() {
     fi
     # The version the binary itself prints, as the agent account: it binds
     # the release to the binary (D5).
-    st_began=$(uptime_s)
-    st_out=$(as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --version 2> /dev/null)
-    st_code=$?
-    if ran_out_of_time "$st_code" "$st_began"; then
+    run_check "${st_staging}/.output" "$st_bin" --version
+    if [ "$CHECK_ENDED" = "cut" ]; then
         rm -rf "${st_staging:?}"
         check_timed_out --version
         return 1
     fi
-    st_version=$(printf '%s\n' "$st_out" | sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' | head -n 1)
+    st_version=""
+    if [ "$CHECK_ENDED" = "0" ]; then
+        st_version=$(sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' "${st_staging}/.output" | head -n 1)
+    fi
+    rm -f "${st_staging}/.output"
     # A binary that does not print the target's version is the release's
     # fault (FAIL_BINARY: into the failed set), unlike a mirror's VERSION.
     if ! valid_version "$st_version"; then
@@ -2579,16 +2593,14 @@ stage_tarball() {
         return 1
     fi
     st_modules=$(tr ' ' '\n' < "$st_list" | grep -Ex '[A-Za-z_][A-Za-z0-9_.]{0,99}' | head -n 32 | tr '\n' ' ')
-    st_began=$(uptime_s)
     # shellcheck disable=SC2086 # a list of module names, checked above
-    as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --check-imports $st_modules > /dev/null 2>&1
-    st_code=$?
-    if ran_out_of_time "$st_code" "$st_began"; then
+    run_check /dev/null "$st_bin" --check-imports $st_modules
+    if [ "$CHECK_ENDED" = "cut" ]; then
         rm -rf "${st_staging:?}"
         check_timed_out --check-imports
         return 1
     fi
-    if [ "$st_code" -ne 0 ]; then
+    if [ "$CHECK_ENDED" != "0" ]; then
         rm -rf "${st_staging:?}"
         log "the new binary fails --check-imports"
         FAIL_RESULT=refused

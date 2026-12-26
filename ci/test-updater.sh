@@ -703,6 +703,10 @@ waits_seconds() {
     ws_left=$((${ws_until:-0} - $(date +%s)))
     [ "$ws_left" -gt "$(($2 - 60))" ] && [ "$ws_left" -le "$2" ]
 }
+sh "$SRC/ci/test-updater-check.sh" "$UPDATER" > "$SBX/check.log" 2>&1
+check_code=$?
+sed 's/^/    /' "$SBX/check.log"
+check "how a check went, with this image's own timeout" "[ $check_code -eq 0 ]"
 sed -i 's/^SMOKE_TIMEOUT=.*/SMOKE_TIMEOUT=5/' "$UPDATER"
 for case in "1.30.11 --version" "1.30.12 --check-imports"; do
     # shellcheck disable=SC2086 # two words

@@ -822,6 +822,7 @@ jobs:
             ci/fake_agent.sh \
             ci/kubernetes-image.sh \
             ci/test-updater.sh \
+            ci/test-updater-check.sh \
             ci/test-updater-user.sh \
             ci/test-own-server.sh \
             ci/test-updater-real.sh \

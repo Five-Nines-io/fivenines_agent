@@ -76,42 +76,23 @@ def test_a_check_out_of_time_never_enters_the_failed_set():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the shell's function")
-@pytest.mark.parametrize(
-    "status, began, now, timed_out",
-    [
-        (124, "1000", "1120", True),
-        (143, "1000", "1121", True),
-        (124, "1000", "1119", False),
-        (143, "1000", "1000", False),
-        (137, "1000", "1200", False),
-        (1, "1000", "1200", False),
-        (0, "1000", "1200", False),
-        # No uptime to be read: the status alone tells.
-        (124, "", "1120", True),
-        (143, "1000", "", True),
-        (124, "", "", True),
-        (1, "", "", False),
-    ],
-)
-def test_a_check_ran_out_of_time_only_once_its_limit_passed(
-    status, began, now, timed_out
-):
-    # Value: protects=a check that exits with timeout's own status before the
-    # limit staying a failed check; fails_when=the status alone decides, KILL
-    # counts as the limit, or an uptime that cannot be read is an error;
-    # seam=none (uptime_s is the script's own);
-    # no_claim=what timeout answers, which ci/test-updater.sh proves
-    body = UPDATER.split("\nran_out_of_time() {", 1)[1].split("\n}\n", 1)[0]
-    limit = re.search(r"^SMOKE_TIMEOUT=(\d+)$", UPDATER, re.M).group(1)
-    script = (
-        f"SMOKE_TIMEOUT={limit}\nuptime_s() {{ printf '%s' '{now}'; }}\n"
-        f"ran_out_of_time() {{{body}\n}}\nran_out_of_time {status} '{began}'\n"
+def test_only_our_timer_makes_a_check_out_of_time():
+    # Value: protects=a check that ends by itself, whatever its status, never
+    # reading as out of time; fails_when=timeout's exit status or a clock
+    # decides, the binary can say the words, or a cut leaves it running;
+    # seam=none; no_claim=BusyBox, which ci/test-updater.sh proves
+    ran = subprocess.run(
+        [
+            "/bin/sh",
+            os.path.join(_ROOT, "ci", "test-updater-check.sh"),
+            os.path.join(_ROOT, "fivenines_updater.sh"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=100,
     )
-    answer = subprocess.run(["/bin/sh", "-c", script], capture_output=True)
-    assert (answer.returncode, answer.stderr) == (0 if timed_out else 1, b"")
-    # Asked right after each check: a slow cleanup in between would count.
-    asked = '    st_code=$?\n    if ran_out_of_time "$st_code" "$st_began"; then\n'
-    assert UPDATER.count(asked) == UPDATER.count('"$SMOKE_TIMEOUT" "$st_bin"') == 2
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert ran.stdout.count("PASS: ") == 11 and "FAIL" not in ran.stdout
 
 
 def test_every_reason_the_updater_writes_is_in_the_contract():
