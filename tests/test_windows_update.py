@@ -27,6 +27,7 @@ from tests.windows_update_replay import ReplayBackend, ReplayError
 NOW = 1797619000.0
 WU = "9482f4b4-e343-43b6-b170-9a65bc822c77"
 WSUS = "3da21691-e39d-4da6-8a4b-b43877bcb1b7"
+OTHER = "855e8a7c-ecb4-4ca3-b045-1dfa50104289"
 # 2026-12-18T18:35:51Z as a FILETIME (the CBS key of probe run 50360253170).
 CBS_FILETIME = 134420925510913902
 
@@ -377,6 +378,7 @@ def test_payload_from_the_account_read():
     assert wsus == {
         "service_id": WSUS,
         "last_success": {"age_s": 99, "found": 0},
+        "automatic_success": None,
         "last_failure": {"age_s": 77, "hresult": "0x80240438"},
         "failure_streak_age_s": 77,
         "successes_24h": 1,
@@ -384,6 +386,11 @@ def test_payload_from_the_account_read():
     }
     # A success older than a day counts in no 24 h count; the newest one wins.
     assert microsoft["last_success"] == {"age_s": 355, "found": 1}
+    # What Windows' own automatic search found, behind a later client's.
+    assert microsoft["automatic_success"] == {
+        "age_s": int(NOW - 1797196465),
+        "found": 2,
+    }
     assert microsoft["successes_24h"] == 1
     assert microsoft["failure_streak_age_s"] == 308
     assert payload["reboot"] == {
@@ -600,6 +607,95 @@ def _ago(seconds):
     return moment.strftime("%Y-%m-%dT%H:%M:%S.0Z")
 
 
+def _searches(*events, date=_ago(3600)):
+    """The per-service entries, by id, of a log holding `events` (seconds
+    ago, event id, service, count), newest first, beside Windows' automatic
+    search `date`."""
+    inputs = _inputs()
+    inputs["au_results"]["last_search"] = date
+    inputs["operational"]["records"] = [
+        _event(
+            len(events) - index,
+            event_id,
+            _ago(ago),
+            serviceGuid="{%s}" % service,
+            **({"updateCount": count} if event_id == 26 else {"errorCode": "0x1"}),
+        )
+        for index, (ago, event_id, service, count) in enumerate(events)
+    ]
+    services = _collect(inputs)["scans"]["events"]["services"]
+    return {service["service_id"]: service for service in services}
+
+
+def test_each_service_s_automatic_search_is_the_event_at_windows_date():
+    # Another client searched both services since: each keeps its own count of
+    # the automatic one, and one the automatic search left out has none.
+    services = _searches(
+        (60, 26, WU, "0"),
+        (50, 26, WSUS, "0"),
+        (3598, 26, WU, "4"),
+        (3604, 26, WSUS, "7"),
+        (4000, 26, OTHER, "9"),
+    )
+    assert services[WU]["automatic_success"] == {"age_s": 3598, "found": 4}
+    assert services[WSUS]["automatic_success"] == {"age_s": 3604, "found": 7}
+    assert services[OTHER]["automatic_success"] is None
+    assert services[WU]["last_success"] == {"age_s": 60, "found": 0}
+    assert services[WU]["successes_24h"] == 2
+
+
+@pytest.mark.parametrize(
+    "ago, matches",
+    [(3610, True), (3590, True), (3611, False), (3589, False)],
+    ids=["10s_before", "10s_after", "11s_before", "11s_after"],
+)
+def test_the_automatic_search_s_event_is_within_ten_seconds(ago, matches):
+    entry = _searches((ago, 26, WU, "4"))[WU]
+    search = {"age_s": ago, "found": 4}
+    assert entry["automatic_success"] == (search if matches else None)
+    # No other client searched since: the same event is the newest one too.
+    assert entry["last_success"] == search
+
+
+@pytest.mark.parametrize(
+    "agos, nearest",
+    [((3593, 3602), 3602), ((3598, 3607), 3598), ((3597, 3603), 3597)],
+    ids=["the_older", "the_newer", "as_near_the_newer"],
+)
+def test_the_nearest_of_two_events_is_the_automatic_search_s(agos, nearest):
+    services = _searches(*((ago, 26, WU, str(ago)) for ago in agos))
+    assert services[WU]["automatic_success"] == {"age_s": nearest, "found": nearest}
+
+
+def test_no_automatic_search_without_its_event():
+    # A failure at that time found nothing, and a count that does not read is
+    # unknown, never 0.
+    services = _searches((3600, 25, WU, None), (3600, 26, WSUS, "x"))
+    assert services[WU]["automatic_success"] is None
+    assert services[WU]["last_failure"]["age_s"] == 3600
+    assert services[WSUS]["automatic_success"] == {"age_s": 3600, "found": None}
+
+
+@pytest.mark.parametrize(
+    "date", [None, "garbage", "1601-01-01T00:00:00"], ids=["unset", "garbage", "never"]
+)
+def test_no_automatic_search_without_windows_date(date):
+    services = _searches((3600, 26, WU, "4"), date=date)
+    assert services[WU]["automatic_success"] is None
+    assert services[WU]["last_success"] == {"age_s": 3600, "found": 4}
+
+
+def test_an_unread_windows_date_leaves_the_events_read():
+    inputs = _inputs()
+    inputs["au_results"] = {"error": "com_error"}
+    payload = _collect(inputs)
+    assert payload["scans"]["automatic"] is None
+    wsus, microsoft = payload["scans"]["events"]["services"]
+    assert wsus["automatic_success"] is None
+    assert microsoft["automatic_success"] is None
+    assert microsoft["last_success"] == {"age_s": 355, "found": 1}
+
+
 def test_the_failure_streak_starts_at_the_oldest_failure_since_the_last_success():
     # Value: protects=failure_streak_age_s is the age of the OLDEST failure
     # since the newest success, or of the oldest failure read when there is no
@@ -750,6 +846,26 @@ def test_the_reboot_keys_read_true_with_their_ages():
 
 
 # --- The hash: clock identities, never ages ---------------------------------------------
+
+
+def test_the_hash_moves_when_the_automatic_search_s_event_is_logged_late():
+    # Windows can write a search's date before its event: a read in between
+    # says null, and the next one must be sent.
+    inputs = _inputs()
+    late = _event(20, 41, "2026-12-13T21:14:27Z")
+    inputs["operational"]["records"][-1] = late
+    inputs["operational"]["records"].append(_event(1, 41, "2026-12-13T21:10:00Z"))
+    before = _collect(inputs)
+    late.update(event_id=26, data={"updateCount": "2", "serviceGuid": "{%s}" % WU})
+    after = _collect(inputs)
+    [_, was] = before["scans"]["events"]["services"]
+    [_, now] = after["scans"]["events"]["services"]
+    assert was["automatic_success"] is None
+    assert now["automatic_success"]["found"] == 2
+    assert after["hash"] != before["hash"]
+    # Nothing else moved: this key alone changed the hash.
+    now["automatic_success"] = None
+    assert {**after, "hash": before["hash"]} == before
 
 
 def test_the_hash_ignores_an_age_that_only_grew():

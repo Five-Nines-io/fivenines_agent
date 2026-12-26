@@ -9,7 +9,7 @@
     "unchanged": "WIN.1's {hash, unchanged: true, manager} form, sent only when the read's hash equals config['apt_state_hash'] AND its pending section is the one stored: config['apt_upgrade_hash'] equals `pending.hash`, or there is no such key, or `pending` is null. The payload hash covers the pending section by its hash alone (field_contract hash), so a pending section stored under another hash is always sent.",
     "pending_unchanged": {
       "example": {
-        "hash": "9c5dde9962b3888bc4111e80e9988da9d6cfd70761af511337cbbc361ebbc8f1",
+        "hash": "5f7fea76aa011f1317bb896df7ce56b68c0fa3f2c32957767423569ce1bae4f1",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -55,6 +55,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -66,6 +70,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -75,6 +80,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -88,6 +97,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -174,7 +184,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_pending.json",
       "payload": {
-        "hash": "44308e2581a36c15aed509ab811188380b9abda8e2b1f031f0d38ce28e812579",
+        "hash": "330b62bf44d0f8cb104f08425f311844b6f2502eaf706d346be5b59f6fc242b8",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -220,6 +230,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -231,6 +245,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -240,6 +255,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -253,6 +272,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -302,7 +322,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_absent.json",
       "payload": {
-        "hash": "582bb97d10e02dc072728f3646c570fbdbd11ea1929f95b47c6b7a66572a14f3",
+        "hash": "700dda5712299d730dd0dacbc96ecafd231699bdf38f9dbd71b85fd61311582e",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -348,6 +368,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -359,6 +383,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -368,6 +393,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -381,6 +410,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -440,7 +470,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_pending.json",
       "payload": {
-        "hash": "9c5dde9962b3888bc4111e80e9988da9d6cfd70761af511337cbbc361ebbc8f1",
+        "hash": "5f7fea76aa011f1317bb896df7ce56b68c0fa3f2c32957767423569ce1bae4f1",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -486,6 +516,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -497,6 +531,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -506,6 +541,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -519,6 +558,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -627,7 +667,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_hidden.json",
       "payload": {
-        "hash": "dcb9f6dea8b5ae2e0d31a15e4280539d6f6a6bcaa40f6441a25fdd174872d5ad",
+        "hash": "a39eb7366c73810e3a16e26b10bd482e98a29bcdbd6d087ed5a9c1e8f1504c49",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -673,6 +713,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -684,6 +728,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -693,6 +738,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -706,6 +755,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -814,7 +864,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_deadlines_and_cuts.json",
       "payload": {
-        "hash": "ad5c6f9dcdf58e0bc9570d25cd6a2c7ae065e9a3ca6e0fe586a1903ddc643838",
+        "hash": "cc71349d085b7a663569eb14364fd7009a31ed5e77da76ad3ede06e26091d7ad",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -860,6 +910,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -871,6 +925,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -880,6 +935,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -893,6 +952,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1127,7 +1187,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2022_first_scan.json",
       "payload": {
-        "hash": "9d4e90fbcd00abae3f89874d70ec741deb5197763224a648132c7909ced41054",
+        "hash": "63853cfd0d2814549dbd27f881390547c93f0568a3d43e24d41da7c7c0e1cf1d",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1173,6 +1233,7 @@
                   "age_s": 407513,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1184,6 +1245,10 @@
                   "age_s": 14,
                   "found": 0
                 },
+                "automatic_success": {
+                  "age_s": 423132,
+                  "found": 1
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -1194,6 +1259,10 @@
                 "last_success": {
                   "age_s": 21,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 423132,
+                  "found": 3
                 },
                 "last_failure": null,
                 "failure_streak_age_s": null,
@@ -1282,7 +1351,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2022_search_failed.json",
       "payload": {
-        "hash": "0cdb0e73b88e89be83cb609fdd09882531598781d3e78e1c9cb7fc7d5d294155",
+        "hash": "45e1f81487f435d9e8ef6e12ec70999035d60cd6631184820d6debbbcf8c7526",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1328,6 +1397,7 @@
                   "age_s": 407513,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1339,6 +1409,10 @@
                   "age_s": 14,
                   "found": 0
                 },
+                "automatic_success": {
+                  "age_s": 423132,
+                  "found": 1
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -1349,6 +1423,10 @@
                 "last_success": {
                   "age_s": 21,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 423132,
+                  "found": 3
                 },
                 "last_failure": null,
                 "failure_streak_age_s": null,
@@ -1429,7 +1507,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_check_failed.json",
       "payload": {
-        "hash": "3eca5c6de1c6c6c70d8e5d6ab369256d6313b134cce2f81003c2d1915bbf62eb",
+        "hash": "11031e6ebb6c84a52e4ec479a7a5661d43e6e207334500ca8b998abf99f4f21d",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1475,6 +1553,7 @@
                   "age_s": 39,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": {
                   "age_s": 1,
                   "hresult": "0x80240438"
@@ -1488,6 +1567,10 @@
                 "last_success": {
                   "age_s": 19,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 404409,
+                  "found": 0
                 },
                 "last_failure": {
                   "age_s": 440,
@@ -1503,6 +1586,7 @@
                   "age_s": 404423,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1512,6 +1596,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 19,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 404400,
                   "found": 0
                 },
                 "last_failure": {
@@ -1528,6 +1616,7 @@
                   "age_s": 421843,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1605,7 +1694,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_stale.json",
       "payload": {
-        "hash": "b59fa76f52cc13e6b587073aa0941565a74c3fe8422c66a3a1cbaeb023e0ebae",
+        "hash": "9a285637fc5c065f5de38692ab5f2996b0df99e90e5f4452f6a15bdd3eb9f99f",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1651,6 +1740,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -1662,6 +1755,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1671,6 +1765,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -1684,6 +1782,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1743,7 +1842,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_ahead.json",
       "payload": {
-        "hash": "ae838625cb58f24c17dbea0cad36419c180213b110e0f4bf969a8205598038fa",
+        "hash": "258cd2021cf903e37138f2b048d9807c8e513ebf354aa659eb72f1e4d0b9486c",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1789,6 +1888,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -1800,6 +1903,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1809,6 +1913,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -1822,6 +1930,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1881,7 +1990,7 @@
       },
       "inputs": "tests/fixtures/windows_update_pending/server2025_untrusted.json",
       "payload": {
-        "hash": "37ac2f08085847f03b5f8abc1ba7a0fef9ea9f1c0f8a104616e8299422811a25",
+        "hash": "3df27b331024d74b5b4391e543bcc08a3e46f7a7ffc4cf1d2046eb63e116d322",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1927,6 +2036,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -1938,6 +2051,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1947,6 +2061,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -1960,6 +2078,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,

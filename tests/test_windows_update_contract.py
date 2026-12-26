@@ -33,6 +33,8 @@ KINDS = (
     "turned_off",
 )
 WSUS = "3da21691-e39d-4da6-8a4b-b43877bcb1b7"
+WINDOWS_UPDATE = "9482f4b4-e343-43b6-b170-9a65bc822c77"
+MICROSOFT_UPDATE = "7971f918-a847-4430-9279-4a52d1efe18d"
 
 
 def load_inputs(name):
@@ -172,6 +174,48 @@ def test_each_scenario_shows_what_it_was_recorded_for():
                 "scan_services": False,
                 "scan_records": False,
             }
+
+
+def test_the_recorded_automatic_searches_and_their_events():
+    """Windows' date is its automatic search's alone: every scenario was read
+    after an administrator's searches days later, and none moved it.
+    Server 2022 logged the event 3.8 s after the date, Server 2025 5.2 s
+    before it."""
+    services = {"server2022": (WINDOWS_UPDATE, 3), "server2025": (MICROSOFT_UPDATE, 0)}
+    for name, scenario in SCENARIOS.items():
+        service_id, found = services[name.split("_")[0]]
+        inputs = load_inputs(name)["inputs"]
+        scans = scenario["payload"]["scans"]
+        [entry] = [
+            s for s in scans["events"]["services"] if s["service_id"] == service_id
+        ]
+        date_age = scans["automatic"]["last_search_success_age_s"]
+        assert date_age > 4 * 86400
+        assert entry["automatic_success"]["found"] == found
+        assert abs(entry["automatic_success"]["age_s"] - date_age) <= 6
+        base = load_inputs(name.split("_")[0] + "_baseline")["inputs"]
+        assert inputs["au_results"] == base["au_results"]
+        assert any(
+            s["last_success"] and s["last_success"]["age_s"] < 3600
+            for s in scans["events"]["services"]
+        )
+    # Hidden until this key: the later search found 1, Windows' own 3.
+    [entry] = [
+        s
+        for s in SCENARIOS["server2022_baseline"]["payload"]["scans"]["events"][
+            "services"
+        ]
+        if s["service_id"] == WINDOWS_UPDATE
+    ]
+    assert entry["last_success"]["found"] == 1
+
+
+def test_the_contract_says_what_the_automatic_search_is():
+    fields = CONTRACT["field_contract"]
+    assert "automatic_success" in fields["scans.events"]
+    assert f"within {wu.AUTOMATIC_WITHIN} s" in fields["scans.events"]
+    assert "every client's searches" not in fields["scans.automatic"]
+    assert "automatic_success" in CONTRACT["recording"]
 
 
 def test_key_examples():
