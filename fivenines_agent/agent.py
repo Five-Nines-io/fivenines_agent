@@ -248,7 +248,7 @@ _DRY_RUN_CONFIG = {
     # The yum state (YUM.1): on Amazon Linux 2 and the EL 7 family, the yum
     # reader, printed under the same key.
     "yum": True,
-    # The apk state (server #3248): on Alpine, the apk reader, printed under
+    # The apk state: on Alpine, the apk reader, printed under
     # the same key.
     "apk": True,
     # The Windows Update state (WIN.1): on Windows, the windows_update reader

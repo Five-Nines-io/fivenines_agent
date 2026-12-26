@@ -1,5 +1,5 @@
 """Alpine package state: repositories, their checks, pending updates, the
-installed list and the reboot (fivenines_server#3248).
+installed list and the reboot.
 
 Read as the agent's own user, never sudo, never a download: `apk --version`,
 then, ONLY when every configured repository has its index on this machine,
@@ -69,6 +69,9 @@ _REMOTE = ("http://", "https://", "ftp://")
 _ALPINE_PATH = re.compile(
     r"(?:^|/)(v\d+\.\d+|edge|latest-stable)/(main|community|testing)$"
 )
+# How Alpine describes an index ("v3.22.8-176-gc975fdd547f"). Another text is
+# somebody's own, not sent.
+_DESCRIPTION = re.compile(r"v\d+\.\d+[A-Za-z0-9._-]*")
 _VARIABLE = re.compile(r"\$\{([^{}]*)\}")
 _VARIABLE_NAME = re.compile(r"(?!APK_)[A-Za-z][A-Za-z0-9_]*")
 # Options of apk 3's own configuration under which its lists would not be
@@ -808,6 +811,11 @@ def _index_date(built):
     return dnf_state._iso(built)
 
 
+def _description(text):
+    text = apt_state._scrub(text)
+    return text if text and _DESCRIPTION.fullmatch(text) else None
+
+
 def _check_targets(state):
     """One target per repository sent; an address the agent must not ask, and
     an index in apk 3's own format (no date to compare), has none."""
@@ -843,7 +851,7 @@ def _repository_rows(state, now, identities):
                 "tag": apt_state._scrub(repository.tag),
                 "has_index": st is not None,
                 "index_date": _index_date(built),
-                "description": apt_state._scrub(description),
+                "description": _description(description),
                 "refreshed_age_s": (
                     None if st is None else apt_state._age(st.st_mtime, now)
                 ),

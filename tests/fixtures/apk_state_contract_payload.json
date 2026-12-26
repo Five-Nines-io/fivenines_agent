@@ -1,5 +1,5 @@
 {
- "description": "Shared apk_state contract fixture between fivenines-agent and fivenines-server (server #3248). Source of truth: fivenines-agent tests/fixtures/apk_state_contract_payload.json, asserted by tests/test_apk_state_contract.py; the server copies it byte for byte. Every rule this file does not state is apt's (apt_state_contract_payload.json), unchanged.",
+ "description": "Shared apk_state contract fixture between fivenines-agent and fivenines-server. Source of truth: fivenines-agent tests/fixtures/apk_state_contract_payload.json, asserted by tests/test_apk_state_contract.py; the server copies it byte for byte. Every rule this file does not state is apt's (apt_state_contract_payload.json), unchanged.",
  "agent_min_version": null,
  "endpoint": "POST /apt_state, apt's endpoint, transport, schedule and answers, from the same worker thread.",
  "config_contract": "The TOP-LEVEL `apk` key of /collect's config, truthy: on a system whose os-release says ID=alpine, whatever else is on its PATH, the apk reader. Without it, or on any other system, the agent reads and posts exactly as before the reader. The hashes to compare with are apt's: `apt_state_hash`, `apt_policy_hash`, `apt_upgrade_hash`.",
@@ -27,6 +27,7 @@
   "candidate": "What the upgrade brings; the installed version when it brings none; null when `upgrade` is null: not known, never up to date.",
   "repository_local": "A path or a file:// address: `host` and `scheme` are both `file`, `has_index` is the index file itself, its check is skipped (not_checkable).",
   "repository_v3": "An index in apk 3's own format (a `v3` line, a name in .adb) has `has_index` true, `index_date` and `description` null, its check skipped (not_checkable): the agent does not read that format.",
+  "description": "Sent only in Alpine's own form (v3.22.8-176-gc975fdd547f); null for any other text, which is somebody's own.",
   "repository_name": "`branch` and `name` are both set only when the address ends in <branch>/main, /community or /testing with a branch of Alpine's (v3.22, edge, latest-stable).",
   "unreadable_sources": "Lines apk does not read (on apk 3 the first one it refuses and all those after it in the same file), files and folders the agent cannot open, and 1 when apk 3's own configuration file changes what its lists cover.",
   "kernel": "`package`, `version`, `installed` and `installed_age_s` are null together when the running flavor has no package here.",

@@ -1,4 +1,4 @@
-"""Cross-repo apk_state contract round-trip (server #3248).
+"""Cross-repo apk_state contract round-trip.
 
 SHARED FIXTURE: fixtures/apk_state_contract_payload.json, which the server
 copies byte for byte. The agent repo is the source of truth; the two copies
