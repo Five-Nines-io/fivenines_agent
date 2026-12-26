@@ -42,8 +42,8 @@ def put(root, path, content="", mtime=NOW):
 
 def read(root, major, text):
     put(root, "/etc/apk/repositories", text)
-    found, unreadable = apk_state.read_repositories(major, "x86_64")
-    return [(r.tag, r.index_url("x86_64")) for r in found], unreadable
+    found, unread, unopened = apk_state.read_repositories(major, "x86_64")
+    return [(r.tag, r.index_url("x86_64")) for r in found], unread + unopened
 
 
 def index(url, name="APKINDEX.tar.gz"):
@@ -155,11 +155,11 @@ def test_what_cannot_be_opened_is_counted(root, monkeypatch):
     monkeypatch.setattr(dnf_state, "_absent", lambda path: False)
     monkeypatch.setattr(apt_state, "_read_file", lambda path, limit: None)
     # Two files, and /lib's folder.
-    assert apk_state.read_repositories(3, "x86_64") == ([], 3)
+    assert apk_state.read_repositories(3, "x86_64") == ([], 0, 3)
 
 
 def test_without_any_file(root):
-    assert apk_state.read_repositories(3, None) == ([], 0)
+    assert apk_state.read_repositories(3, None) == ([], 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -397,7 +397,7 @@ def test_installed(root):
         root,
         "/lib/apk/db/installed",
         "C:Q1x=\nP:zlib\nV:1.4-r0\nA:x86_64\nS:1\nF:lib\nR:libz.so\na:0:0:755\n"
-        "Z:Q1\n\nP:.build-deps\nV:20261226.1\nA:noarch\n\n\nP:last\nV:1-r0\n",
+        "Z:Q1\n\nP:.build-deps\nV:20261226.1\nA:noarch\n\n\nP:last\nV:1-r0\n\n",
     )
     assert apk_state.read_installed() == {
         "zlib": ("1.4-r0", "x86_64"),
@@ -410,11 +410,18 @@ def test_installed(root):
     "text",
     [
         "",
+        "\n",
+        "P:a\n\nP:b\nV:1-r0\n\n",
+        "V:1-r0\nA:x\n\n",
+        "P:a\nV:\n\n",
+        # The empty line between two records is lost.
+        "P:a\nV:1-r0\nP:b\nV:1-r0\n\n",
+        # Cut before a name, within a name, within a version, before its last
+        # line's end.
+        "P:a\nV:1-r0\n\nC:Q1x=\n",
         "P:a\nV:1-r0\n\nP:busybox",
-        "P:a\n\nP:b\nV:1-r0\n",
-        "V:1-r0\nA:x\n",
-        "P:a\nV:\n",
-        "P:a\nV:1-r0\nP:b\nV:1-r0\n",
+        "P:a\nV:1-r0\n\nP:b\nV:1",
+        "P:a\nV:1-r0\nA:x\n",
     ],
 )
 def test_a_damaged_list_is_not_read(root, text):
@@ -717,6 +724,7 @@ def test_what_moves_a_read(root):
 
 
 EDITED = [
+    "/etc/apk/cache",
     "/etc/apk/repositories",
     "/etc/apk/repositories.d/own.list",
     "/etc/apk/config",
@@ -771,6 +779,33 @@ def test_an_index_gone_before_a_command(tmp_path, monkeypatch):
     assert seen == ["apk --version"]
     assert payload["status"] == "ok"
     assert payload["upgrade"] is None and payload["policy"] is None
+
+
+def test_a_repository_file_that_cannot_be_opened(tmp_path, monkeypatch):
+    """It may name the repository of any package: none is said without one."""
+    real, seen = apt_state._read_file, []
+
+    def read_file(path, limit):
+        return None if path.endswith("/etc/apk/repositories") else real(path, limit)
+
+    monkeypatch.setattr(apt_state, "_read_file", read_file)
+    payload = apk_state_replay.collect(apk_state_replay.BASE, tmp_path, seen)
+    assert seen == ["apk --version"]
+    assert payload["status"] == "ok" and payload["unreadable_sources"] == 1
+    assert payload["upgrade"] is None and payload["policy"] is None
+
+
+def test_a_warning_of_apk_version_makes_no_upgrade(root):
+    """A repository it could not read: a package held back would be missing."""
+    warned = "WARNING: opening /srv/a: temporary error\n"
+    reader = FakeReader(
+        (0, "", warned), (0, "OK: 1 MiB in 1 packages\n", ""), (0, "a policy:\n", "")
+    )
+    put(root, "/etc/apk/world", "a\n")
+    state = state_of({"a": ("1-r0", "x")}, apk_state._Repository(None, MAIN))
+    apk_state._read_pending(reader, state)
+    assert state.upgrade is None
+    assert state.policy["rows"][0]["candidate"] is None
 
 
 def test_a_repository_added_before_a_command(tmp_path, monkeypatch):

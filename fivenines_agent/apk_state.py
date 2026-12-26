@@ -307,27 +307,29 @@ def _repository_files(major):
 
 
 def read_repositories(major, arch):
-    """(the lines apk reads, the count of lines and files not read)."""
-    files, unreadable = _repository_files(major)
+    """(the lines apk reads, how many it does not, how many files and folders
+    cannot be opened)."""
+    files, unopened = _repository_files(major)
+    unread = 0
     variables = {"APK_ARCH": arch or ""}
     found = []
     for name in files:
         data = _config(name)
         if data is None:
-            unreadable += not dnf_state._absent(_path(name))
+            unopened += not dnf_state._absent(_path(name))
             continue
         # "\n" alone ends a line for apk: a "\r" stays in the address.
         lines = data.decode("utf-8", "replace").split("\n")
         lines = [line for line in lines if _significant(line)]
         if major == 2:
             read = [_v2_line(line) for line in lines]
-            unreadable += read.count(None)
+            unread += read.count(None)
             found += [r for r in read if r is not None]
         else:
             read, skipped = _v3_file(lines, variables)
-            unreadable += skipped
+            unread += skipped
             found += read
-    return found, unreadable
+    return found, unread, unopened
 
 
 def _configuration_changes_read(major):
@@ -389,7 +391,8 @@ def _watched(major):
     """The files, beside the indexes, that move when apk works or an
     administrator edits its configuration."""
     files, _unlisted = _repository_files(major)
-    return [INSTALLED, WORLD, ARCH, *CONFIG_FILES, *REPOSITORY_DIRS, *files]
+    own = (INSTALLED, WORLD, ARCH, CACHE_LINK)
+    return [*own, *CONFIG_FILES, *REPOSITORY_DIRS, *files]
 
 
 def _snapshot(paths):
@@ -434,7 +437,7 @@ def read_installed():
     """{name: (version, architecture)} of apk's own list. Damaged or empty (apk
     is a package itself), it is not read: a list cut short would say that the
     rest was removed."""
-    packages, stanza = {}, {}
+    packages, stanza, raw = {}, {}, b""
 
     def close():
         if stanza:
@@ -455,8 +458,8 @@ def read_installed():
                     close()
     except OSError:
         raise AptStateError("apk_failed")
-    close()
-    if not packages:
+    # apk ends each record, the last one too, with an empty line.
+    if raw != b"\n" or not packages:
         raise AptStateError("apk_failed")
     return packages
 
@@ -637,10 +640,10 @@ def _read_pending(reader, state):
     world = read_world()
     install = newer = None
     if state.repositories:
-        code, out, _err = _ask(reader, state, "version", "-l", "<")
+        code, out, err = _ask(reader, state, "version", "-l", "<")
         if code != 0:
             raise AptStateError("apk_failed")
-        newer = parse_newer(out, state.packages)
+        newer = parse_newer(out, state.packages) if not err.strip() else None
         code, out, err = _ask(reader, state, "upgrade", "--simulate")
         simulated = parse_simulation(out, err) if code == 0 else None
         if simulated is None or newer is None or world is None:
@@ -688,9 +691,10 @@ def _read_once(reader, version):
     # Before the first of them is read.
     _look(state, _watched(major))
     state.arch = _read_arch()
-    state.repositories, state.unreadable = read_repositories(major, state.arch)
+    found, unread, unopened = read_repositories(major, state.arch)
+    state.repositories = found
     configured = _configuration_changes_read(major)
-    state.unreadable += configured
+    state.unreadable = unread + unopened + configured
     cache_dir = _cache_dir()
     paths = [r.index_path(state.arch, cache_dir) for r in state.repositories]
     _look(state, paths)
@@ -699,7 +703,9 @@ def _read_once(reader, version):
         built, description = _index_head(path) if st is not None else (None, None)
         state.indexes.append((st, built, description))
     state.packages = read_installed()
-    if not configured and all(st is not None for st, _b, _d in state.indexes):
+    # A file that cannot be opened may name the repository of any package.
+    known = not configured and not unopened
+    if known and all(st is not None for st, _b, _d in state.indexes):
         _read_pending(reader, state)
     state.reboot = _read_reboot(state.packages)
     return state, _moved(state)
