@@ -45,6 +45,10 @@ a change there, write it again, with Helm installed:
 `sh ci/kubernetes-chart.sh manifest > kubernetes/manifest.yaml`. A run that runs
 everything fails when the two differ, and installs both on real clusters.
 
+Test data and examples use invented names only: host names, addresses from
+`192.0.2.0/24` (from `172.30.10.0/24` where a private one is needed), serial
+numbers, mail addresses. Replace them before the first commit.
+
 ## What CI runs on a pull request
 
 A run on a pull request tests your branch joined to the branch it goes into,

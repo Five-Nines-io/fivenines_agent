@@ -34,8 +34,8 @@ from fivenines_agent.snmp import (
 
 
 SYSTEM = """\
-.1.3.6.1.2.1.1.5.0 = STRING: "APNAS"
-.1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS"
+.1.3.6.1.2.1.1.5.0 = STRING: "nas-1"
+.1.3.6.1.2.1.1.1.0 = STRING: "Linux nas-1"
 .1.3.6.1.2.1.1.3.0 = Timeticks: (100) 0:00:01.00
 .1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.8072.3.2.10
 """
@@ -462,14 +462,14 @@ class TestGet:
     def test_a_hex_string_net_snmp_broke_is_joined(self):
         read = {"id": "a", "get": ["1.3.1.0", "1.3.2.0"], "hex": True}
         out = (
-            ".1.3.1.0 = Hex-STRING: 4C 69 6E 75 78 20 41 50 4E 41 53 20 34 2E 34 2E \n"
+            ".1.3.1.0 = Hex-STRING: 4C 69 6E 75 78 20 6E 61 73 2D 31 20 34 2E 34 2E \n"
             "33 30 32 2B \n"
             ".1.3.2.0 = Hex-STRING: 40 \n"
         )
         result, _ = _run(read, {"1.3.2.0": out})
         assert result == {
             "values": {
-                "1.3.1.0": "4C 69 6E 75 78 20 41 50 4E 41 53 20 34 2E 34 2E 33 30 32 2B",
+                "1.3.1.0": "4C 69 6E 75 78 20 6E 61 73 2D 31 20 34 2E 34 2E 33 30 32 2B",
                 "1.3.2.0": "40",
             }
         }
@@ -761,8 +761,8 @@ class TestReadsInThePoll:
     def test_a_sys_object_id_printed_twice_is_absent(self, real):
         # A multi-line sysDescr carrying a line that reads as sysObjectID.
         forged = SYSTEM.replace(
-            '.1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS"\n',
-            '.1.3.6.1.2.1.1.1.0 = STRING: "Linux APNAS\n'
+            '.1.3.6.1.2.1.1.1.0 = STRING: "Linux nas-1"\n',
+            '.1.3.6.1.2.1.1.1.0 = STRING: "Linux nas-1\n'
             '.1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.6574.1"\n',
         ).replace("OID: .1.3.6.1.4.1.8072.3.2.10", real)
         (device,) = _tick([_target()], 1000.0, FakeCLI({OID_SYS_OBJECT_ID: forged}))
@@ -1169,7 +1169,7 @@ class TestDiagnostics:
             [
                 {
                     "device_id": "dev-1",
-                    "system": {"sys_name": "APNAS"},
+                    "system": {"sys_name": "nas-1"},
                     "interfaces": [],
                     "reads": {
                         "ups.status": {"values": {"1.3": "2", "1.4": None}},
