@@ -2,7 +2,7 @@
 
 tests/fixtures/uptime_checks_contract_payload.json is the server's
 spec/fixtures/uptime_checks_contract_payload.json, byte for byte (sha256
-19400bf6476948d40fe56ca81fdf39d93e606fa7891fe85824f2426145f194b5). It is written
+04f57279067549f205ab548a7c813f652f9acd8badfbb6e31d9458c6373a519d). It is written
 there first: change it there, then copy it here.
 
 Every `config` of the fixture and every hostile entry goes through the agent's
@@ -35,10 +35,11 @@ from fivenines_agent.icmp_result import PingResult, PingUnavailable
 from fivenines_agent.tcp_check import ConnectResult
 from fivenines_agent.uptime_checks import Link, UptimeChecks
 
+ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads(
-    (
-        Path(__file__).parent / "fixtures" / "uptime_checks_contract_payload.json"
-    ).read_text(encoding="utf-8")
+    (ROOT / "tests/fixtures/uptime_checks_contract_payload.json").read_text(
+        encoding="utf-8"
+    )
 )
 SCENARIOS = {scenario["name"]: scenario for scenario in CONTRACT["scenarios"]}
 CODES = CONTRACT["error_codes"]
