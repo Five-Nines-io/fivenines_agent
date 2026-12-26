@@ -49,26 +49,26 @@
     }
   ],
   "field_contract": {
-    "hash": "sha256 (hex) of the payload with every key ending in 'age_s' removed, plus the clock identities the ages are measured from: AutoUpdate.Results' LastSearchSuccessDate and LastInstallationSuccessDate as read, the RecordId and time of the Operational log's newest and oldest records and of each service's newest success and failure (a cleared log restarts its RecordIds), the LastWriteTime of the WU RebootRequired and CBS RebootPending keys. An age that only grew keeps the hash; a new search, a new event or a new restart request changes it. Store it and return it as config['apt_state_hash'].",
+    "hash": "sha256 (hex) of the payload with every key ending in 'age_s' removed, plus the clock identities the ages are measured from: AutoUpdate.Results' LastSearchSuccessDate and LastInstallationSuccessDate as read, the RecordId and time of the Operational log's newest and oldest records and of each service's newest success and failure (a cleared log restarts its RecordIds), the LastWriteTime of the WU RebootRequired and CBS RebootPending keys. An age that only grew keeps the hash; a new search, a new event or a new restart request changes it, and so does an automatic_success first read as null, once its event is logged. Store it and return it as config['apt_state_hash'].",
     "status": "'ok' on a full payload.",
     "manager": "'windows_update' on every message (E26).",
     "os": "Object, or null when HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion cannot be read. build (CurrentBuild, a string), ubr (UBR, an integer), edition_id, installation_type, display_version (strings, each null when unset), product_type (1 workstation, 2 domain controller, 3 server; Win32_OperatingSystem.ProductType's value, read from the OS version info), hotpatch: always null in this version (unread: no runner image showed where Windows records hotpatch enrollment; null is never 'not enrolled').",
     "source": "Object, or null when a policy key exists but cannot be read. wu_server_set (a non-empty WUServer policy is set), wu_server and wu_server_key (key_contract), then each policy value as an integer, null when unset or not an integer: disable_windows_update_access, do_not_connect_to_internet_locations, defer_quality_updates, defer_quality_updates_days, defer_feature_updates, defer_feature_updates_days, target_release_version, target_release_version_info (a string), use_wu_server, no_auto_update, au_options (HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate and its AU key), paused_quality_status, paused_feature_status (HKLM\\SOFTWARE\\Microsoft\\WindowsUpdate\\UpdatePolicy\\Settings); wuauserv_start: 'automatic', 'manual' or 'disabled' (the service's start type; the delayed flag is not read), null when unread. A policy left unset means Windows' default, never a fact the server should invent.",
-    "scans.automatic": "Object, or null when AutoUpdate.Results cannot be read: last_search_success_age_s and last_installation_success_age_s, whole seconds since Windows' own last successful search and install, null for its 1601 'never'. These count every client's searches (the agent's own reads never search).",
-    "scans.events": "Object, or null when the Microsoft-Windows-WindowsUpdateClient/Operational log cannot be read: records (how many records were read, newest first, out of at most 10,000 scanned), oldest_age_s (the oldest record's age: the log's reach; null for an empty log), services (sorted by service_id, a null id last, at most 16): per service id named by the search events (event 26 'found N updates', event 25 'failed with error 0x...'; lowercase, no braces; 9482f4b4-e343-43b6-b170-9a65bc822c77 Windows Update, 7971f918-a847-4430-9279-4a52d1efe18d Microsoft Update, 3da21691-e39d-4da6-8a4b-b43877bcb1b7 a WSUS, 8b24b027-1dee-babb-9a95-3517dfb9c552 the flighting service): last_success {age_s, found} or null, last_failure {age_s, hresult '0x' + 8 uppercase hex digits, null when unreadable} or null, failure_streak_age_s (the age of the oldest failure since the newest success: how long the service has been failing; null when its newest event is a success), successes_24h and failures_24h (events of the last 86,400 s). A service the log no longer reaches is absent, not 'never searched'.",
+    "scans.automatic": "Object, or null when AutoUpdate.Results cannot be read: last_search_success_age_s and last_installation_success_age_s, whole seconds since Windows' own last successful search and install, null for its 1601 'never'. These are the dates of Windows' own automatic search and install: another client's search (a program's, an administrator's) does not move them, and the agent's own reads never search. In every scenario an administrator searched days after the automatic search, and its date stayed.",
+    "scans.events": "Object, or null when the Microsoft-Windows-WindowsUpdateClient/Operational log cannot be read: records (how many records were read, newest first, out of at most 10,000 scanned), oldest_age_s (the oldest record's age: the log's reach; null for an empty log), services (sorted by service_id, a null id last, at most 16): per service id named by the search events (event 26 'found N updates', event 25 'failed with error 0x...'; lowercase, no braces; 9482f4b4-e343-43b6-b170-9a65bc822c77 Windows Update, 7971f918-a847-4430-9279-4a52d1efe18d Microsoft Update, 3da21691-e39d-4da6-8a4b-b43877bcb1b7 a WSUS, 8b24b027-1dee-babb-9a95-3517dfb9c552 the flighting service): last_success {age_s, found} or null (the newest event 26, whichever client searched), automatic_success {age_s, found} or null (what Windows' own automatic search found, which a later client's search hides from last_success: the event 26 logged within 10 s of AutoUpdate.Results' LastSearchSuccessDate, before or after it, the nearest if several, the newer of two as near; null when that date is unread or 'never', or when the log holds no such event: Windows can write the date before the event, or the log no longer reaches it; found null when the count is unreadable; the key is absent from an agent older than it), last_failure {age_s, hresult '0x' + 8 uppercase hex digits, null when unreadable} or null, failure_streak_age_s (the age of the oldest failure since the newest success: how long the service has been failing; null when its newest event is a success), successes_24h and failures_24h (events of the last 86,400 s). A service the log no longer reaches is absent, not 'never searched'.",
     "reboot": "Object, or null when every read below failed. Each signal true, false or null (unread, never folded into false): system_info (Microsoft.Update.SystemInfo.RebootRequired), wu_reboot_required (the key HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired exists) with wu_reboot_required_age_s (its LastWriteTime's age, null when absent or unread), cbs_reboot_pending (...\\Component Based Servicing\\RebootPending exists) with cbs_reboot_pending_age_s, pending_file_renames (the operations queued for the restart in PendingFileRenameOperations and PendingFileRenameOperations2, each value counted on its own: a count, never a path; 0 when neither is set; null when either is not a REG_MULTI_SZ), computer_rename_pending (ActiveComputerName differs from ComputerName).",
     "installed_kbs": "List, or null when Win32_QuickFixEngineering could not be read or did not answer within 30 s (the rest of the payload still ships). Each {id, description, installed_on (YYYY-MM-DD, null when Windows gives none)}, one per id, sorted by id, at most 512. [] means none listed.",
     "truncated": "installed_kbs (the list was cut at 512 or to fit the body budget, or Windows listed an update whose id could not be read or is longer than 64 characters), scan_services (more than 16 service ids), scan_records (the Operational log held more than 10,000 records: the counts and the reach cover the newest 10,000 only; or a record did not parse, or a search event carried no time: a search may be missing). A list named true is a floor: write its rows, prune nothing."
   },
   "string_contract": "Every string is UTF-8 with NUL removed, capped at 256 characters (os strings, target_release_version_info, a KB's id and description at 64). The server scrubs again at ingest.",
   "body_budget": "The agent serialises the payload and, over 6,000,000 bytes, cuts installed_kbs from the end of its id order with truncated.installed_kbs true until it fits (the design's size order: the last section first). The reader's sections reach a few tens of kilobytes; the budget leaves room for the sections later steps add.",
-  "recording": "Each scenario was recorded on a GitHub-hosted runner (windows-2022: Windows Server 2022 Datacenter build 20348.6019; windows-2025: Windows Server 2025 Datacenter build 26100.34034) by run 50363749975 of a scratch workflow on the probe branch probe/win-1-record (deleted once its output was committed here): the agent's own windows_update reader run as a local account in Users and Performance Monitor Users, started by WinSW as the MSI starts the agent, its WindowsBackend wrapped by a recorder that kept every answer (the computer-name keys left out: a boolean leaves the host, never a name). The runner's own payload equals the replay of each scenario but for its hash: a review change made after the recording added each event's time to the hash identities, so each payload's hash is the replay's, not the runner's. The setup ran as an administrator between scenarios (searches through the WUA API, the WSUS role, the policies, the restart signals). Proofs from the discovery run 50360253170 (probe/win-1-discovery, deleted): an offline host logs event 25 per service searched, errorCode 0x8024402c (WU_E_PT_WINHTTP_NAME_NOT_RESOLVED) on Server 2022 and 0x80240438 (WU_E_PT_ENDPOINT_UNREACHABLE) on Server 2025, with the service id of Windows Update (9482f4b4-...) or Microsoft Update (7971f918-...) and the flighting service (8b24b027-...); a host that searches a WSUS logs event 26 under service id 3da21691-e39d-4da6-8a4b-b43877bcb1b7, and event 25 with 0x80240438 under the same id once it is stopped; a WUServer carrying userinfo fails with 0x8024043A under that id. Hotpatch enrollment: no marker found. Neither image is enrolled (no Azure Arc agent, no hotpatch KB); the CBS Hotpatch packages are installed on both, and Server 2025 also carries HKLM\\SOFTWARE\\Microsoft\\Windows\\Hotpatch (Environment\\HotpatchError = 0) and the PolicyManager value EnableHotpatchAutoRemediation, so none of them tells an enrolled host from another: os.hotpatch stays null.",
+  "recording": "Each scenario was recorded on a GitHub-hosted runner (windows-2022: Windows Server 2022 Datacenter build 20348.6019; windows-2025: Windows Server 2025 Datacenter build 26100.34034) by run 50363749975 of a scratch workflow on the probe branch probe/win-1-record (deleted once its output was committed here): the agent's own windows_update reader run as a local account in Users and Performance Monitor Users, started by WinSW as the MSI starts the agent, its WindowsBackend wrapped by a recorder that kept every answer (the computer-name keys left out: a boolean leaves the host, never a name). The runner's own payload equals the replay of each scenario but for its hash and automatic_success: two changes made after the recording added each event's time to the hash identities, then automatic_success to each service, so both are the replay's over the runner's recorded answers, never sent by a runner. Every scenario holds an automatic search with its event: Server 2022 logged it 3.8 s after the date (Windows Update, 3 found; a later client's search found 1), Server 2025 5.2 s before it (Microsoft Update, 0 found). The setup ran as an administrator between scenarios (searches through the WUA API, the WSUS role, the policies, the restart signals). Proofs from the discovery run 50360253170 (probe/win-1-discovery, deleted): an offline host logs event 25 per service searched, errorCode 0x8024402c (WU_E_PT_WINHTTP_NAME_NOT_RESOLVED) on Server 2022 and 0x80240438 (WU_E_PT_ENDPOINT_UNREACHABLE) on Server 2025, with the service id of Windows Update (9482f4b4-...) or Microsoft Update (7971f918-...) and the flighting service (8b24b027-...); a host that searches a WSUS logs event 26 under service id 3da21691-e39d-4da6-8a4b-b43877bcb1b7, and event 25 with 0x80240438 under the same id once it is stopped; a WUServer carrying userinfo fails with 0x8024043A under that id. Hotpatch enrollment: no marker found. Neither image is enrolled (no Azure Arc agent, no hotpatch KB); the CBS Hotpatch packages are installed on both, and Server 2025 also carries HKLM\\SOFTWARE\\Microsoft\\Windows\\Hotpatch (Environment\\HotpatchError = 0) and the PolicyManager value EnableHotpatchAutoRemediation, so none of them tells an enrolled host from another: os.hotpatch stays null.",
   "scenarios": {
     "server2022_baseline": {
       "about": "Windows Server 2022 Datacenter (windows-2022 runner image), read as the agent's account under WinSW. The runner as GitHub provisions it, its image's Windows Update policies removed and wuauserv set Manual, after one search run as an administrator: the services the image searched while it was built, Windows' own last search and install dates, the installed KBs.",
       "inputs": "tests/fixtures/windows_update/server2022_baseline.json",
       "payload": {
-        "hash": "b1aa66ea8ceddb893c56bc6099259bceb8e01aa97f7031660f21b892bf54ec27",
+        "hash": "d43aaab1df757948bfd62ac6fb3e07073f3d496c589ccb1d4457ab2f53639b5f",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -114,6 +114,7 @@
                   "age_s": 407513,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -125,6 +126,10 @@
                   "age_s": 14,
                   "found": 0
                 },
+                "automatic_success": {
+                  "age_s": 423132,
+                  "found": 1
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -135,6 +140,10 @@
                 "last_success": {
                   "age_s": 21,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 423132,
+                  "found": 3
                 },
                 "last_failure": null,
                 "failure_streak_age_s": null,
@@ -191,7 +200,7 @@
       "about": "Windows Server 2022 Datacenter (windows-2022 runner image), read as the agent's account under WinSW. Microsoft's update names sent to a dead DNS server (NRPT rules on .microsoft.com, .windowsupdate.com, .windows.com, .msftncsi.com), then a search run as an administrator: each service the client searched logs an event 25 with its HRESULT and service id.",
       "inputs": "tests/fixtures/windows_update/server2022_offline.json",
       "payload": {
-        "hash": "7ff0a38f2e65fc21da33f42348136f2400915dc5a8b1105c27387476e541014d",
+        "hash": "34c5b14e666dfb9c90c68283190fd21a76f5a37cb97af770557146786c0254ef",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -237,6 +246,7 @@
                   "age_s": 407538,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -247,6 +257,10 @@
                 "last_success": {
                   "age_s": 40,
                   "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 423158,
+                  "found": 1
                 },
                 "last_failure": {
                   "age_s": 2,
@@ -261,6 +275,10 @@
                 "last_success": {
                   "age_s": 47,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 423158,
+                  "found": 3
                 },
                 "last_failure": {
                   "age_s": 6,
@@ -320,7 +338,7 @@
       "about": "Windows Server 2022 Datacenter (windows-2022 runner image), read as the agent's account under WinSW. A live WSUS on the runner (the UpdateServices role, http://LocalHost:8530, approving nothing) named by the WUServer policy with UseWUServer=1, and a quality-update deferral of 7 days; a search run as an administrator: event 26 under the WSUS service id (3da21691-e39d-4da6-8a4b-b43877bcb1b7) with no update found. wu_server is the host and port, lowercased.",
       "inputs": "tests/fixtures/windows_update/server2022_wsus_empty.json",
       "payload": {
-        "hash": "0a0d636f1a40f8ae47f9439e782d751eecc45634391493a3a11ee683b4461069",
+        "hash": "62ac9adbb230248839e879ea2ede34db406342b694145ea3cabbc2075e94eb1e",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -366,6 +384,7 @@
                   "age_s": 4,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -377,6 +396,7 @@
                   "age_s": 407762,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -387,6 +407,10 @@
                 "last_success": {
                   "age_s": 4,
                   "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 423382,
+                  "found": 1
                 },
                 "last_failure": {
                   "age_s": 226,
@@ -401,6 +425,10 @@
                 "last_success": {
                   "age_s": 4,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 423382,
+                  "found": 3
                 },
                 "last_failure": {
                   "age_s": 230,
@@ -460,7 +488,7 @@
       "about": "Windows Server 2022 Datacenter (windows-2022 runner image), read as the agent's account under WinSW. The same WSUS with WsusService and W3SVC stopped, then a search run as an administrator: event 25 under the WSUS service id, the failure streak since the WSUS's last success.",
       "inputs": "tests/fixtures/windows_update/server2022_wsus_dead.json",
       "payload": {
-        "hash": "1b7ea50e97ab7807ae2aceaf4a075edf28fdc16db58ab191a2b1221d6d73da2f",
+        "hash": "917d24ddbfbcafde5030c0812c69f7119a00d7090de0ef94cef2dd1bb6ee601d",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -506,6 +534,7 @@
                   "age_s": 48,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": {
                   "age_s": 2,
                   "hresult": "0x80240438"
@@ -520,6 +549,7 @@
                   "age_s": 407806,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -530,6 +560,10 @@
                 "last_success": {
                   "age_s": 18,
                   "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 423426,
+                  "found": 1
                 },
                 "last_failure": {
                   "age_s": 270,
@@ -544,6 +578,10 @@
                 "last_success": {
                   "age_s": 25,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 423426,
+                  "found": 3
                 },
                 "last_failure": {
                   "age_s": 274,
@@ -603,7 +641,7 @@
       "about": "Windows Server 2022 Datacenter (windows-2022 runner image), read as the agent's account under WinSW. The restart signals all set: a delete and a rename queued with MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT) (two pairs, sent as a count), Rename-Computer (a computer rename pending), the WU RebootRequired key created, and Uninstall-WindowsFeature Windows-Defender (a successful servicing operation that asks for a restart: CBS RebootPending). For the same steps SystemInfo.RebootRequired read true on Server 2022 and false on Server 2025: the three signals are not one. The WindowsUpdate policies were removed after the WSUS scenarios.",
       "inputs": "tests/fixtures/windows_update/server2022_reboot_pending.json",
       "payload": {
-        "hash": "d96150fd7684ab95b8aba5402ea575ab04a15611f7fbd886eb900dbc3183e846",
+        "hash": "fb1206611f456cf92bcbfa26bd83d87ff956266ce65d0daba2216cf4b1f96eda",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -649,6 +687,7 @@
                   "age_s": 87,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": {
                   "age_s": 41,
                   "hresult": "0x80240438"
@@ -663,6 +702,7 @@
                   "age_s": 407846,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -673,6 +713,10 @@
                 "last_success": {
                   "age_s": 57,
                   "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 423465,
+                  "found": 1
                 },
                 "last_failure": {
                   "age_s": 309,
@@ -687,6 +731,10 @@
                 "last_success": {
                   "age_s": 65,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 423465,
+                  "found": 3
                 },
                 "last_failure": {
                   "age_s": 314,
@@ -746,7 +794,7 @@
       "about": "Windows Server 2022 Datacenter (windows-2022 runner image), read as the agent's account under WinSW. wuauserv stopped and set Disabled: wuauserv_start reads disabled, AutoUpdate.Results still answers from its stored dates, the Operational log is unchanged.",
       "inputs": "tests/fixtures/windows_update/server2022_turned_off.json",
       "payload": {
-        "hash": "5d7b9443a5e3d592837ddb8a794da096b7cad41f1ce80656e86ee28350124f7c",
+        "hash": "066f42e51af9eb356b5bf14fa6953bc992784f539205511be2c5e31a5bfb7e5e",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -792,6 +840,7 @@
                   "age_s": 97,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": {
                   "age_s": 51,
                   "hresult": "0x80240438"
@@ -806,6 +855,7 @@
                   "age_s": 407855,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -816,6 +866,10 @@
                 "last_success": {
                   "age_s": 67,
                   "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 423475,
+                  "found": 1
                 },
                 "last_failure": {
                   "age_s": 319,
@@ -830,6 +884,10 @@
                 "last_success": {
                   "age_s": 74,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 423475,
+                  "found": 3
                 },
                 "last_failure": {
                   "age_s": 323,
@@ -889,7 +947,7 @@
       "about": "Windows Server 2025 Datacenter (windows-2025 runner image), read as the agent's account under WinSW. The runner as GitHub provisions it, its image's Windows Update policies removed and wuauserv set Manual, after one search run as an administrator: the services the image searched while it was built, Windows' own last search and install dates, the installed KBs.",
       "inputs": "tests/fixtures/windows_update/server2025_baseline.json",
       "payload": {
-        "hash": "44308e2581a36c15aed509ab811188380b9abda8e2b1f031f0d38ce28e812579",
+        "hash": "330b62bf44d0f8cb104f08425f311844b6f2502eaf706d346be5b59f6fc242b8",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -935,6 +993,10 @@
                   "age_s": 23,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403948,
+                  "found": 0
+                },
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -946,6 +1008,7 @@
                   "age_s": 403962,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -955,6 +1018,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 23,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403939,
                   "found": 0
                 },
                 "last_failure": null,
@@ -968,6 +1035,7 @@
                   "age_s": 421382,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1013,7 +1081,7 @@
       "about": "Windows Server 2025 Datacenter (windows-2025 runner image), read as the agent's account under WinSW. Microsoft's update names sent to a dead DNS server (NRPT rules on .microsoft.com, .windowsupdate.com, .windows.com, .msftncsi.com), then a search run as an administrator: each service the client searched logs an event 25 with its HRESULT and service id.",
       "inputs": "tests/fixtures/windows_update/server2025_offline.json",
       "payload": {
-        "hash": "c23f4d03a6e02e08bfb4eabb684adbd2e3f875255229ef74f6f1d563d416312d",
+        "hash": "2941c03b7bbe1f70cc38ea3f401015f29d914caf0f5ab90e4e95533812c564ee",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1059,6 +1127,10 @@
                   "age_s": 49,
                   "found": 1
                 },
+                "automatic_success": {
+                  "age_s": 403975,
+                  "found": 0
+                },
                 "last_failure": {
                   "age_s": 6,
                   "hresult": "0x80240438"
@@ -1073,6 +1145,7 @@
                   "age_s": 403989,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1082,6 +1155,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 49,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 403966,
                   "found": 0
                 },
                 "last_failure": {
@@ -1098,6 +1175,7 @@
                   "age_s": 421409,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1143,7 +1221,7 @@
       "about": "Windows Server 2025 Datacenter (windows-2025 runner image), read as the agent's account under WinSW. A live WSUS on the runner (the UpdateServices role, http://LocalHost:8530, approving nothing) named by the WUServer policy with UseWUServer=1, and a quality-update deferral of 7 days; a search run as an administrator: event 26 under the WSUS service id (3da21691-e39d-4da6-8a4b-b43877bcb1b7) with no update found. wu_server is the host and port, lowercased.",
       "inputs": "tests/fixtures/windows_update/server2025_wsus_empty.json",
       "payload": {
-        "hash": "b3adce8a8ba710dc9afd9ddd78c16ec1617b40f308ac013df310ad34c8118baa",
+        "hash": "a8e00bc315794e9d08cc316877fba35e1953c78158149e6acdb41d3531b39c6d",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1189,6 +1267,7 @@
                   "age_s": 1,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 1,
@@ -1199,6 +1278,10 @@
                 "last_success": {
                   "age_s": 8,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 404370,
+                  "found": 0
                 },
                 "last_failure": {
                   "age_s": 401,
@@ -1214,6 +1297,7 @@
                   "age_s": 404384,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1223,6 +1307,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 8,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 404362,
                   "found": 0
                 },
                 "last_failure": {
@@ -1239,6 +1327,7 @@
                   "age_s": 421804,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1284,7 +1373,7 @@
       "about": "Windows Server 2025 Datacenter (windows-2025 runner image), read as the agent's account under WinSW. The same WSUS with WsusService and W3SVC stopped, then a search run as an administrator: event 25 under the WSUS service id, the failure streak since the WSUS's last success.",
       "inputs": "tests/fixtures/windows_update/server2025_wsus_dead.json",
       "payload": {
-        "hash": "2fe094108cbf7d0721ce481afcf6ca2f1d16cf477b3335e64aecf2ac979a438d",
+        "hash": "6c3065f2c5d0f6514c8c345c640ce431fd9c7e7003ceaf0d061fe8678ccf2f67",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1330,6 +1419,7 @@
                   "age_s": 39,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": {
                   "age_s": 1,
                   "hresult": "0x80240438"
@@ -1343,6 +1433,10 @@
                 "last_success": {
                   "age_s": 19,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 404409,
+                  "found": 0
                 },
                 "last_failure": {
                   "age_s": 440,
@@ -1358,6 +1452,7 @@
                   "age_s": 404423,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1367,6 +1462,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 19,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 404400,
                   "found": 0
                 },
                 "last_failure": {
@@ -1383,6 +1482,7 @@
                   "age_s": 421843,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1428,7 +1528,7 @@
       "about": "Windows Server 2025 Datacenter (windows-2025 runner image), read as the agent's account under WinSW. The restart signals all set: a delete and a rename queued with MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT) (two pairs, sent as a count), Rename-Computer (a computer rename pending), the WU RebootRequired key created, and Uninstall-WindowsFeature Windows-Defender (a successful servicing operation that asks for a restart: CBS RebootPending). For the same steps SystemInfo.RebootRequired read true on Server 2022 and false on Server 2025: the three signals are not one. The WindowsUpdate policies were removed after the WSUS scenarios.",
       "inputs": "tests/fixtures/windows_update/server2025_reboot_pending.json",
       "payload": {
-        "hash": "08a87d1d31bac902904f7413e8cff2d33196d3eddbc06a1a2425fc35ee940bed",
+        "hash": "fc3d66eac707aee8d85e26b46e72abe405d3e12755994c3b7f8989d34d5064db",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1474,6 +1574,7 @@
                   "age_s": 272,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": {
                   "age_s": 234,
                   "hresult": "0x80240438"
@@ -1487,6 +1588,10 @@
                 "last_success": {
                   "age_s": 252,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 404642,
+                  "found": 0
                 },
                 "last_failure": {
                   "age_s": 673,
@@ -1502,6 +1607,7 @@
                   "age_s": 404656,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1511,6 +1617,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 252,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 404633,
                   "found": 0
                 },
                 "last_failure": {
@@ -1527,6 +1637,7 @@
                   "age_s": 422076,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1572,7 +1683,7 @@
       "about": "Windows Server 2025 Datacenter (windows-2025 runner image), read as the agent's account under WinSW. wuauserv stopped and set Disabled: wuauserv_start reads disabled, AutoUpdate.Results still answers from its stored dates, the Operational log is unchanged.",
       "inputs": "tests/fixtures/windows_update/server2025_turned_off.json",
       "payload": {
-        "hash": "9e13b20632a27ac6225e3b40f8b88d9cfade5d0f525b6bc60eaa529acc6df6e4",
+        "hash": "aa4562c980118d0787c990104f76bac7fdcaec852f35131809d5ef4bbbecced7",
         "status": "ok",
         "manager": "windows_update",
         "os": {
@@ -1618,6 +1729,7 @@
                   "age_s": 282,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": {
                   "age_s": 244,
                   "hresult": "0x80240438"
@@ -1631,6 +1743,10 @@
                 "last_success": {
                   "age_s": 262,
                   "found": 1
+                },
+                "automatic_success": {
+                  "age_s": 404651,
+                  "found": 0
                 },
                 "last_failure": {
                   "age_s": 682,
@@ -1646,6 +1762,7 @@
                   "age_s": 404665,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,
@@ -1655,6 +1772,10 @@
                 "service_id": "8b24b027-1dee-babb-9a95-3517dfb9c552",
                 "last_success": {
                   "age_s": 262,
+                  "found": 0
+                },
+                "automatic_success": {
+                  "age_s": 404643,
                   "found": 0
                 },
                 "last_failure": {
@@ -1671,6 +1792,7 @@
                   "age_s": 422085,
                   "found": 0
                 },
+                "automatic_success": null,
                 "last_failure": null,
                 "failure_streak_age_s": null,
                 "successes_24h": 0,

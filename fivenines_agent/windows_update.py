@@ -37,6 +37,7 @@ The contract is tests/fixtures/windows_update_contract_payload.json.
 
 import importlib
 import json
+import math
 import re
 import sys
 import time
@@ -165,6 +166,9 @@ EVENT_FAILED = 25
 DATA_COUNT = "updateCount"
 DATA_ERROR = "errorCode"
 DATA_SERVICE = "serviceGuid"
+# How far, in seconds, the automatic search's event 26 may stand from Windows'
+# date of that search (recorded: from 5.2 s before it to 3.8 s after).
+AUTOMATIC_WITHIN = 10
 
 # Windows' "never" for AutoUpdate.Results dates (W6).
 NEVER_YEAR = 1601
@@ -240,6 +244,14 @@ def _iso_epoch(text):
         return None
     fraction = float("0." + match.group(2)) if match.group(2) else 0.0
     return moment.replace(tzinfo=timezone.utc).timestamp() + fraction
+
+
+def _windows_date(raw):
+    """A date of Windows' own update record as an epoch; None when
+    unread or its 1601 'never'."""
+    if raw is None or raw.startswith(str(NEVER_YEAR)):
+        return None
+    return _iso_epoch(raw)
 
 
 def qfe_date(raw):
@@ -337,9 +349,8 @@ def _automatic(backend, now, identities):
     ):
         raw = results.get(name)
         identities[f"au_{name}"] = raw
-        moment = _iso_epoch(raw)
-        never = raw is None or raw.startswith(str(NEVER_YEAR))
-        automatic[field] = None if never or moment is None else _age(moment, now)
+        moment = _windows_date(raw)
+        automatic[field] = None if moment is None else _age(moment, now)
     return automatic
 
 
@@ -347,6 +358,7 @@ def _new_service(service_id):
     return {
         "service_id": service_id,
         "last_success": None,
+        "automatic_success": None,
         "last_failure": None,
         "failure_streak_age_s": None,
         "successes_24h": 0,
@@ -359,7 +371,9 @@ def _record_identity(record):
 
 
 def _events(backend, now, identities, truncated):
-    """The Operational log's searches and failures, per service id (W7)."""
+    """The Operational log's searches and failures, per service id (W7):
+    every client's, and apart from them what Windows' own automatic search
+    found (`automatic_success`), the event nearest to its date."""
     log_read = backend.operational(MAX_RECORDS)
     records = log_read["records"]
     truncated["scan_records"] = bool(log_read["truncated"])
@@ -370,6 +384,9 @@ def _events(backend, now, identities, truncated):
         _record_identity(records[0]) if records else None,
         _record_identity(records[-1]) if records else None,
     ]
+    # As _automatic read it just before; absent when it could not.
+    searched = _windows_date(identities.get("au_last_search"))
+    gaps = {}
     services = {}
     seen_success = set()
     oldest = None
@@ -390,11 +407,17 @@ def _events(backend, now, identities, truncated):
         recent = now - moment <= DAY
         if record["event_id"] == EVENT_FOUND:
             entry["successes_24h"] += recent
+            success = {
+                "age_s": _age(moment, now),
+                "found": _int(data.get(DATA_COUNT)),
+            }
+            if searched is not None:
+                gap = abs(moment - searched)
+                if gap <= AUTOMATIC_WITHIN and gap < gaps.get(service_id, math.inf):
+                    gaps[service_id] = gap
+                    entry["automatic_success"] = success
             if entry["last_success"] is None:
-                entry["last_success"] = {
-                    "age_s": _age(moment, now),
-                    "found": _int(data.get(DATA_COUNT)),
-                }
+                entry["last_success"] = success
                 identities[f"success:{service_id}"] = _record_identity(record)
                 seen_success.add(service_id)
             continue
