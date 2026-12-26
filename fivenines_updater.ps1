@@ -1937,7 +1937,7 @@ function Get-VerifiedRelease {
 
 # Runs $Exe with $Arguments in a clean environment (the system's own
 # directories on PATH, CONFIG_DIR an empty directory: never the agent's
-# .env), at most $SmokeTimeout seconds. Returns @{ Code; Output }.
+# .env), at most $SmokeTimeout seconds. Returns @{ Code; Output; TimedOut }.
 function Invoke-CleanProcess {
     param([string]$Exe, [string[]]$Arguments, [string]$Scratch)
 
@@ -1975,10 +1975,10 @@ function Invoke-CleanProcess {
         $stderr = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit($SmokeTimeout * 1000)) {
             try { $process.Kill() } catch { }
-            return @{ Code = -1; Output = "timed out" }
+            return @{ Code = -1; Output = "timed out"; TimedOut = $true }
         }
         $process.WaitForExit()
-        return @{ Code = $process.ExitCode; Output = ($stdout.Result + $stderr.Result) }
+        return @{ Code = $process.ExitCode; Output = ($stdout.Result + $stderr.Result); TimedOut = $false }
     } finally {
         $process.Dispose()
     }
@@ -2010,7 +2010,8 @@ function Get-AgentServiceAccount {
 # Extracts $MsiPath into $Scratch\image, runs its agent's --version (must
 # print the target) and --check-imports (the module list the release
 # carries), then its account step's -PlanOnly for $Account. Throws an
-# updater failure.
+# updater failure: refused/check_timeout for a check of the agent that did
+# not end in time, a busy host's doing and not the release's.
 function Invoke-Preflight {
     param([string]$MsiPath, [string]$Version, [hashtable]$Account, [string]$Scratch)
 
@@ -2035,6 +2036,9 @@ function Invoke-Preflight {
     }
 
     $run = Invoke-CleanProcess -Exe $exe.FullName -Arguments @("--version") -Scratch (Join-Path $Scratch "version")
+    if ($run.TimedOut) {
+        throw (New-UpdaterFailure "refused" "check_timeout" ("the release's agent --version did not end within {0} seconds" -f $SmokeTimeout))
+    }
     $printed = [regex]::Match([string]$run.Output, '^fivenines-agent ([0-9.]+)\s*\z')
     if ($run.Code -ne 0 -or -not $printed.Success -or $printed.Groups[1].Value -cne $Version) {
         throw (New-UpdaterFailure "failed" "version_mismatch" ("the release's agent --version (exit {0}) did not print {1}" -f $run.Code, $Version))
@@ -2046,6 +2050,9 @@ function Invoke-Preflight {
         }
     }
     $run = Invoke-CleanProcess -Exe $exe.FullName -Arguments (@("--check-imports") + $modules) -Scratch (Join-Path $Scratch "imports")
+    if ($run.TimedOut) {
+        throw (New-UpdaterFailure "refused" "check_timeout" ("the release's agent --check-imports did not end within {0} seconds" -f $SmokeTimeout))
+    }
     if ($run.Code -ne 0) {
         throw (New-UpdaterFailure "failed" "check_imports" ("the release's agent --check-imports exit {0}" -f $run.Code))
     }
@@ -2882,6 +2889,9 @@ function Invoke-Request {
                 Set-DoublingBackoff $Target $DownloadBackoffMin
             }
             "locked" { Set-Backoff $Target $DownloadBackoffMin }
+            # The host was too busy to run the release's agent in time: tried
+            # again, less and less often, never held against the release.
+            "check_timeout" { Set-DoublingBackoff $Target $RefusalBackoff }
             # Withdrawn, its agent stopped or automatic updates turned off,
             # before anything changed: no wait of its own once that is over
             # (one that an earlier failure left still counts).

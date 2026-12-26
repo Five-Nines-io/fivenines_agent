@@ -2435,6 +2435,22 @@ check_artifact() {
     return 0
 }
 
+# Did `timeout`, whose exit status is $1, end the command at its limit? 124
+# from coreutils; BusyBox's leaves the status of a command its TERM ended,
+# 143. Not 137: this script never has a check killed with KILL, so that one
+# was, by the kernel out of memory for example: a check that failed.
+ran_out_of_time() {
+    [ "$1" -eq 124 ] || [ "$1" -eq 143 ]
+}
+
+# The new binary's check $1 did not end within SMOKE_TIMEOUT: a busy host's
+# doing, not the release's. Tried again after a doubling wait.
+check_timed_out() {
+    log "the new binary's ${1} did not end within ${SMOKE_TIMEOUT} seconds"
+    FAIL_RESULT=refused
+    FAIL_REASON=check_timeout
+}
+
 # ---------------------------------------------------------------------------
 # Staging: a fresh root-owned tree, extracted with --no-same-owner, every
 # member under the agent's directory and no "..", modes normalised, labelled,
@@ -2518,12 +2534,18 @@ stage_tarball() {
     # The version the binary itself prints, as the agent account: it binds
     # the release to the binary (D5).
     st_out=$(as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --version 2> /dev/null)
+    st_code=$?
+    if ran_out_of_time "$st_code"; then
+        rm -rf "${st_staging:?}"
+        check_timed_out --version
+        return 1
+    fi
     st_version=$(printf '%s\n' "$st_out" | sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' | head -n 1)
     # A binary that does not print the target's version is the release's
     # fault (FAIL_BINARY: into the failed set), unlike a mirror's VERSION.
     if ! valid_version "$st_version"; then
-        # No version at all may be the host (a timeout under load, as_agent):
-        # retried after the backoff, not held against the release.
+        # No version at all may be the host (as_agent): retried after the
+        # backoff, not held against the release.
         rm -rf "${st_staging:?}"
         log "the new binary does not print its version"
         FAIL_RESULT=refused
@@ -2552,8 +2574,14 @@ stage_tarball() {
     fi
     st_modules=$(tr ' ' '\n' < "$st_list" | grep -Ex '[A-Za-z_][A-Za-z0-9_.]{0,99}' | head -n 32 | tr '\n' ' ')
     # shellcheck disable=SC2086 # a list of module names, checked above
-    if ! as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --check-imports $st_modules > /dev/null 2>&1; then
+    as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --check-imports $st_modules > /dev/null 2>&1
+    st_code=$?
+    if [ "$st_code" -ne 0 ]; then
         rm -rf "${st_staging:?}"
+        if ran_out_of_time "$st_code"; then
+            check_timed_out --check-imports
+            return 1
+        fi
         log "the new binary fails --check-imports"
         FAIL_RESULT=refused
         FAIL_REASON=check_imports
@@ -4103,9 +4131,10 @@ handle_request() {
     if ! fetch_and_stage; then
         if [ "$FAIL_REASON" = "download" ] || [ "$FAIL_REASON" = "disk_space" ]; then
             back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN"
-        elif [ "${FAIL_NO_VERSION:-0}" = "1" ]; then
-            # No version printed: the host (a timeout) or the release (a
-            # binary this host cannot run). Retried, but less and less often.
+        elif [ "$FAIL_REASON" = "check_timeout" ] || [ "${FAIL_NO_VERSION:-0}" = "1" ]; then
+            # A check that ran out of time: the host. No version printed: the
+            # host or the release (a binary this host cannot run). Retried,
+            # but less and less often.
             back_off_doubling "$TARGET" "$REFUSAL_BACKOFF"
         else
             set_backoff "$TARGET" "$REFUSAL_BACKOFF" 0

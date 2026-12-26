@@ -42,6 +42,7 @@ def _updater_reasons():
 def test_the_updater_writes_the_reasons_the_server_gates_on():
     assert {
         "check_imports",
+        "check_timeout",
         "migration_hook",
         "version_mismatch",
         "signature",
@@ -52,6 +53,22 @@ def test_the_updater_writes_the_reasons_the_server_gates_on():
         "interrupted",
         "disk_space",
     } <= _updater_reasons()
+
+
+def test_a_check_out_of_time_never_enters_the_failed_set():
+    # Value: protects=a check of the new binary cut at its limit staying the
+    # host's; fails_when=check_timeout joins the reasons that mark a version
+    # failed or that failure_recorded keeps as one, or its wait stops
+    # doubling; seam=none (static); no_claim=timeout's exit statuses, which
+    # ci/test-updater.sh proves on each image
+    held = re.search(r"\n +([a-z_ |]+)\) mark_failed ", UPDATER).group(1).split(" | ")
+    assert sorted(held) == ["check_imports", "migration_hook"]
+    recorded = UPDATER.split("\nfailure_recorded() {", 1)[1].split("\n}\n", 1)[0]
+    assert "check_timeout" not in recorded
+    after = UPDATER.split('[ "$FAIL_REASON" = "check_timeout" ]', 1)[1]
+    assert after.index('back_off_doubling "$TARGET" "$REFUSAL_BACKOFF"') < after.index(
+        "set_backoff"
+    )
 
 
 def test_every_reason_the_updater_writes_is_in_the_contract():

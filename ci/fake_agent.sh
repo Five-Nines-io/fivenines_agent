@@ -7,18 +7,25 @@
 # crashtick: one tick, then exits; hourly: one tick and its send, then the
 # next an hour on; slow: every send acked, a tick every 10 s; hang: never reports; slowstart: healthy,
 # its first report after 8 s; crashtwice: exits at once twice, then healthy;
-# longcrash: exits after 5 s without a report) and FAKE_CHECK_FAIL
-# (--check-imports fails).
+# longcrash: exits after 5 s without a report), FAKE_CHECK_FAIL
+# (--check-imports fails), FAKE_CHECK_KILLED (a KILL ends it, as the kernel's
+# does out of memory) and FAKE_SLOW (the option it names never ends).
 parent="$1"
 shift
 dir=$(dirname "$0")
 version=$(cat "$dir/FAKE_VERSION")
+if [ -n "${1:-}" ] && [ "$1" = "$(cat "$dir/FAKE_SLOW" 2> /dev/null)" ]; then
+    exec sleep 100000
+fi
 case "${1:-}" in
     --version)
         echo "fivenines-agent $version"
         exit 0
         ;;
     --check-imports)
+        if [ -f "$dir/FAKE_CHECK_KILLED" ]; then
+            kill -KILL "$parent"
+        fi
         if [ -f "$dir/FAKE_CHECK_FAIL" ]; then
             echo "ImportError: no module named pymongo" >&2
             exit 1

@@ -2038,6 +2038,81 @@ Check "a release whose agent fails its pre-flight goes into the failed set" {
     Request-Version "1.2.6" "n1"
     Assert-Last "1.2.6" "failed" "check_imports"
 }
+# Value: protects=a check of the release's agent that runs out of time being the host's: refused/check_timeout, never in the failed set, tried again after a doubling wait, while a check that ends badly keeps its word and the failed set; fails_when=the timeout reads as an exit code (version_mismatch, check_imports), the version enters the failed set, or the wait does not double or never ends; why_new=new reason; seam=the real Invoke-Preflight and Invoke-CleanProcess with msiexec /a laying out a small agent of this test, under a limit of 10 s; no_claim=how long a real agent's checks take
+Check "a check of the release's agent that runs out of time is tried again, never held against it" {
+    # Not $image: Invoke-Preflight, which calls Invoke-Msiexec below, has one.
+    $slowAgent = Join-Path $root "slow-agent"
+    New-Item -ItemType Directory -Path $slowAgent | Out-Null
+    Add-Type -OutputType ConsoleApplication -OutputAssembly (Join-Path $slowAgent $AgentExeName) -TypeDefinition @'
+using System;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+public class SlowAgent {
+    static string Read(string name) {
+        string dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        return File.ReadAllText(Path.Combine(dir, name));
+    }
+    public static int Main(string[] args) {
+        string behaviour = Read("behaviour");
+        if (behaviour == "slow " + args[0]) { Thread.Sleep(120000); }
+        if (args[0] == "--version") { Console.WriteLine("fivenines-agent 1.2.6"); return 0; }
+        return behaviour == "fail " + args[0] ? 1 : 0;
+    }
+}
+'@
+    [System.IO.File]::WriteAllText((Join-Path $slowAgent "CHECK_IMPORTS"), "pymongo pymysql`n")
+    $plan = @{ action = "Rotate"; message = ""; sid = $script:AgentSid; needs_password = $false } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText((Join-Path $slowAgent "CreateServiceAccount.ps1"), "param([string]`$ServiceAccount, [string]`$Token, [switch]`$PlanOnly)`n'FIVENINES_PLAN $plan'`n")
+    function Set-Behaviour { param([string]$Text) [System.IO.File]::WriteAllText((Join-Path $slowAgent "behaviour"), $Text) }
+    function Invoke-Msiexec {
+        param([string[]]$Arguments, [switch]$Quiet)
+
+        $target = [regex]::Match(($Arguments -join " "), 'TARGETDIR="([^"]+)"').Groups[1].Value
+        Copy-Item -LiteralPath $slowAgent -Destination $target -Recurse
+        return 0
+    }
+    function Invoke-Preflight {
+        param([string]$MsiPath, [string]$Version, [hashtable]$Account, [string]$Scratch)
+
+        & $script:RealPreflight -MsiPath $MsiPath -Version $Version -Account $Account -Scratch $Scratch
+    }
+    $SmokeTimeout = 10
+
+    foreach ($option in "--version", "--check-imports") {
+        Reset-Machine
+        Set-Behaviour "slow $option"
+        $before = Get-Epoch
+        Request-Version "1.2.6" "n1"
+        Assert-Last "1.2.6" "refused" "check_timeout"
+        Assert-True (-not (Get-FailedSet).ContainsKey("1.2.6")) "$option out of time: held against the release"
+        Assert-Equal $script:Installs.Count 0 "msiexec /i ran"
+        $until = (Get-Backoffs)["1.2.6"].Until
+        Assert-True ($until -ge $before + $RefusalBackoff -and $until -le (Get-Epoch) + $RefusalBackoff) "$option out of time: no wait of an hour"
+    }
+    # Within its wait: not tried.
+    $script:Downloads.Clear()
+    Request-Version "1.2.6" "n1"
+    Assert-Equal $script:Downloads.Count 0 "tried within its wait"
+    Assert-Last "1.2.6" "refused" "check_timeout"
+    # Past it: tried again by itself, then twice as long.
+    Save-Backoffs @{ "1.2.6" = @{ Until = (Get-Epoch) - 1; Count = (Get-Backoffs)["1.2.6"].Count } }
+    $before = Get-Epoch
+    Request-Version "1.2.6" "n1"
+    Assert-Last "1.2.6" "refused" "check_timeout"
+    Assert-True ((Get-Backoffs)["1.2.6"].Until -ge $before + 2 * $RefusalBackoff) "the wait did not double"
+    # Once its check ends in time, it is installed.
+    Save-Backoffs @{ "1.2.6" = @{ Until = (Get-Epoch) - 1; Count = (Get-Backoffs)["1.2.6"].Count } }
+    Set-Behaviour "quick"
+    Request-Version "1.2.6" "n1"
+    Assert-Last "1.2.6" "installed" ""
+    # A check that ends with a bad exit is the release's, as before.
+    Reset-Machine
+    Set-Behaviour "fail --check-imports"
+    Request-Version "1.2.6" "n1"
+    Assert-Last "1.2.6" "failed" "check_imports"
+    Assert-Equal (Get-FailedSet)["1.2.6"] "n1" "failed set"
+}
 Check "no TOKEN to keep: refused" {
     Reset-Machine
     $script:TokenPresent = $false

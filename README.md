@@ -1219,7 +1219,11 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    that failed here before is refused as well.
 2. It unpacks the release in its own directory under
    `/opt/fivenines/releases/` and runs its `--version` and `--check-imports`
-   as the `fivenines` account, before anything changes.
+   as the `fivenines` account, before anything changes. A server too busy to
+   run one of them within 2 minutes keeps its release (`refused` /
+   `check_timeout` in the status): the new one is not marked failed, and the
+   updater tries it again after an hour, then less and less often, down to
+   every 6 hours.
 3. It points `/opt/fivenines/fivenines_agent` at the new release (an atomic
    link swap) and restarts the agent: it stops it, rewrites the copy of a
    Proxmox VE node's Ceph configuration (see
@@ -1379,11 +1383,13 @@ rest:
    ran is refused, unless it ran here too and is still on disk. A release
    that failed here before is refused as well.
 2. Before anything changes, it extracts the MSI (`msiexec /a`), runs the
-   release's agent with `--version` and `--check-imports`, and asks the
-   release's account step what it would do with the service account. An
-   account whose password the operator manages (`SERVICEACCOUNTPASSWORD`)
-   cannot be updated unattended: the updater has no password to pass, and
-   leaves that host to `fivenines_update.ps1 -ServiceAccountPassword`.
+   release's agent with `--version` and `--check-imports` (a check cut after
+   2 minutes is `refused` / `check_timeout`, tried again later as on Linux),
+   and asks the release's account step what it would do with the service
+   account. An account whose password the operator manages
+   (`SERVICEACCOUNTPASSWORD`) cannot be updated unattended: the updater has
+   no password to pass, and leaves that host to
+   `fivenines_update.ps1 -ServiceAccountPassword`.
    Before each download and each install step it also checks that every
    disk it writes to (the system drive, `%ProgramData%` and
    `%ProgramFiles%\fivenines-agent`, where the MSI installs the agent) keeps

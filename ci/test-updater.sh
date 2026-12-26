@@ -406,8 +406,8 @@ sha() {
     sha256sum "$1" | cut -d' ' -f1
 }
 
-# make_release VERSION BEHAVIOR [checkfail] [printed-version]: a signed
-# release on both mirrors, stating $STATED_MIN as its MIN_VERSION when that is
+# make_release VERSION BEHAVIOR [checkfail|checkkilled|slowversion|slowcheck|migratefail]
+# [printed-version]: a signed release on both mirrors, stating $STATED_MIN as its MIN_VERSION when that is
 # set.
 STATED_MIN=""
 make_release() {
@@ -422,9 +422,12 @@ make_release() {
     printf '%s\n' "$2" > "$mr_tree/$BIN/FAKE_BEHAVIOR"
     printf 'pymongo pymysql\n' > "$mr_tree/$BIN/CHECK_IMPORTS"
     printf 'library\n' > "$mr_tree/$BIN/_internal/base_library.zip"
-    if [ "${3:-}" = "checkfail" ]; then
-        : > "$mr_tree/$BIN/FAKE_CHECK_FAIL"
-    fi
+    case "${3:-}" in
+        checkfail) : > "$mr_tree/$BIN/FAKE_CHECK_FAIL" ;;
+        checkkilled) : > "$mr_tree/$BIN/FAKE_CHECK_KILLED" ;;
+        slowversion) echo "--version" > "$mr_tree/$BIN/FAKE_SLOW" ;;
+        slowcheck) echo "--check-imports" > "$mr_tree/$BIN/FAKE_SLOW" ;;
+    esac
     cp "$UPDATER" "$mr_tree/$BIN/updater/fivenines_updater.sh"
     if [ "${3:-}" = "migratefail" ]; then
         # A release whose migration hook fails.
@@ -581,6 +584,9 @@ for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "
 done
 make_release 1.30.4 healthy checkfail
 make_release 1.30.10 healthy migratefail
+make_release 1.30.11 healthy slowversion
+make_release 1.30.12 healthy slowcheck
+make_release 1.30.13 healthy checkkilled
 make_release 1.30.5 healthy
 sign_release 1.30.5 other
 cp "$MIRROR/r2/v1.30.5/SHA256SUMS.sig" "$MIRROR/gh/v1.30.5/SHA256SUMS.sig"
@@ -688,6 +694,39 @@ run_updater
 check "a refusal is not retried within the hour" "! grep -q 'Release signature' '$SBX/last.log' && live_is 1.30.1"
 
 half 1 1.30.1
+echo "=== a check of the new binary that runs out of time ==="
+# Does version $1 wait for $2 seconds, but for what time this test took?
+waits_seconds() {
+    ws_until=$(sed -n "s/^$1 \([0-9]*\) .*/\1/p" "$STATE/backoff" 2> /dev/null)
+    ws_left=$((${ws_until:-0} - $(date +%s)))
+    [ "$ws_left" -gt "$(($2 - 60))" ] && [ "$ws_left" -le "$2" ]
+}
+sed -i 's/^SMOKE_TIMEOUT=.*/SMOKE_TIMEOUT=5/' "$UPDATER"
+for case in "1.30.11 --version" "1.30.12 --check-imports"; do
+    # shellcheck disable=SC2086 # two words
+    set -- $case
+    request "$1"
+    run_updater
+    check "$1, whose $2 never ends: check_timeout, not in the failed set" "live_is 1.30.1 && last_is $1 refused check_timeout && grep -q 'binary.s $2 did not end within 5 seconds' '$RUN_LOG' && ! grep -q '^$1 ' '$STATE/failed'"
+    check "$1 waits an hour" "waits_seconds $1 3600"
+done
+run_updater
+check "within its wait it is not tried" "last_is 1.30.12 refused check_timeout && ! grep -q 'did not end within' '$RUN_LOG'"
+sed -i 's/^1.30.12 [0-9]*/1.30.12 0/' "$STATE/backoff"
+run_updater
+check "past its wait it is tried again by itself, then waits twice as long" "last_is 1.30.12 refused check_timeout && grep -q 'did not end within' '$RUN_LOG' && waits_seconds 1.30.12 7200"
+check "no staging directory is left behind by a check cut short" "! ls -A '$INSTALL/releases' | grep -q '^\.staging'"
+sed -i 's/^SMOKE_TIMEOUT=.*/SMOKE_TIMEOUT=20/' "$UPDATER"
+request 1.30.13
+run_updater
+check "a check that a KILL ended failed: check_imports, in the failed set" "live_is 1.30.1 && last_is 1.30.13 refused check_imports && grep -q '^1.30.13 ' '$STATE/failed'"
+make_release 1.30.12 healthy
+sed -i 's/^1.30.12 [0-9]*/1.30.12 0/' "$STATE/backoff"
+request 1.30.12
+run_updater
+check "once its check ends in time, the version is installed, its wait gone" "live_is 1.30.12 && last_is 1.30.12 installed && ! grep -q '^1.30.12 ' '$STATE/backoff'"
+
+half 1 1.30.12
 echo "=== kept unconfirmed ==="
 request 1.31.2
 run_updater

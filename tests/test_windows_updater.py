@@ -197,6 +197,18 @@ def test_preflight():
     assert at == sorted(at), order
     assert '"refused" "needs_password"' in body
     assert '"failed" "check_imports"' in body
+    # A check cut at its limit is the host's, looked at before its exit code.
+    timeout = 'if ($run.TimedOut) {\n        throw (New-UpdaterFailure "refused" "check_timeout"'
+    assert body.count(timeout) == 2
+    first = body.index(timeout)
+    assert first < body.index('"failed" "version_mismatch"')
+    second = body.index(timeout, first + 1)
+    assert body.index('"--check-imports"') < second
+    assert second < body.index('"failed" "check_imports"')
+    request = _function(UPDATER, "Invoke-Request")
+    assert (
+        '"check_timeout" { Set-DoublingBackoff $Target $RefusalBackoff }\n' in request
+    )
     clean = _function(UPDATER, "Invoke-CleanProcess")
     assert "$info.EnvironmentVariables.Clear()" in clean
     assert '$info.EnvironmentVariables["CONFIG_DIR"] = $config' in clean
