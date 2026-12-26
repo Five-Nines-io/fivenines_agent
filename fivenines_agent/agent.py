@@ -250,7 +250,9 @@ _DRY_RUN_CONFIG = {
     "yum": True,
     # The apk state: on Alpine, the apk reader, printed under
     # the same key.
+    # (`apk_events` shows the changes the next read would send, writing nothing).
     "apk": True,
+    "apk_events": True,
     # The Windows Update state (WIN.1): on Windows, the windows_update reader
     # in place of the apt, dnf and yum readers, printed under the same key.
     "windows_update": True,

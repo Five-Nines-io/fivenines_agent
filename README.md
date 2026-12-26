@@ -1911,6 +1911,13 @@ The agent works without sudo, but these features will be unavailable (this is al
   date of its index (one `HEAD`, never a credential, 10 s each, at most 64
   repositories, following a redirect only to the same host over HTTPS). The
   same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off too.
+  Once the dashboard asks for that too, the agent keeps the installed list it
+  read in its configuration directory (`apk_events_state`) and sends what
+  changed since: each package installed, removed, upgraded or downgraded, with
+  its versions and when. The time is exact when apk 3's own log has the change;
+  otherwise it is given as between two reads. A package added and removed
+  between two reads is not seen. Nothing else of the log is sent, its command
+  lines least of all. Deleting the file starts the history again.
 - DNF state on Red Hat-like systems (RHEL 8+, Rocky, Alma, Oracle Linux,
   CentOS Stream, Fedora, Amazon Linux 2023; collected once the dashboard
   enables it): the repositories dnf is configured with and when each one's
