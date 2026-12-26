@@ -5,6 +5,11 @@ import signal
 import sys
 import threading
 
+if __name__ == "__main__":
+    # Before the imports, which take seconds on a slow machine: process 1 of a
+    # container ignores a SIGTERM that nobody listens to.
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+
 from fivenines_agent.cli import VERSION
 from fivenines_agent.cluster.loop import Loop, failure
 from fivenines_agent.cluster.reading import Reader
@@ -31,7 +36,6 @@ def _stop_on_a_signal():
 
 def main():
     """Run until a signal; return 1 when the pod is not set up for it."""
-    # First: as process 1 of its container, Python ignores SIGTERM until then.
     for name in SIGNALS:
         signal.signal(name, _stop)
     if hasattr(signal, "sigwait"):  # not on Windows

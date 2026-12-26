@@ -20,6 +20,11 @@ on:
           empty. A no leaves this workflow green: read this, never its result
           alone.
         value: ${{ jobs.publish.outputs.published }}
+      # What its chart and its manifest name (build-release.yml).
+      name:
+        value: ${{ jobs.publish.outputs.name }}
+      digest:
+        value: ${{ jobs.publish.outputs.digest }}
 
 permissions: {}
 
@@ -73,6 +78,8 @@ jobs:
       attestations: write
     outputs:
       published: ${{ steps.anybody.outputs.published }}
+      name: ${{ env.IMAGE }}
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       - name: Refuse a tag that is not a release version
         run: |

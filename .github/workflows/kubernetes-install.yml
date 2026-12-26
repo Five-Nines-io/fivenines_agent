@@ -1,0 +1,141 @@
+name: Kubernetes Install
+
+# The chart and the manifest of the Kubernetes agent, with the image that
+# kubernetes-image.yml built in the same run of build-release.yml. Nothing here
+# can publish them.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  chart:
+    name: Chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install the test tools
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ":all:"
+        run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r ci/requirements/build-tools.txt
+          poetry install --no-interaction --only main,test
+
+      # The oldest Helm that the chart's README accepts, and the newest two.
+      - name: Check the chart and the manifest made from it
+        run: |
+          for version in v3.14.0 v3.22.2 v4.3.3; do
+            echo "Helm $version"
+            HELM="$RUNNER_TEMP/helm-$version"
+            export HELM
+            sh ci/kubernetes-cluster.sh helm "$version" "$HELM"
+            "$HELM" lint --strict kubernetes/chart
+            sh ci/kubernetes-chart.sh check
+            poetry run python -m tests.kubernetes_chart
+          done
+
+      # What the release does, to a registry of this machine's: no two packages
+      # of Helm 3 are the same, and the second must be refused.
+      - name: Publish the chart twice, then other bytes, then pull it
+        env:
+          NAME: localhost:5000/charts/fivenines-agent
+        run: |
+          sh ci/kubernetes-image.sh registry 5000
+          image=$(sed -n 's/^  repository: //p' kubernetes/chart/values.yaml)
+          digest=sha256:$(printf 'image' | sha256sum | cut -d ' ' -f 1)
+          for version in v4.3.3 v3.22.2; do
+            HELM="$RUNNER_TEMP/helm-$version" sh ci/kubernetes-chart.sh release "$image" 1.2.3 "$digest" "$version"
+          done
+          chart=v4.3.3/fivenines-agent-1.2.3.tgz
+          python3 ci/kubernetes_image.py publish-chart "$NAME" 1.2.3 "$chart" | tee first
+          python3 ci/kubernetes_image.py publish-chart "$NAME" 1.2.3 "$chart" | tee second
+          grep '^digest=sha256:' first
+          cmp first second
+          if python3 ci/kubernetes_image.py publish-chart "$NAME" 1.2.3 "v3.22.2/fivenines-agent-1.2.3.tgz" > third; then
+            echo "::error::A published chart was replaced"
+            exit 1
+          fi
+          grep 'is already published' third
+          python3 ci/kubernetes_image.py public "$NAME" "$(sed -n 's/^digest=//p' first)"
+          for version in v4.3.3 v3.22.2; do
+            mkdir "pulled-$version"
+            "$RUNNER_TEMP/helm-$version" pull "oci://$NAME" --plain-http --destination "pulled-$version"
+            cmp "$chart" "pulled-$version/fivenines-agent-1.2.3.tgz"
+          done
+        shell: bash
+
+  # The newest Kubernetes alone, but for a release and once a week, which try
+  # each one that is maintained: a cluster is a machine that others wait for.
+  # One for each part, side by side: one after the other, they would be what
+  # every pull request waits for.
+  cluster:
+    name: Kubernetes ${{ matrix.version }}, ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON((startsWith(github.ref, 'refs/tags/') || github.event_name == 'schedule') && '["1.37", "1.36", "1.35"]' || '["1.37"]') }}
+        # What each does is in tests/kubernetes_install.py.
+        part: [helm, manifest, reading, trouble]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KUBERNETES: ${{ matrix.version }}
+      PART: ${{ matrix.part }}
+      HELM_VERSION: ${{ matrix.version == '1.36' && 'v3.22.2' || 'v4.3.3' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install what plays the server
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ":all:"
+        run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r ci/requirements/build-tools.txt
+          poetry install --no-interaction --only main,test
+
+      - name: Download both images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kubernetes-image-*
+          merge-multiple: true
+          path: image
+
+      # In a registry of this machine's that stands for ghcr.io, under the
+      # address that the chart gives.
+      - name: Publish the image, then package the chart and the manifest
+        run: |
+          sh ci/kubernetes-cluster.sh helm "$HELM_VERSION" "$RUNNER_TEMP/helm"
+          sh ci/kubernetes-image.sh registry 5000
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
+          image=$(sed -n 's/^  repository: //p' kubernetes/chart/values.yaml)
+          here=localhost:5000/${image#ghcr.io/}
+          # A name that the registry does not know is asked for a minute.
+          skopeo copy --dest-tls-verify=false oci-archive:image/amd64.tar "docker://$here:first"
+          python3 ci/kubernetes_image.py publish "$here" "$version" image/amd64.tar image/arm64.tar | tee published
+          digest=$(sed -n 's/^digest=//p' published)
+          HELM="$RUNNER_TEMP/helm" sh ci/kubernetes-chart.sh release "$image" "$version" "$digest" install
+        shell: bash
+
+      - name: Create the cluster
+        run: sh ci/kubernetes-cluster.sh create "$KUBERNETES"
+
+      - name: Install the agent and look at what it sends
+        run: HELM="$RUNNER_TEMP/helm" poetry run python -m tests.kubernetes_install install "$PART" --summary "$GITHUB_STEP_SUMMARY"

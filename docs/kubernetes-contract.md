@@ -32,18 +32,18 @@ The HTTP status decides; the body's `status` and `error` make it precise.
 |---|---|---|---|---|
 | 200 | `enrolled`, `secret`, `config` | enroll | the cluster is known | keeps the secret, pushes |
 | 200 | `stored`, `config` | collect | stored | next push after `config.interval_seconds` (60) |
-| 200 | `already_stored`, `config` | collect | this `seq` of this run, or a later one, was here already | the same |
+| 200 | `already_stored`, `config` | collect | nothing was taken from this push: this `seq` of this run, or a later one, was here already, or something newer was decided or read since | the same |
 | 200 | `superseded`, `config` | collect | a newer run reports for this cluster; nothing stored | the same |
-| 202 | `pending`, `secret` | enroll | a copy: a person has to accept it | keeps the secret, then asks through `collect`, with an ordinary push, every 15 min |
-| 202 | `pending` | collect | nobody has decided yet; nothing stored | a push again in 15 min |
+| 202 | `pending`, `secret` | enroll | a copy: a person has to accept it | keeps the secret, then asks through `collect`, with an ordinary push, every 5 min |
+| 202 | `pending` | collect | nobody has decided yet; nothing stored | a push again in 5 min |
 | 202 | `verifying` | both | another agent reports for this cluster, or did a moment ago; nothing stored, no secret | the same call again in 60 s |
 | 400 | `bad_json` | both | the body is not JSON | logs it, tries again next minute |
-| 401 | `unauthorized` | both | credential unknown or revoked | says so in its log, asks again each hour (1.3) |
-| 402 | `subscription_inactive` | both | | asks again every 15 min |
-| 403 | `disabled` | both | a person disabled this cluster | asks again every 15 min |
-| 403 | `no_room` | collect | no room left for this cluster | asks again every 15 min |
+| 401 | `unauthorized` | both | credential unknown or revoked | says so in its log, asks again each hour, or as soon as it has another credential (1.3) |
+| 402 | `subscription_inactive` | both | | asks again every 5 min |
+| 403 | `disabled` | both | a person disabled this cluster | asks again every 5 min |
+| 403 | `no_room` | collect | no room left for this cluster | asks again every 5 min |
 | 409 | `copy` | collect | this cluster is a copy of another one | enrolls with its secret and `reason: "copy"` |
-| 410 | `ignored` | both | a person ignored this cluster | asks again once a day |
+| 410 | `ignored` | both | a person ignored this cluster | asks again once a day, or as soon as it has another credential (1.3) |
 | 413 | `too_large` | both | the body is past 8 MB | logs it, tries again next minute |
 | 422 | `invalid`, `fields` | both | a push's envelope, or an `enroll`, does not follow the schema, unknown fields aside: `fields` holds up to 5 JSON pointers, never a value | logs it, tries again next minute |
 | 429 | `rate_limited` | both | | next minute, honouring `Retry-After` |
@@ -71,15 +71,37 @@ person, in English: it carries no credential, no value of the request and no fig
 
 ### 1.3 The key and the secret
 
-The secret is opaque. The agent keeps it in one Secret of its own namespace, which exists already, is empty at first, and is
-mounted as a file. That Secret is created with the field present and empty: without it the file is missing, which is not empty.
+The secret is opaque. The agent keeps it in one Secret of its own namespace, in the field `secret`. What installs the agent makes
+that Secret, mounted as files, with one field, `kept_for: fivenines-agent`, and **without `secret`**: applied again, or upgraded,
+an install puts back each field it carries and leaves the others, so one that carried an empty `secret` would erase the cluster's.
+
+**A cluster has no secret** when `secret` is missing and `kept_for` is there and says `fivenines-agent`, or when `secret` is there
+and empty. `secret` missing without that `kept_for` says nothing: it may be another Secret, or a mount that failed.
+
+Whatever else writes a secret there does it with a `patch`, as the agent does. After `kubectl create --dry-run | kubectl apply`,
+the next `kubectl apply` of the manifest would take the field for one of its own that is gone, and delete it.
+
+**Each credential goes to one server.** Beside the secret, in the field `api-url` of the same Secret and in the same write, the
+agent keeps the address of the server that gave it; what installs the agent puts the server's address beside the key in the same
+way, that of fivenines.io (`https://api.fivenines.io`) like any other. No address stands for one that is missing, neither in the
+agent nor in what installs it. A credential whose address is missing, or is not the one the agent reports to, is never sent: the
+agent reads both files again right before each call. Two spellings of one address (capitals, a slash at the end, the usual port)
+are the same.
+
+- **The agent's Secret names another server, or an address that cannot be read, or holds a secret without `api-url`**: the agent
+  calls no server, with no credential, not even with a secret it had before, and stays alive. The mounted file says so, or the
+  API's answer to a write. It logs both addresses and what to do, and looks again each minute.
+- **The key of an agent that has no secret yet is another server's**: a person changed both, in one write. The agent sends
+  nothing. After 2 minutes, in which the file may be the one that is late, it ends, so that Kubernetes starts it again with the
+  new address. An agent that has a secret does not read the key, and goes on with its own server until it is started again.
+- **A person who gives the cluster a new secret** writes `secret` and `api-url` in one `patch`, as the agent does.
 
 - **Before it enrolls**, the agent tries a real write, under a key of its own in that Secret: an empty one would pass on a Secret
   that cannot be changed. Refused, it logs why and does not enroll.
 - **The answer to a write** is the whole object. When it holds a secret the agent does not have yet (the file is late),
   the agent uses it and does not enroll. The secret it has already, as a copy has the original's after a 409, stops nothing. It
-  takes nothing else from that answer, and never logs it. An answer without the secret's field does not say that it is empty: the
-  agent does not enroll.
+  takes nothing else from that answer, and never logs it. An answer with neither `secret` nor `kept_for` does not say
+  that the cluster has none: the agent does not enroll.
 - **A lost answer** to `enroll` is a 200 or a 202 (but `verifying`) whose body cannot be read or lacks the secret, or no answer
   at all: the same enroll again next minute. Any other status keeps its own rule and delay, its body readable or not. Asking
   again is safe. The server knows the cluster by its uid and its nodes: it answers `verifying` until
@@ -94,19 +116,22 @@ mounted as a file. That Secret is created with the field present and empty: with
   after an enroll (at the next minute when a later write found it), whatever delay it was given: should the server refuse it
   (401 `unauthorized`) before any answer of 1.1 that knows it, the agent goes back to the one it was given, writes it at once
   and asks with it next minute.
-- **At start, the agent reads the file.** It holds a secret: the agent pushes with it. It is empty: the agent enrolls with the
+- **At start, the agent reads the file.** It holds a secret: the agent pushes with it. There is none: the agent enrolls with the
   key, even if it had enrolled before and the write was lost, or the file is not up to date yet (a Secret mounted as a file is
-  updated a little later): that is a lost answer. It is missing or cannot be read: that is not empty. The agent logs it, does not
-  enroll, and looks again next minute.
+  updated a little later): that is a lost answer. It cannot be read, or both fields are missing: that does not say that there is
+  none. The agent logs it, does not enroll, and looks again next minute.
 - A copy that restarts before its own secret is in the file finds the original's there: it gets a 409 and enrolls as the copy
   again.
 - **The enrollment key is never used while the Secret holds a secret**, whatever the server answers.
-- **A 401 to `enroll`** refuses the key: the same enroll again each hour, reading the key's file again each time, so that a
-  corrected key works without a restart.
+- **After a 401 or a 410 the agent looks at its files again while it waits**, every 30 seconds: when the next call has another
+  credential to carry than the one that was refused, it is made at once, by 1.2's turns. That is another secret in the Secret or,
+  for an agent that never had a secret, another key. Nothing else shortens a wait: after any other answer, a 402, a 403 or a
+  `pending` included, the server knows the secret, and the agent keeps it whatever the file holds.
+- **A 401 to `enroll`** refuses the key: the same enroll again each hour, or at once with another key, so that a corrected key
+  works without a restart.
 - **A 401 to `collect`** says that the cluster was deleted or revoked: a push again each hour, with the same secret. The agent
   never enrolls again by itself. A person can give the cluster a new secret from its page: the command there writes it in that
-  Secret and restarts the agent. Meanwhile the agent also reads the file every minute, and uses another secret at once when it
-  finds one. That shortens this hour alone: any other answer since keeps its own delay.
+  Secret, with the server's address, and restarts the agent.
 - **A 401 to an `enroll` with `reason: "copy"`** refuses the secret, not the key: the agent does as for a 401 to `collect`, and
   does not read the key's file.
 
@@ -424,8 +449,8 @@ It also asks `/version`, which every service account may read unless an administ
 `git_version` null otherwise.
 
 In its own namespace, a Role lets it `patch` the one Secret that keeps the cluster's secret, by name. It has no `get`: it
-reads that Secret as a mounted file. But the answer to a `patch` shows the whole Secret, so nothing else may be kept in it, the
-enrollment key least of all. Never `nodes/proxy`, `exec`, ConfigMaps or any other Secret.
+reads that Secret as a mounted file. But the answer to a `patch` shows the whole Secret, so nothing else may be kept in it but its
+`kept_for` and the server's address, the enrollment key least of all. Never `nodes/proxy`, `exec`, ConfigMaps or any other Secret.
 
 ## 7. Changing the contract
 

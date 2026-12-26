@@ -1,0 +1,239 @@
+# The Fivenines agent for one Kubernetes cluster.
+# Made from kubernetes/chart/ by ci/kubernetes-chart.sh: change the chart.
+#
+# Install, with the enrollment key of the page that adds a cluster:
+#
+#   kubectl apply -f FILE && kubectl -n fivenines create secret generic fivenines-key --from-literal=api-url=https://api.fivenines.io --from-literal=key=KEY
+#
+# The key goes to that address alone: for a Fivenines server of your own, write its
+# address there.
+#
+# The agent waits for that Secret with its two fields, and does not start again
+# without them: when you replace it, give both.
+# It reads the address at start: after a change, restart the deployment, then do
+# what its log says: it sends a secret to the server that gave it, and to no other.
+#
+# The key stays valid, in the Secret "fivenines-key" and in your shell's history.
+# It may be the one that your servers enroll with too. Revoke it only when nothing
+# else is to enroll with it: an agent that loses its Secret then needs a new key.
+#
+# FILE is https://releases.fivenines.io/latest/kubernetes.yaml or your copy of it.
+# Update: apply the new one. An agent that already has a secret goes on with it
+# and does not use the key. If its log says that the server no longer knows this
+# cluster, choose "New key" in the cluster's settings in Fivenines.
+#
+# Remove everything: kubectl delete -f FILE
+# That deletes the namespace "fivenines" with everything in it, what is not the
+# agent's included.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fivenines
+  labels:
+    app.kubernetes.io/name: fivenines-agent
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fivenines-agent
+  namespace: "fivenines"
+  labels:
+    app.kubernetes.io/name: fivenines-agent
+    app.kubernetes.io/version: "0.0.0"
+automountServiceAccountToken: false
+---
+# Where the agent keeps the secret our server gives it, in the field "secret".
+# That field is not here, and must never be: an apply or an upgrade puts back each
+# field it carries, and an empty one would erase the cluster's secret. This one
+# tells the agent that the Secret is its own, so that no "secret" means none yet.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fivenines-agent
+  namespace: "fivenines"
+  labels:
+    app.kubernetes.io/name: fivenines-agent
+    app.kubernetes.io/version: "0.0.0"
+type: Opaque
+data:
+  kept_for: "Zml2ZW5pbmVzLWFnZW50"
+---
+# What it may read: get and list, on these kinds alone. No Secret, no ConfigMap,
+# no nodes/proxy, no exec.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fivenines-agent
+  labels:
+    app.kubernetes.io/name: fivenines-agent
+    app.kubernetes.io/version: "0.0.0"
+rules:
+  - {apiGroups: [""], resources: [nodes, pods, persistentvolumeclaims, events], verbs: [get, list]}
+  - {apiGroups: [""], resources: [namespaces], resourceNames: [kube-system], verbs: [get]}
+  - {apiGroups: [apps, batch], resources: [deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs], verbs: [get, list]}
+  - {apiGroups: [metrics.k8s.io], resources: [nodes, pods], verbs: [get, list]}
+  - {apiGroups: [""], resources: [nodes/stats], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fivenines-agent
+  labels:
+    app.kubernetes.io/name: fivenines-agent
+    app.kubernetes.io/version: "0.0.0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fivenines-agent
+subjects:
+  - kind: ServiceAccount
+    name: fivenines-agent
+    namespace: "fivenines"
+---
+# The one thing it may write: the Secret where it keeps its own secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fivenines-agent
+  namespace: "fivenines"
+  labels:
+    app.kubernetes.io/name: fivenines-agent
+    app.kubernetes.io/version: "0.0.0"
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [fivenines-agent], verbs: [patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fivenines-agent
+  namespace: "fivenines"
+  labels:
+    app.kubernetes.io/name: fivenines-agent
+    app.kubernetes.io/version: "0.0.0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fivenines-agent
+subjects:
+  - kind: ServiceAccount
+    name: fivenines-agent
+    namespace: "fivenines"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fivenines-agent
+  namespace: "fivenines"
+  labels:
+    app.kubernetes.io/name: fivenines-agent
+    app.kubernetes.io/version: "0.0.0"
+spec:
+  # One agent for a cluster: an update stops the former one first.
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fivenines-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fivenines-agent
+    spec:
+      serviceAccountName: fivenines-agent
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 65532
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: "ghcr.io/five-nines-io/fivenines-kubernetes-agent:0.0.0"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  # Written out: a server-side apply conflicts without it.
+                  apiVersion: v1
+                  fieldPath: spec.nodeName
+            # Beside the key, in the Secret that the pod waits for. The agent sends
+            # the key to no other address than that one.
+            - name: API_URL
+              valueFrom:
+                secretKeyRef:
+                  name: "fivenines-key"
+                  key: api-url
+          # The loop touches a file at least every 30 seconds while it waits, and
+          # within two minutes during its longest turn.
+          livenessProbe:
+            exec:
+              command: [python3.11, -m, fivenines_agent.cluster.alive]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 128Mi
+          volumeMounts:
+            - name: key
+              mountPath: /etc/fivenines/key
+              readOnly: true
+            - name: secret
+              mountPath: /etc/fivenines/secret
+              readOnly: true
+            - name: run
+              mountPath: /run/fivenines
+      volumes:
+        # The pod does not start without the key and the address that it may go to,
+        # even once enrolled. One source: Kubernetes reads both at once. The rest of
+        # a Secret of yours is not the agent's to read.
+        - name: key
+          secret:
+            secretName: "fivenines-key"
+            items:
+              - {key: key, path: key}
+              - {key: api-url, path: api-url}
+        - name: secret
+          secret:
+            secretName: fivenines-agent
+        - name: run
+          emptyDir:
+            sizeLimit: 1Mi
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+        - effect: NoSchedule
+          key: node-role.kubernetes.io/control-plane
+          operator: Exists
+        - effect: NoExecute
+          key: node.kubernetes.io/not-ready
+          operator: Exists
+          tolerationSeconds: 30
+        - effect: NoExecute
+          key: node.kubernetes.io/unreachable
+          operator: Exists
+          tolerationSeconds: 30
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/arch
+                operator: In
+                values:
+                - amd64
+                - arm64

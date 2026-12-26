@@ -20,7 +20,8 @@ from fivenines_agent.cluster.fit import pieces
 from fivenines_agent.server_address import certificate_hint
 
 MINUTE = 60
-QUARTER = 15 * MINUTE
+# Until a person decides something in Fivenines, and then looks at the page.
+PERSON = 5 * MINUTE
 HOUR = 60 * MINUTE
 DAY = 24 * HOUR
 
@@ -62,6 +63,7 @@ class Order(NamedTuple):
     push: bool = False  # what was read can be pushed at once
     copy: bool = False  # the next call enrolls as a copy
     retry_after: int = 0  # seconds from now, when that is later
+    refused: bool = False  # what was sent is refused: another one goes at once
 
 
 class _Checked(HTTPAdapter):
@@ -243,6 +245,7 @@ def _fields(body, credential):
     return ", ".join(known) or "no field named"
 
 
+_AGAIN = f"asking again every {PERSON // MINUTE} minutes"
 _VERIFYING = Order(
     MINUTE,
     "Another agent reports for this cluster, or did a moment ago: the server "
@@ -250,24 +253,28 @@ _VERIFYING = Order(
     "info",
 )
 _PENDING = Order(
-    QUARTER,
+    PERSON,
     "This cluster looks like a copy of another one: somebody has to accept it "
-    "in Fivenines; asking again every 15 minutes",
+    f"in Fivenines; {_AGAIN}",
     "warn",
 )
 # What reads the same in both calls.
 _REFUSALS = {
     400: Order(MINUTE, "The server could not read what the agent sent (bad_json)"),
     402: Order(
-        QUARTER,
-        "The Fivenines subscription is not active; asking again every 15 minutes",
+        PERSON,
+        f"The Fivenines subscription is not active; {_AGAIN}",
     ),
     403: Order(
-        QUARTER,
-        "This cluster is disabled in Fivenines; asking again every 15 minutes",
+        PERSON,
+        f"This cluster is disabled in Fivenines; {_AGAIN}",
     ),
     410: Order(
-        DAY, "This cluster is ignored in Fivenines; asking again once a day", "warn"
+        DAY,
+        "This cluster is ignored in Fivenines; asking again once a day, or as "
+        "soon as the agent is given another secret",
+        "warn",
+        refused=True,
     ),
     413: Order(MINUTE, "What the agent read is past the 8 MB the server takes"),
 }
@@ -333,7 +340,9 @@ def _enroll_order(status, body):
         return Order(
             HOUR,
             "The enrollment key is refused: unknown or revoked. Put a valid one "
-            "in its Secret; asking again each hour",
+            "in its Secret; asking again each hour, or as soon as another key "
+            "is there",
+            refused=True,
         )
     return None
 
@@ -356,13 +365,18 @@ def _collect_order(status, body):
             HOUR,
             "The server no longer knows this cluster: it was deleted or its "
             "secret revoked in Fivenines. The agent stopped reporting and will "
-            "not enroll again by itself; asking again each hour",
+            "not enroll again by itself; asking again each hour, or as soon as "
+            "another secret is there. Installing again, even with a new enrollment "
+            "key, changes nothing while the agent's Secret holds the refused one. "
+            'If Fivenines still lists this cluster, choose "New key" in its '
+            "settings. If it does not, remove the agent and its Secret "
+            '"fivenines-agent", then install it again.',
+            refused=True,
         )
     if status == 403 and body.get("error") == "no_room":
         return Order(
-            QUARTER,
-            "The Fivenines plan has no room left for this cluster; asking again "
-            "every 15 minutes",
+            PERSON,
+            f"The Fivenines plan has no room left for this cluster; {_AGAIN}",
         )
     if status == 409:
         return Order(

@@ -2,7 +2,7 @@
 enrolls it or pushes its state, and does what the answer says
 (docs/kubernetes-contract.md, section 1).
 
-    turn: secret known? -- no --> the file is empty --> enroll with the key
+    turn: secret known? -- no --> there is none ----> enroll with the key
               |                                              |
               +-- a copy (409) --> enroll with the secret ---+
               |                                              v
@@ -14,10 +14,14 @@ enrolls it or pushes its state, and does what the answer says
 - Turns start on a grid, so the time a turn takes never moves the next one; a
   turn that runs into the next skips it.
 - Nothing is queued: a push that fails is dropped with its `seq`.
+- Right before each call, _ask() reads the mounted files again: while they, or
+  the API's last answer, name another server, nothing is sent. Elsewhere says
+  so, and ends the turn wherever it is met.
 - What is logged never holds the text of an exception or of an answer.
 """
 
 import math
+import os
 import re
 import time
 import traceback
@@ -29,7 +33,16 @@ from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cli import VERSION
 from fivenines_agent.cluster import door
 from fivenines_agent.cluster.door import MINUTE, NoAnswer
-from fivenines_agent.cluster.vault import Vault, VaultError, read_file
+from fivenines_agent.cluster.vault import (
+    Elsewhere,
+    Vault,
+    VaultError,
+    may_go,
+    of_one_version,
+    read_address,
+    read_file,
+    shown,
+)
 from fivenines_agent.debug import log
 
 SECTIONS = (
@@ -68,12 +81,21 @@ STUCK_SECONDS = 180
 REPEAT_SECONDS = 55 * MINUTE
 
 
+# Kubernetes renews a mounted file within a minute and a half. Until then it can
+# be behind the address this process started with, or the API's answer; after
+# it, the address is behind, and one new start puts it right.
+MOVED_SECONDS = 120
+
 # What a header can carry.
 _KEY = re.compile(r"[!-~]+")
 
 
 class _Stuck(Exception):
     """A worker outlived its time, or one of an earlier turn still runs."""
+
+
+class _Moved(Exception):
+    """The enrollment key is for another server than this process's."""
 
 
 def failure(what, error):
@@ -164,7 +186,8 @@ class Loop:
         # does not serve again in this process.
         self._secret = None
         self._unsaved = False  # it is not in the Secret yet
-        self._refused = False  # the last answer to it was a 401
+        self._sent = None  # the credential of the last call
+        self._refused = False  # and its answer refused that one
         self._copy = False  # the next call enrolls as a copy
         # The secrets that got a 401, and no answer that knows them since, or
         # gave way to another one. The mounted file can still hold one of them,
@@ -179,23 +202,34 @@ class Loop:
         # (the first, the last) of the readings in a row that found no thread
         self._starved = None
         self._said = {}  # subject -> (text, when)
+        self._told = None  # (what the API's answer said, when), _patch's own
+        self._moved_since = None  # since when the key is for another server
         self._later = None  # the lines _logged_after() holds
 
     def run(self):
-        """For ever: a signal ends the process."""
+        """Until a signal, or until the enrollment key is for another server:
+        Kubernetes then starts the process again, with the address of now."""
         due = self._clock.monotonic()
-        while True:
-            now = self._clock.monotonic()
-            # From when it was due, so nothing drifts; from now when it starts
-            # late (a machine that was starved).
-            started = due if 0 <= now - due < 1 else now
-            self._touch()
-            try:
-                due = self._turn(started)
-            except Exception as e:
-                self._say("defect", failure("This turn failed", e))
-                due = started + MINUTE
-            due = self._wait(started, self._on_grid(started, due))
+        try:
+            while True:
+                due = self._turn_and_wait(due)
+        except _Moved as e:
+            log(str(e), "warn")
+
+    def _turn_and_wait(self, due):
+        now = self._clock.monotonic()
+        # From when it was due, so nothing drifts; from now when it starts late
+        # (a machine that was starved).
+        started = due if 0 <= now - due < 1 else now
+        self._touch()
+        try:
+            due = self._turn(started)
+        except _Moved:
+            raise
+        except Exception as e:
+            self._say("defect", failure("This turn failed", e))
+            due = started + MINUTE
+        return self._wait(started, self._on_grid(started, due))
 
     def _on_grid(self, started, due):
         """`due`, or the first turn after now when that one is past."""
@@ -212,27 +246,40 @@ class Loop:
         write = started + MINUTE
         while (left := due - self._clock.monotonic()) > 0:
             self._touch()
-            # Only what a 401 has it wait is cut short: another answer since
-            # keeps its own delay.
-            refused = self._refused
-            if refused and self._replaced():
-                due = max(started + MINUTE, self._clock.monotonic())
-            elif self._unsaved and self._clock.monotonic() >= write:
-                write = self._clock.monotonic() + MINUTE
-                if self._save():  # which of the two works is asked at once
+            try:
+                # Only a refusal's wait is cut short: any other answer keeps its
+                # own delay, and the secret that the server knows.
+                if self._refused and self._replaced():
+                    self._refused = False
+                    self._fine("server")  # a second refusal is said too
                     due = max(started + MINUTE, self._clock.monotonic())
-            else:
-                self._clock.sleep(min(left, SLICE))
+                    continue
+                if self._unsaved and self._clock.monotonic() >= write:
+                    write = self._clock.monotonic() + MINUTE
+                    if self._save():  # which of the two works is asked at once
+                        due = max(started + MINUTE, self._clock.monotonic())
+                    continue
+            except Elsewhere as e:
+                self._say("secret", str(e))
+            self._clock.sleep(min(left, SLICE))
         return due
 
     def _replaced(self):
-        """After a 401, take the secret a person put in the Secret since."""
+        """After a refusal: whether the next call has something else to send
+        than what was refused. A secret that a person put in the Secret since
+        is taken here; the next turn reads the key again by itself."""
         try:
             secret = self._vault.read()
+            if self._secret is None:
+                return secret is not None or self._key() != self._sent
+        except Elsewhere:
+            raise
         except VaultError:
-            return False  # the refused one stays, and is asked about each hour
-        if secret is None or secret in self._spent:
+            return False  # what was refused stays, and is asked with again
+        if secret in (None, self._secret) or secret in self._spent:
             return False
+        if self._unsaved and self._secret not in self._spent:
+            return False  # known to the server and here alone: _save() decides
         self._take_other(secret)
         return True
 
@@ -326,17 +373,22 @@ class Loop:
 
     def _turn(self, started):
         """Read, then call. When the next turn is due."""
+        try:
+            return self._read_and_call(started)
+        except VaultError as e:
+            self._say("secret", str(e))
+            return started + MINUTE
+
+    def _read_and_call(self, started):
         key = None
         if self._secret is None:
-            try:
-                self._secret = self._vault.read()
-                key = self._key() if self._secret is None else None
-            except VaultError as e:
-                self._say("secret", str(e))
-                return started + MINUTE
+            self._secret = self._vault.read()
+            key = self._key() if self._secret is None else None
             self._fine("secret")
-        elif self._secret in self._spent:
-            self._replaced()
+        else:
+            self._look()
+            if self._refused or self._secret in self._spent:
+                self._replaced()
         self._save()
         reading = self._read()
         if reading is None:
@@ -347,14 +399,36 @@ class Loop:
         return self._push(started, reading)
 
     def _key(self):
-        """The enrollment key, read each time: a person may correct it."""
-        path = self.settings.key_file
-        try:
-            key = read_file(path)
-        except (OSError, ValueError) as e:
-            raise VaultError(
-                f"Cannot read the enrollment key in {path} ({type(e).__name__})"
-            ) from None
+        """The enrollment key, read each time: a person may correct it. Not when
+        it is for another server, and _Moved once that lasts."""
+        path, url = self.settings.key_file, self.settings.url
+        directory = os.path.dirname(path)
+
+        def read(version):
+            try:
+                key = read_file(os.path.join(version, os.path.basename(path)))
+                return key, read_address(version)
+            except (OSError, ValueError) as e:
+                raise VaultError(
+                    f"Cannot read the enrollment key in {path} ({type(e).__name__})"
+                ) from None
+
+        key, beside = of_one_version(directory, read)
+        if not may_go(beside, url):
+            now = self._clock.monotonic()
+            if self._moved_since is None:
+                self._moved_since = now
+            why = (
+                f"The enrollment key is for {shown(beside)}, and this process "
+                f"reports to {url}"
+            )
+            if now - self._moved_since < MOVED_SECONDS:
+                raise Elsewhere(f"{why}: not enrolling")
+            raise _Moved(
+                f"{why}: ending, for Kubernetes to start it again with the address "
+                "that is beside the key"
+            )
+        self._moved_since = None
         if not _KEY.fullmatch(key):
             raise VaultError(f"What {path} holds is not an enrollment key")
         return key
@@ -398,6 +472,10 @@ class Loop:
 
     def _ask(self, started, call, credential, body):
         """The Order of our server's answer. Without an answer: next minute."""
+        self._look()
+        if call == "enroll" and credential != self._secret:
+            self._key()  # the address beside it may be another one since
+        self._fine("secret")
         left = started + MINUTE - 1 - CALL_GRACE - self._clock.monotonic()
         seconds = max(CALL_SECONDS_MIN, min(CALL_SECONDS_MAX, left))
         url, tls = self.settings.url, self.settings.tls
@@ -405,7 +483,7 @@ class Loop:
         # body stops in the middle and the worker outlives its time.
         arrived = []
         lost = None
-        self._refused = False
+        self._sent, self._refused = credential, False
         try:
             # One that outlives its time can still be sent later: its `seq` is
             # then behind what the server has, which stores nothing of it.
@@ -425,10 +503,10 @@ class Loop:
             # secret, not the key, and is handled as one to a push.
             with_secret = credential == self._secret and answer.http_status == 401
             order = door.order("collect" if with_secret else call, answer, credential)
+            self._refused = order.refused
             if with_secret:
                 self._copy = False
                 self._spent.add(credential)
-                self._refused = True
             # Which of two secrets serves is the server's own word, both ways.
             known = door.knows_secret(answer)
             if known:
@@ -439,6 +517,16 @@ class Loop:
         if order.secret is None:
             self._say("server", order.text, order.level)
         return order
+
+    def _look(self):
+        """Elsewhere when the mounted Secret says that nothing may be sent. Not
+        when it cannot be read: a secret already known serves without it."""
+        try:
+            self._vault.read()
+        except Elsewhere:
+            raise
+        except VaultError:
+            pass
 
     def _take_back(self):
         """The secret found in the Secret is refused: the one the server gave
@@ -522,8 +610,10 @@ class Loop:
         with self._logged_after():
             self._take(order.secret)
             self._set_aside, self._unsaved = None, True
-            found = self._save()
-            self._say("server", order.text, order.level)
+            try:
+                found = self._save()
+            finally:
+                self._say("server", order.text, order.level)
             # Another secret was found: until the server says which one works,
             # the one it gave is in this process alone.
             if found:
@@ -566,19 +656,27 @@ class Loop:
         }, None
 
     def _patch(self, call):
-        """What a write of the Secret returns, _FAILED once it is said why."""
+        """What a write of the Secret returns, _FAILED once it is said why;
+        Elsewhere when its answer says so. That holds when the next ones fail,
+        for as long as the mounted file can be behind it, and no longer."""
         try:
             result = self._bounded(
                 "The write of the Secret", call, PATCH_SECONDS + CALL_GRACE
             )
+            self._fine("write")
+            self._told = None
+            return result
+        except Elsewhere as e:
+            self._told = (e, self._clock.monotonic())
+            raise
         except (VaultError, _Stuck) as e:
-            self._say("write", str(e))
-            return _FAILED
+            why = str(e)
         except Exception as e:  # out of threads: the secret in memory must live
-            self._say("write", failure("The write of the Secret failed", e))
-            return _FAILED
-        self._fine("write")
-        return result
+            why = failure("The write of the Secret failed", e)
+        self._say("write", why)
+        if self._told and self._clock.monotonic() - self._told[1] < MOVED_SECONDS:
+            raise self._told[0]
+        return _FAILED
 
     def _save(self):
         """Write the secret the server gave, again each turn until it is kept:

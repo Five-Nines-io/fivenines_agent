@@ -897,6 +897,31 @@ def test_one_wrong_answer_of_each_does_not_replace_a_version(
     assert (registry / "it:1.2.3").read_bytes() == before
 
 
+@posix
+@pytest.mark.parametrize("silent", ["registry", "list"])
+def test_a_second_look_without_an_answer_publishes_nothing(
+    registry, monkeypatch, capsys, silent
+):
+    """Both said at first that the version is absent."""
+    looked = []
+
+    def sleep(seconds):
+        if seconds != 60:
+            return
+        looked.append(registry.asked())
+        if silent == "registry":
+            registry.instead = [BAD_GATEWAY] * 4
+        else:
+            (registry / "fail-list-tags").write_text("HTTP 502|4")
+
+    monkeypatch.setattr(images, "LATER", 60)
+    monkeypatch.setattr(images.time, "sleep", sleep)
+    assert _publish(registry) == 1
+    assert looked == [["1.2.3"]]
+    assert "::error::This version was not pushed: " in capsys.readouterr().out
+    assert _calls(registry, "copy") == []
+
+
 PAGE = b"<html>manifest unknown, MANIFEST_UNKNOWN</html>"
 # None: it closes without a word.
 SAYS_NOTHING = {
@@ -1268,6 +1293,157 @@ def test_a_registry_of_this_machine_has_no_certificate(tmp_path, registry):
     assert "--dest-tls-verify=false" in _calls(registry, "copy")[0]
     assert " --tls-verify=false " in _calls(registry, "list-tags")[0]
     assert " --src-tls-verify=false " in _calls(registry, "pull")[0]
+
+
+# Its chart
+
+
+CHART_YAML = """annotations:
+  fivenines.io/image-digest: sha256:0123
+  version: 9.9.9
+apiVersion: v2
+appVersion: "1.2.3"
+description: 'It is: a chart'
+name: it
+version: 1.2.3
+"""
+
+
+@pytest.fixture
+def charts(tmp_path, registry):
+    """The same registry, which gives back what is no image too."""
+    skopeo = tmp_path / "bin/skopeo.py"
+    text = skopeo.read_text()
+    images_of = 'for image in json.loads(read(args[1].partition("@")[2]))["manifests"]:'
+    assert text.count(images_of) == 1
+    top = 'json.loads(read(args[1].partition("@")[2]))'
+    one = """for each in [{top}] if "layers" in {top} else []:
+        for part in [each["config"], *each["layers"]]:
+            read(part["digest"])
+    for image in {top}.get("manifests", []):""".replace("{top}", top)
+    skopeo.write_text(text.replace(images_of, one))
+    return registry
+
+
+def _publish_chart(registry, version="1.2.3", text=CHART_YAML, more=b"replicas: 1"):
+    path = registry.path.parent / "it.tgz"
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in (("Chart.yaml", text.encode()), ("values.yaml", more)):
+            info = tarfile.TarInfo(f"it/{name}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return images.main("publish-chart", registry.name, version, path)
+
+
+@posix
+def test_a_chart_is_stored_as_helm_stores_one(tmp_path, charts, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    assert _publish_chart(charts) == 0
+    raw = (charts / "it:1.2.3").read_bytes()
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    said = (tmp_path / "output").read_text()
+    assert said == capsys.readouterr().out == f"digest={digest}\n"
+    manifest = json.loads(raw)
+    config, [layer] = manifest.pop("config"), manifest.pop("layers")
+    assert manifest == {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        # The first is what ties a new package to this repository.
+        "annotations": {
+            "org.opencontainers.image.source": images.SOURCE,
+            "org.opencontainers.image.version": "1.2.3",
+        },
+    }
+    kind = "application/vnd.cncf.helm."
+    assert config["mediaType"] == kind + "config.v1+json"
+    assert layer["mediaType"] == kind + "chart.content.v1.tar+gzip"
+    kept = {
+        name: (charts / each["digest"].replace(":", "-")).read_bytes()
+        for name, each in (("config", config), ("chart", layer))
+    }
+    assert kept["chart"] == (tmp_path / "it.tgz").read_bytes()
+    assert json.loads(kept["config"]) == {
+        "apiVersion": "v2",
+        "appVersion": "1.2.3",
+        "name": "it",
+        "version": "1.2.3",
+    }
+    assert images.main("public", charts.name, digest) == 0
+
+
+@posix
+def test_a_published_chart_is_never_replaced(charts, capsys):
+    assert _publish_chart(charts) == 0
+    before = (charts / "it:1.2.3").read_bytes()
+    file = charts.path.parent / "it.tgz"
+    # The job that runs again has the same file.
+    assert images.main("publish-chart", charts.name, "1.2.3", file) == 0
+    assert _pushed(charts) == ["1.2.3"]
+    capsys.readouterr()
+    assert _publish_chart(charts, more=b"replicas: 2") == 1
+    said = capsys.readouterr().out
+    assert "::error::This version was not pushed: " in said
+    assert "is already published" in said
+    assert (charts / "it:1.2.3").read_bytes() == before
+
+
+@posix
+def test_a_chart_that_is_absent_is_looked_for_twice(charts, monkeypatch, capsys):
+    waits = []
+    monkeypatch.setattr(images, "LATER", 60)
+    monkeypatch.setattr(images.time, "sleep", waits.append)
+    assert _publish_chart(charts) == 0
+    assert waits == [60] and charts.asked() == ["1.2.3"] * 3
+    before = (charts / "it:1.2.3").read_bytes()
+    # An old list and a 404, once each, for a chart that is there.
+    (charts / "late").write_text(".")
+    charts.late = 1
+    capsys.readouterr()
+    assert _publish_chart(charts, more=b"replicas: 2") == 1
+    assert "was absent, then there, as" in capsys.readouterr().out
+    assert _pushed(charts) == ["1.2.3"]
+    assert (charts / "it:1.2.3").read_bytes() == before
+
+
+@posix
+@pytest.mark.parametrize(
+    "broken", ["cut", "empty", "no name", "elsewhere", "bytes", "not gzip"]
+)
+def test_a_file_that_is_no_chart_is_refused(charts, capsys, broken):
+    path = charts.path.parent / "it.tgz"
+    text = CHART_YAML.encode()
+    if broken == "no name":
+        text = text.replace(b"name: it", b"")
+    elif broken == "bytes":
+        text += b"\xff"
+    with tarfile.open(path, "w" if broken == "not gzip" else "w:gz") as tar:
+        info = tarfile.TarInfo("it/other" if broken == "elsewhere" else "it/Chart.yaml")
+        info.size = len(text)
+        tar.addfile(info, io.BytesIO(text))
+    whole = path.read_bytes()
+    path.write_bytes({"cut": whole[:60], "empty": b""}.get(broken, whole))
+    assert images.main("publish-chart", charts.name, "1.2.3", path) == 1
+    said = capsys.readouterr().out
+    assert said.startswith("::error::This version was not pushed: ")
+    assert "it.tgz is no chart" in said
+    assert _calls(charts, "copy") == []
+
+
+@posix
+def test_the_first_chart_finds_no_package(charts):
+    (charts / "it:0.0.1").unlink()
+    assert _publish_chart(charts) == 0
+    assert _pushed(charts) == [images.MARKER, "1.2.3"]
+
+
+@posix
+def test_only_the_chart_of_that_name_and_version(charts, capsys):
+    assert _publish_chart(charts, version="1.2.4") == 1
+    assert "is it 1.2.3, not 1.2.4" in capsys.readouterr().out
+    other = CHART_YAML.replace("name: it", "name: other")
+    assert _publish_chart(charts, text=other) == 1
+    assert "is other 1.2.3, not 1.2.3" in capsys.readouterr().out
+    assert _calls(charts, "copy") == []
 
 
 # The script that downloads
@@ -1714,6 +1890,30 @@ def test_the_release_publishes_its_version_and_both_images(tmp_path):
 
 
 @posix
+def test_the_run_says_what_it_published(tmp_path):
+    (step,) = [
+        step
+        for step in _steps(_workflow("kubernetes-image-publish.yml"), "publish")
+        if step.startswith("Say what was published\n")
+    ]
+    summary = tmp_path / "summary"
+    subprocess.run(
+        ["bash", "-e", "-c", _run(step)],
+        env={
+            "PATH": os.environ["PATH"],
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "GITHUB_REF_NAME": "v1.2.3",
+            "IMAGE": "ghcr.io/us/it",
+            "DIGEST": "sha256:0123",
+        },
+        check=True,
+    )
+    assert summary.read_text() == (
+        "Kubernetes agent: `ghcr.io/us/it:1.2.3@sha256:0123`\n"
+    )
+
+
+@posix
 @pytest.mark.parametrize("status", [0, 1])
 def test_the_caller_is_told_that_it_is_published(tmp_path, status):
     """Once the last step went well: a job that is skipped or fails says
@@ -1826,7 +2026,14 @@ def test_the_host_agents_release_waits_for_neither_job():
             reached |= needs[each]
         assert reached and not reached & ours, name
     waiting = {name for name, others in needs.items() if others & ours}
-    assert waiting == {"linux-checks", "publish-kubernetes-image"}
+    assert waiting == {
+        "linux-checks",
+        "publish-kubernetes-image",
+        "kubernetes-install",
+        "package-kubernetes-install",
+        "publish-kubernetes-chart",
+        "publish-kubernetes-manifest",
+    }
     # The release downloads every fivenines-agent-* artifact.
     names = re.findall(r"name: (\S+)-\$\{\{ matrix", _workflow("kubernetes-image.yml"))
     assert names == ["kubernetes-image"]

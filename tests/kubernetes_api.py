@@ -2,9 +2,11 @@
 lists the Kubernetes agent reads. Every name and address in it is invented.
 """
 
+import contextlib
 import datetime
 import ipaddress
 import json
+import socket
 import ssl
 import threading
 import uuid
@@ -20,7 +22,7 @@ from fivenines_agent.cluster import kubelet
 from fivenines_agent.cluster.api import ApiServer
 from fivenines_agent.cluster.reading import KUBE_SYSTEM, PATHS, VERSION_PATH
 
-HANDSHAKE = 10  # seconds
+HANDSHAKE, IDLE = 10, 60  # seconds
 TOKEN = "example.service-account.token"
 CERTIFICATE_END = datetime.datetime(2099, 9, 14, 8, 12, 29, tzinfo=datetime.UTC)
 
@@ -102,22 +104,45 @@ def certificates(directory, *addresses):
 
 def over_tls(server, *certificate):
     """Have `server` answer over TLS. The handshake of a connection is made on
-    the thread of that connection, in a limited time: a client that says nothing
-    holds neither the others nor the end of the server."""
+    the thread of that connection, in a limited time, and so is each wait for the
+    client after it. The end of the server is that of every connection. So a
+    client that says nothing, before the handshake or after it, holds neither the
+    others, nor that end, nor a thread."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate)
     server.socket = context.wrap_socket(
         server.socket, server_side=True, do_handshake_on_connect=False
     )
     answer = server.finish_request
+    take, leave = server.process_request, server.shutdown_request
+    close, connections = server.server_close, set()
+
+    def process_request(request, address):
+        connections.add(request)
+        take(request, address)
+
+    def shutdown_request(request):
+        connections.discard(request)
+        leave(request)
+
+    def server_close():
+        for request in list(connections):
+            with contextlib.suppress(OSError):  # the client left first
+                # Not SSLSocket's, which takes its TLS away from the thread that
+                # reads.
+                socket.socket.shutdown(request, socket.SHUT_RDWR)
+        close()
 
     def finish_request(request, address):
         request.settimeout(HANDSHAKE)
         request.do_handshake()
-        request.settimeout(None)
+        request.settimeout(IDLE)
         answer(request, address)
 
     server.finish_request = finish_request
+    server.process_request = process_request
+    server.shutdown_request = shutdown_request
+    server.server_close = server_close
     # Of a client that left, or that refused the certificate.
     server.handle_error = lambda *_args: None
 

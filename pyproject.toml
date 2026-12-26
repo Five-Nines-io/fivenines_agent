@@ -84,6 +84,7 @@ pytest-cov = "^7.0.0"
 # Validates the Kubernetes contract (kubernetes/schemas/, draft 2020-12) in the
 # tests and in tests/kubernetes_stub.py. The agent never imports it.
 jsonschema = "^4.26.0"
+pyyaml = "^6.0.3"
 
 [tool.poetry.group.dev.dependencies]
 poetry-plugin-export = "^1.9.0"

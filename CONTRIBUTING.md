@@ -40,6 +40,11 @@ Once a branch changes the Windows installer or its CI (the paths are listed in
 request that runs everything also runs the MSI on real domain controllers
 (`windows.yml`'s DC job, about 25 minutes).
 
+`kubernetes/manifest.yaml` is made from the chart in `kubernetes/chart/`. After
+a change there, write it again, with Helm installed:
+`sh ci/kubernetes-chart.sh manifest > kubernetes/manifest.yaml`. A run that runs
+everything fails when the two differ, and installs both on real clusters.
+
 ## What CI runs on a pull request
 
 A run on a pull request tests your branch joined to the branch it goes into,
@@ -141,9 +146,9 @@ files. A weekly cold build of `main` checks that every download still resolves.
 
 The jobs that publish never run on a pull request. Before tagging a release
 that includes an update of an action they use, push it on a `feature/**` branch
-so the pre-release and its attestation run once with the new version; the
-workflow that publishes the Kubernetes agent's image runs for a tag alone, never
-there.
+so the pre-release and its attestation run once with the new version; what
+publishes the Kubernetes agent's image, its chart and its manifest runs for a
+tag alone, never there.
 
 ## The oldest version the updaters accept
 

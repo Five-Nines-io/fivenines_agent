@@ -1,0 +1,138 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fivenines-agent
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "fivenines.labels" . | nindent 4 }}
+spec:
+  # One agent for a cluster: an update stops the former one first.
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fivenines-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fivenines-agent
+      {{- if or .Values.apiCa .Values.apiUrl }}
+      annotations:
+        # The agent reads them once, at start.
+        {{- with .Values.apiCa }}
+        checksum/authorities: {{ sha256sum . | quote }}
+        {{- end }}
+        {{- with .Values.apiUrl }}
+        checksum/api-url: {{ sha256sum . | quote }}
+        {{- end }}
+      {{- end }}
+    spec:
+      serviceAccountName: fivenines-agent
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: agent
+          image: {{ include "fivenines.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  # Written out: a server-side apply conflicts without it.
+                  apiVersion: v1
+                  fieldPath: spec.nodeName
+            - name: CHART_VERSION
+              value: {{ .Chart.Version | quote }}
+            {{- with .Values.clusterName }}
+            - name: CLUSTER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            # Beside the key, in the Secret that the pod waits for. The agent sends
+            # the key to no other address than that one.
+            - name: API_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fivenines.keySecret" . | quote }}
+                  key: api-url
+            {{- if .Values.apiCa }}
+            - name: API_CA_FILE
+              value: /etc/fivenines/ca/ca.crt
+            {{- end }}
+            {{- with .Values.httpsProxy }}
+            - name: HTTPS_PROXY
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.kubeletInsecureSkipVerify }}
+            - name: KUBELET_INSECURE_SKIP_VERIFY
+              value: "true"
+            {{- end }}
+          # The loop touches a file at least every 30 seconds while it waits, and
+          # within two minutes during its longest turn.
+          livenessProbe:
+            exec:
+              command: [python3.11, -m, fivenines_agent.cluster.alive]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: key
+              mountPath: /etc/fivenines/key
+              readOnly: true
+            - name: secret
+              mountPath: /etc/fivenines/secret
+              readOnly: true
+            {{- if .Values.apiCa }}
+            - name: authorities
+              mountPath: /etc/fivenines/ca
+              readOnly: true
+            {{- end }}
+            - name: run
+              mountPath: /run/fivenines
+      volumes:
+        # The pod does not start without the key and the address that it may go to,
+        # even once enrolled. One source: Kubernetes reads both at once. The rest of
+        # a Secret of yours is not the agent's to read.
+        - name: key
+          secret:
+            secretName: {{ include "fivenines.keySecret" . | quote }}
+            items:
+              - {key: key, path: key}
+              - {key: api-url, path: api-url}
+        - name: secret
+          secret:
+            secretName: fivenines-agent
+        {{- if .Values.apiCa }}
+        - name: authorities
+          configMap:
+            name: fivenines-agent-ca
+        {{- end }}
+        - name: run
+          emptyDir:
+            sizeLimit: 1Mi
+      nodeSelector:
+        {{- toYaml .Values.nodeSelector | nindent 8 }}
+      tolerations:
+        {{- toYaml .Values.tolerations | nindent 8 }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
