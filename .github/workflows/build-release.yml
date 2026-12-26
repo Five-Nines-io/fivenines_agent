@@ -1462,7 +1462,7 @@ jobs:
           TAG_NAME: ${{ steps.release_info.outputs.TAG_NAME }}
 
       - name: Create Pre-Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ steps.release_info.outputs.TAG_NAME }}
           name: "Test Build: ${{ steps.release_info.outputs.BRANCH_NAME }} (${{ steps.release_info.outputs.SHORT_SHA }})"
@@ -1906,7 +1906,7 @@ jobs:
       # there: a failed upload leaves a draft nobody can download, which a
       # re-run resumes, never a public release missing files.
       - name: Upload the release as a draft
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           name: Release ${{ steps.version.outputs.VERSION }}
           draft: true
