@@ -89,6 +89,10 @@ REQUEST_OPTIONS_FLOORS = {"timeout": 1}
 # outlast its own timeout (an IPv4 then an IPv6 connect, the TLS handshake,
 # the response: each a timeout of its own), which this does not cut.
 SEND_LADDER_BUDGET = 45
+# The answers to /collect by which the server refuses this agent, and how many
+# sends in a row end on one before no update is asked for any more.
+REFUSED_STATUSES = (401, 402)
+REFUSALS_IN_A_ROW = 3
 
 
 def _request_option(name, value):
@@ -457,6 +461,9 @@ class Synchronizer(Thread):
     # HTTP answer. None without one (tests, a partially-constructed instance).
     link = None
 
+    # Sends to /collect refused since the last config, under config_lock.
+    _refusals = 0
+
     def __init__(self, token, queue, static_data=None, health=None, link=None):
         # A daemon (#284): a send stuck in a response that trickles in (the
         # socket timeout is per read) would otherwise hold the process at
@@ -591,6 +598,8 @@ class Synchronizer(Thread):
 
         # The class of this request's last failure, read by send_metrics.
         self._conn_local.failure = SEND_NETWORK
+        # The status its last attempt was answered, None for no answer.
+        self._conn_local.status = None
         # Read once: the options installed (sanitize_request_options) when
         # this send started, for the whole ladder.
         options = self.config["request_options"]
@@ -607,7 +616,7 @@ class Synchronizer(Thread):
                 break
             reused = self._has_cached_conn()
             # The status of this attempt's answer, once one arrived.
-            status = None
+            status = self._conn_local.status = None
             try:
                 start_time = time.monotonic()
                 conn = self._acquire_conn()
@@ -630,7 +639,7 @@ class Synchronizer(Thread):
                     )
                 conn.request("POST", endpoint, compressed_data, headers)
                 res = conn.getresponse()
-                status = res.status
+                status = self._conn_local.status = res.status
                 if self.link is not None and endpoint == "/collect":
                     self.link.answered()
                 if res.status == 200:
@@ -740,6 +749,8 @@ class Synchronizer(Thread):
             if settled is not None:
                 settled()
         if response is None:
+            if getattr(self._conn_local, "status", None) in REFUSED_STATUSES:
+                self._count_refusal()
             if waiting_since is not None:
                 self._record_send(getattr(self._conn_local, "failure", SEND_NETWORK))
             return
@@ -762,6 +773,10 @@ class Synchronizer(Thread):
         if "token" in response:
             self._swap_token(response["token"])
         config = dict(response["config"])
+        if config.get("enabled") is None:
+            # Asks for nothing. The key tells it from the agent's defaults,
+            # which have none (UpdateRequest.apply).
+            config["agent_update"] = None
         problems = []
         # Merged and installed under one lock: the collection loop's own
         # fetch (get_config) can install a config while a queued tick's
@@ -774,6 +789,7 @@ class Synchronizer(Thread):
                 problems,
             )
             self.config = config
+            self._refusals = 0
             log_now = self._request_options_changed(problems)
         if log_now:
             self._log_request_options(problems)
@@ -782,6 +798,23 @@ class Synchronizer(Thread):
         # it before ingesting anything, so it proves nothing about a version.
         if waiting_since is not None:
             self._record_send(SEND_OK)
+
+    def _count_refusal(self):
+        """One send to /collect, whatever its attempts, that the server refused.
+        After REFUSALS_IN_A_ROW the installed config asks for no update until
+        the next one comes. The request follows the installed config
+        (UpdateRequest.apply), so it is changed there, and nothing else of the
+        config is."""
+        with self.config_lock:
+            self._refusals += 1
+            if self._refusals != REFUSALS_IN_A_ROW:
+                return
+            self.config = {**self.config, "agent_update": None}
+        log(
+            f"agent_update: refused by the server {REFUSALS_IN_A_ROW} times in a "
+            "row, no update is asked for until it sends a config",
+            "info",
+        )
 
     def _request_options_changed(self, problems):
         """Whether what was refused or capped of the server's request_options
