@@ -8,7 +8,7 @@ from fivenines_agent.check_address import address_refusal, ip_literal, is_hostna
 @pytest.mark.parametrize(
     "value",
     [
-        "172.16.10.40",
+        "172.30.10.40",
         "10.0.0.1",
         "127.0.0.1",
         "169.254.1.1",  # IPv4 link-local is allowed, IPv6's needs a zone

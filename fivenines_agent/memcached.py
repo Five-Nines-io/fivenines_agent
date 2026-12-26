@@ -1,12 +1,11 @@
 """Memcached stats-snapshot collector (server issue #497).
 
-Memcached backs Keystone token/catalog caching in the OpenStack underlay (the
-OpenMetal plan), so a saturated or heavily-evicting cache surfaces as slow auth
-across the whole control plane. This collector opens one TCP connection, sends a
-single ``stats`` command, reads the ``STAT <key> <value>`` lines up to the
-``END`` terminator, and ships a flat whitelisted snapshot under
-``data["memcached"]``. No dependency -- the memcached text protocol is a few
-lines of socket I/O.
+Memcached backs Keystone token/catalog caching in an OpenStack underlay, so a
+saturated or heavily-evicting cache surfaces as slow auth across the whole
+control plane. This collector opens one TCP connection, sends a single
+``stats`` command, reads the ``STAT <key> <value>`` lines up to the ``END``
+terminator, and ships a flat whitelisted snapshot under ``data["memcached"]``.
+No dependency -- the memcached text protocol is a few lines of socket I/O.
 
 The payload is one of TWO outcomes (the php_fpm null discipline, minus the
 array):
