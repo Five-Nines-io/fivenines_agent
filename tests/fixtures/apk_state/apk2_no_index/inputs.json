@@ -1,0 +1,53 @@
+{
+ "about": "Alpine 3.22.8, apk 2.14.13, no index on the machine (what apk add --no-cache leaves).",
+ "checks_enabled": true,
+ "commands": {
+  "apk --version": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/000.out"
+  }
+ },
+ "dirs": {},
+ "empty": {},
+ "files": {
+  "/etc/apk/arch": {
+   "from": "files/etc_apk_arch",
+   "mtime_ns": 1793870394000000000
+  },
+  "/etc/apk/repositories": {
+   "from": "files/etc_apk_repositories",
+   "mtime_ns": 1793870394000000000
+  },
+  "/etc/apk/world": {
+   "from": "files/etc_apk_world",
+   "mtime_ns": 1793870394000000000
+  },
+  "/etc/os-release": {
+   "from": "files/etc_os-release",
+   "mtime_ns": 1793870225000000000
+  },
+  "/lib/apk/db/installed": {
+   "from": "files/lib_apk_db_installed",
+   "mtime_ns": 1793870394000000000
+  }
+ },
+ "http": {
+  "https://dl-cdn.alpinelinux.org/alpine/v3.22/community/x86_64/APKINDEX.tar.gz": {
+   "headers": {
+    "last-modified": "Sun, 20 Dec 2026 00:17:36 GMT"
+   },
+   "status": 200
+  },
+  "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/APKINDEX.tar.gz": {
+   "headers": {
+    "last-modified": "Tue, 22 Dec 2026 07:42:26 GMT"
+   },
+   "status": 200
+  }
+ },
+ "now": 1798313732,
+ "run_id": "9a3209b782c54020b7c0275e45b46114",
+ "symlinks": {},
+ "uname_release": "6.12.38+deb13-amd64"
+}

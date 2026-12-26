@@ -1,0 +1,2081 @@
+{
+ "description": "Shared apk_state contract fixture between fivenines-agent and fivenines-server (server #3248). Source of truth: fivenines-agent tests/fixtures/apk_state_contract_payload.json, asserted by tests/test_apk_state_contract.py; the server copies it byte for byte. Every rule this file does not state is apt's (apt_state_contract_payload.json), unchanged.",
+ "agent_min_version": null,
+ "endpoint": "POST /apt_state, apt's endpoint, transport, schedule and answers, from the same worker thread.",
+ "config_contract": "The TOP-LEVEL `apk` key of /collect's config, truthy: on a system whose os-release says ID=alpine, whatever else is on its PATH, the apk reader. Without it, or on any other system, the agent reads and posts exactly as before the reader. The hashes to compare with are apt's: `apt_state_hash`, `apt_policy_hash`, `apt_upgrade_hash`.",
+ "messages": {
+  "full": "A payload as in the scenarios below.",
+  "unchanged": {
+   "hash": "<the stored hash>",
+   "unchanged": true,
+   "manager": "apk"
+  },
+  "unchanged_section": {
+   "upgrade": {
+    "hash": "<the stored section's hash>",
+    "unchanged": true
+   }
+  },
+  "unavailable": {
+   "status": "unavailable",
+   "manager": "apk"
+  },
+  "error": "failures.*.message; an os-release file the agent cannot read, where apk is on PATH, is {status: error, reason: command_failed, manager: apk}."
+ },
+ "rules": {
+  "lists": "`apk version`, `apk upgrade --simulate` and `apk policy` run only when every configured repository has its index on the machine (apk 3 downloads a missing one, `apk policy` too; apk 2.14 answers an empty list with exit 0). Else `upgrade` and `policy` are both null.",
+  "candidate": "What the upgrade brings; the installed version when it brings none; null when `upgrade` is null: not known, never up to date.",
+  "repository_local": "A path or a file:// address: `host` and `scheme` are both `file`, `has_index` is the index file itself, its check is skipped (not_checkable).",
+  "repository_v3": "An index in apk 3's own format (a `v3` line, a name in .adb) has `has_index` true, `index_date` and `description` null, its check skipped (not_checkable): the agent does not read that format.",
+  "repository_name": "`branch` and `name` are both set only when the address ends in <branch>/main, /community or /testing with a branch of Alpine's (v3.22, edge, latest-stable).",
+  "unreadable_sources": "Lines apk does not read (on apk 3 the first one it refuses and all those after it in the same file), files and folders the agent cannot open, and 1 when apk 3's own configuration file changes what its lists cover.",
+  "kernel": "`package`, `version`, `installed` and `installed_age_s` are null together when the running flavor has no package here.",
+  "failures": "`message` is the whole message. `differs` holds the fields, whole, that differ from the payload of apk3_container; its `hash` differs too."
+ },
+ "scenarios": {
+  "apk2_machine": {
+   "about": "Alpine 3.22.8, apk 2.14.13: main, community and edge's main behind a tag, the virt kernel package, busybox held at 1.37.0-r20 in world. uname -r as measured on the booted machine.",
+   "payload": {
+    "hash": "123c3fc87b26a33a325a011b2a24f03f96409b03e98b016375d55849aca1287c",
+    "status": "ok",
+    "manager": "apk",
+    "apk_version": "2.14.13",
+    "os": {
+     "id": "alpine",
+     "version_id": "3.22.8"
+    },
+    "arch": "x86_64",
+    "repositories": [
+     {
+      "key": "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d",
+      "host": "dl-cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.22",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-22T07:42:25Z",
+      "description": "v3.22.8-176-gc975fdd547f",
+      "refreshed_age_s": 4585,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-22T07:42:26Z",
+       "compared_date": "2026-12-22T07:42:25Z",
+       "reason": null
+      }
+     },
+     {
+      "key": "60195cd885ac2a98f9c81cd59bbf16ae3bf43407ad0f20a68a64ec166c2b53c7",
+      "host": "dl-cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.22",
+      "name": "community",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-20T00:17:34Z",
+      "description": "v3.22.8-171-g7732e484bba",
+      "refreshed_age_s": 4585,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-20T00:17:36Z",
+       "compared_date": "2026-12-20T00:17:34Z",
+       "reason": null
+      }
+     },
+     {
+      "key": "4e7a3a7df4303060da0105f205036d25f09942fc8a23c0ace2d65ce22c866cdd",
+      "host": "dl-cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "edge",
+      "name": "main",
+      "tag": "edge",
+      "has_index": true,
+      "index_date": "2026-12-26T17:38:57Z",
+      "description": "v3.26.0_alpha20261225-204-gbd7d485db86",
+      "refreshed_age_s": 4443,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-26T17:38:59Z",
+       "compared_date": "2026-12-26T17:38:57Z",
+       "reason": null
+      }
+     }
+    ],
+    "unreadable_sources": 0,
+    "checks": {
+     "enabled": true,
+     "run_id": "bbb8d68553244691b610176aa36b33d6",
+     "age_s": 0
+    },
+    "reboot": {
+     "kernel": {
+      "running": "6.12.123-0-virt",
+      "flavor": "virt",
+      "installed": "6.12.123-0-virt",
+      "package": "linux-virt",
+      "version": "6.12.123-r0",
+      "installed_age_s": 4190
+     }
+    },
+    "upgrade": {
+     "hash": "ddd0d0d971f8d6229cf7756406583132f0688b0adf1041639d5133ee16dd8f67",
+     "install": [
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "from": "2.14.13-r0",
+       "to": "2.14.15-r0",
+       "keys": [
+        "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d"
+       ]
+      },
+      {
+       "name": "libapk2",
+       "arch": "x86_64",
+       "from": "2.14.13-r0",
+       "to": "2.14.15-r0",
+       "keys": [
+        "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d"
+       ]
+      },
+      {
+       "name": "libcrypto3",
+       "arch": "x86_64",
+       "from": "3.5.9-r0",
+       "to": "3.5.10-r0",
+       "keys": [
+        "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d"
+       ]
+      },
+      {
+       "name": "libssl3",
+       "arch": "x86_64",
+       "from": "3.5.9-r0",
+       "to": "3.5.10-r0",
+       "keys": [
+        "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d"
+       ]
+      },
+      {
+       "name": "zlib",
+       "arch": "x86_64",
+       "from": "1.3.2-r1",
+       "to": "1.4-r0",
+       "keys": [
+        "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d"
+       ]
+      }
+     ],
+     "kept_back": [
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "from": "1.37.0-r20",
+       "to": "1.37.0-r24",
+       "keys": [
+        "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d"
+       ],
+       "pin": "=1.37.0-r20"
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "from": "1.37.0-r20",
+       "to": "1.37.0-r24",
+       "keys": [
+        "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d"
+       ],
+       "pin": null
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "from": "1.37.0-r20",
+       "to": "1.37.0-r24",
+       "keys": [
+        "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d"
+       ],
+       "pin": null
+      }
+     ],
+     "truncated": {
+      "install": false,
+      "kept_back": false
+     }
+    },
+    "policy": {
+     "hash": "7cb2fd05e25c595233567f5213bfee67d4b883b3b51bace7c8f632853ad98368",
+     "rows": [
+      {
+       "name": "alpine-baselayout",
+       "arch": "x86_64",
+       "installed": "3.7.0-r0",
+       "candidate": "3.7.0-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-baselayout-data",
+       "arch": "x86_64",
+       "installed": "3.7.0-r0",
+       "candidate": "3.7.0-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-keys",
+       "arch": "x86_64",
+       "installed": "2.5-r0",
+       "candidate": "2.5-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-release",
+       "arch": "x86_64",
+       "installed": "3.22.8-r0",
+       "candidate": "3.22.8-r0",
+       "no_repository": false
+      },
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "installed": "2.14.13-r0",
+       "candidate": "2.14.15-r0",
+       "no_repository": false
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "installed": "1.37.0-r20",
+       "candidate": "1.37.0-r20",
+       "no_repository": false
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "installed": "1.37.0-r20",
+       "candidate": "1.37.0-r20",
+       "no_repository": false
+      },
+      {
+       "name": "ca-certificates-bundle",
+       "arch": "x86_64",
+       "installed": "20261020-r0",
+       "candidate": "20261020-r0",
+       "no_repository": false
+      },
+      {
+       "name": "cryptsetup-libs",
+       "arch": "x86_64",
+       "installed": "2.7.5-r1",
+       "candidate": "2.7.5-r1",
+       "no_repository": false
+      },
+      {
+       "name": "device-mapper-libs",
+       "arch": "x86_64",
+       "installed": "2.03.32-r0",
+       "candidate": "2.03.32-r0",
+       "no_repository": false
+      },
+      {
+       "name": "json-c",
+       "arch": "x86_64",
+       "installed": "0.18-r1",
+       "candidate": "0.18-r1",
+       "no_repository": false
+      },
+      {
+       "name": "kmod",
+       "arch": "x86_64",
+       "installed": "34.2-r0",
+       "candidate": "34.2-r0",
+       "no_repository": false
+      },
+      {
+       "name": "kmod-libs",
+       "arch": "x86_64",
+       "installed": "34.2-r0",
+       "candidate": "34.2-r0",
+       "no_repository": false
+      },
+      {
+       "name": "lddtree",
+       "arch": "x86_64",
+       "installed": "1.27-r0",
+       "candidate": "1.27-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libapk2",
+       "arch": "x86_64",
+       "installed": "2.14.13-r0",
+       "candidate": "2.14.15-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libblkid",
+       "arch": "x86_64",
+       "installed": "2.41.6-r1",
+       "candidate": "2.41.6-r1",
+       "no_repository": false
+      },
+      {
+       "name": "libcrypto3",
+       "arch": "x86_64",
+       "installed": "3.5.9-r0",
+       "candidate": "3.5.10-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libeconf",
+       "arch": "x86_64",
+       "installed": "0.6.3-r0",
+       "candidate": "0.6.3-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libssl3",
+       "arch": "x86_64",
+       "installed": "3.5.9-r0",
+       "candidate": "3.5.10-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libuuid",
+       "arch": "x86_64",
+       "installed": "2.41.6-r1",
+       "candidate": "2.41.6-r1",
+       "no_repository": false
+      },
+      {
+       "name": "linux-virt",
+       "arch": "x86_64",
+       "installed": "6.12.123-r0",
+       "candidate": "6.12.123-r0",
+       "no_repository": false
+      },
+      {
+       "name": "mdev-conf",
+       "arch": "x86_64",
+       "installed": "4.8-r1",
+       "candidate": "4.8-r1",
+       "no_repository": false
+      },
+      {
+       "name": "mkinitfs",
+       "arch": "x86_64",
+       "installed": "3.12.0-r0",
+       "candidate": "3.12.0-r0",
+       "no_repository": false
+      },
+      {
+       "name": "musl",
+       "arch": "x86_64",
+       "installed": "1.2.5-r13",
+       "candidate": "1.2.5-r13",
+       "no_repository": false
+      },
+      {
+       "name": "musl-utils",
+       "arch": "x86_64",
+       "installed": "1.2.5-r13",
+       "candidate": "1.2.5-r13",
+       "no_repository": false
+      },
+      {
+       "name": "scanelf",
+       "arch": "x86_64",
+       "installed": "1.3.8-r1",
+       "candidate": "1.3.8-r1",
+       "no_repository": false
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "installed": "1.37.0-r20",
+       "candidate": "1.37.0-r20",
+       "no_repository": false
+      },
+      {
+       "name": "xz-libs",
+       "arch": "x86_64",
+       "installed": "5.8.5-r0",
+       "candidate": "5.8.5-r0",
+       "no_repository": false
+      },
+      {
+       "name": "zlib",
+       "arch": "x86_64",
+       "installed": "1.3.2-r1",
+       "candidate": "1.4-r0",
+       "no_repository": false
+      },
+      {
+       "name": "zstd-libs",
+       "arch": "x86_64",
+       "installed": "1.6.0-r1",
+       "candidate": "1.6.0-r1",
+       "no_repository": false
+      }
+     ],
+     "truncated": false
+    },
+    "truncated": {
+     "repositories": false
+    }
+   }
+  },
+  "apk3_container": {
+   "about": "Alpine 3.25.1, apk 3.0.12: main and community, no kernel package; uname -r is the host's.",
+   "payload": {
+    "hash": "44170d15cc97a29ce00f13361a6fb6986f162daf4478138667c4cad5b44b08d7",
+    "status": "ok",
+    "manager": "apk",
+    "apk_version": "3.0.12-r0",
+    "os": {
+     "id": "alpine",
+     "version_id": "3.25.1"
+    },
+    "arch": "x86_64",
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-23T17:17:27Z",
+      "description": "v3.25.1-124-gbda7dadb872",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-23T17:17:28Z",
+       "compared_date": "2026-12-23T17:17:27Z",
+       "reason": null
+      }
+     },
+     {
+      "key": "b9d15b7fc1edcda0896d57e0b5e37b8a7c17dfb3d106de3447c978d80dab7029",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "community",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-25T18:26:10Z",
+      "description": "v3.25.1-131-g62d3348bd86",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-25T18:26:12Z",
+       "compared_date": "2026-12-25T18:26:10Z",
+       "reason": null
+      }
+     }
+    ],
+    "unreadable_sources": 0,
+    "checks": {
+     "enabled": true,
+     "run_id": "40c68cc4dd1342fbb91132d7c81321c0",
+     "age_s": 0
+    },
+    "reboot": {
+     "kernel": null
+    },
+    "upgrade": {
+     "hash": "9fb17fa9fdb04159451adba5b239a16fb092a74223b745c026946a122ad0ec50",
+     "install": [
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "from": "3.0.12-r0",
+       "to": "3.0.15-r0",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      },
+      {
+       "name": "libapk",
+       "arch": "x86_64",
+       "from": "3.0.12-r0",
+       "to": "3.0.15-r0",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      }
+     ],
+     "kept_back": [],
+     "truncated": {
+      "install": false,
+      "kept_back": false
+     }
+    },
+    "policy": {
+     "hash": "d152a99a44d380c2bd626b908fd47c7da525a28567fd89f6aaab68f4d10765f3",
+     "rows": [
+      {
+       "name": "alpine-baselayout",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": "3.8.0-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-baselayout-data",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": "3.8.0-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-keys",
+       "arch": "x86_64",
+       "installed": "2.6-r0",
+       "candidate": "2.6-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-release",
+       "arch": "x86_64",
+       "installed": "3.25.1-r0",
+       "candidate": "3.25.1-r0",
+       "no_repository": false
+      },
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": "3.0.15-r0",
+       "no_repository": false
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r13",
+       "no_repository": false
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r13",
+       "no_repository": false
+      },
+      {
+       "name": "ca-certificates-bundle",
+       "arch": "x86_64",
+       "installed": "20261020-r0",
+       "candidate": "20261020-r0",
+       "no_repository": false
+      },
+      {
+       "name": "jq",
+       "arch": "x86_64",
+       "installed": "1.8.2-r0",
+       "candidate": "1.8.2-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libapk",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": "3.0.15-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": false
+      },
+      {
+       "name": "libcap-getcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": false
+      },
+      {
+       "name": "libcap-setcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": false
+      },
+      {
+       "name": "libcap-utils",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": false
+      },
+      {
+       "name": "libcap2",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": false
+      },
+      {
+       "name": "libcrypto3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": "3.5.10-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libssl3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": "3.5.10-r0",
+       "no_repository": false
+      },
+      {
+       "name": "musl",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": "1.2.6-r7",
+       "no_repository": false
+      },
+      {
+       "name": "musl-utils",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": "1.2.6-r7",
+       "no_repository": false
+      },
+      {
+       "name": "oniguruma",
+       "arch": "x86_64",
+       "installed": "6.9.10-r0",
+       "candidate": "6.9.10-r0",
+       "no_repository": false
+      },
+      {
+       "name": "scanelf",
+       "arch": "x86_64",
+       "installed": "1.3.11-r0",
+       "candidate": "1.3.11-r0",
+       "no_repository": false
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r13",
+       "no_repository": false
+      },
+      {
+       "name": "zlib",
+       "arch": "x86_64",
+       "installed": "1.4-r0",
+       "candidate": "1.4-r0",
+       "no_repository": false
+      }
+     ],
+     "truncated": false
+    },
+    "truncated": {
+     "repositories": false
+    }
+   }
+  },
+  "apk3_reboot_pending": {
+   "about": "Alpine 3.25.1, apk 3.0.12, the virt kernel package upgraded and not booted yet: uname -r as measured on the booted machine.",
+   "payload": {
+    "hash": "baf6a095d4ba3893ba6f66d737ea41bc6b365b824b4f4de3019243ef6eeae9a9",
+    "status": "ok",
+    "manager": "apk",
+    "apk_version": "3.0.12-r0",
+    "os": {
+     "id": "alpine",
+     "version_id": "3.25.1"
+    },
+    "arch": "x86_64",
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-23T17:17:27Z",
+      "description": "v3.25.1-124-gbda7dadb872",
+      "refreshed_age_s": 4407,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-23T17:17:28Z",
+       "compared_date": "2026-12-23T17:17:27Z",
+       "reason": null
+      }
+     },
+     {
+      "key": "b9d15b7fc1edcda0896d57e0b5e37b8a7c17dfb3d106de3447c978d80dab7029",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "community",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-25T18:26:10Z",
+      "description": "v3.25.1-131-g62d3348bd86",
+      "refreshed_age_s": 4407,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-25T18:26:12Z",
+       "compared_date": "2026-12-25T18:26:10Z",
+       "reason": null
+      }
+     }
+    ],
+    "unreadable_sources": 0,
+    "checks": {
+     "enabled": true,
+     "run_id": "efd2566f869842db8b6e2e4ee698521d",
+     "age_s": 0
+    },
+    "reboot": {
+     "kernel": {
+      "running": "6.12.123-0-virt",
+      "flavor": "virt",
+      "installed": "7.3.11-0-virt",
+      "package": "linux-virt",
+      "version": "7.3.11-r0",
+      "installed_age_s": 48
+     }
+    },
+    "upgrade": {
+     "hash": "9fb17fa9fdb04159451adba5b239a16fb092a74223b745c026946a122ad0ec50",
+     "install": [
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "from": "3.0.12-r0",
+       "to": "3.0.15-r0",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      },
+      {
+       "name": "libapk",
+       "arch": "x86_64",
+       "from": "3.0.12-r0",
+       "to": "3.0.15-r0",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": [
+        "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a"
+       ]
+      }
+     ],
+     "kept_back": [],
+     "truncated": {
+      "install": false,
+      "kept_back": false
+     }
+    },
+    "policy": {
+     "hash": "c1bea6833c6e466da5ec4091bda767f021edd7d4df0fa039494011b90df93eca",
+     "rows": [
+      {
+       "name": "alpine-baselayout",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": "3.8.0-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-baselayout-data",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": "3.8.0-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-keys",
+       "arch": "x86_64",
+       "installed": "2.6-r0",
+       "candidate": "2.6-r0",
+       "no_repository": false
+      },
+      {
+       "name": "alpine-release",
+       "arch": "x86_64",
+       "installed": "3.25.1-r0",
+       "candidate": "3.25.1-r0",
+       "no_repository": false
+      },
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": "3.0.15-r0",
+       "no_repository": false
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r13",
+       "no_repository": false
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r13",
+       "no_repository": false
+      },
+      {
+       "name": "ca-certificates-bundle",
+       "arch": "x86_64",
+       "installed": "20261020-r0",
+       "candidate": "20261020-r0",
+       "no_repository": false
+      },
+      {
+       "name": "cryptsetup-libs",
+       "arch": "x86_64",
+       "installed": "2.8.8-r0",
+       "candidate": "2.8.8-r0",
+       "no_repository": false
+      },
+      {
+       "name": "device-mapper-libs",
+       "arch": "x86_64",
+       "installed": "2.03.44-r1",
+       "candidate": "2.03.44-r1",
+       "no_repository": false
+      },
+      {
+       "name": "json-c",
+       "arch": "x86_64",
+       "installed": "0.19-r1",
+       "candidate": "0.19-r1",
+       "no_repository": false
+      },
+      {
+       "name": "kmod",
+       "arch": "x86_64",
+       "installed": "34.4-r0",
+       "candidate": "34.4-r0",
+       "no_repository": false
+      },
+      {
+       "name": "kmod-libs",
+       "arch": "x86_64",
+       "installed": "34.4-r0",
+       "candidate": "34.4-r0",
+       "no_repository": false
+      },
+      {
+       "name": "lddtree",
+       "arch": "x86_64",
+       "installed": "1.27-r0",
+       "candidate": "1.27-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libapk",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": "3.0.15-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libblkid",
+       "arch": "x86_64",
+       "installed": "2.42.4-r3",
+       "candidate": "2.42.4-r3",
+       "no_repository": false
+      },
+      {
+       "name": "libcrypto3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": "3.5.10-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libeconf",
+       "arch": "x86_64",
+       "installed": "0.8.8-r0",
+       "candidate": "0.8.8-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libssl3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": "3.5.10-r0",
+       "no_repository": false
+      },
+      {
+       "name": "libuuid",
+       "arch": "x86_64",
+       "installed": "2.42.4-r3",
+       "candidate": "2.42.4-r3",
+       "no_repository": false
+      },
+      {
+       "name": "linux-virt",
+       "arch": "x86_64",
+       "installed": "7.3.11-r0",
+       "candidate": "7.3.11-r0",
+       "no_repository": false
+      },
+      {
+       "name": "mdev-conf",
+       "arch": "x86_64",
+       "installed": "4.11.2-r0",
+       "candidate": "4.11.2-r0",
+       "no_repository": false
+      },
+      {
+       "name": "mkinitfs",
+       "arch": "x86_64",
+       "installed": "3.15.0-r0",
+       "candidate": "3.15.0-r0",
+       "no_repository": false
+      },
+      {
+       "name": "musl",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": "1.2.6-r7",
+       "no_repository": false
+      },
+      {
+       "name": "musl-utils",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": "1.2.6-r7",
+       "no_repository": false
+      },
+      {
+       "name": "scanelf",
+       "arch": "x86_64",
+       "installed": "1.3.11-r0",
+       "candidate": "1.3.11-r0",
+       "no_repository": false
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r13",
+       "no_repository": false
+      },
+      {
+       "name": "xz-libs",
+       "arch": "x86_64",
+       "installed": "5.8.5-r0",
+       "candidate": "5.8.5-r0",
+       "no_repository": false
+      },
+      {
+       "name": "zlib",
+       "arch": "x86_64",
+       "installed": "1.4-r0",
+       "candidate": "1.4-r0",
+       "no_repository": false
+      },
+      {
+       "name": "zstd-libs",
+       "arch": "x86_64",
+       "installed": "1.6.0-r1",
+       "candidate": "1.6.0-r1",
+       "no_repository": false
+      }
+     ],
+     "truncated": false
+    },
+    "truncated": {
+     "repositories": false
+    }
+   }
+  },
+  "apk2_no_index": {
+   "about": "Alpine 3.22.8, apk 2.14.13, no index on the machine (what apk add --no-cache leaves).",
+   "payload": {
+    "hash": "641bf8fa1fb864cf2e7fee1390b37c4b49cfc3c575c794d6f4b94bf46600c1d2",
+    "status": "ok",
+    "manager": "apk",
+    "apk_version": "2.14.13",
+    "os": {
+     "id": "alpine",
+     "version_id": "3.22.8"
+    },
+    "arch": "x86_64",
+    "repositories": [
+     {
+      "key": "0b45c143a15faa5a69a08d29107a0b7a78851a06e0201a469962672a3ba2318d",
+      "host": "dl-cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.22",
+      "name": "main",
+      "tag": null,
+      "has_index": false,
+      "index_date": null,
+      "description": null,
+      "refreshed_age_s": null,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-22T07:42:26Z",
+       "compared_date": null,
+       "reason": null
+      }
+     },
+     {
+      "key": "60195cd885ac2a98f9c81cd59bbf16ae3bf43407ad0f20a68a64ec166c2b53c7",
+      "host": "dl-cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.22",
+      "name": "community",
+      "tag": null,
+      "has_index": false,
+      "index_date": null,
+      "description": null,
+      "refreshed_age_s": null,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-20T00:17:36Z",
+       "compared_date": null,
+       "reason": null
+      }
+     }
+    ],
+    "unreadable_sources": 0,
+    "checks": {
+     "enabled": true,
+     "run_id": "9a3209b782c54020b7c0275e45b46114",
+     "age_s": 0
+    },
+    "reboot": {
+     "kernel": null
+    },
+    "upgrade": null,
+    "policy": null,
+    "truncated": {
+     "repositories": false
+    }
+   }
+  },
+  "apk3_no_index": {
+   "about": "Alpine 3.25.1, apk 3.0.12, no index on the machine (what apk add --no-cache leaves).",
+   "payload": {
+    "hash": "db83b4bf75c76b01a4ae87420ac1726280885d166dff8de206fe2fdda57420bd",
+    "status": "ok",
+    "manager": "apk",
+    "apk_version": "3.0.12-r0",
+    "os": {
+     "id": "alpine",
+     "version_id": "3.25.1"
+    },
+    "arch": "x86_64",
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": false,
+      "index_date": null,
+      "description": null,
+      "refreshed_age_s": null,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-23T17:17:28Z",
+       "compared_date": null,
+       "reason": null
+      }
+     },
+     {
+      "key": "b9d15b7fc1edcda0896d57e0b5e37b8a7c17dfb3d106de3447c978d80dab7029",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "community",
+      "tag": null,
+      "has_index": false,
+      "index_date": null,
+      "description": null,
+      "refreshed_age_s": null,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-25T18:26:12Z",
+       "compared_date": null,
+       "reason": null
+      }
+     }
+    ],
+    "unreadable_sources": 0,
+    "checks": {
+     "enabled": true,
+     "run_id": "ec1c7f159dd346c483c86ec6a1447708",
+     "age_s": 0
+    },
+    "reboot": {
+     "kernel": null
+    },
+    "upgrade": null,
+    "policy": null,
+    "truncated": {
+     "repositories": false
+    }
+   }
+  }
+ },
+ "failures": {
+  "other_generation": {
+   "what": "an apk that is neither 2.14 nor 3",
+   "message": {
+    "status": "unavailable",
+    "manager": "apk"
+   }
+  },
+  "installed_unreadable": {
+   "what": "/lib/apk/db/installed is not there or cannot be read",
+   "message": {
+    "status": "error",
+    "reason": "apk_failed",
+    "manager": "apk"
+   }
+  },
+  "version_refused": {
+   "what": "`apk version` ends in another code than 0",
+   "message": {
+    "status": "error",
+    "reason": "apk_failed",
+    "manager": "apk"
+   }
+  },
+  "busy": {
+   "what": "apk worked during the read, twice in a row",
+   "message": {
+    "status": "error",
+    "reason": "busy",
+    "manager": "apk"
+   }
+  },
+  "timeout": {
+   "what": "a command outlived its 60 s",
+   "message": {
+    "status": "error",
+    "reason": "timeout",
+    "manager": "apk"
+   }
+  },
+  "command_failed": {
+   "what": "a command could not be started",
+   "message": {
+    "status": "error",
+    "reason": "command_failed",
+    "manager": "apk"
+   }
+  },
+  "parse_failed": {
+   "what": "the version line is not one the agent knows",
+   "message": {
+    "status": "error",
+    "reason": "parse_failed",
+    "manager": "apk"
+   }
+  },
+  "index_missing": {
+   "what": "one repository of two has no index on the machine",
+   "differs": {
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-23T17:17:27Z",
+      "description": "v3.25.1-124-gbda7dadb872",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-23T17:17:28Z",
+       "compared_date": "2026-12-23T17:17:27Z",
+       "reason": null
+      }
+     },
+     {
+      "key": "b9d15b7fc1edcda0896d57e0b5e37b8a7c17dfb3d106de3447c978d80dab7029",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "community",
+      "tag": null,
+      "has_index": false,
+      "index_date": null,
+      "description": null,
+      "refreshed_age_s": null,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-25T18:26:12Z",
+       "compared_date": null,
+       "reason": null
+      }
+     }
+    ],
+    "upgrade": null,
+    "policy": null
+   }
+  },
+  "no_repository": {
+   "what": "no repository is configured",
+   "differs": {
+    "repositories": [],
+    "upgrade": null,
+    "policy": {
+     "hash": "45f175402ec0adb6f0423a5c02672770ac39af91d83dec570c5842ed1f504ea1",
+     "rows": [
+      {
+       "name": "alpine-baselayout",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": "3.8.0-r0",
+       "no_repository": true
+      },
+      {
+       "name": "alpine-baselayout-data",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": "3.8.0-r0",
+       "no_repository": true
+      },
+      {
+       "name": "alpine-keys",
+       "arch": "x86_64",
+       "installed": "2.6-r0",
+       "candidate": "2.6-r0",
+       "no_repository": true
+      },
+      {
+       "name": "alpine-release",
+       "arch": "x86_64",
+       "installed": "3.25.1-r0",
+       "candidate": "3.25.1-r0",
+       "no_repository": true
+      },
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": "3.0.12-r0",
+       "no_repository": true
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r9",
+       "no_repository": true
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r9",
+       "no_repository": true
+      },
+      {
+       "name": "ca-certificates-bundle",
+       "arch": "x86_64",
+       "installed": "20261020-r0",
+       "candidate": "20261020-r0",
+       "no_repository": true
+      },
+      {
+       "name": "jq",
+       "arch": "x86_64",
+       "installed": "1.8.2-r0",
+       "candidate": "1.8.2-r0",
+       "no_repository": true
+      },
+      {
+       "name": "libapk",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": "3.0.12-r0",
+       "no_repository": true
+      },
+      {
+       "name": "libcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": true
+      },
+      {
+       "name": "libcap-getcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": true
+      },
+      {
+       "name": "libcap-setcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": true
+      },
+      {
+       "name": "libcap-utils",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": true
+      },
+      {
+       "name": "libcap2",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": "2.78-r1",
+       "no_repository": true
+      },
+      {
+       "name": "libcrypto3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": "3.5.10-r0",
+       "no_repository": true
+      },
+      {
+       "name": "libssl3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": "3.5.10-r0",
+       "no_repository": true
+      },
+      {
+       "name": "musl",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": "1.2.6-r7",
+       "no_repository": true
+      },
+      {
+       "name": "musl-utils",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": "1.2.6-r7",
+       "no_repository": true
+      },
+      {
+       "name": "oniguruma",
+       "arch": "x86_64",
+       "installed": "6.9.10-r0",
+       "candidate": "6.9.10-r0",
+       "no_repository": true
+      },
+      {
+       "name": "scanelf",
+       "arch": "x86_64",
+       "installed": "1.3.11-r0",
+       "candidate": "1.3.11-r0",
+       "no_repository": true
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": "1.38.0-r9",
+       "no_repository": true
+      },
+      {
+       "name": "zlib",
+       "arch": "x86_64",
+       "installed": "1.4-r0",
+       "candidate": "1.4-r0",
+       "no_repository": true
+      }
+     ],
+     "truncated": false
+    }
+   }
+  },
+  "line_not_read": {
+   "what": "a line begins with a space: apk 3 reads neither it nor what follows",
+   "differs": {
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-23T17:17:27Z",
+      "description": "v3.25.1-124-gbda7dadb872",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-23T17:17:28Z",
+       "compared_date": "2026-12-23T17:17:27Z",
+       "reason": null
+      }
+     }
+    ],
+    "unreadable_sources": 1
+   }
+  },
+  "simulation_refused": {
+   "what": "`apk upgrade --simulate` ends in another code than 0",
+   "differs": {
+    "upgrade": null,
+    "policy": {
+     "hash": "807540123d6d7861030be664af850c00a027af5b7276898c340fd54b9af597d9",
+     "rows": [
+      {
+       "name": "alpine-baselayout",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "alpine-baselayout-data",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "alpine-keys",
+       "arch": "x86_64",
+       "installed": "2.6-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "alpine-release",
+       "arch": "x86_64",
+       "installed": "3.25.1-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "ca-certificates-bundle",
+       "arch": "x86_64",
+       "installed": "20261020-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "jq",
+       "arch": "x86_64",
+       "installed": "1.8.2-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libapk",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap-getcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap-setcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap-utils",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap2",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcrypto3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libssl3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "musl",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "musl-utils",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "oniguruma",
+       "arch": "x86_64",
+       "installed": "6.9.10-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "scanelf",
+       "arch": "x86_64",
+       "installed": "1.3.11-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "zlib",
+       "arch": "x86_64",
+       "installed": "1.4-r0",
+       "candidate": null,
+       "no_repository": false
+      }
+     ],
+     "truncated": false
+    }
+   }
+  },
+  "simulation_unknown_line": {
+   "what": "`apk upgrade --simulate` prints a line the agent does not know",
+   "differs": {
+    "upgrade": null,
+    "policy": {
+     "hash": "807540123d6d7861030be664af850c00a027af5b7276898c340fd54b9af597d9",
+     "rows": [
+      {
+       "name": "alpine-baselayout",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "alpine-baselayout-data",
+       "arch": "x86_64",
+       "installed": "3.8.0-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "alpine-keys",
+       "arch": "x86_64",
+       "installed": "2.6-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "alpine-release",
+       "arch": "x86_64",
+       "installed": "3.25.1-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "ca-certificates-bundle",
+       "arch": "x86_64",
+       "installed": "20261020-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "jq",
+       "arch": "x86_64",
+       "installed": "1.8.2-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libapk",
+       "arch": "x86_64",
+       "installed": "3.0.12-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap-getcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap-setcap",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap-utils",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcap2",
+       "arch": "x86_64",
+       "installed": "2.78-r1",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libcrypto3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "libssl3",
+       "arch": "x86_64",
+       "installed": "3.5.10-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "musl",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "musl-utils",
+       "arch": "x86_64",
+       "installed": "1.2.6-r7",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "oniguruma",
+       "arch": "x86_64",
+       "installed": "6.9.10-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "scanelf",
+       "arch": "x86_64",
+       "installed": "1.3.11-r0",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "installed": "1.38.0-r9",
+       "candidate": null,
+       "no_repository": false
+      },
+      {
+       "name": "zlib",
+       "arch": "x86_64",
+       "installed": "1.4-r0",
+       "candidate": null,
+       "no_repository": false
+      }
+     ],
+     "truncated": false
+    }
+   }
+  },
+  "policy_refused": {
+   "what": "`apk policy` fails",
+   "differs": {
+    "upgrade": {
+     "hash": "efb4e7ba5f3471da93db7ac569219b20a7efa3cc3352a1dfe6bbd06b8e7d475a",
+     "install": [
+      {
+       "name": "apk-tools",
+       "arch": "x86_64",
+       "from": "3.0.12-r0",
+       "to": "3.0.15-r0",
+       "keys": null
+      },
+      {
+       "name": "busybox",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": null
+      },
+      {
+       "name": "busybox-binsh",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": null
+      },
+      {
+       "name": "libapk",
+       "arch": "x86_64",
+       "from": "3.0.12-r0",
+       "to": "3.0.15-r0",
+       "keys": null
+      },
+      {
+       "name": "ssl_client",
+       "arch": "x86_64",
+       "from": "1.38.0-r9",
+       "to": "1.38.0-r13",
+       "keys": null
+      }
+     ],
+     "kept_back": [],
+     "truncated": {
+      "install": false,
+      "kept_back": false
+     }
+    },
+    "policy": null
+   }
+  },
+  "check_no_answer": {
+   "what": "a mirror refuses the connection",
+   "differs": {
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-23T17:17:27Z",
+      "description": "v3.25.1-124-gbda7dadb872",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "error",
+       "status": null,
+       "remote_date": null,
+       "compared_date": "2026-12-23T17:17:27Z",
+       "reason": "connect"
+      }
+     },
+     {
+      "key": "b9d15b7fc1edcda0896d57e0b5e37b8a7c17dfb3d106de3447c978d80dab7029",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "community",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-25T18:26:10Z",
+      "description": "v3.25.1-131-g62d3348bd86",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-25T18:26:12Z",
+       "compared_date": "2026-12-25T18:26:10Z",
+       "reason": null
+      }
+     }
+    ]
+   }
+  },
+  "check_http_error": {
+   "what": "a mirror answers another code than 200",
+   "differs": {
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-23T17:17:27Z",
+      "description": "v3.25.1-124-gbda7dadb872",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "http_error",
+       "status": 404,
+       "remote_date": null,
+       "compared_date": "2026-12-23T17:17:27Z",
+       "reason": null
+      }
+     },
+     {
+      "key": "b9d15b7fc1edcda0896d57e0b5e37b8a7c17dfb3d106de3447c978d80dab7029",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "community",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-25T18:26:10Z",
+      "description": "v3.25.1-131-g62d3348bd86",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-25T18:26:12Z",
+       "compared_date": "2026-12-25T18:26:10Z",
+       "reason": null
+      }
+     }
+    ]
+   }
+  },
+  "check_no_date": {
+   "what": "a mirror gives no date",
+   "differs": {
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-23T17:17:27Z",
+      "description": "v3.25.1-124-gbda7dadb872",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "rejected",
+       "status": 200,
+       "remote_date": null,
+       "compared_date": "2026-12-23T17:17:27Z",
+       "reason": "no_date"
+      }
+     },
+     {
+      "key": "b9d15b7fc1edcda0896d57e0b5e37b8a7c17dfb3d106de3447c978d80dab7029",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "community",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-25T18:26:10Z",
+      "description": "v3.25.1-131-g62d3348bd86",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-25T18:26:12Z",
+       "compared_date": "2026-12-25T18:26:10Z",
+       "reason": null
+      }
+     }
+    ]
+   }
+  },
+  "check_future_date": {
+   "what": "a mirror's date is ahead of the clock",
+   "differs": {
+    "repositories": [
+     {
+      "key": "fb44fb874cfd46f970de20ea0b25987e4c9212d6105a19e011e3e2f45b01185a",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "main",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-23T17:17:27Z",
+      "description": "v3.25.1-124-gbda7dadb872",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "rejected",
+       "status": 200,
+       "remote_date": null,
+       "compared_date": "2026-12-23T17:17:27Z",
+       "reason": "future_date"
+      }
+     },
+     {
+      "key": "b9d15b7fc1edcda0896d57e0b5e37b8a7c17dfb3d106de3447c978d80dab7029",
+      "host": "cdn.alpinelinux.org",
+      "scheme": "https",
+      "branch": "v3.25",
+      "name": "community",
+      "tag": null,
+      "has_index": true,
+      "index_date": "2026-12-25T18:26:10Z",
+      "description": "v3.25.1-131-g62d3348bd86",
+      "refreshed_age_s": 4405,
+      "check": {
+       "outcome": "answered",
+       "status": 200,
+       "remote_date": "2026-12-25T18:26:12Z",
+       "compared_date": "2026-12-25T18:26:10Z",
+       "reason": null
+      }
+     }
+    ]
+   }
+  }
+ }
+}

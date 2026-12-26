@@ -1,0 +1,186 @@
+alpine-baselayout policy:
+  3.7.0-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  3.8.0-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+alpine-baselayout-data policy:
+  3.7.0-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  3.8.0-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+alpine-keys policy:
+  2.5-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  2.6-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+alpine-release policy:
+  3.22.8-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  3.26.0_alpha20261225-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+apk-tools policy:
+  2.14.13-r0:
+    lib/apk/db/installed
+  2.14.15-r0:
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  3.0.15-r1:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+busybox policy:
+  1.37.0-r20:
+    lib/apk/db/installed
+  1.37.0-r24:
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.38.0-r13:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+busybox-binsh policy:
+  1.37.0-r20:
+    lib/apk/db/installed
+  1.37.0-r24:
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.38.0-r13:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+ca-certificates-bundle policy:
+  20261020-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  20261020-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+cryptsetup-libs policy:
+  2.7.5-r1:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  2.8.8-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+device-mapper-libs policy:
+  2.03.32-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  2.03.44-r1:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+json-c policy:
+  0.18-r1:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  0.19-r1:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+kmod policy:
+  34.2-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  34.4-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+kmod-libs policy:
+  34.2-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  34.4-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+lddtree policy:
+  1.27-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.27-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+libapk2 policy:
+  2.14.13-r0:
+    lib/apk/db/installed
+  2.14.15-r0:
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+libblkid policy:
+  2.41.6-r1:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  2.42.4-r6:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+libcrypto3 policy:
+  3.5.9-r0:
+    lib/apk/db/installed
+  3.5.10-r0:
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  3.5.10-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+libeconf policy:
+  0.6.3-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  0.8.8-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+libssl3 policy:
+  3.5.9-r0:
+    lib/apk/db/installed
+  3.5.10-r0:
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  3.5.10-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+libuuid policy:
+  2.41.6-r1:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  2.42.4-r6:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+linux-virt policy:
+  6.12.123-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  7.3.11-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+mdev-conf policy:
+  4.8-r1:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  4.11.2-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+mkinitfs policy:
+  3.12.0-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  3.15.0-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+musl policy:
+  1.2.5-r13:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.2.6-r7:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+musl-utils policy:
+  1.2.5-r13:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.2.6-r7:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+scanelf policy:
+  1.3.8-r1:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.3.11-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+ssl_client policy:
+  1.37.0-r20:
+    lib/apk/db/installed
+  1.37.0-r24:
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.38.0-r13:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+xz-libs policy:
+  5.8.5-r0:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  5.8.5-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+zlib policy:
+  1.3.2-r1:
+    lib/apk/db/installed
+  1.4-r0:
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.4-r0:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main
+zstd-libs policy:
+  1.6.0-r1:
+    lib/apk/db/installed
+    https://dl-cdn.alpinelinux.org/alpine/v3.22/main
+  1.6.0-r1:
+    @edge https://dl-cdn.alpinelinux.org/alpine/edge/main

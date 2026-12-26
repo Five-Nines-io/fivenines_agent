@@ -1,0 +1,6 @@
+(1/5) Upgrading busybox (1.38.0-r9 -> 1.38.0-r13)
+(2/5) Upgrading busybox-binsh (1.38.0-r9 -> 1.38.0-r13)
+(3/5) Upgrading ssl_client (1.38.0-r9 -> 1.38.0-r13)
+(4/5) Upgrading libapk (3.0.12-r0 -> 3.0.15-r0)
+(5/5) Upgrading apk-tools (3.0.12-r0 -> 3.0.15-r0)
+OK: 60.3 MiB in 30 packages
