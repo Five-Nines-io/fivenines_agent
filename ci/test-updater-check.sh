@@ -1,12 +1,12 @@
 #!/bin/sh
 # run_check of the updater named as $1: the exit status of a check of the new
-# binary, by the word of the shell around it, or none. With this machine's own sh and timeout
-# (coreutils' or BusyBox's): ci/test-updater.sh runs it on each image, and
-# tests/test_updater_reasons.py where the tests run. About 10 seconds.
+# binary, by the word of the shell around it, or none. With this machine's own
+# sh and timeout (coreutils' or BusyBox's): ci/test-updater.sh runs it on each
+# image, and tests/test_updater_reasons.py where the tests run. About 15 seconds.
 set -u
 
 UPDATER="${1:?usage: test-updater-check.sh UPDATER}"
-WORK=$(mktemp -d)
+WORK=$(mktemp -d) || exit 1
 trap 'rm -rf "$WORK"' EXIT
 FAILED=0
 
@@ -31,8 +31,8 @@ as_agent() {
     esac
 }
 
-# expect NAME STATUS COMMAND...: CHECK_ENDED reads STATUS, and the command, which
-# writes its PID to $PID_FILE, runs no more.
+# expect NAME STATUS COMMAND: CHECK_ENDED reads STATUS, and a command that
+# writes its PID to $PID_FILE did begin, and runs no more.
 PID_FILE="$WORK/pid"
 export PID_FILE
 expect() {
@@ -42,6 +42,9 @@ expect() {
     rm -f "$PID_FILE"
     run_check "$WORK/output" sh -c "$@"
     ex_left=no
+    case "$1" in
+        *PID_FILE*) [ -s "$PID_FILE" ] || ex_left="no, it never began" ;;
+    esac
     if [ -s "$PID_FILE" ]; then
         # KILL is sent, not waited for: a moment. A zombie runs no more.
         for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -79,7 +82,7 @@ expect() {
     ACCOUNT=refused
     expect "the change of account fails" "" 'exit 0'
     ACCOUNT=ok
-    SMOKE_TIMEOUT=1
+    SMOKE_TIMEOUT=2
     ACCOUNT=slow
     expect "the time is over before the shell begins" "" 'exit 0'
     ACCOUNT=ok
