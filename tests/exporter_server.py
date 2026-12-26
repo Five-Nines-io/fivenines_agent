@@ -7,6 +7,7 @@ import ssl
 import struct
 import threading
 from contextlib import suppress
+from urllib.parse import unquote
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -14,15 +15,16 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 
-def ok(page, *headers):
-    """A 200 with its Content-Length."""
-    lines = ["HTTP/1.1 200 OK", f"Content-Length: {len(page)}", *headers]
+def ok(page, *headers, status=200):
+    """An answer with its Content-Length."""
+    lines = [f"HTTP/1.1 {status} OK", f"Content-Length: {len(page)}", *headers]
     return "\r\n".join([*lines, "", ""]).encode() + page
 
 
 class ExporterServer:
     """`answer` is the bytes sent to each request, or a function of the
-    connection that sends them itself. `requests` holds what arrived, `names`
+    connection that sends them itself, or a dict of these by path, with its query
+    or without: any other path is a 404. `requests` holds what arrived, `names`
     the SNI names, `connections` how many came."""
 
     def __init__(self, answer, certificate=None, client_ca=None, address="127.0.0.1"):
@@ -73,6 +75,13 @@ class ExporterServer:
                 target=self._serve, args=(connection,), daemon=True
             ).start()
 
+    def _answer_to(self, request):
+        if not isinstance(self.answer, dict):
+            return self.answer
+        path = unquote(request.split(" ")[1])
+        alone = path.split("?")[0]
+        return self.answer.get(path, self.answer.get(alone, ok(b"", status=404)))
+
     def _serve(self, connection):
         with suppress(OSError):
             connection.settimeout(20)
@@ -96,11 +105,13 @@ class ExporterServer:
                     if not data:
                         return
                     request += data
-                self.requests.append(request.decode())
-                if callable(self.answer):
-                    self.answer(connection)
+                request = request.decode()
+                self.requests.append(request)
+                answer = self._answer_to(request)
+                if callable(answer):
+                    answer(connection)
                 else:
-                    connection.sendall(self.answer)
+                    connection.sendall(answer)
                 if self.context is not None:
                     connection.unwrap()
 

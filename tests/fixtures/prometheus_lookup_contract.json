@@ -1,0 +1,1188 @@
+{
+  "description": "Shared contract fixture between fivenines-agent and fivenines-server: an agent asks a Prometheus which node_exporters it reads (design docs/designs/node-exporter.md, section 3.9, in the server repo). `config` is the top-level key /collect answers while a lookup waits. In each scenario, `answers` is what a Prometheus says at each path (behind the config's `path`), whatever the query (its two queries get one answer, and so do its two questions to the metadata), and `payload` what the agent sends once under data['prometheus_lookup']. The agent's tests play `answers` and must produce `payload` (its duration_ms apart); the server's feed it every `payload`. `answers_like` names a scenario whose answers are taken first, `answers` over them. A path that is in neither answers 404. A scenario without `answers` is one the server alone plays, or whose cause is not an answer. Keep the two copies byte-identical and change the shape only in lockstep.",
+  "agent_min_version": null,
+  "_agent_min_version_note": "Null until an agent that looks is released: no agent is sent the key before.",
+  "config_contract": {
+    "id": "The lookup's id (a uuid), sent back as is.",
+    "version": "Its run (a uuid), sent back as is. Done once per id and version.",
+    "address": "scheme, host, port, path: in parts, never a URL. `path` is what stands before /api/v1 and before /metrics alike, \"/\" for nothing, else never ends with a slash.",
+    "timeout": "Seconds for the whole lookup, all its requests: the list first, then the other questions side by side. Over before the last one ended: failed / timeout, /metrics apart (no product then).",
+    "basic_auth, header, verify_ssl, fingerprint": "As in an entry of node_exporter_targets: a sign-in goes over https only, to a certificate that is verified or pinned."
+  },
+  "payload_contract": {
+    "outcome": "looked | failed | not_looked. `error` with the last two, absent with the first.",
+    "error (failed)": [
+      "timeout",
+      "refused",
+      "dns_failed",
+      "tls_error",
+      "auth_failed",
+      "list_closed",
+      "not_prometheus",
+      "http_error",
+      "too_large"
+    ],
+    "error (not_looked)": [
+      "switched_off",
+      "invalid_target",
+      "agent_error"
+    ],
+    "presented_fingerprint": "With tls_error only: the certificate presented (SHA-256, 64 hex), or null.",
+    "http_status": "With auth_failed, list_closed, http_error, and not_prometheus when a status is why. An integer.",
+    "told_by": "query | metadata | null. `query` when one of the two queries answered at least, even if the metadata added some; else `metadata` when one of its two questions (?metric=node_uname_info, ?metric=node_exporter_build_info) did: every target in such an answer has the metric, and an item has no `metric` field. An empty list is an answer too. A target without an `instance` label is matched by no query. Null: neither did, nothing tells a node_exporter from the rest, `jobs` holds the addresses on port 9100.",
+    "product, product_version": "prometheus | victoriametrics | vmagent, and its version (VictoriaMetrics and vmagent: `short_version` without its v), from <path>/metrics. Both null when that page is closed.",
+    "counts": "Of all that was read, before any cut: the active targets, the different addresses of `jobs` (one in two jobs counts once), those of `unanswered`.",
+    "jobs[].name": "The target's job label, else its scrape pool, else null. Null too when it holds :// or @, and written in no log. Jobs are told apart by their full name, then it is cut to 200 characters: two entries can read the same.",
+    "addresses, unanswered": "[scheme, host, port, path] of the target's scrapeUrl, its port always said, an IPv6 address without its brackets. 80 or 443 when the URL has none, and \"/\" for no path. A user, a password and a query in it are dropped. In `jobs`, once per job. In `unanswered`, once in all: not up, of a job that is in `jobs` or on port 9100, up nowhere in the list, no /federate page. A host is an IP address, or letters, digits, `.`, `-` and `_`. One that cannot be taken apart is counted in `active` alone and written nowhere, the log included.",
+    "truncated": "true when the list was not read to its end (targets_bytes reached, or a connection that breaks halfway: what was read counts, and with no target read at all it is failed / too_large, failed / refused), or when addresses were cut: `jobs` first, then `unanswered`, the job that does not fit is cut there and nothing follows it. The limits count what is sent: an address in two jobs takes two places.",
+    "limits": {
+      "addresses": 5000,
+      "payload_bytes": 900000,
+      "targets_bytes": 67108864,
+      "other_answers_bytes": 16777216,
+      "name_chars": 200
+    }
+  },
+  "config": {
+    "prometheus_lookup": {
+      "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+      "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+      "scheme": "https",
+      "host": "prometheus.example.com",
+      "port": 443,
+      "path": "/",
+      "timeout": 30,
+      "basic_auth": {
+        "username": "fivenines",
+        "password": "password"
+      },
+      "header": null,
+      "verify_ssl": true,
+      "fingerprint": null
+    }
+  },
+  "scenarios": {
+    "found_by_query": {
+      "_note": "In this order: an `instance` that is a name; one down and one not read yet; https without a port, a user, a password and a query; labels changed after the read, which the metadata finds; IPv6; three that are no node_exporter, one of them in a job named `node`; a /federate page; two addresses that cannot be taken apart (the second one is a node_exporter, and a URL parser takes its host); Prometheus' own machine.",
+      "answers": {
+        "/api/v1/targets": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "activeTargets": [
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.1.31:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.1.31:9100",
+                    "job": "linux-hosts"
+                  },
+                  "scrapePool": "linux-hosts",
+                  "scrapeUrl": "http://10.20.1.31:9100/metrics",
+                  "globalUrl": "http://10.20.1.31:9100/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.1.32:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "web-02",
+                    "job": "linux-hosts"
+                  },
+                  "scrapePool": "linux-hosts",
+                  "scrapeUrl": "http://10.20.1.32:9100/metrics",
+                  "globalUrl": "http://10.20.1.32:9100/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.5.17:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.5.17:9100",
+                    "job": "linux-hosts"
+                  },
+                  "scrapePool": "linux-hosts",
+                  "scrapeUrl": "http://10.20.5.17:9100/metrics",
+                  "globalUrl": "http://10.20.5.17:9100/metrics",
+                  "lastError": "never sent",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "down",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.5.18:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.5.18:9100",
+                    "job": "linux-hosts"
+                  },
+                  "scrapePool": "linux-hosts",
+                  "scrapeUrl": "http://10.20.5.18:9100/metrics",
+                  "globalUrl": "http://10.20.5.18:9100/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "unknown",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "user:pass@db-01.example.com",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "db-01",
+                    "job": "db"
+                  },
+                  "scrapePool": "db",
+                  "scrapeUrl": "https://user:pass@db-01.example.com/node/metrics?collect%5B%5D=cpu",
+                  "globalUrl": "https://user:pass@db-01.example.com/node/metrics?collect%5B%5D=cpu",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.6.1:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.6.1:9100",
+                    "job": "batch"
+                  },
+                  "scrapePool": "batch",
+                  "scrapeUrl": "http://10.20.6.1:9100/metrics",
+                  "globalUrl": "http://10.20.6.1:9100/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "[fd00:20::7]:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "[fd00:20::7]:9100",
+                    "job": "batch"
+                  },
+                  "scrapePool": "batch",
+                  "scrapeUrl": "http://[fd00:20::7]:9100/metrics",
+                  "globalUrl": "http://[fd00:20::7]:9100/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.1.5:3000",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.1.5:3000",
+                    "job": "grafana"
+                  },
+                  "scrapePool": "grafana",
+                  "scrapeUrl": "http://10.20.1.5:3000/metrics",
+                  "globalUrl": "http://10.20.1.5:3000/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.4.9:9104",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.4.9:9104",
+                    "job": "mysql"
+                  },
+                  "scrapePool": "mysql",
+                  "scrapeUrl": "http://10.20.4.9:9104/metrics",
+                  "globalUrl": "http://10.20.4.9:9104/metrics",
+                  "lastError": "never sent",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "down",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.1.6:8080",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.1.6:8080",
+                    "job": "node"
+                  },
+                  "scrapePool": "node",
+                  "scrapeUrl": "http://10.20.1.6:8080/metrics",
+                  "globalUrl": "http://10.20.1.6:8080/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.30.0.2:9090",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.30.0.2:9090",
+                    "job": "other-site"
+                  },
+                  "scrapePool": "other-site",
+                  "scrapeUrl": "http://10.30.0.2:9090/federate?match%5B%5D=node_uname_info",
+                  "globalUrl": "http://10.30.0.2:9090/federate?match%5B%5D=node_uname_info",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "user:pass%4010.20.1.40:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "typo",
+                    "job": "typo"
+                  },
+                  "scrapePool": "typo",
+                  "scrapeUrl": "http://user:pass%4010.20.1.40:9100/metrics",
+                  "globalUrl": "http://user:pass%4010.20.1.40:9100/metrics",
+                  "lastError": "never sent",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "down",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "user%4010.20.1.41:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "named",
+                    "job": "typo"
+                  },
+                  "scrapePool": "typo",
+                  "scrapeUrl": "http://user%4010.20.1.41:9100/metrics",
+                  "globalUrl": "http://user%4010.20.1.41:9100/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "localhost:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "localhost:9100",
+                    "job": "prometheus-host"
+                  },
+                  "scrapePool": "prometheus-host",
+                  "scrapeUrl": "http://localhost:9100/metrics",
+                  "globalUrl": "http://localhost:9100/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                }
+              ],
+              "droppedTargets": []
+            }
+          }
+        },
+        "/api/v1/query": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {
+                    "__name__": "node_uname_info",
+                    "instance": "10.20.1.31:9100",
+                    "job": "linux-hosts",
+                    "nodename": "web-01",
+                    "sysname": "Linux"
+                  },
+                  "value": [
+                    1798268400,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "node_uname_info",
+                    "instance": "web-02",
+                    "job": "linux-hosts",
+                    "nodename": "web-02",
+                    "sysname": "Linux"
+                  },
+                  "value": [
+                    1798268400,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "node_exporter_build_info",
+                    "instance": "db-01",
+                    "job": "db",
+                    "version": "1.9.1"
+                  },
+                  "value": [
+                    1798268400,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "node_uname_info",
+                    "instance": "[fd00:20::7]:9100",
+                    "job": "batch",
+                    "nodename": "batch-07",
+                    "sysname": "Linux"
+                  },
+                  "value": [
+                    1798268400,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "node_uname_info",
+                    "job": "batch",
+                    "instance": "renamed-after-the-read",
+                    "nodename": "batch-01",
+                    "sysname": "Linux"
+                  },
+                  "value": [
+                    1798268400,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "node_uname_info",
+                    "instance": "10.30.0.2:9090",
+                    "job": "other-site",
+                    "nodename": "far-01",
+                    "sysname": "Linux"
+                  },
+                  "value": [
+                    1798268400,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "node_uname_info",
+                    "instance": "named",
+                    "job": "typo",
+                    "nodename": "web-03",
+                    "sysname": "Linux"
+                  },
+                  "value": [
+                    1798268400,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "node_uname_info",
+                    "instance": "localhost:9100",
+                    "job": "prometheus-host",
+                    "nodename": "mon-01",
+                    "sysname": "Linux"
+                  },
+                  "value": [
+                    1798268400,
+                    "1"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/targets/metadata": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": [
+              {
+                "target": {
+                  "instance": "10.20.1.31:9100",
+                  "job": "linux-hosts"
+                },
+                "type": "gauge",
+                "help": "",
+                "unit": ""
+              },
+              {
+                "target": {
+                  "instance": "web-02",
+                  "job": "linux-hosts"
+                },
+                "type": "gauge",
+                "help": "",
+                "unit": ""
+              },
+              {
+                "target": {
+                  "instance": "10.20.6.1:9100",
+                  "job": "batch"
+                },
+                "type": "gauge",
+                "help": "",
+                "unit": ""
+              },
+              {
+                "target": {
+                  "instance": "[fd00:20::7]:9100",
+                  "job": "batch"
+                },
+                "type": "gauge",
+                "help": "",
+                "unit": ""
+              },
+              {
+                "target": {
+                  "instance": "10.30.0.2:9090",
+                  "job": "other-site"
+                },
+                "type": "gauge",
+                "help": "",
+                "unit": ""
+              },
+              {
+                "target": {
+                  "instance": "named",
+                  "job": "typo"
+                },
+                "type": "gauge",
+                "help": "",
+                "unit": ""
+              },
+              {
+                "target": {
+                  "instance": "localhost:9100",
+                  "job": "prometheus-host"
+                },
+                "type": "gauge",
+                "help": "",
+                "unit": ""
+              },
+              {
+                "target": {
+                  "instance": "db-01",
+                  "job": "db"
+                },
+                "type": "gauge",
+                "help": "",
+                "unit": ""
+              }
+            ]
+          }
+        },
+        "/metrics": {
+          "status": 200,
+          "body": "prometheus_build_info{branch=\"HEAD\",goversion=\"go1.26.0\",revision=\"0\",version=\"3.17.0\"} 1\n"
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 412,
+        "outcome": "looked",
+        "product": "prometheus",
+        "product_version": "3.17.0",
+        "told_by": "query",
+        "counts": {
+          "active": 14,
+          "found": 6,
+          "unanswered": 2
+        },
+        "jobs": [
+          {
+            "name": "linux-hosts",
+            "addresses": [
+              [
+                "http",
+                "10.20.1.31",
+                9100,
+                "/metrics"
+              ],
+              [
+                "http",
+                "10.20.1.32",
+                9100,
+                "/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "db",
+            "addresses": [
+              [
+                "https",
+                "db-01.example.com",
+                443,
+                "/node/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "batch",
+            "addresses": [
+              [
+                "http",
+                "10.20.6.1",
+                9100,
+                "/metrics"
+              ],
+              [
+                "http",
+                "fd00:20::7",
+                9100,
+                "/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "prometheus-host",
+            "addresses": [
+              [
+                "http",
+                "localhost",
+                9100,
+                "/metrics"
+              ]
+            ]
+          }
+        ],
+        "unanswered": [
+          [
+            "http",
+            "10.20.5.17",
+            9100,
+            "/metrics"
+          ],
+          [
+            "http",
+            "10.20.5.18",
+            9100,
+            "/metrics"
+          ]
+        ],
+        "truncated": false
+      }
+    },
+    "agent_mode": {
+      "_note": "Queries refused with a 422: the metadata tells.",
+      "answers_like": "found_by_query",
+      "answers": {
+        "/api/v1/query": {
+          "status": 422,
+          "body": {
+            "status": "error",
+            "errorType": "execution",
+            "error": "unavailable with Prometheus Agent"
+          }
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 412,
+        "outcome": "looked",
+        "product": "prometheus",
+        "product_version": "3.17.0",
+        "told_by": "metadata",
+        "counts": {
+          "active": 14,
+          "found": 6,
+          "unanswered": 2
+        },
+        "jobs": [
+          {
+            "name": "linux-hosts",
+            "addresses": [
+              [
+                "http",
+                "10.20.1.31",
+                9100,
+                "/metrics"
+              ],
+              [
+                "http",
+                "10.20.1.32",
+                9100,
+                "/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "db",
+            "addresses": [
+              [
+                "https",
+                "db-01.example.com",
+                443,
+                "/node/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "batch",
+            "addresses": [
+              [
+                "http",
+                "10.20.6.1",
+                9100,
+                "/metrics"
+              ],
+              [
+                "http",
+                "fd00:20::7",
+                9100,
+                "/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "prometheus-host",
+            "addresses": [
+              [
+                "http",
+                "localhost",
+                9100,
+                "/metrics"
+              ]
+            ]
+          }
+        ],
+        "unanswered": [
+          [
+            "http",
+            "10.20.5.17",
+            9100,
+            "/metrics"
+          ],
+          [
+            "http",
+            "10.20.5.18",
+            9100,
+            "/metrics"
+          ]
+        ],
+        "truncated": false
+      }
+    },
+    "victoriametrics": {
+      "_note": "No metadata: the server whose labels were changed after the read is missed. /metrics tells the product.",
+      "answers_like": "found_by_query",
+      "answers": {
+        "/api/v1/targets/metadata": {
+          "status": 400,
+          "body": "unsupported path"
+        },
+        "/metrics": {
+          "status": 200,
+          "body": "vm_app_version{version=\"victoria-metrics-20261120-000000-tags-v1.159.0-0-g0\",short_version=\"v1.159.0\"} 1\n"
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 412,
+        "outcome": "looked",
+        "product": "victoriametrics",
+        "product_version": "1.159.0",
+        "told_by": "query",
+        "counts": {
+          "active": 14,
+          "found": 5,
+          "unanswered": 2
+        },
+        "jobs": [
+          {
+            "name": "linux-hosts",
+            "addresses": [
+              [
+                "http",
+                "10.20.1.31",
+                9100,
+                "/metrics"
+              ],
+              [
+                "http",
+                "10.20.1.32",
+                9100,
+                "/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "db",
+            "addresses": [
+              [
+                "https",
+                "db-01.example.com",
+                443,
+                "/node/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "batch",
+            "addresses": [
+              [
+                "http",
+                "fd00:20::7",
+                9100,
+                "/metrics"
+              ]
+            ]
+          },
+          {
+            "name": "prometheus-host",
+            "addresses": [
+              [
+                "http",
+                "localhost",
+                9100,
+                "/metrics"
+              ]
+            ]
+          }
+        ],
+        "unanswered": [
+          [
+            "http",
+            "10.20.5.17",
+            9100,
+            "/metrics"
+          ],
+          [
+            "http",
+            "10.20.5.18",
+            9100,
+            "/metrics"
+          ]
+        ],
+        "truncated": false
+      }
+    },
+    "vmagent": {
+      "_note": "No query, no metadata: port 9100 alone.",
+      "answers": {
+        "/api/v1/targets": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "activeTargets": [
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.1.31:9100",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.1.31:9100",
+                    "job": "linux-hosts"
+                  },
+                  "scrapePool": "linux-hosts",
+                  "scrapeUrl": "http://10.20.1.31:9100/metrics",
+                  "globalUrl": "http://10.20.1.31:9100/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                },
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.1.5:3000",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.1.5:3000",
+                    "job": "grafana"
+                  },
+                  "scrapePool": "grafana",
+                  "scrapeUrl": "http://10.20.1.5:3000/metrics",
+                  "globalUrl": "http://10.20.1.5:3000/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                }
+              ],
+              "droppedTargets": []
+            }
+          }
+        },
+        "/api/v1/query": {
+          "status": 400,
+          "body": "unsupported path"
+        },
+        "/api/v1/targets/metadata": {
+          "status": 400,
+          "body": "unsupported path"
+        },
+        "/metrics": {
+          "status": 200,
+          "body": "vm_app_version{version=\"vmagent-20261120-000000-tags-v1.159.0-0-g0\",short_version=\"v1.159.0\"} 1\n"
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 412,
+        "outcome": "looked",
+        "product": "vmagent",
+        "product_version": "1.159.0",
+        "told_by": null,
+        "counts": {
+          "active": 2,
+          "found": 1,
+          "unanswered": 0
+        },
+        "jobs": [
+          {
+            "name": "linux-hosts",
+            "addresses": [
+              [
+                "http",
+                "10.20.1.31",
+                9100,
+                "/metrics"
+              ]
+            ]
+          }
+        ],
+        "unanswered": [],
+        "truncated": false
+      }
+    },
+    "no_node_exporter": {
+      "_note": "/metrics closed: no product.",
+      "answers": {
+        "/api/v1/targets": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "activeTargets": [
+                {
+                  "discoveredLabels": {
+                    "__address__": "10.20.1.5:3000",
+                    "__meta_note": "never sent"
+                  },
+                  "labels": {
+                    "instance": "10.20.1.5:3000",
+                    "job": "grafana"
+                  },
+                  "scrapePool": "grafana",
+                  "scrapeUrl": "http://10.20.1.5:3000/metrics",
+                  "globalUrl": "http://10.20.1.5:3000/metrics",
+                  "lastError": "",
+                  "lastScrape": "2026-12-26T07:00:00Z",
+                  "lastScrapeDuration": 0.02,
+                  "health": "up",
+                  "scrapeInterval": "15s",
+                  "scrapeTimeout": "10s"
+                }
+              ],
+              "droppedTargets": []
+            }
+          }
+        },
+        "/api/v1/query": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": []
+            }
+          }
+        },
+        "/api/v1/targets/metadata": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": []
+          }
+        },
+        "/metrics": {
+          "status": 403,
+          "body": null
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 412,
+        "outcome": "looked",
+        "product": null,
+        "product_version": null,
+        "told_by": "query",
+        "counts": {
+          "active": 1,
+          "found": 0,
+          "unanswered": 0
+        },
+        "jobs": [],
+        "unanswered": [],
+        "truncated": false
+      }
+    },
+    "reads_nothing": {
+      "_note": "A VictoriaMetrics that is only sent figures.",
+      "answers": {
+        "/api/v1/targets": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "activeTargets": [],
+              "droppedTargets": []
+            }
+          }
+        },
+        "/api/v1/query": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": []
+            }
+          }
+        },
+        "/api/v1/targets/metadata": {
+          "status": 400,
+          "body": "unsupported path"
+        },
+        "/metrics": {
+          "status": 200,
+          "body": "vm_app_version{version=\"victoria-metrics-20261120-000000-tags-v1.159.0-0-g0\",short_version=\"v1.159.0\"} 1\n"
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 412,
+        "outcome": "looked",
+        "product": "victoriametrics",
+        "product_version": "1.159.0",
+        "told_by": "query",
+        "counts": {
+          "active": 0,
+          "found": 0,
+          "unanswered": 0
+        },
+        "jobs": [],
+        "unanswered": [],
+        "truncated": false
+      }
+    },
+    "truncated": {
+      "_note": "The figures say more than the lists.",
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 412,
+        "outcome": "looked",
+        "product": "prometheus",
+        "product_version": "3.17.0",
+        "told_by": "query",
+        "counts": {
+          "active": 9000,
+          "found": 7200,
+          "unanswered": 0
+        },
+        "jobs": [
+          {
+            "name": "linux-hosts",
+            "addresses": [
+              [
+                "http",
+                "10.20.1.31",
+                9100,
+                "/metrics"
+              ]
+            ]
+          }
+        ],
+        "unanswered": [],
+        "truncated": true
+      }
+    },
+    "asks_for_a_sign_in": {
+      "answers": {
+        "/api/v1/targets": {
+          "status": 401,
+          "body": null
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 35,
+        "outcome": "failed",
+        "error": "auth_failed",
+        "http_status": 401
+      }
+    },
+    "list_closed": {
+      "answers": {
+        "/api/v1/targets": {
+          "status": 403,
+          "body": null
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 35,
+        "outcome": "failed",
+        "error": "list_closed",
+        "http_status": 403
+      }
+    },
+    "another_server": {
+      "answers": {
+        "/api/v1/targets": {
+          "status": 404,
+          "body": null
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 35,
+        "outcome": "failed",
+        "error": "not_prometheus",
+        "http_status": 404
+      }
+    },
+    "another_page": {
+      "_note": "A 200 that is not Prometheus' JSON (Grafana Alloy): no status is said.",
+      "answers": {
+        "/api/v1/targets": {
+          "status": 200,
+          "body": "<!doctype html><html></html>"
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 35,
+        "outcome": "failed",
+        "error": "not_prometheus"
+      }
+    },
+    "redirect": {
+      "_note": "Never followed.",
+      "answers": {
+        "/api/v1/targets": {
+          "status": 302,
+          "body": null
+        }
+      },
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 35,
+        "outcome": "failed",
+        "error": "http_error",
+        "http_status": 302
+      }
+    },
+    "refused": {
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 35,
+        "outcome": "failed",
+        "error": "refused"
+      }
+    },
+    "certificate": {
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 35,
+        "outcome": "failed",
+        "error": "tls_error",
+        "presented_fingerprint": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    "switched_off": {
+      "payload": {
+        "id": "6f1f7c0e-0d0b-4c55-9a57-2f8f1a0f3c11",
+        "version": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "duration_ms": 0,
+        "outcome": "not_looked",
+        "error": "switched_off"
+      }
+    }
+  }
+}

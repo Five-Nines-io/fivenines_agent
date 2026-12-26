@@ -22,7 +22,7 @@ class SynchronizationQueue(Queue):
         # (synchronizer.QueuedPayload).
         settled = getattr(dropped, "settled", None)
         if settled is not None:
-            settled()
+            settled(None)
 
     def weight(self):
         """The bytes of the payloads that wait, as they are held. Added up

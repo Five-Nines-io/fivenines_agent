@@ -74,10 +74,10 @@ MIN_TIMEOUT = 1
 MAX_TIMEOUT = 30
 
 # check_address refuses what is not one machine. A GET that can carry a header
-# is also what a cloud's metadata service answers to, so for this kind the
-# link-local range is refused, with the metadata addresses outside it (Alibaba
-# Cloud and Azure; AWS, Google Cloud, Oracle Cloud and Scaleway over IPv6), and
-# the two ranges that are nobody's.
+# is also what a cloud's metadata service answers to, so here, and for a lookup
+# in a Prometheus, the link-local range is refused, with the metadata addresses
+# outside it (Alibaba Cloud and Azure; AWS, Google Cloud, Oracle Cloud and
+# Scaleway over IPv6), and the two ranges that are nobody's.
 _REFUSED = [
     ipaddress.ip_network(network)
     for network in (
@@ -177,16 +177,24 @@ def families(value):
 
 def target(entry, common_families):
     """The Target an entry of the config describes, or None when it cannot be
-    read, or may not: a credential goes over TLS only, to a certificate that is
-    verified or pinned."""
+    read, or may not."""
+    one = endpoint(entry, "text/plain;version=0.0.4")
+    if one is not None:
+        own = entry.get("families")
+        one.families = common_families if own is None else families(own)
+    return one if one is not None and one.families else None
+
+
+def endpoint(entry, accept):
+    """The Target an entry describes, whatever is asked there: its families
+    alone are not set. None when nothing may be asked: a credential goes over
+    TLS only, to a certificate that is verified or pinned."""
     one = Target()
     one.scheme = entry.get("scheme")
     one.host = entry.get("host")
     one.port = entry.get("port")
     one.path = entry.get("path")
     one.timeout = entry.get("timeout")
-    own = entry.get("families")
-    one.families = common_families if own is None else families(own)
     if (
         one.scheme not in ("http", "https")
         or refusal(one.host) is not None
@@ -194,7 +202,6 @@ def target(entry, common_families):
         or not isinstance(one.port, int)
         or not _matches(_PATH, one.path)
         or not number(one.timeout, MIN_TIMEOUT, MAX_TIMEOUT)
-        or not one.families
     ):
         return None
     # A switch of security: an explicit false alone turns it off.
@@ -212,7 +219,7 @@ def target(entry, common_families):
     if credentials and (one.scheme != "https" or not (one.verify or one.pin)):
         return None
     one.headers = {
-        "accept": "text/plain;version=0.0.4",
+        "accept": accept,
         "accept-encoding": "identity",
         "connection": "close",
         "user-agent": f"fivenines-agent/{VERSION}",
@@ -262,7 +269,7 @@ def _credentials(basic_auth, header):
     return headers
 
 
-class _Failed(Exception):
+class Failed(Exception):
     """The read failed, and it is the target's doing."""
 
     def __init__(self, error, presented=None):
@@ -273,9 +280,10 @@ class _Failed(Exception):
 
 class _Timed:
     """A socket whose waits all end at `deadline` (time.monotonic()), and that
-    brings MAX_ANSWER_BYTES at most."""
+    brings `most` bytes at most, MAX_ANSWER_BYTES without one."""
 
     deadline = math.inf
+    most: Optional[int] = None
     brought = 0
     settimeout: Any
 
@@ -288,8 +296,8 @@ class _Timed:
     def recv_into(self, *args):
         # What http.client reads through, whatever it reads.
         self.hurry()
-        if self.brought > MAX_ANSWER_BYTES:
-            raise _Failed(TOO_LARGE)
+        if self.brought > (self.most or MAX_ANSWER_BYTES):
+            raise Failed(TOO_LARGE)
         count = super().recv_into(*args)  # type: ignore[misc]  # diff-guard-ok: a mixin, always before a socket class, which has recv_into
         self.brought += count
         return count
@@ -334,14 +342,44 @@ class Reader:
         if refusal(address) is not None:
             return Answer(NOT_SCRAPED, INVALID_TARGET)
         deadline = time.monotonic() + target.timeout
+        try:
+            return self.ask(target, address, deadline, lambda sock: _get(sock, target))
+        except Failed as e:
+            return Answer(FAILED, e.error, e.presented)
+
+    def ask(self, target, address, deadline, get, most=None):
+        """What `get` returns, given a connection to `target` at `address`,
+        which the caller judged: in TLS where it has to be, its certificate
+        accepted, every wait over at `deadline`, `most` bytes at most. Raises
+        Failed for what is the target's doing."""
         if target.scheme == "https":
             # Here, so that a list of authorities that cannot be loaded is
             # this machine's trouble.
             self._verified, self._unverified
+        sock = _connect(address, target.port, deadline)
         try:
-            return self._read(target, address, deadline)
-        except _Failed as e:
-            return Answer(FAILED, e.error, e.presented)
+            if target.scheme == "https":
+                sock = self._secure(sock, target, address, deadline)
+            sock.most = most
+            return get(sock)
+        except TimeoutError:
+            raise Failed(TIMEOUT) from None
+        except ssl.SSLError as e:
+            # Once TLS was set up: a connection cut, or a refusal (it wants a
+            # certificate of ours, say). The one it presented is not at fault,
+            # so it is not named.
+            raise Failed(HTTP_ERROR if _cut_in_tls(e) else TLS_ERROR) from None
+        except (ConnectionError, http.client.IncompleteRead):
+            # http.client's word for no answer at all is a ConnectionError too.
+            raise Failed(HTTP_ERROR) from None
+        except http.client.HTTPException:
+            raise Failed(NOT_NODE_EXPORTER) from None
+        except OSError as e:
+            if says_unreachable(e, ip_literal(address).version):
+                raise Failed(TIMEOUT) from None
+            raise
+        finally:
+            sock.close()
 
     @cached_property
     def _verified(self):
@@ -357,31 +395,6 @@ class Reader:
         context.verify_mode = ssl.CERT_NONE
         return _prepared(context)
 
-    def _read(self, target, address, deadline):
-        sock = _connect(address, target.port, deadline)
-        try:
-            if target.scheme == "https":
-                sock = self._secure(sock, target, address, deadline)
-            return _get(sock, target)
-        except TimeoutError:
-            raise _Failed(TIMEOUT) from None
-        except ssl.SSLError as e:
-            # Once TLS was set up: a connection cut, or a refusal (it wants a
-            # certificate of ours, say). The one it presented is not at fault,
-            # so it is not named.
-            raise _Failed(HTTP_ERROR if _cut_in_tls(e) else TLS_ERROR) from None
-        except (ConnectionError, http.client.IncompleteRead):
-            # http.client's word for no answer at all is a ConnectionError too.
-            raise _Failed(HTTP_ERROR) from None
-        except http.client.HTTPException:
-            raise _Failed(NOT_NODE_EXPORTER) from None
-        except OSError as e:
-            if says_unreachable(e, ip_literal(address).version):
-                raise _Failed(TIMEOUT) from None
-            raise
-        finally:
-            sock.close()
-
     def _secure(self, sock, target, address, deadline):
         """`sock` in TLS, its certificate accepted."""
         checked = target.pin is None and target.verify
@@ -396,12 +409,12 @@ class Reader:
             presented = None
             if checked:
                 presented = self._presented(target, address, deadline)
-            raise _Failed(TLS_ERROR, presented) from None
+            raise Failed(TLS_ERROR, presented) from None
         if target.pin is not None:
             presented = secured.getpeercert(binary_form=True)
             if _sha256(presented) != target.pin:
                 secured.close()
-                raise _Failed(TLS_ERROR, _colons(presented))
+                raise Failed(TLS_ERROR, _colons(presented))
         return secured
 
     def _presented(self, target, address, deadline):
@@ -413,7 +426,7 @@ class Reader:
                     self._unverified, sock, target.host, deadline
                 ) as secured:
                     return _colons(secured.getpeercert(binary_form=True))
-        except (OSError, _Failed):
+        except (OSError, Failed):
             return None
 
 
@@ -436,18 +449,18 @@ def _connect(address, port, deadline):
     except BaseException as e:
         sock.close()
         if isinstance(e, TimeoutError):
-            raise _Failed(TIMEOUT) from None
+            raise Failed(TIMEOUT) from None
         if isinstance(e, ConnectionRefusedError):
-            raise _Failed(REFUSED) from None
+            raise Failed(REFUSED) from None
         if isinstance(e, ConnectionError):
             # Accepted, then cut at once.
-            raise _Failed(HTTP_ERROR) from None
+            raise Failed(HTTP_ERROR) from None
         if isinstance(e, OSError):
             # tcp_check's reading: over IPv6 a firewall on the way answers
             # EACCES, which on Windows is the firewall of this machine.
             denied = version == 6 and e.errno == errno.EACCES
             if (denied and not is_windows()) or says_unreachable(e, version):
-                raise _Failed(TIMEOUT) from None
+                raise Failed(TIMEOUT) from None
         raise
     return sock
 
@@ -470,42 +483,47 @@ def _handshake(context, sock, host, deadline):
     return secured
 
 
-def _get(sock, target):
+def send(sock, target, path):
+    """The response to a GET of `path`, its body not read yet."""
     connection = http.client.HTTPConnection(target.host, target.port)
     connection.default_port = 443 if target.scheme == "https" else 80
     connection.auto_open = 0
     connection.sock = sock
     sock.hurry()
-    connection.request("GET", target.path, headers=target.headers)
-    response = connection.getresponse()
+    connection.request("GET", path, headers=target.headers)
+    return connection.getresponse()
+
+
+def _get(sock, target):
+    response = send(sock, target, target.path)
     try:
         if response.status in (401, 403):
-            raise _Failed(AUTH_FAILED)
+            raise Failed(AUTH_FAILED)
         # As Prometheus: a 206 is a part of a page, and would pass for one.
         if response.status != 200:
-            raise _Failed(HTTP_ERROR)
-        if _end_unread(response):
-            raise _Failed(HTTP_ERROR)
+            raise Failed(HTTP_ERROR)
+        if end_unread(response):
+            raise Failed(HTTP_ERROR)
         left = sock.deadline - time.monotonic()
         page = _Page(response)
         found = parse(iter_capped_body(page, MAX_PAGE_BYTES, left), target.families)
     except BodyTooLarge:
-        raise _Failed(TOO_LARGE) from None
+        raise Failed(TOO_LARGE) from None
     except BodyOverBudget:
-        raise _Failed(TIMEOUT) from None
+        raise Failed(TIMEOUT) from None
     finally:
         response.close()
     if page.short:
-        raise _Failed(HTTP_ERROR)
+        raise Failed(HTTP_ERROR)
     # Before its last line is judged: a web page need not end that one.
     if found is None:
-        raise _Failed(NOT_NODE_EXPORTER)
+        raise Failed(NOT_NODE_EXPORTER)
     if page.unfinished:
-        raise _Failed(HTTP_ERROR)
+        raise Failed(HTTP_ERROR)
     return found
 
 
-def _end_unread(response):
+def end_unread(response):
     """Whether the answer says, or may say, where its page ends in words that
     http.client passes over. It then takes the end of the connection for the
     page's, and a page cut between two lines for a whole one.
@@ -563,7 +581,7 @@ class _Page:
         except (ValueError, OverflowError, http.client.LineTooLong):
             # A chunk whose size is below -1 (http.client asks for that many),
             # below what the platform's integer holds, or on a line without end.
-            raise _Failed(HTTP_ERROR) from None
+            raise Failed(HTTP_ERROR) from None
 
     @property
     def short(self):

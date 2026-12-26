@@ -639,5 +639,5 @@ def test_link_after_a_cut_only_what_started_after_the_answer(link):
 def test_link_one_payload_of_results_at_a_time(link):
     settled = link.carry()
     assert link.allowed([ended(1)]) == []
-    settled()
+    settled(False)
     assert link.allowed([ended(1)]) == [ended(1)]
