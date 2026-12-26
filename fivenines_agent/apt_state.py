@@ -1835,8 +1835,8 @@ def _ca_bundle(settings):
     return certifi.where()
 
 
-def _fetch(url, headers, proxy, timeout, verify):
-    """One GET without redirects: (status, lowercased headers, the first
+def _fetch(url, headers, proxy, timeout, verify, method="GET"):
+    """One GET (or HEAD) without redirects: (status, lowercased headers, the first
     CHECK_READ_BYTES of the body read within timeout, whole: False when the
     body was cut, by that cap or that deadline, so it may end anywhere, a
     line included; nothing past the cap is read, a read that could wait on
@@ -1850,9 +1850,10 @@ def _fetch(url, headers, proxy, timeout, verify):
     # No environment proxy and no ~/.netrc: the check uses apt's proxy and
     # never a credential.
     session.trust_env = False
+    send = session.head if method == "HEAD" else session.get
     try:
         try:
-            response = session.get(
+            response = send(
                 url,
                 headers=headers,
                 proxies={"http": proxy, "https": proxy} if proxy else {},
@@ -1912,18 +1913,19 @@ class FetchStalled(Exception):
     """No request was sent: this suite's earlier, abandoned fetch still runs."""
 
 
-def _bounded_fetch(url, headers, proxy, timeout, verify, key=None):
+def _bounded_fetch(url, headers, proxy, timeout, verify, key=None, method="GET"):
     """_fetch on a worker thread abandoned after timeout + FETCH_GRACE, single
     flight per suite: while one of its abandoned fetches still runs, the
     suite reads skipped (its repository was not asked), never an error."""
     key = key or url
+    asked = {} if method == "GET" else {"method": method}
     for stale in [k for k, t in _stalled_fetches.items() if not t.is_alive()]:
         del _stalled_fetches[stale]
     if key in _stalled_fetches:
         raise FetchStalled()
     try:
         return call_bounded(
-            lambda: _fetch(url, headers, proxy, timeout, verify),
+            lambda: _fetch(url, headers, proxy, timeout, verify, **asked),
             timeout + FETCH_GRACE,
             name="apt-repository-check",
         )

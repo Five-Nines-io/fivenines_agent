@@ -1796,6 +1796,17 @@ def test_fetch_without_proxy_and_without_body(monkeypatch):
     assert FakeSession.instances[0].kwargs["proxies"] == {}
 
 
+def test_fetch_can_ask_for_the_head_alone(monkeypatch):
+    FakeSession.instances = []
+    response = FakeResponse(200, [], {"Last-Modified": "x"})
+    monkeypatch.setattr(requests, "Session", lambda: FakeSession(response))
+    monkeypatch.setattr(FakeSession, "head", FakeSession.get, raising=False)
+    monkeypatch.setattr(FakeSession, "get", None)
+    asked = apt_state._bounded_fetch("https://h/x", {}, None, 5, True, method="HEAD")
+    assert asked == (200, {"last-modified": "x"}, b"", True)
+    assert FakeSession.instances[0].kwargs["allow_redirects"] is False
+
+
 def test_fetch_stops_reading_at_its_deadline(monkeypatch):
     response = FakeResponse(200, [b"a", b"b"])
     assert fetch_with(monkeypatch, response, timeout=-1) == (200, {}, b"a", False)

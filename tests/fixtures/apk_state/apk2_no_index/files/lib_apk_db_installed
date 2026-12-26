@@ -1,0 +1,248 @@
+C:Q1KfmXSO6h/+AfcLNAJNxFxG0hH40=
+P:alpine-baselayout
+V:3.7.0-r0
+A:x86_64
+S:8237
+I:6441
+T:Alpine base dir structure and init scripts
+U:https://git.alpinelinux.org/cgit/aports/tree/main/alpine-baselayout
+L:GPL-2.0-only
+o:alpine-baselayout
+t:1742908603
+c:540d8477019887cc6534152e92c3b12676e35d7b
+D:alpine-baselayout-data=3.7.0-r0 /bin/sh
+q:1000
+
+C:Q1c/XvZfgzOheEEC35c8B21afVtf4=
+P:alpine-baselayout-data
+V:3.7.0-r0
+A:x86_64
+S:10788
+I:19034
+T:Alpine base dir structure and init scripts
+U:https://git.alpinelinux.org/cgit/aports/tree/main/alpine-baselayout
+L:GPL-2.0-only
+o:alpine-baselayout
+t:1742908603
+c:540d8477019887cc6534152e92c3b12676e35d7b
+r:alpine-baselayout
+q:1000
+
+C:Q1sXXkgUTrrQPWuhHUWyWq/C3jEME=
+P:alpine-keys
+V:2.5-r0
+A:x86_64
+S:13390
+I:14212
+T:Public keys for Alpine Linux packages
+U:https://alpinelinux.org
+L:MIT
+o:alpine-keys
+t:1723638620
+c:6d473fb38effb2389f567b29fb7eb27039b3a279
+r:alpine-base
+
+C:Q1lRkMcRGR8SQmy/2M7WtRmt6XnDY=
+P:alpine-release
+V:3.22.8-r0
+A:x86_64
+S:2098
+I:343
+T:Alpine release data
+U:https://alpinelinux.org
+L:MIT
+o:alpine-base
+t:1793870225
+c:dd94d896d312c363b34d0f13970fde25def57bb1
+D:alpine-keys
+r:alpine-baselayout
+
+C:Q1mWs3J9trLL2EtEiPiJor1w2Mw0Y=
+P:apk-tools
+V:2.14.13-r0
+A:x86_64
+S:34582
+I:69648
+T:Alpine Package Keeper - package manager for alpine
+U:https://gitlab.alpinelinux.org/alpine/apk-tools
+L:GPL-2.0-only
+o:apk-tools
+t:1793780550
+c:32e10bb0f3fd549bd1cfd9fa90d4761639a2e12e
+D:musl>=1.2.3_git20230424 libcrypto3>=3.5 ca-certificates-bundle so:libapk.so.2.14.10 so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libz.so.1
+p:cmd:apk=2.14.13-r0
+
+C:Q1Pp11KIKAs8SS6R8w4SbCQA0XAbM=
+P:busybox
+V:1.37.0-r20
+A:x86_64
+S:506116
+I:817380
+T:Size optimized toolbox of many common UNIX utilities
+U:https://busybox.net/
+L:GPL-2.0-only
+o:busybox
+t:1763764856
+c:2e97d754a30d558f15524b8e422303c8a96832df
+D:so:libc.musl-x86_64.so.1
+p:cmd:busybox=1.37.0-r20
+r:busybox-initscripts
+
+C:Q1rNSVswVIMaejMTeqWiumGToIotI=
+P:busybox-binsh
+V:1.37.0-r20
+A:x86_64
+S:1566
+I:1
+T:busybox ash /bin/sh
+U:https://busybox.net/
+L:GPL-2.0-only
+o:busybox
+t:1763764856
+c:2e97d754a30d558f15524b8e422303c8a96832df
+k:100
+D:busybox=1.37.0-r20
+p:/bin/sh cmd:sh=1.37.0-r20
+r:busybox-initscripts
+
+C:Q1S0j4S2Jt6I+Ch50QIEvbuYBnpXs=
+P:ca-certificates-bundle
+V:20261020-r0
+A:x86_64
+S:107116
+I:178791
+T:Pre generated bundle of Mozilla certificates
+U:https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/
+L:MPL-2.0 AND MIT
+o:ca-certificates
+t:1792510364
+c:ce7bff87478cd936f5b7031ce822b02d4fdd313a
+p:ca-certificates-cacert=20261020-r0
+r:libressl2.7-libcrypto libcrypto1.1
+
+C:Q1K30Lk8WI24frN7xN3FjS1U/Yr4Q=
+P:libapk2
+V:2.14.13-r0
+A:x86_64
+S:88998
+I:183992
+T:Alpine Package Keeper - package manager for alpine
+U:https://gitlab.alpinelinux.org/alpine/apk-tools
+L:GPL-2.0-only
+o:apk-tools
+t:1793780550
+c:32e10bb0f3fd549bd1cfd9fa90d4761639a2e12e
+D:musl>=1.2.3_git20230424 libcrypto3>=3.5 ca-certificates-bundle so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libssl.so.3 so:libz.so.1
+p:so:libapk.so.2.14.10=2.14.10
+
+C:Q1oh3VN2UxBgaVmtvnt5CjXfB97sk=
+P:libcrypto3
+V:3.5.9-r0
+A:x86_64
+S:1986879
+I:5230166
+T:Crypto library from openssl
+U:https://www.openssl.org/
+L:Apache-2.0
+o:openssl
+t:1790753340
+c:b6d0d5c5639c0034e9073c39e9ff139e28e71818
+k:100
+D:so:libc.musl-x86_64.so.1
+p:so:libcrypto.so.3=3
+r:libcrypto1.1
+
+C:Q1vg55k+/1wPY5bIUvUA2ERnX9nTc=
+P:libssl3
+V:3.5.9-r0
+A:x86_64
+S:383680
+I:847736
+T:SSL shared libraries
+U:https://www.openssl.org/
+L:Apache-2.0
+o:openssl
+t:1790753340
+c:b6d0d5c5639c0034e9073c39e9ff139e28e71818
+k:100
+D:libcrypto3=3.5.9-r0 so:libc.musl-x86_64.so.1 so:libcrypto.so.3
+p:so:libssl.so.3=3
+
+C:Q1Kd1D3m57UuRVKkGgKHd5yKqNj0s=
+P:musl
+V:1.2.5-r13
+A:x86_64
+S:412387
+I:662120
+T:the musl c library (libc) implementation
+U:https://musl.libc.org/
+L:MIT
+o:musl
+t:1792598497
+c:ddaf59b84bc6983a37d6e24d2210c2c4791642bb
+p:so:libc.musl-x86_64.so.1=1
+
+C:Q1XGem/TW0yHqaZFD/llk5i6wB1KY=
+P:musl-utils
+V:1.2.5-r13
+A:x86_64
+S:13651
+I:55421
+T:the musl c library (libc) implementation
+U:https://musl.libc.org/
+L:MIT AND BSD-2-Clause AND GPL-2.0-or-later
+o:musl
+t:1792598497
+c:ddaf59b84bc6983a37d6e24d2210c2c4791642bb
+D:scanelf so:libc.musl-x86_64.so.1
+p:libc-utils=1.2.5-r13 cmd:getconf=1.2.5-r13 cmd:getent=1.2.5-r13 cmd:iconv=1.2.5-r13 cmd:ldconfig=1.2.5-r13 cmd:ldd=1.2.5-r13
+r:libiconv
+
+C:Q1vW3RyCDUdrzfjuOPADvPKnMyOxM=
+P:scanelf
+V:1.3.8-r1
+A:x86_64
+S:32500
+I:67504
+T:Scan ELF binaries for stuff
+U:https://wiki.gentoo.org/wiki/Hardened/PaX_Utilities
+L:GPL-2.0-only
+o:pax-utils
+t:1737412397
+c:9818c555f344e3085d0dd1f3d917d8e23e244cb1
+D:so:libc.musl-x86_64.so.1
+p:cmd:scanelf=1.3.8-r1
+r:pax-utils
+
+C:Q1i9+6q0yZpdd4RMqYmXHIcWESZ4Q=
+P:ssl_client
+V:1.37.0-r20
+A:x86_64
+S:4686
+I:14384
+T:External ssl_client for busybox wget
+U:https://busybox.net/
+L:GPL-2.0-only
+o:busybox
+t:1763764856
+c:2e97d754a30d558f15524b8e422303c8a96832df
+D:so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libssl.so.3
+p:cmd:ssl_client=1.37.0-r20
+i:busybox=1.37.0-r20 libssl3
+r:busybox-initscripts
+
+C:Q1/4h5E7MrlBVDXCCuIDGXwWkzrzs=
+P:zlib
+V:1.3.2-r1
+A:x86_64
+S:55457
+I:104280
+T:A compression/decompression Library
+U:https://zlib.net/
+L:Zlib
+o:zlib
+t:1791319033
+c:121fc97db0e7c59db704891b6d7ef83ae5df2cc2
+D:so:libc.musl-x86_64.so.1
+p:so:libz.so.1=1.3.2
+
