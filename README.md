@@ -1229,6 +1229,11 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    again. Known limit: a server that keeps rebooting faster than that keeps
    a new release that does not report, without a verdict.
 
+If the fivenines server refuses the agent three times in a row (401 or 402),
+the agent removes `update_request`. It writes it again when the server's
+configuration asks for an update again. An update whose install has begun
+goes on.
+
 A full disk is not held against the release. The updater needs 300 MB free
 in `/var/lib/fivenines-updater` for a download, and 20 MB and 100 inodes
 wherever the agent and the updater write, or it changes nothing (`failed` /
