@@ -552,7 +552,11 @@ def test_an_enrollment_that_times_out_is_asked_for_again(world, monkeypatch):
 def test_an_answer_to_enroll_without_its_secret_is_a_lost_one(world, http_status, body):
     world.stub.answer("enroll", {"http_status": http_status, "body": body}, times=1)
     assert world.run(61) == [(0, "enroll"), (60, "enroll"), (60, "collect")]
-    assert world.api.patches == [["tried_at"], ["tried_at"], ["api-url", "cluster_uid", "secret"]]
+    assert world.api.patches == [
+        ["tried_at"],
+        ["tried_at"],
+        ["api-url", "cluster_uid", "secret"],
+    ]
 
 
 def test_a_secret_that_cannot_be_kept_is_used_and_kept_later(world):
@@ -603,7 +607,10 @@ def test_a_secret_is_written_each_minute_whatever_the_wait(world):
     with pytest.raises(Done):
         world.loop._wait(begin, begin + DAY)
     assert world.api.held() == world.calls[-1][2]
-    assert world.api.patches[-2:] == [["tried_at"], ["api-url", "cluster_uid", "secret"]]
+    assert world.api.patches[-2:] == [
+        ["tried_at"],
+        ["api-url", "cluster_uid", "secret"],
+    ]
 
 
 def test_a_late_write_never_takes_the_place_of_a_secret_installed_since(world):
@@ -845,7 +852,9 @@ def test_a_secret_changed_right_before_a_write_is_written_at_once(world):
     world.api.before = label
     assert world.run(1) == [(0, "enroll"), (0, "collect")]
     assert world.api.held() == world.calls[-1][2]
-    assert world.api.patches == [["tried_at"]] * 2 + [["api-url", "cluster_uid", "secret"]]
+    assert world.api.patches == [["tried_at"]] * 2 + [
+        ["api-url", "cluster_uid", "secret"]
+    ]
     assert texts(world, "error") == []
 
 
@@ -2425,7 +2434,9 @@ def test_one_address_has_many_spellings(world, tmp_path, beside, same):
                 look()
 
 
-@pytest.mark.parametrize("given", ["https://[2001:DB8:0::1]", "https://[2001:db8::1]:443"])
+@pytest.mark.parametrize(
+    "given", ["https://[2001:DB8:0::1]", "https://[2001:db8::1]:443"]
+)
 def test_an_ipv6_address_has_many_spellings_too(given):
     assert settings.address(given) == "https://[2001:db8::1]:443"
 
@@ -2486,7 +2497,9 @@ def test_a_secret_of_another_server_stops_all(world, address, again):
     assert world.run(HOUR) == []
     [said] = set(texts(world, "error"))  # again each hour
     there = address or "a server it does not name (no field api-url)"
-    assert f"Secret fivenines-agent is for {there}, and" in said and world.stub.url in said
+    assert (
+        f"Secret fivenines-agent is for {there}, and" in said and world.stub.url in said
+    )
     # The two agree: it goes on by itself.
     new_key(world, OLD, world.stub.url)
     assert world.run(MINUTE + 1)[0][1] == "collect"
