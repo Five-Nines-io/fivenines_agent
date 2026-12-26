@@ -91,8 +91,9 @@ are the same.
 - **The agent's Secret names another server, or an address that cannot be read, or holds a secret without `api-url`**: the agent
   calls no server, with no credential, not even with a secret it had before, and stays alive. The mounted file says so, or the
   API's answer to a write. It logs both addresses and what to do, and looks again each minute.
-- **The key is another server's**: a person changed both, in one write. The agent sends nothing. After 2 minutes, in which the
-  file may be the one that is late, it ends, so that Kubernetes starts it again with the new address.
+- **The key of an agent that has no secret yet is another server's**: a person changed both, in one write. The agent sends
+  nothing. After 2 minutes, in which the file may be the one that is late, it ends, so that Kubernetes starts it again with the
+  new address. An agent that has a secret does not read the key, and goes on with its own server until it is started again.
 - **A person who gives the cluster a new secret** writes `secret` and `api-url` in one `patch`, as the agent does.
 
 - **Before it enrolls**, the agent tries a real write, under a key of its own in that Secret: an empty one would pass on a Secret
