@@ -1,6 +1,6 @@
 import threading
 import time
-from contextlib import ContextDecorator
+from contextlib import ContextDecorator, contextmanager
 from functools import wraps
 from fivenines_agent.env import dry_run, log_level
 
@@ -144,6 +144,10 @@ def write_line(line):
     starting at all. A line is best effort.
     """
     try:
+        held = getattr(_thread_local, 'held_lines', None)
+        if held is not None:
+            held.append(line)
+            return
         try:
             print(line)
         except UnicodeEncodeError:
@@ -160,6 +164,32 @@ def write_line(line):
         # pipe or stream) loses the line, never the agent: on a full
         # disk it must keep reporting, since that is the alert.
         pass  # nosec B110  # a line that cannot be written is dropped; there is nowhere to report it
+
+
+@contextmanager
+def lines_later():
+    """Write the lines this thread logs in the block once it is over: a stdout
+    nobody reads holds the thread that writes to it, and what the block still has
+    to do would never be done. In a block inside another, once the outer is."""
+    if getattr(_thread_local, 'held_lines', None) is not None:
+        yield
+        return
+    held = _thread_local.held_lines = []
+    try:
+        yield
+    finally:
+        _thread_local.held_lines = None
+        for line in held:
+            write_line(line)
+
+
+@contextmanager
+def lines_after(lock):
+    """Hold *lock*, and write the lines this thread logs meanwhile once it is
+    free: every other thread that wants it would else wait for ever too."""
+    with lines_later():
+        with lock:
+            yield
 
 
 def log(message, level='info'):

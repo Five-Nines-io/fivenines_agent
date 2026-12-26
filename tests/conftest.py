@@ -219,9 +219,11 @@ def _no_exit_deadline(request, monkeypatch):
     """Agent._cleanup arms a timer that ends the process with os._exit() a few
     seconds later, and exits with os._exit() at once when it abandoned a
     worker -- which a mock worker always looks like (#284). Every test that
-    calls _cleanup would otherwise kill the pytest run itself;
-    tests/test_shutdown.py tests both directly."""
+    calls _cleanup would otherwise kill the pytest run itself, and one that
+    calls setup_signals would leave it a thread that does so after a Ctrl-C;
+    tests/test_shutdown.py tests all three directly."""
     if request.module.__name__.endswith("test_shutdown"):
         return
     monkeypatch.setattr(shutdown_module, "arm_exit_deadline", MagicMock())
     monkeypatch.setattr(shutdown_module, "exit_now", MagicMock())
+    monkeypatch.setattr(shutdown_module, "watch_stop", MagicMock())

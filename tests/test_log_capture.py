@@ -144,6 +144,14 @@ def test_enqueue_sheds_capture_when_queue_full(tmp_path):
     assert c.evaluate(_cmd(), ALLOW) is not None
 
 
+def test_a_capture_given_up_for_a_stop_releases_its_slot(tmp_path):
+    q, c = SynchronizationQueue(maxsize=1), _coord(tmp_path)
+    cfg = {"logs": {"units": ALLOW}, "capture_logs": _cmd()}
+    assert evaluate_and_enqueue(c, q, cfg, stopping=lambda: True) is None
+    assert q.qsize() == 0
+    assert c.evaluate(_cmd(), ALLOW) is not None
+
+
 def test_load_error_when_state_path_is_dir(tmp_path):
     # An unreadable state path (a directory) degrades to no baseline, fires once.
     d = os.path.join(str(tmp_path), "as_dir")

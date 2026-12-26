@@ -1251,7 +1251,8 @@ def test_a_host_switched_off_forgets_its_targets():
     agent.node_exporters = MagicMock()
     agent.apt_state_worker = agent.update_request = None
     exit_event = MagicMock()
-    exit_event.is_set.side_effect = [False, True]
+    # Stopped while it waits for the next pass.
+    exit_event.is_set.side_effect = lambda: exit_event.wait.called
     with patch.object(agent, "_handle_sighup_refresh"), patch.object(
         agent, "_apply_config_driven_refresh"
     ), patch.object(agent, "_cleanup"), patch.object(

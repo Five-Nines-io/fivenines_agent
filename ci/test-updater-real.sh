@@ -569,6 +569,41 @@ check "the update's switch rewrote the copy with the new monitors" \
     "[ \"\$(pve_copy)\" = '10.10.10.21 10.10.10.22' ] && [ \"\$(stat -c '%U:%G %a' /etc/fivenines_agent)\" = 'fivenines:fivenines 750' ]"
 rm -rf /etc/pve
 
+# The supervisor's default schedule waits 5 seconds for the agent, then goes
+# away and leaves it running. A held agent (SIGSTOP) stands for a long round.
+# Not on systemd, whose stop sends SIGCONT too.
+if [ "$INIT" = openrc ]; then
+    held=$(sed -n 's/^pid=//p' /etc/fivenines_agent/progress)
+    # The first line of its own shutdown: one killed before that writes none.
+    said_goodbye() { grep -c 'fivenines agent shutting down' /var/log/fivenines-agent.log; }
+    goodbyes=$(said_goodbye)
+    kill -STOP "$held"
+    held_rc=$?
+    stop_started=$(date +%s)
+    (sleep 10; kill -CONT "$held") &
+    cont=$!
+    rc-service fivenines-agent stop
+    rc=$?
+    stop_took=$(($(date +%s) - stop_started))
+    wait "$cont"
+    cont_rc=$?
+    echo "    stopped in ${stop_took} s"
+    check "the agent was held, and let go while the stop waited" "[ $held_rc -eq 0 ] && [ $cont_rc -eq 0 ]"
+    # Far from the 60 seconds after which OpenRC kills it, and says 0 too.
+    check "OpenRC's stop waits for an agent that needs 10 seconds" "[ $rc -eq 0 ] && [ $stop_took -ge 9 ] && [ $stop_took -lt 40 ]"
+    check "the agent began its own shutdown, once" "[ \"\$(said_goodbye)\" -eq $((goodbyes + 1)) ]"
+    check "it leaves no agent running" "[ ! -e /proc/$held ]"
+    rc-service fivenines-agent start > /dev/null 2>&1
+    rc=$?
+    # A round of another process that lives, not the file's old or missing pid.
+    new_agent() {
+        new=$(sed -n 's/^pid=//p' /etc/fivenines_agent/progress)
+        case "$new" in '' | *[!0-9]* | "$held") return 1 ;; esac
+        [ -e "/proc/$new" ]
+    }
+    check "the agent starts again after it" "[ $rc -eq 0 ] && wait_for 60 new_agent"
+fi
+
 else
     echo "FAIL: steps 2-4 skipped, the install failed"
     FAIL=$((FAIL + 1))

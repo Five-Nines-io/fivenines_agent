@@ -1,6 +1,5 @@
 """A flag that a signal handler sets."""
 
-from contextlib import suppress
 from threading import Lock
 
 
@@ -18,11 +17,12 @@ class SignalFlag:
     Not queue.SimpleQueue: up to and including Python 3.12, a signal whose
     handler runs past the end of a get(timeout) makes that get wait for ever.
 
-    One thread waits at a time. A signal that comes in the instant between
-    Python's last look at the signals and the wait of the system itself is seen
-    when that wait ends, as with an Event: at most WATCHDOG_FEED_PERIOD later
-    in the agent's loop. On Windows no signal interrupts a wait, whichever is
-    used.
+    One thread waits at a time, and any thread may set it: the handlers do, and
+    so does shutdown.watch_stop's thread for a stop, which ends a wait the
+    handler comes too late for (a signal in the instant between Python's last
+    look at the signals and the wait of the system itself, or on Windows, where
+    no signal interrupts a wait before Python 3.14). Without that thread the
+    flag is seen when the wait ends, as with an Event.
     """
 
     def __init__(self):
@@ -35,9 +35,12 @@ class SignalFlag:
 
     def set(self):
         self._is_set = True
-        # Released already by a set() that no wait() has seen yet.
-        with suppress(RuntimeError):
+        try:
             self._held.release()
+        except Exception:
+            # Not the RuntimeError alone: without the memory to make it, another
+            # comes in its place, and the caller must know that the flag is set.
+            pass  # nosec B110  # released already, by a set() no wait() has seen
 
     def clear(self):
         # In this order: a signal in between leaves the flag set.

@@ -128,5 +128,3 @@ def test_dry_run_cleanup_skips_synchronizer(mock_dr):
     with pytest.raises(SystemExit) as exc_info:
         agent._cleanup()
     assert exc_info.value.code == 0
-    # The queue is cleared in cleanup even when there's no synchronizer.
-    agent.queue.clear.assert_called_once()

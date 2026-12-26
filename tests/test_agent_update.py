@@ -9,6 +9,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -90,7 +91,7 @@ def test_request_rewritten_only_when_its_content_changes(tmp_path, monkeypatch):
     monkeypatch.setattr(
         agent_update,
         "write_state_file",
-        lambda path, content: writes.append(content) or real(path, content),
+        lambda path, content, **kw: writes.append(content) or real(path, content, **kw),
     )
     for _ in range(3):
         req.apply(_config({"version": "1.25.0"}))
@@ -288,6 +289,175 @@ def test_a_failed_remove_is_logged_and_retried(tmp_path, monkeypatch, capsys):
 
 def test_a_request_removed_by_someone_else_is_fine(tmp_path):
     assert agent_update._remove(str(tmp_path / "gone")) is True
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_stopping_agent_removes_what_is_no_longer_asked_for_and_writes_nothing(
+    tmp_path, monkeypatch, known
+):
+    path = tmp_path / "update_request"
+    asked = {"enabled": False, "agent_update": {"version": "1.25.0"}}
+    assert _request(tmp_path).apply(asked) is True
+    stopping = []
+    request = agent_update.UpdateRequest(
+        "1.24.6", str(tmp_path), stopping=lambda: bool(stopping)
+    )
+    stopping.append(True)
+    if known:
+        assert request.apply(asked) is False
+    # A config never fetched says nothing, and the request still asked for stays.
+    for config in (None, {"enabled": None}, asked):
+        assert request.apply(config) is False
+        assert path.exists()
+
+    def refused(path):
+        raise PermissionError("no")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_update.os, "unlink", refused)
+        assert request.apply({"enabled": True}) is False
+    assert path.exists()
+    # Another version: the old request goes, the new one is the next agent's.
+    other = {"enabled": True, "agent_update": {"version": "1.26.0"}}
+    assert request.apply(other) is False
+    assert not path.exists()
+    assert request.apply(other) is False
+    assert os.listdir(tmp_path) == []
+    # What it removed it knows to be gone.
+    assert request.held() is None
+    stopping.clear()
+    assert request.apply(asked) is True
+
+
+def test_a_request_that_cannot_be_replaced_goes(tmp_path, monkeypatch, capsys):
+    """The old one, also when the new one finds no room."""
+    request = _request(tmp_path)
+    assert request.apply(_config({"version": "1.25.0"})) is True
+
+    def full(*_args):
+        raise OSError(errno.ENOSPC, "full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(state_file, "_create_temp", full)
+        assert request.apply(_config({"version": "1.26.0"})) is False
+    assert "cannot write" in capsys.readouterr().out
+    assert os.listdir(tmp_path) == []
+    assert request.apply(_config({"version": "1.26.0"})) is True
+
+
+def test_the_install_of_a_config_only_removes(tmp_path):
+    """The loop alone writes."""
+    request, path = _request(tmp_path), tmp_path / "update_request"
+    asked, other = _config({"version": "1.25.0"}), _config({"version": "1.26.0"})
+    request.withdraw(asked)
+    assert not path.exists()
+    assert request.apply(asked) is True
+    request.withdraw(asked)
+    assert path.read_bytes() == b"version=1.25.0\nretry=\n"
+    # Replaced: the old one goes with the install, the new one comes at the pass.
+    request.withdraw(other)
+    assert not path.exists()
+    assert request.apply(other) is True
+    assert request.apply(other) is False
+    assert path.read_bytes() == b"version=1.26.0\nretry=\n"
+
+
+def test_a_request_for_the_same_version_is_replaced_and_never_missing(
+    tmp_path, monkeypatch
+):
+    """Only its nonce changes, and it changes in one go."""
+    request, path = _request(tmp_path), tmp_path / "update_request"
+    again = _config({"version": "1.25.0", "retry": "b"})
+    request.apply(_config({"version": "1.25.0", "retry": "a"}))
+    request.withdraw(again)
+    assert path.read_bytes() == b"version=1.25.0\nretry=a\n"
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_update, "write_state_file", lambda *_a, **_k: False)
+        assert request.apply(again) is False
+    assert request.leftover and path.exists()
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_update, "_remove", MagicMock(side_effect=AssertionError))
+        assert request.apply(again) is True
+    assert path.read_bytes() == b"version=1.25.0\nretry=b\n"
+    assert not request.leftover
+    # Not what this agent writes, so for no version.
+    for odd in (b"", b"\xff", b"\nversion=1.25.0\n"):
+        path.write_bytes(odd)
+        _request(tmp_path).withdraw(again)
+        assert not path.exists()
+
+
+def test_a_request_goes_before_the_line_that_says_why(tmp_path, monkeypatch):
+    request = _request(tmp_path)
+    request.apply(_config({"version": "1.25.0"}))
+    monkeypatch.setattr(agent_update, "log", MagicMock(side_effect=MemoryError))
+    with pytest.raises(MemoryError):
+        request.withdraw(_config({"version": "odd"}))
+    assert os.listdir(tmp_path) == []
+
+
+# Value: protects=the request on disk is what the server asks for, whatever went
+# wrong the last time the file was changed; fails_when=what the agent remembers of the file
+# is set after a call that can fail, a log line included; why_new=found by a
+# review (#443); seam=each call of a change, and each return from one, as
+# sys.setprofile tells of them, raises once; no_claim=memory that never comes back.
+@pytest.mark.parametrize("back", [False, True], ids=["then none", "then the first"])
+@pytest.mark.parametrize("changed_to", [None, {"version": "1.26.0"}])
+@pytest.mark.parametrize("there", [None, {"version": "1.25.0"}])
+def test_after_a_change_that_fails_at_any_call_the_next_one_is_right(
+    tmp_path, there, changed_to, back
+):
+    path, failed_at, left = tmp_path / "update_request", 0, 0
+
+    def fail(_frame, _event, arg):
+        if arg is not sys.setprofile:
+            seen[0] += 1
+            if seen[0] == failed_at:
+                raise MemoryError
+
+    while True:
+        failed_at += 1
+        request, seen = _request(tmp_path), [0]
+        request.apply(_config(there))
+        sys.setprofile(fail)
+        try:
+            request.apply(_config(changed_to))
+        except MemoryError:
+            pass
+        finally:
+            sys.setprofile(None)
+        left += path.exists()
+        if back:
+            request.apply(_config(there))
+            assert path.exists() is (there is not None), failed_at
+        request.withdraw(_config())
+        assert not path.exists(), failed_at
+        if seen[0] < failed_at:
+            break
+    assert failed_at > (5 if there is changed_to else 20)
+    assert (left > 1) is (there is not changed_to)
+
+
+def test_a_request_is_read_once_and_one_that_cannot_be_read_is_there(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "update_request"
+    assert _request(tmp_path).held() is None
+    path.write_bytes(b"version=1.25.0\nretry=\n")
+    reads = []
+    read = agent_update._read_bounded
+    monkeypatch.setattr(
+        agent_update, "_read_bounded", lambda *a: reads.append(a) or read(*a)
+    )
+    request = _request(tmp_path)
+    assert request.held() == request.held() == "version=1.25.0\nretry=\n"
+    request.apply({"enabled": True, "agent_update": {"version": "1.25.0"}})
+    assert len(reads) == 1
+    path.write_bytes(b"\xff" * 10)
+    request = _request(tmp_path)
+    assert request.held() == ""
+    request.apply({"enabled": True})
+    assert not path.exists()
 
 
 # --- health records -------------------------------------------------------------
@@ -998,6 +1168,26 @@ def test_user_updater_looks_for_work_at_start_then_hourly(tmp_path, monkeypatch)
     clock.now += agent_update.USER_UPDATER_RECHECK
     assert updater.poll() is False
     assert len(starts) == 3
+
+
+def test_user_updater_starts_nothing_once_the_agent_stops(tmp_path, monkeypatch):
+    updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
+    updater._stopping = lambda: True
+    _journal(tmp_path, "phase=restarted\n")
+    log = tmp_path / "updater.log"
+    log.write_text("x" * (agent_update.USER_UPDATER_LOG_MAX + 1))
+    assert updater.poll(True) is False
+    assert updater.poll() is False
+    assert starts == []
+    # Nor is its log touched for nothing.
+    assert sorted(p.name for p in tmp_path.glob("updater.log*")) == ["updater.log"]
+
+
+def test_user_updater_asks_again_once_its_log_is_open(tmp_path, monkeypatch):
+    updater, clock, starts, _children = _user_updater(tmp_path, monkeypatch)
+    updater._stopping = (tmp_path / "updater.log").exists
+    assert updater.poll(True) is False
+    assert (tmp_path / "updater.log").exists() and starts == []
 
 
 def test_user_updater_retries_a_failed_start(tmp_path, monkeypatch):

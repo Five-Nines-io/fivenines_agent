@@ -66,10 +66,12 @@ def replace_file(
     temp_prefix=None,
     durable=False,
     keep_windows_acl=False,
+    unless=None,
 ):
     """Replace `path` with `data` (bytes) through a temp file; raises OSError
     (the previous file left as it was, the temp file removed) when the write
-    fails. See the module docstring."""
+    fails. See the module docstring. `unless` is asked right before the file is
+    replaced: when it answers true nothing is, and this returns False."""
     # Resolved: a directory made absolute lexically would let a `..`
     # after a symbolic link would put the temp file elsewhere than the kernel
     # resolves `path`, and os.replace would fail (or cross file systems).
@@ -93,6 +95,9 @@ def replace_file(
             if durable:
                 f.flush()
                 os.fsync(f.fileno())
+        if unless is not None and unless():
+            os.unlink(tmp_path)
+            return False
         os.replace(tmp_path, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -100,6 +105,7 @@ def replace_file(
         raise
     if durable:
         _sync_directory(directory)
+    return True
 
 
 def _create_temp(directory, path, temp_name, temp_prefix):

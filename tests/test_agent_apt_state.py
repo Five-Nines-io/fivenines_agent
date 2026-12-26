@@ -237,20 +237,19 @@ def test_a_host_switched_off_turns_the_worker_off():
     agent._telemetry = {}
     agent.apt_state_worker = MagicMock()
 
-    def get_config():
-        agent_module.exit_event.set()
-        return {"enabled": False, "apt": True}
-
-    agent.synchronizer.get_config.side_effect = get_config
+    agent.synchronizer.get_config.return_value = {"enabled": False, "apt": True}
+    # Stopped while it waits for the next pass.
+    exit_event = MagicMock()
+    exit_event.is_set.side_effect = lambda: exit_event.wait.called
     original = agent_module.systemd_watchdog
     try:
         agent_module.systemd_watchdog = None
-        agent_module.exit_event.clear()
-        with patch("fivenines_agent.agent.shutdown_mqtt"), pytest.raises(SystemExit):
+        with patch("fivenines_agent.agent.shutdown_mqtt"), patch.object(
+            agent_module, "exit_event", exit_event
+        ), pytest.raises(SystemExit):
             agent.run()
     finally:
         agent_module.systemd_watchdog = original
-        agent_module.exit_event.clear()
     agent.apt_state_worker.update.assert_called_once_with({}, False)
 
 

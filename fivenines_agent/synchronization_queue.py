@@ -31,9 +31,18 @@ class SynchronizationQueue(Queue):
         with self.mutex:
             return sum(len(getattr(data, "body", b"")) for data in self.queue)
 
-    def clear(self):
+    def keep_newest(self):
+        """For the shutdown: drop the backlog, keep the newest payload: the last
+        round's. A config request that waits, behind it too, is of no use any
+        more and goes. No `settled` is called for what goes: nothing follows
+        it."""
         with self.mutex:
-            self.queue.clear()
-            self.unfinished_tasks = 0
-            self.not_full.notify()
-            self.all_tasks_done.notify_all()
+            newest = None
+            while self.queue:
+                data = self.queue.popleft()
+                self.unfinished_tasks -= 1
+                if hasattr(data, "body"):
+                    newest = data
+            if newest is not None:
+                self.queue.append(newest)
+                self.unfinished_tasks += 1

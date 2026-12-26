@@ -60,6 +60,25 @@ def test_setup_signals_registers_sighup_when_available():
     assert fake.signal.call_count == 3
 
 
+def test_the_stop_is_watched_before_the_handlers_are_there(fresh_events):
+    """In this order: a SIGTERM in between ends the process by its default
+    action. With the handlers first, it would be seen by them alone."""
+    order = []
+    agent_module.shutdown.watch_stop.side_effect = order.append
+    fake = SimpleNamespace(
+        SIGTERM=1, SIGINT=2, signal=lambda signum, handler: order.append(signum)
+    )
+    with patch("fivenines_agent.agent.signal", fake):
+        setup_signals()
+    assert order == [fresh_events.exit, 1, 2]
+
+
+def test_a_dry_run_has_no_limit_to_its_stop(monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "true")
+    _run_setup_signals()
+    agent_module.shutdown.watch_stop.assert_not_called()
+
+
 # --- the registered handlers ---
 
 

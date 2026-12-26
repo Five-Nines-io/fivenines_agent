@@ -249,9 +249,7 @@ def test_each_field_of_one_answer_is_installed_on_its_own(monkeypatch):
     sync._discard_conn()
     monkeypatch.setattr(sync, "get_conn", lambda: failing)
     waits = []
-    monkeypatch.setattr(
-        sync._stop_event, "wait", lambda timeout=None: waits.append(timeout)
-    )
+    monkeypatch.setattr(sync, "_rest", lambda timeout=None: waits.append(timeout))
     with patch.object(synchronizer_module, "log"):
         assert sync._post("/collect", {"x": 1}) is None
     assert failing.request.call_count == 2
@@ -378,7 +376,7 @@ def _ladder(monkeypatch, options, attempt_takes, fail=True):
         return False
 
     monkeypatch.setattr(sync, "get_conn", get_conn)
-    monkeypatch.setattr(sync._stop_event, "wait", wait)
+    monkeypatch.setattr(sync, "_rest", wait)
     with patch.object(synchronizer_module, "log"):
         result = sync._post("/collect", {"x": 1})
     assert (result is None) == fail
@@ -524,7 +522,7 @@ def test_a_stale_connection_rebuild_respects_the_budget(monkeypatch):
         return False
 
     monkeypatch.setattr(sync, "get_conn", get_conn)
-    monkeypatch.setattr(sync._stop_event, "wait", wait)
+    monkeypatch.setattr(sync, "_rest", wait)
     with patch.object(synchronizer_module, "log"):
         assert sync._post("/collect", {"x": 1}) is None
     # 0: a 500 after 20s keeps the connection; sleep 10 -> 30: the reused
@@ -576,7 +574,7 @@ def test_a_slow_log_line_does_not_stretch_the_ladder(monkeypatch):
         clock.now += 0.5
 
     monkeypatch.setattr(sync, "get_conn", get_conn)
-    monkeypatch.setattr(sync._stop_event, "wait", wait)
+    monkeypatch.setattr(sync, "_rest", wait)
     monkeypatch.setattr(synchronizer_module, "log", slow_log)
     t0 = clock.now
     assert sync._post("/collect", {"x": 1}) is None
@@ -608,7 +606,7 @@ def test_the_retry_line_names_the_wait_made(monkeypatch):
         return False
 
     monkeypatch.setattr(sync, "get_conn", get_conn)
-    monkeypatch.setattr(sync._stop_event, "wait", wait)
+    monkeypatch.setattr(sync, "_rest", wait)
     with patch.object(synchronizer_module, "log") as mock_log:
         assert sync._post("/collect", {"x": 1}) is None
     said = [
