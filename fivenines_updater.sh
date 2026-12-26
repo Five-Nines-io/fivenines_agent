@@ -2436,34 +2436,29 @@ check_artifact() {
 }
 
 # Runs the new binary ($2 and its arguments) as the agent account, at most
-# SMOKE_TIMEOUT seconds; what it prints goes to the file $1. CHECK_ENDED says
-# how it went: the binary's exit status, "cut" when our timer ended it, empty
-# when nothing ran (the change of account failed). The shell around the binary
-# says so itself, on an output the binary does not have: no clock, and not
-# the status of `timeout`, which a command can exit with too. A binary that is
-# cut gets a KILL, so that none stays behind, whatever it does with a TERM.
+# SMOKE_TIMEOUT seconds; what it prints goes to the file $1. CHECK_ENDED is its
+# exit status, empty when it gave none: our timer cut it, or it never ran (a
+# change of account that fails). The shell around the binary says that status
+# itself, on an output the binary does not have: no clock, and not the status
+# of `timeout`, which a command can exit with too. A binary that is cut gets a
+# KILL, whatever it does with a TERM; neither check starts another process.
 run_check() {
     rc_output="$1"
     shift
     # shellcheck disable=SC2016 # expanded by the shell around the binary
-    rc_words=$(as_agent timeout "$SMOKE_TIMEOUT" sh -c '
+    CHECK_ENDED=$(as_agent timeout "$SMOKE_TIMEOUT" sh -c '
         trap "kill -KILL \"\$p\" 2> /dev/null; exit 1" TERM
-        echo started
         "$@" >&2 2> /dev/null &
         p=$!
         wait "$p"
         echo "ended $?"
-    ' sh "$@" 2> "$rc_output")
-    CHECK_ENDED=$(printf '%s\n' "$rc_words" | sed -n 's/^ended \([0-9]*\)$/\1/p')
-    if [ -z "$CHECK_ENDED" ] && printf '%s\n' "$rc_words" | grep -qx started; then
-        CHECK_ENDED="cut"
-    fi
+    ' sh "$@" 2> "$rc_output" | sed -n 's/^ended \([0-9]*\)$/\1/p')
 }
 
-# The new binary's check $1 did not end within SMOKE_TIMEOUT: a busy host's
-# doing, not the release's. Tried again after a doubling wait.
+# The new binary's check $1 gave no exit status: the host's doing (too busy, or
+# no change of account), not the release's. Tried again after a doubling wait.
 check_timed_out() {
-    log "the new binary's ${1} did not end within ${SMOKE_TIMEOUT} seconds"
+    log "the new binary's ${1} gave no answer (${SMOKE_TIMEOUT} seconds allowed)"
     FAIL_RESULT=refused
     FAIL_REASON=check_timeout
 }
@@ -2551,7 +2546,7 @@ stage_tarball() {
     # The version the binary itself prints, as the agent account: it binds
     # the release to the binary (D5).
     run_check "${st_staging}/.output" "$st_bin" --version
-    if [ "$CHECK_ENDED" = "cut" ]; then
+    if [ -z "$CHECK_ENDED" ]; then
         rm -rf "${st_staging:?}"
         check_timed_out --version
         return 1
@@ -2564,8 +2559,8 @@ stage_tarball() {
     # A binary that does not print the target's version is the release's
     # fault (FAIL_BINARY: into the failed set), unlike a mirror's VERSION.
     if ! valid_version "$st_version"; then
-        # No version at all may be the host (as_agent): retried after the
-        # backoff, not held against the release.
+        # No version at all may be the host (no memory left): retried after
+        # the backoff, not held against the release.
         rm -rf "${st_staging:?}"
         log "the new binary does not print its version"
         FAIL_RESULT=refused
@@ -2595,7 +2590,7 @@ stage_tarball() {
     st_modules=$(tr ' ' '\n' < "$st_list" | grep -Ex '[A-Za-z_][A-Za-z0-9_.]{0,99}' | head -n 32 | tr '\n' ' ')
     # shellcheck disable=SC2086 # a list of module names, checked above
     run_check /dev/null "$st_bin" --check-imports $st_modules
-    if [ "$CHECK_ENDED" = "cut" ]; then
+    if [ -z "$CHECK_ENDED" ]; then
         rm -rf "${st_staging:?}"
         check_timed_out --check-imports
         return 1

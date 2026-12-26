@@ -484,14 +484,14 @@ for case in "1.30.11 --version" "1.30.12 --check-imports"; do
     set -- $case
     request "$1"
     run_updater
-    check "$1, whose $2 never ends: check_timeout, not in the failed set" "live_is 1.30.1 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused check_timeout' ] && grep -q 'binary.s $2 did not end within 5 seconds' '$RUN_LOG' && ! grep -q '^$1 ' '$INST/updater/failed'"
+    check "$1, whose $2 never ends: check_timeout, not in the failed set" "live_is 1.30.1 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused check_timeout' ] && grep -q 'binary.s $2 gave no answer (5 seconds allowed)' '$RUN_LOG' && ! grep -q '^$1 ' '$INST/updater/failed'"
     check "$1 waits an hour" "waits_seconds $1 3600"
 done
 run_updater
-check "within its wait it is not tried" "! grep -q 'did not end within' '$RUN_LOG'"
+check "within its wait it is not tried" "! grep -q 'gave no answer' '$RUN_LOG'"
 sed -i 's/^1.30.12 [0-9]*/1.30.12 0/' "$INST/updater/backoff"
 run_updater
-check "past its wait it is tried again by itself, then waits twice as long" "live_is 1.30.1 && grep -q 'did not end within' '$RUN_LOG' && waits_seconds 1.30.12 7200"
+check "past its wait it is tried again by itself, then waits twice as long" "live_is 1.30.1 && grep -q 'gave no answer' '$RUN_LOG' && waits_seconds 1.30.12 7200"
 sed -i 's/^SMOKE_TIMEOUT=.*/SMOKE_TIMEOUT=20/' "$INST/fivenines_updater.sh"
 rm -f "$CFG/update_request"
 

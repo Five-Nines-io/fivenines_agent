@@ -1,6 +1,6 @@
 #!/bin/sh
-# run_check of the updater named as $1: how a check of the new binary went, by
-# the word of the shell around it. With this machine's own sh and timeout
+# run_check of the updater named as $1: the exit status of a check of the new
+# binary, by the word of the shell around it, or none. With this machine's own sh and timeout
 # (coreutils' or BusyBox's): ci/test-updater.sh runs it on each image, and
 # tests/test_updater_reasons.py where the tests run. About 10 seconds.
 set -u
@@ -19,21 +19,25 @@ grep -q '^run_check() {$' "$WORK/run_check.sh" || {
 # shellcheck disable=SC1091 # made above
 . "$WORK/run_check.sh"
 
-# The change of account: made, or refused before anything runs.
+# The change of account: made, refused before anything runs, or so slow that
+# the time is over before the shell around the binary begins.
 ACCOUNT=ok
 # shellcheck disable=SC2317,SC2329 # run_check calls it
 as_agent() {
-    [ "$ACCOUNT" = ok ] || return 1
-    "$@" < /dev/null
+    case "$ACCOUNT" in
+        ok) "$@" < /dev/null ;;
+        slow) "$1" "$2" sleep 1000 < /dev/null ;;
+        *) return 1 ;;
+    esac
 }
 
-# expect NAME WORD COMMAND...: CHECK_ENDED reads WORD, and the command, which
+# expect NAME STATUS COMMAND...: CHECK_ENDED reads STATUS, and the command, which
 # writes its PID to $PID_FILE, runs no more.
 PID_FILE="$WORK/pid"
 export PID_FILE
 expect() {
     ex_name="$1"
-    ex_word="$2"
+    ex_status="$2"
     shift 2
     rm -f "$PID_FILE"
     run_check "$WORK/output" sh -c "$@"
@@ -50,10 +54,10 @@ expect() {
             sleep 0.2
         done
     fi
-    if [ "$CHECK_ENDED" = "$ex_word" ] && [ "$ex_left" = no ]; then
-        echo "PASS: $ex_name: '$ex_word'"
+    if [ "$CHECK_ENDED" = "$ex_status" ] && [ "$ex_left" = no ]; then
+        echo "PASS: $ex_name: '$ex_status'"
     else
-        echo "FAIL: $ex_name: '$CHECK_ENDED', not '$ex_word' (still running: $ex_left)"
+        echo "FAIL: $ex_name: '$CHECK_ENDED', not '$ex_status' (still running: $ex_left)"
         FAILED=1
     fi
 }
@@ -76,11 +80,14 @@ expect() {
     expect "the change of account fails" "" 'exit 0'
     ACCOUNT=ok
     SMOKE_TIMEOUT=1
-    expect "never ends" cut 'echo $$ > "$PID_FILE"; exec sleep 1000'
-    expect "never ends, and exits 0 on a TERM" cut \
+    ACCOUNT=slow
+    expect "the time is over before the shell begins" "" 'exit 0'
+    ACCOUNT=ok
+    expect "never ends" "" 'echo $$ > "$PID_FILE"; exec sleep 1000'
+    expect "never ends, and exits 0 on a TERM" "" \
         'trap "exit 0" TERM; echo $$ > "$PID_FILE"; while :; do sleep 0.1; done'
-    expect "never ends, whatever the TERM" cut 'trap "" TERM; echo $$ > "$PID_FILE"; exec sleep 1000'
-    expect "never ends, and prints our words" cut \
+    expect "never ends, whatever the TERM" "" 'trap "" TERM; echo $$ > "$PID_FILE"; exec sleep 1000'
+    expect "never ends, and prints our words" "" \
         'echo "ended 0"; echo "ended 0" >&2; echo $$ > "$PID_FILE"; exec sleep 1000'
 }
 exit "$FAILED"

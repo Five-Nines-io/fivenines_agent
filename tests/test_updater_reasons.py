@@ -76,10 +76,11 @@ def test_a_check_out_of_time_never_enters_the_failed_set():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the shell's function")
-def test_only_our_timer_makes_a_check_out_of_time():
+def test_only_the_binary_s_own_exit_status_is_held_against_it():
     # Value: protects=a check that ends by itself, whatever its status, never
-    # reading as out of time; fails_when=timeout's exit status or a clock
-    # decides, the binary can say the words, or a cut leaves it running;
+    # reading as out of time, and one without an exit status never as a failed
+    # one; fails_when=timeout's exit status or a clock decides, the binary can
+    # say the word, or a cut leaves it running;
     # seam=none; no_claim=BusyBox, which ci/test-updater.sh proves
     ran = subprocess.run(
         [
@@ -92,7 +93,7 @@ def test_only_our_timer_makes_a_check_out_of_time():
         timeout=100,
     )
     assert ran.returncode == 0, ran.stdout + ran.stderr
-    assert ran.stdout.count("PASS: ") == 11 and "FAIL" not in ran.stdout
+    assert ran.stdout.count("PASS: ") == 12 and "FAIL" not in ran.stdout
 
 
 def test_every_reason_the_updater_writes_is_in_the_contract():
