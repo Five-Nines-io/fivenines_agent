@@ -13,6 +13,7 @@ import sys
 import time
 from email.utils import formatdate
 from unittest import mock
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -380,6 +381,99 @@ def test_identity_of_ipv6_and_ports():
     assert ident.host == "2001:db8::1"
     assert ident.key_string == "[2001:db8::1]:8080/debian/dists/bookworm"
     assert ident.check_base == "http://[2001:db8::1]:8080/debian/dists/bookworm/"
+
+
+@pytest.mark.parametrize(
+    "release,sent",
+    [
+        ("bookworm-security", "bookworm-security"),
+        ("x" * 63, "x" * 63),
+        ("x" * 64, "(%s)" % hashlib.sha256(b"x" * 64).hexdigest()[:8]),
+        ("x" * 70, "(%s)" % hashlib.sha256(b"x" * 64).hexdigest()[:8]),
+        ("t" * 70 + "/", "(3a33722b)"),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_suite_label(release, sent):
+    assert apt_state.suite_label(release) == sent
+
+
+@pytest.mark.parametrize(
+    "component,sent",
+    [
+        ("x" * 63, "x" * 63),
+        ("x" * 64, None),
+        ("x" * 65, None),
+        ("x" * 64 + "/x", None),
+        ("x" * 300, None),
+        ("updates/main", "updates/main"),
+    ],
+)
+def test_a_component_is_under_64_characters_whole(component, sent):
+    assert apt_state.component_label(component) == sent
+
+
+def test_a_long_host_is_sent_whole():
+    host = ".".join(["mirror"] * 12) + ".example.test"
+    assert len(host) > 64
+    split = urlsplit(f"https://{host}/debian")
+    assert apt_state.host_label(split) == host
+
+
+def _labels():
+    fixtures = os.path.join(os.path.dirname(__file__), "fixtures", "dnf_state")
+    with open(os.path.join(fixtures, "repository_labels.json")) as f:
+        return json.load(f)
+
+
+def test_the_known_folders_are_the_table_s():
+    """The server reads a copy of this table, and holds its own list to it."""
+    assert sorted(apt_state.PLAIN_FOLDERS) == _labels()["plain_folders"]
+    assert sorted(apt_state._RELEASES) == _labels()["releases"]
+
+
+@pytest.mark.parametrize("case", _labels()["folders"], ids=lambda case: case["folder"])
+def test_a_folder_is_sent_when_it_is_known_and_never_on_its_look(case):
+    assert apt_state.suite_label(case["folder"]) == case["sent"]
+
+
+def test_the_known_schemes_are_the_table_s():
+    assert sorted(apt_state.SCHEMES) == _labels()["schemes"]
+    for scheme in _labels()["schemes"]:
+        assert apt_state.scheme_label(scheme.upper()) == scheme
+    for other in ("team", "https ", "http+https", "", None):
+        assert apt_state.scheme_label(other) is None
+
+
+@pytest.mark.parametrize("case", _labels()["hosts"], ids=lambda case: case["host"])
+def test_a_host_is_made_as_one(case):
+    assert apt_state.is_host(case["host"]) is case["kept"]
+
+
+@pytest.mark.parametrize("case", _labels()["words"], ids=lambda case: case["word"])
+def test_a_suite_and_a_component_are_words(case):
+    word = case["word"]
+    mark = f"({hashlib.sha256(word.encode()).hexdigest()[:8]})"
+    assert apt_state.component_label(word) == (word if case["kept"] else None)
+    assert apt_state.suite_label(word) == (word if case["kept"] else mark)
+    assert apt_state.component_label("") is None
+    assert apt_state.component_label(None) is None
+
+
+def test_identity_of_an_address_it_cannot_read():
+    """Named by its scheme, and by nothing when that is not one we know; its key is
+    still its own."""
+    for repo, suite, host in (
+        ("https://team/x@repo/debian/", "dists/sid/", "https"),
+        ("https://team/debian/", "dists/x@repo/debian/sid/", "https"),
+        ("https://repo/debian/", "dists/a:b/", "repo"),
+        ("team+x://re%2fpo/debian/", "dists/sid/", None),
+        ("team+file:/srv/debian/", "dists/sid/", None),
+    ):
+        ident = apt_state.repository_identity(repo, repo + suite)
+        assert ident.host == host
+        assert len(ident.key) == 64
 
 
 def test_identity_of_a_flat_repository():
@@ -1059,6 +1153,47 @@ def test_read_once_maps_policy_sources_to_repository_keys(root, monkeypatch):
     }
 
 
+def test_read_once_sends_a_flat_repository_s_folder_as_a_mark(root):
+    base = "https://packages.example.test/team/el9/"
+    prefix = LISTS + "packages.example.test_team_el9_"
+    norel = target(
+        base,
+        "Packages",
+        "https://packages.example.test/",
+        prefix + "Packages",
+        Release="team/el9/",
+        Component=None,
+    )
+    state = read(root, "", norel)
+    assert [m["dist"] for m in state.targets_without_index] == ["(a6130c7f)"]
+    put(root, prefix + "InRelease", SIGNED)
+    assert [s["dist"] for s in read(root, "", norel).suites] == ["(a6130c7f)"]
+
+
+def test_read_once_folds_the_targets_whose_components_are_not_sent(root):
+    # A row says a component or null. Two of them left out say the same thing of
+    # one repository, and the server is told once.
+    base = "https://packages.example.test/apt/dists/stable/"
+    repo = "https://packages.example.test/apt/"
+    prefix = LISTS + "packages.example.test_apt_dists_stable_"
+    norel = "\n".join(
+        target(
+            base,
+            component + "/binary-amd64/Packages",
+            repo,
+            prefix + component.replace("/", "_") + "_binary-amd64_Packages",
+            Release="stable",
+            Component=component,
+        )
+        for component in ["team/a", "team/b", "main"]
+    )
+    rows = read(root, "", norel).targets_without_index
+    assert [(m["dist"], m["component"]) for m in rows] == [
+        ("stable", None),
+        ("stable", "main"),
+    ]
+
+
 def test_read_once_never_fetched_suite_lists_every_target(root, monkeypatch):
     monkeypatch.setattr(apt_state, "_running_release", lambda: "x")
     repo = "https://enterprise.proxmox.com/debian/pve/"
@@ -1204,6 +1339,26 @@ def test_read_once_merges_http_and_https(root, monkeypatch):
     state = read(root, rel, "\n".join(records))
     assert state.suites[0]["scheme"] == "https"
     assert state.check_targets[0]["url"].startswith("https://")
+
+
+def test_the_rows_of_an_address_it_cannot_read(root):
+    """A scheme and a component that are not of the forms we know leave neither in the
+    suite's row nor in the row of a target without its index."""
+    repo = "team+x://repo.example.net/debian/"
+    prefix = f"{LISTS}repo.example.net_debian_dists_bookworm_"
+    odd = target(
+        repo + "dists/bookworm/",
+        "main/binary-amd64/Packages",
+        repo,
+        f"{prefix}main_binary-amd64_Packages",
+        Component="https://team@repo/debian",
+    )
+    missing = read(root, "", odd).targets_without_index
+    assert [(m["scheme"], m["component"]) for m in missing] == [(None, None)]
+    put(root, prefix + "Release", "Origin: X\n")
+    suite = read(root, "", odd).suites[0]
+    assert (suite["host"], suite["scheme"]) == ("repo.example.net", None)
+    assert suite["components"] == []
 
 
 def test_read_once_caps(root, monkeypatch):
@@ -1464,6 +1619,7 @@ def test_check_result_has_every_key():
         "reason": None,
         "detail": None,
     }
+    assert apt_state._check_result("skipped", "team")["scheme"] is None
 
 
 @pytest.mark.parametrize(

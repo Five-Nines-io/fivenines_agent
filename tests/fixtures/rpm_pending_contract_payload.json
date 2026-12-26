@@ -38,7 +38,7 @@
    "about": "Rocky Linux 8.10 (dnf 4.7.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `full` round: DNF.3's two repositories that cannot load under -C (deadprobe answering 404, nocacheprobe never cached) and fivenines-probe-old installed, which the repository's fivenines-probe-new obsoletes: upgrade and policy read complete false (a skipped repository's packages are not seen), so policy carries no `no_repository`, and fivenines-probe-old has no candidate. dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null. Real Rocky updates pending, one row with more than 8 advisories: its list is capped at 8, upgrade.truncated.advisories true.",
    "inputs": "tests/fixtures/dnf_state/rocky8_step2/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "2e8d9245fa95b6bca258ab9e1e1e4e1ae404740233c8d25e3283fe60c2667f73",
+    "hash": "a4b0711285cbe79971f574719a69dedb1f0c93de7939082594c5b257be4f818c",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -84,7 +84,7 @@
      },
      {
       "key": "44562adaa9f5bf4fad5025dd1a4c247f7cc08cb233e771adb80bdd78a4e9b324",
-      "id": "deadprobe",
+      "id": "(44562ada)",
       "name": "Probe dead repository",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -118,7 +118,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -135,7 +135,7 @@
      },
      {
       "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-      "id": "nocacheprobe",
+      "id": "(a8230a61)",
       "name": "Probe never cached",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -3411,7 +3411,7 @@
    "about": "Rocky Linux 8.10 (dnf 4.7.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null. Real Rocky updates pending, one row with more than 8 advisories: its list is capped at 8, upgrade.truncated.advisories true.",
    "inputs": "tests/fixtures/dnf_state/rocky8_step2_clean/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "51fabbebb2374c528e5a81080179e69b4dcbef2afa0f87725af39990143c9071",
+    "hash": "e1dd242ccc997190e20b534483e774aa0e948f97adb7eb5bba3fec59b5339dcc",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -3474,7 +3474,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -6904,7 +6904,7 @@
    "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `full` round: DNF.3's two repositories that cannot load under -C (deadprobe answering 404, nocacheprobe never cached) and fivenines-probe-old installed, which the repository's fivenines-probe-new obsoletes: upgrade and policy read complete false (a skipped repository's packages are not seen), so policy carries no `no_repository`, and fivenines-probe-old has no candidate. dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
    "inputs": "tests/fixtures/dnf_state/rocky9_step2/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "64e8de875e98fc36652da85c9dbbe4d200dbee765db0d74a6289c57ff673955e",
+    "hash": "9af94f003caffa530a2ef551008ef471f6c70446ccdd53620dd78801152c9cfa",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -6950,7 +6950,7 @@
      },
      {
       "key": "44562adaa9f5bf4fad5025dd1a4c247f7cc08cb233e771adb80bdd78a4e9b324",
-      "id": "deadprobe",
+      "id": "(44562ada)",
       "name": "Probe dead repository",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -6984,7 +6984,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -7001,7 +7001,7 @@
      },
      {
       "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-      "id": "nocacheprobe",
+      "id": "(a8230a61)",
       "name": "Probe never cached",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -8720,7 +8720,7 @@
    "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
    "inputs": "tests/fixtures/dnf_state/rocky9_step2_clean/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "a170172a668ab866c99bd5b2c5c3e1a4591edc02f320f6d8d38ca0ac9c9a1a45",
+    "hash": "f78a6ae30938200db86be4f8766b1314928e7761f0bbeebe87b08e3a1acc1613",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -8783,7 +8783,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -10655,7 +10655,7 @@
    "about": "CentOS Stream 10 (dnf 4.20.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `full` round: DNF.3's two repositories that cannot load under -C (deadprobe answering 404, nocacheprobe never cached) and fivenines-probe-old installed, which the repository's fivenines-probe-new obsoletes: upgrade and policy read complete false (a skipped repository's packages are not seen), so policy carries no `no_repository`, and fivenines-probe-old has no candidate. dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
    "inputs": "tests/fixtures/dnf_state/stream10_step2/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "46118eb57bcba422e9c7d2647d022f367bd3317d8d1c470914b18d80bc0bc213",
+    "hash": "a10a51223779bc0163e9c87b77746802587fcedf96889555a742ddf8c77c80ee",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -10701,7 +10701,7 @@
      },
      {
       "key": "44562adaa9f5bf4fad5025dd1a4c247f7cc08cb233e771adb80bdd78a4e9b324",
-      "id": "deadprobe",
+      "id": "(44562ada)",
       "name": "Probe dead repository",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -10735,7 +10735,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -10752,7 +10752,7 @@
      },
      {
       "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-      "id": "nocacheprobe",
+      "id": "(a8230a61)",
       "name": "Probe never cached",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -11932,7 +11932,7 @@
    "about": "CentOS Stream 10 (dnf 4.20.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
    "inputs": "tests/fixtures/dnf_state/stream10_step2_clean/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "904b8646b89461c6259c8c4d56f42adc0dc215300d2d2594e16daab6e0a6b5b9",
+    "hash": "2677da259fd32bebd476a33a396afd9cb03d33107025c7ab7df6d50036d5eae3",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -11995,7 +11995,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -13302,7 +13302,7 @@
    "about": "Amazon Linux 2023 (dnf 4.14.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `full` round: DNF.3's two repositories that cannot load under -C (deadprobe answering 404, nocacheprobe never cached) and fivenines-probe-old installed, which the repository's fivenines-probe-new obsoletes: upgrade and policy read complete false (a skipped repository's packages are not seen), so policy carries no `no_repository`, and fivenines-probe-old has no candidate. dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
    "inputs": "tests/fixtures/dnf_state/al2023_step2/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "0c5ffc75d1657ff55246720e8efb1b56f21fa2cfe8df637e5257283066f70321",
+    "hash": "acb5b93f7c6151948edf5445761abd32141b740ceb77dded328d65598d4437ac",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -13331,7 +13331,7 @@
      },
      {
       "key": "44562adaa9f5bf4fad5025dd1a4c247f7cc08cb233e771adb80bdd78a4e9b324",
-      "id": "deadprobe",
+      "id": "(44562ada)",
       "name": "Probe dead repository",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -13348,7 +13348,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -13365,7 +13365,7 @@
      },
      {
       "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-      "id": "nocacheprobe",
+      "id": "(a8230a61)",
       "name": "Probe never cached",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -14542,7 +14542,7 @@
    "about": "Amazon Linux 2023 (dnf 4.14.0). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf 4 withholds fivenines-probe-both under both an exclude and the lock: withheld_by `unknown`. dnf 4 prints a severity for security advisories only (`Important/Sec.`), so 0003 and 0004 read severity null.",
    "inputs": "tests/fixtures/dnf_state/al2023_step2_clean/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "695a247ef95afd05fb46029e9bd166c3290d6f706923de68753f5e9625d910b7",
+    "hash": "374826be750bfbd7050cbf29dc96a782b042e71a2c93bd576ab42e5e7d33a049",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -14571,7 +14571,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -15874,7 +15874,7 @@
    "about": "Fedora 45 (dnf5: check-upgrade --json, list --obsoletes --json, advisory list --json --updates, list --extras --json, the lifted reads with --setopt=disable_excludes=*). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `full` round: DNF.3's two repositories that cannot load under -C (deadprobe answering 404, nocacheprobe never cached) and fivenines-probe-old installed, which the repository's fivenines-probe-new obsoletes: upgrade and policy read complete false (a skipped repository's packages are not seen), so policy carries no `no_repository`, and fivenines-probe-old has no candidate. dnf5 refused to lock fivenines-probe-both (an excluded package is not found), so it is withheld by `exclude` alone; dnf5 lists the locked fivenines-probe-locked as an extra package, and a row of list --extras that a step 1 pattern matches reads no_repository null with a null candidate (unknown, never true). dnf5 prints the severity of every advisory that has one; dnf 4's updateinfo list prints one for security advisories only. The lifted list --obsoletes --json was recorded afterwards, by the same setup run again on fedora:45 (dnf5 5.4.6.0): its plain answer the same bytes as this round's, the lifted one the same bytes again.",
    "inputs": "tests/fixtures/dnf_state/fedora_step2/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "bcf48be7e1b9ebda174ad035d83f3d341a9ef5b7a35fe4b4cc854d2c8ce0fa6e",
+    "hash": "788ef202923556df55bbd69b265fa15adccf949a3f9411c5dd4e4ac5298d7538",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 5,
@@ -15886,7 +15886,7 @@
     "repositories": [
      {
       "key": "44562adaa9f5bf4fad5025dd1a4c247f7cc08cb233e771adb80bdd78a4e9b324",
-      "id": "deadprobe",
+      "id": "(44562ada)",
       "name": "Probe dead repository",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -15920,7 +15920,7 @@
      },
      {
       "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
-      "id": "fedora-cisco-openh264",
+      "id": "(6b75b484)",
       "name": "Fedora 45 openh264 (From Cisco) - x86_64",
       "host": "mirrors.fedoraproject.org",
       "scheme": "https",
@@ -15937,7 +15937,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -15954,7 +15954,7 @@
      },
      {
       "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-      "id": "nocacheprobe",
+      "id": "(a8230a61)",
       "name": "Probe never cached",
       "host": "dl.rockylinux.org",
       "scheme": "https",
@@ -17909,7 +17909,7 @@
    "about": "Fedora 45 (dnf5: check-upgrade --json, list --obsoletes --json, advisory list --json --updates, list --extras --json, the lifted reads with --setopt=disable_excludes=*). Set up as root on top of the image (one refresh, dnf makecache): a local file:// repository, fivenines-probe, with an updateinfo (PROBE-2026:0001 security Important, 0002 bugfix with no severity, 0003 enhancement Moderate, 0004 newpackage Low); installed at 1.0-1 with 2.0-1 offered: a package whose name is long enough to wrap dnf 4's columns (0001 and 0002), one at epoch 2 (0003), one excluded by [main]'s `fivenines-probe-excluded*` (0004), one version-locked, one both excluded and locked; fivenines-probe-kernel made installonly with 1.0-1 and 2.0-1 installed (2.0-1 last) and 3.0-1 offered; fivenines-probe-extra installed from no repository. The `clean` round, the same machine right after: the two repositories' .repo file removed and fivenines-probe-old erased, so both sections read complete: fivenines-probe-extra reads no_repository true and every other row false, and a row check-update does not list reads its installed version as its candidate (dnf5's locked row aside, below). dnf5 refused to lock fivenines-probe-both (an excluded package is not found), so it is withheld by `exclude` alone; dnf5 lists the locked fivenines-probe-locked as an extra package, and a row of list --extras that a step 1 pattern matches reads no_repository null with a null candidate (unknown, never true). dnf5 prints the severity of every advisory that has one; dnf 4's updateinfo list prints one for security advisories only. The lifted list --obsoletes --json was recorded afterwards, by the same setup run again on fedora:45 (dnf5 5.4.6.0): its plain answer the same bytes as this round's, the lifted one the same bytes again.",
    "inputs": "tests/fixtures/dnf_state/fedora_step2_clean/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "57059d2b8a63352505da0b50dc676d58bc3beecfeebd0a6e74d583134d620477",
+    "hash": "56119d14a1ad75d36644dd48a1dc08170545b5dcf12720c37fa6d2c6a622ba21",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 5,
@@ -17938,7 +17938,7 @@
      },
      {
       "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
-      "id": "fedora-cisco-openh264",
+      "id": "(6b75b484)",
       "name": "Fedora 45 openh264 (From Cisco) - x86_64",
       "host": "mirrors.fedoraproject.org",
       "scheme": "https",
@@ -17955,7 +17955,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -20060,7 +20060,7 @@
    "about": "SYNTHETIC, derived from rocky9_step2_clean: the plain `dnf updateinfo list --updates` exits 1. Every install row's advisories is null (unknown), the section stays complete; the excluded rows keep the lifted advisory read's.",
    "inputs": "tests/fixtures/dnf_state/rocky9_step2_advisories_failed/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "4b495b42dc9a334a6edc692d1b675a9dfa51b4c7905f15cd13bd06b8a50df4b9",
+    "hash": "a8f33171712ec0dd57a853debbf7dc2999f3cf647521bffe34862fd08b4bb5f1",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -20123,7 +20123,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -21837,7 +21837,7 @@
    "about": "SYNTHETIC, derived from rocky9_step2_clean, replayed with the body budget lowered from 6,000,000 to 30,000 bytes (the replay's `budget`) to show E30's cut: each upgrade row keeps its most severe advisory (upgrade.truncated.advisories true), then policy rows are cut from the end of their (name, arch) order (policy.truncated true) until the body fits; the section hashes are taken after the cut.",
    "inputs": "tests/fixtures/dnf_state/rocky9_step2_budget/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "efea24dc989752a093009ca9360d81e3f83decb9327df845fd1569f8d563e626",
+    "hash": "a1d7c4573269201fd2dae7cc2610a7af61f4efb86a9b5519461d55f0411dc5cd",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -21900,7 +21900,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",
@@ -23472,7 +23472,7 @@
    "about": "SYNTHETIC, derived from rocky9_step2_clean: the plain `dnf check-update` exits 1 (`Error: rpmdb open failed`). upgrade is null (E38: what is pending is unknown, never 'nothing'), the lifted and advisory reads are not run, every policy candidate is null (unknown) while the rest of policy and all of step 1 are sent.",
    "inputs": "tests/fixtures/dnf_state/rocky9_step2_check_update_failed/ (agent-side, the server ignores it)",
    "payload": {
-    "hash": "c9238e9defee4095f767c427eb09a3845700e71cc8ff0d60171fbef8b8e2c5d9",
+    "hash": "08b7ab152174d3f9366b14034aa9514d22ebebacbd04e9d9b076645025bd8023",
     "status": "ok",
     "manager": "dnf",
     "dnf_version": 4,
@@ -23535,7 +23535,7 @@
      },
      {
       "key": "4ed9d300f718342b7492da0246c1663c86ed67d705ef12113028e866697a59b0",
-      "id": "fivenines-probe",
+      "id": "(4ed9d300)",
       "name": "Probe local repository",
       "host": null,
       "scheme": "file",

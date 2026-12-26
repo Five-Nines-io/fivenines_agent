@@ -1,9 +1,9 @@
 """The ping and TCP checks the server assigns (#494).
 
 tests/fixtures/uptime_checks_contract_payload.json is the server's
-spec/fixtures/uptime_checks_contract_payload.json, byte for byte, from
-fivenines_server commit 59019a40a2c1a7cfbcf5f41c85694daa1260f2ce (its PR
-#3600). It is written there first: change it there, then copy it here.
+spec/fixtures/uptime_checks_contract_payload.json, byte for byte (sha256
+19400bf6476948d40fe56ca81fdf39d93e606fa7891fe85824f2426145f194b5). It is written
+there first: change it there, then copy it here.
 
 Every `config` of the fixture and every hostile entry goes through the agent's
 own tick (_begin_uptime_checks, _finish_uptime_checks), its scheduler and its

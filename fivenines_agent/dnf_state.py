@@ -20,9 +20,10 @@ UTC. dnf5 answers in JSON; dnf 4 prints `repolist --all -v` text, the same on
 4.7, 4.14 and 4.20 (tests/fixtures/dnf_state/).
 
 The payload never carries a URL, a credential, a file name or a log line: a
-repository is its id, its scrubbed name (E13), its host and the sha256 of
-its canonical source (`repository_key`, E16). Ages, never timestamps; the
-hash covers the absolute times the ages are measured from (E31).
+repository is its id or a mark in its place, its scrubbed name (E13,
+`repository_label`), its host and the sha256 of its canonical source
+(`repository_key`, E16). Ages, never timestamps; the hash covers the absolute
+times the ages are measured from (E31).
 
 The contract is tests/fixtures/rpm_state_contract_payload.json.
 """
@@ -613,12 +614,68 @@ def repository_key(repo_id, source):
 
 def repository_host(source):
     split = _split(source)
-    if split is None:
-        return None
-    return _scrub((split.hostname or "").lower() or None, NAME_MAX)
+    return apt_state.host_label(split) if split is not None else None
+
+
+def repository_scheme(source):
+    split = _split(source)
+    return apt_state.scheme_label(split.scheme) if split is not None else None
 
 
 _NAME_UNSAFE = re.compile(r"://|@|\?|\w\s*=")
+
+
+# The identifiers sent as they are, word for word: those the server compares
+# with a reference, then those their vendors publish in a .repo file. The server
+# keeps the same ones (tests/fixtures/dnf_state/repository_labels.json, its copy).
+PUBLISHED_IDS = frozenset(
+    "amazonlinux amzn2-core appstream baseos crb epel extras extras-common fedora"
+    " powertools updates"
+    " docker-ce-stable docker-ce-stable-source docker-ce-test docker-ce-test-source"
+    " hashicorp hashicorp-test tailscale-stable nvidia-container-toolkit"
+    " nvidia-container-toolkit-experimental gh-cli packages-microsoft-com-prod"
+    " packages-microsoft-com-mssql-server-2022 vscode-yum jenkins"
+    " cuda-rhel9-x86_64 crowdsec_crowdsec".split()
+)
+# Oracle's repositories of one update, which the server knows to be frozen on it.
+_ORACLE_ID = re.compile(
+    r"ol(?:[7-9]|10)_u(?:\d|10)_"
+    r"(?:(?:baseos_)?base|security_validation|developer(?:_EPEL)?)",
+    re.ASCII,
+)
+# A COPR project's, `copr:<server>:<owner>:<project>` (a directory may follow), and
+# one it depends on. No tool leaves a ":" of an address in an id.
+_COPR_ID = re.compile(r"copr(?:dep)?:[\w.-]+(?::[\w.+-]+){2,}", re.ASCII)
+# A name a tool made of an address (dnf's and yum's config-manager begin it so, dnf5
+# ends it so), or one that holds the start of an address: "file:/", a port and its "/".
+_MADE_BY_A_TOOL = re.compile(
+    r"\A(?:created by (?:dnf|yum) config-manager from |added from: )"
+    r"| - Created by dnf5 config-manager\Z|:/|:[0-9]+/"
+)
+
+
+def _known_id(repo_id):
+    """Whether an id is sent as it is. Nothing in an id tells one a tool made from one
+    somebody chose, so it is never judged on its look."""
+    return (
+        repo_id in PUBLISHED_IDS
+        or _ORACLE_ID.fullmatch(repo_id) is not None
+        or _COPR_ID.fullmatch(repo_id) is not None
+    )
+
+
+def repository_label(repo):
+    """(id, name) of a repository's row. An id that is not known is a mark, the
+    first eight characters of the row's key. A name that holds such an id, or that a
+    tool made, is the host, or the scheme without one."""
+    name, known = repo.name or "", _known_id(repo.id)
+    if _MADE_BY_A_TOOL.search(name) or (not known and repo.id in name):
+        name = ""
+    if known:
+        return _scrub(repo.id), repository_name(name, repo.id)
+    mark = f"({repository_key(repo.id, repo.source or '')[:8]})"
+    where = repository_host(repo.source) or repository_scheme(repo.source)
+    return mark, repository_name(name, where or mark)
 
 
 def repository_name(name, repo_id):
@@ -1367,16 +1424,14 @@ def _client_certificate(config, repo):
 
 def _repository_row(repo, config, owners, releasever, now, identities):
     key = repository_key(repo.id, repo.source or "")
-    split = _split(repo.source)
+    repo_id, name = repository_label(repo)
     identities.setdefault("repositories", {})[key] = [repo.date, repo.confirmed]
     return {
         "key": key,
-        "id": _scrub(repo.id),
-        "name": repository_name(repo.name, repo.id),
+        "id": repo_id,
+        "name": name,
         "host": repository_host(repo.source),
-        "scheme": _scrub(
-            (split.scheme.lower() if split is not None else "") or None, NAME_MAX
-        ),
+        "scheme": repository_scheme(repo.source),
         "url_kind": repo.url_kind,
         "release_package": owners.get(repo.file),
         "releasever": _scrub(releasever, NAME_MAX),

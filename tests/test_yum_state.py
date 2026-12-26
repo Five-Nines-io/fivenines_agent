@@ -8,6 +8,7 @@ or the controller's ruling (P1-P3, R1-R6) it proves.
 
 import json
 import os
+import re
 import sys
 import time
 import types
@@ -39,6 +40,19 @@ NOW = 1_800_000_000
 CACHE = "/var/cache/yum/x86_64/7"
 
 # --- helpers ------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def every_id_known(request, monkeypatch):
+    """These tests find their rows by the id yum has. What is sent of an
+    id is test_dnf_state.py's, and the tests' here that ask for `real_labels`."""
+    if "real_labels" not in request.fixturenames:
+        monkeypatch.setattr(dnf_state, "_known_id", lambda repo_id: True)
+
+
+@pytest.fixture
+def real_labels():
+    """The rule as it is."""
 
 
 @pytest.fixture
@@ -777,6 +791,32 @@ def test_a_missing_uuid_cuts_nothing(root, monkeypatch):
     assert payload["truncated"]["repositories"] is False
 
 
+@pytest.mark.parametrize(
+    "repo_id,name,sent",
+    [
+        # An id and a name that yum-config-manager makes.
+        (
+            "packages.example.test_team_el7",
+            "added from: https://packages.example.test/team/el7",
+            "packages.example.test",
+        ),
+        ("team", "Packages", "Packages"),
+    ],
+)
+def test_an_unknown_id_is_sent_as_a_mark(repo_id, name, sent, real_labels):
+    made = yum_state._Repo(repo_id, name)
+    made.baseurls = ["https://packages.example.test/team/el7"]
+    config = dnf_state._Config({}, {}, {}, True)
+    row = yum_state._repository_row(made, config, {}, None, 0, {})
+    # The key keeps the repository's own id: the row the server knows is the same.
+    assert row["key"] == dnf_state.repository_key(repo_id, made.source)
+    assert (row["id"], row["name"]) == (f"({row['key'][:8]})", sent)
+    # An address the agent cannot read gives neither its host nor its scheme.
+    made.baseurls = ["team://packages/x@packages.example.test/el7"]
+    row = yum_state._repository_row(made, config, {}, None, 0, {})
+    assert (row["host"], row["scheme"]) == (None, None)
+
+
 def test_a_repository_s_key_does_not_move_when_yum_first_fetches_it(root, monkeypatch):
     """Y6: one expansion whether or not the listing shows it."""
     host(root, monkeypatch)
@@ -801,6 +841,21 @@ def test_a_suffix_other_than_the_expansion_is_logged_and_the_expansion_wins(
     )
     assert payload["repositories"][0]["releasever"] == "7"
     assert any("another releasever" in line for line in lines)
+
+
+def test_that_line_says_the_mark_of_an_unknown_id(root, monkeypatch, real_labels):
+    """What the payload sends, not the id yum-config-manager made."""
+    made = "vault.example.com_centos_7_os"
+    source = "https://vault.example.com/centos/$releasever/os"
+    host(root, monkeypatch, f"[{made}]\nname=added from: x\nbaseurl={source}\n")
+    monkeypatch.setattr(yum_state, "_missing_cache", lambda cache_dir, repo_id: False)
+    lines = []
+    monkeypatch.setattr(yum_state, "log", lambda msg, level="info": lines.append(msg))
+    payload = read(FakeReader(answers(listed=listing(block(f"{made}/7Server", "B")))))
+    (line,) = [line for line in lines if "another releasever" in line]
+    (row,) = payload["repositories"]
+    assert f"lists {row['id']} with" in line and "vault" not in line
+    assert re.fullmatch(r"\([0-9a-f]{8}\)", row["id"])
 
 
 # --- The cache as its source's (Y5, Y22, Y35, R4, R6) ----------------------------

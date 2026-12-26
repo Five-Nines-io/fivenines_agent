@@ -167,7 +167,7 @@
     "dnf_version": "4 or 5: the program `dnf` on the PATH resolves to (a link to dnf5 is 5, Fedora 41+), else dnf5 alone is 5. On full, unchanged and error messages.",
     "os": "{id, version_id}: /etc/os-release's ID and VERSION_ID as written (E12), null when absent.",
     "basearch": "dnf's $basearch (dnf5's variables, else /etc/dnf/vars or /etc/yum/vars), else the machine when it is x86_64 or aarch64, else null.",
-    "repositories": "List, sorted by id, capped at 64 (truncated.repositories). One per repository dnf has ENABLED, including one it skipped this read (dnf 4 lists a skipped repository 'disabled' and names it on stderr): {key, id, name, host, scheme, url_kind, release_package, releasever, has_metadata, date, confirmed_age_s, metadata_expire_s, client_certificate, loaded, check}. id: dnf's. name: the configured name, or the id when the name holds '://', '@', '?' or a key=value pair, anything the agent's log redaction would change (a bearer token, a long opaque string), or has 128 characters or more (E13). host and scheme: of the source the key hashes (null for none). url_kind: 'metalink', 'mirrorlist' or 'baseurl' (null: none configured). release_package: the package owning the .repo file (`rpm -qf`: rocky-repos, epel-release...), null when no package owns it (UBI's ubi.repo, a hand-written file). releasever: dnf's $releasever (one per host). has_metadata: dnf has cached metadata for it. date: the newest <timestamp> of its cached repomd.xml as ISO 8601 UTC (the repository's own time, not the host's), null without metadata. confirmed_age_s: seconds since dnf last confirmed its metadata (dnf 4: Repo-expire's 'last'; dnf5: `timestamp`), null when never. metadata_expire_s: dnf's metadata_expire in seconds, -1 never, 0 always. client_certificate: sslclientcert set, the repository's own or [main]'s (RHEL's CDN, RHUI), null when its configuration could not be read. loaded: true only when it has cached metadata, this read's listing did not name it skipped and wrote no stderr line the agent does not know (E8, E20); false is 'this read did not use it'. [] means dnf has no enabled repository. Absent: an agent that predates it. Full: prune repositories that are gone.",
+    "repositories": "List, sorted by dnf's own id, capped at 64 (truncated.repositories). One per repository dnf has ENABLED, including one it skipped this read (dnf 4 lists a skipped repository 'disabled' and names it on stderr): {key, id, name, host, scheme, url_kind, release_package, releasever, has_metadata, date, confirmed_age_s, metadata_expire_s, client_certificate, loaded, check}. id: dnf's when it is one the agent knows (the reference repositories, those a vendor publishes in a .repo file, Oracle's of one update, a COPR project's: tests/fixtures/dnf_state/repository_labels.json), else a mark, the first 8 characters of `key` in parentheses. name: the configured name, or the id, or, when the id is a mark, the host (the scheme without one, the mark without either), when the name holds that id, is one dnf, yum or dnf5 made of an address (the table's names), or holds ':/', a port and its '/', '://', '@', '?' or a key=value pair, anything the agent's log redaction would change (a bearer token, a long opaque string), or has 128 characters or more (E13). host and scheme: of the source the key hashes (null for none, for a host that is not made as one and for a scheme the table does not list). url_kind: 'metalink', 'mirrorlist' or 'baseurl' (null: none configured). release_package: the package owning the .repo file (`rpm -qf`: rocky-repos, epel-release...), null when no package owns it (UBI's ubi.repo, a hand-written file). releasever: dnf's $releasever (one per host). has_metadata: dnf has cached metadata for it. date: the newest <timestamp> of its cached repomd.xml as ISO 8601 UTC (the repository's own time, not the host's), null without metadata. confirmed_age_s: seconds since dnf last confirmed its metadata (dnf 4: Repo-expire's 'last'; dnf5: `timestamp`), null when never. metadata_expire_s: dnf's metadata_expire in seconds, -1 never, 0 always. client_certificate: sslclientcert set, the repository's own or [main]'s (RHEL's CDN, RHUI), null when its configuration could not be read. loaded: true only when it has cached metadata, this read's listing did not name it skipped and wrote no stderr line the agent does not know (E8, E20); false is 'this read did not use it'. [] means dnf has no enabled repository. Absent: an agent that predates it. Full: prune repositories that are gone.",
     "repositories[].check": "The last repository check (every 6 h, at most 64 repositories, 10 s each, through dnf's own proxy), or null: checks off, or no check yet for a repository added since the last run. {outcome, status, remote_date, alternate_dates, compared_date, reason, detail}, every key always present. An unconditional GET over HTTPS (E11): the metalink (on a MirrorManager host its query rebuilt from repo and arch alone), else repodata/repomd.xml at the first HTTPS base URL, else at the first HTTPS mirror of the mirror list dnf cached. outcome 'answered': 200, remote_date = the metalink's current repomd timestamp (alternate_dates: the older timestamps it still accepts, at most 8) or the remote repomd.xml's newest <timestamp>, as ISO 8601 UTC. compared_date: the local newest timestamp the check is bound to (the repository's `date` when the check ran): use a check only while the repository's date still equals it. 'rejected': a 200 that proves nothing, reason 'no_date', 'future_date' (more than 1 h ahead of the agent's clock) or 'truncated' (the body was cut, at 64 KB or the check's own 10 s, before the end of the repomd.xml or before the metalink entry's resources, or before the entry itself (agents after 1.24.7; before, a metalink cut there read 'no_date'): a cut document may lack its newest timestamp). 'http_error': any other status in `status`. 'error': no HTTP answer, reason dns, connect, tls, timeout, proxy, protocol or redirect (more than 3, or to another host or port, to http, with userinfo, or with a query other than the one sent). 'skipped': no request, reason 'not_checkable' with detail file, userinfo, plain_http (no HTTPS source: its answer would prove nothing), scheme, query (a query on a host other than the three MirrorManager hosts: it may be a token), no_url, no_mirror (a mirror list never cached), client_certificate, credentials (a repository username or password: the check cannot send them, and an anonymous answer would prove nothing), no_verify (sslverify off: an unverified answer proves nothing), proxy_credentials, proxy_scheme or config_unreadable (dnf's configuration, or this repository's own options, could not be read: its proxy is unknown, never guessed); reason 'budget' (the run's 10 minutes were spent, or their remainder cut the check short, its body included (agents after 1.24.7; before, a body that remainder cut read 'rejected' 'truncated'): never the repository's failure) or 'stalled' (this repository's check from an earlier run, abandoned, still runs).",
     "checks": "{enabled, run_id, age_s}, apt's (the same opt-out APT_REPOSITORY_CHECKS=off, the run kept in the agent's memory): run_id a new random id per check run, part of the hash; age_s seconds since the run.",
     "repo_errors": "List, sorted by key, capped at 64 (truncated.repo_errors), one per repository that failed to refresh since dnf last confirmed it, read from /var/log/dnf.log (dnf 4) or /var/log/dnf5.log (dnf5): its last 4 MB, the last 48 h (E14). {key, class, last_failure_age_s, run_since_age_s, run_complete, refreshes}. class: of its last failure: http_<status>, dns, connect, tls, timeout, or 'other' when dnf named none of them. run_since_age_s: the age of the first failure of its current run (the failures since its last confirmation). run_complete: false when that run may reach back before what was read (the log rotated, or more than 48 h ago): its start is earlier than said. refreshes: the dnf processes in which it failed (retries inside one counted once). Never a log line. Known limit: dnf 4's log names a failing repository by its id alone, so a failure logged under an id before its source changed (an edited baseurl) counts under the current source's key until dnf confirms the repository again. [] none; null: the log could not be read. Full.",
@@ -186,10 +186,10 @@
   "recording": "Each scenario was recorded on a GitHub-hosted runner (probe branches probe/DNF.3-*, deleted once their output was committed here), in the distribution's official container image, or for the *_vm scenarios in its official cloud image booted under QEMU/KVM on the runner: the system set up as root, then every command of the read run as an unprivileged user under LC_ALL=C TZ=UTC with its exact argv, its output, and every file it reads copied with its mtime (cache files the read only stats are kept as empty files with their mtimes). The dnf logs are kept to their last 48 h, the check run id zeroed. dnf's skipped-repository messages, measured per version: dnf 4.7, 4.14 and 4.20 list a skipped repository 'disabled' and name it on stderr (\"Error: Cache-only enabled but no cache for '<id>'\", \"Ignoring repositories: <ids>\"); dnf5 writes nothing on stderr and reads timestamp -1.",
   "scenarios": {
     "al2023": {
-      "about": "Amazon Linux 2023 (dnf 4.14.0, releasever 2023.12.20261217 from system-release's provide, no /etc/dnf/vars): `release` is sent (AL2023 only), the mirrorlist repository on cdn.amazonlinux.com owned by amazon-linux-repo-cdn. Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
+      "about": "Amazon Linux 2023 (dnf 4.14.0, releasever 2023.12.20261217 from system-release's provide, no /etc/dnf/vars): `release` is sent (AL2023 only), the mirrorlist repository on cdn.amazonlinux.com owned by amazon-linux-repo-cdn. Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
       "inputs": "tests/fixtures/dnf_state/al2023/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "ca99a2e9a6a2be011426beef90c9e2f24638bab3ecafa00d5eafd8bd1617fcb6",
+        "hash": "014bfc7a141adcdbbaee8cc0840660d75f0ef3e23ae3d8650712524c20c4dc95",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -218,7 +218,7 @@
           },
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -235,8 +235,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -252,7 +252,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -333,7 +333,7 @@
       "about": "Amazon Linux 2023 (dnf 4.14.0) booted from the official KVM image under QEMU/KVM, read 28 s after boot: a real kernel, owned by `kernel` at epoch 1 (the owner's evr carries `1:`, E25), the stock repositories amazonlinux and kernel-livepatch, dnf-makecache.timer disabled (periodic: timer 'disabled'), /etc/localtime a file, not a link (tz null). No probe repository.",
       "inputs": "tests/fixtures/dnf_state/al2023_vm/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "8156d9bfb50fc6958a2d94a60dcd25eec20eb7d96e2af5eb541111a566dcadf2",
+        "hash": "de1201b33441a282e959683e4e2ba0c3823b73d090e456ad13f8f025d7a373a0",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -362,7 +362,7 @@
           },
           {
             "key": "808e89f29051e8e4d5b18ecd361d7c0fcdf9338a8b26ffed2ba7aaffe2c736c5",
-            "id": "kernel-livepatch",
+            "id": "(808e89f2)",
             "name": "Amazon Linux 2023 Kernel Livepatch repository",
             "host": "cdn.amazonlinux.com",
             "scheme": "https",
@@ -426,10 +426,10 @@
       }
     },
     "alma9": {
-      "about": "AlmaLinux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories on mirrors.almalinux.org (not a MirrorManager host: the key drops its query), owned by almalinux-repos.",
+      "about": "AlmaLinux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories on mirrors.almalinux.org (not a MirrorManager host: the key drops its query), owned by almalinux-repos.",
       "inputs": "tests/fixtures/dnf_state/alma9/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "2cde9d1baf0baf7273fff2de6647ee638179763cd31ce72a6751ae45eef9cb88",
+        "hash": "730462bb160a0d2eb83cb05c6ff873b692bea02aece1ee16fd6e4a372f6c703b",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -475,7 +475,7 @@
           },
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -492,8 +492,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -526,7 +526,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -600,10 +600,10 @@
       }
     },
     "fedora": {
-      "about": "Fedora 45 (dnf5 5.4.6.0: repo info --json, the three --dump commands, dnf5.log, whose transfer errors name URLs only and are attributed by URL; nocacheprobe failed too, during a `versionlock add` that tried to fetch it). The versionlock plugin locks curl (versionlock.toml). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). Recorded by probe/DNF.3-fedora: the listing's help first (repo info --help, which lists --json: the reader reads only that listing), then the listing with dnf5's cache directory pinned to the system's (--setopt=cachedir=/var/cache/libdnf5), so dnf5 neither copies the system cache into a user cache nor reports the copy's time as each repository's last confirmation; dnf5's user state in a private directory (XDG_STATE_HOME, XDG_CACHE_HOME), as the agent runs it.",
+      "about": "Fedora 45 (dnf5 5.4.6.0: repo info --json, the three --dump commands, dnf5.log, whose transfer errors name URLs only and are attributed by URL; nocacheprobe failed too, during a `versionlock add` that tried to fetch it). The versionlock plugin locks curl (versionlock.toml). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). Recorded by probe/DNF.3-fedora: the listing's help first (repo info --help, which lists --json: the reader reads only that listing), then the listing with dnf5's cache directory pinned to the system's (--setopt=cachedir=/var/cache/libdnf5), so dnf5 neither copies the system cache into a user cache nor reports the copy's time as each repository's last confirmation; dnf5's user state in a private directory (XDG_STATE_HOME, XDG_CACHE_HOME), as the agent runs it.",
       "inputs": "tests/fixtures/dnf_state/fedora/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "894b3276a17517741ba62ad593f49ca39d6e07b57867e6e3a568fb822d32d27d",
+        "hash": "efd376d437a9adacaf1df6e9cd030c5ad0ab91969aa82ff33e8c1e5b6dd659ff",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 5,
@@ -615,7 +615,7 @@
         "repositories": [
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -632,8 +632,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -666,7 +666,7 @@
           },
           {
             "key": "6b75b484ad04b93307dd847ee3a14d70cbbd236c34b21d3804c756964733eb23",
-            "id": "fedora-cisco-openh264",
+            "id": "(6b75b484)",
             "name": "Fedora 45 openh264 (From Cisco) - x86_64",
             "host": "mirrors.fedoraproject.org",
             "scheme": "https",
@@ -683,7 +683,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -787,10 +787,10 @@
       }
     },
     "oracle9": {
-      "about": "Oracle Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock baseurl repositories on yum.oracle.com, owned by oraclelinux-release-el9.",
+      "about": "Oracle Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock baseurl repositories on yum.oracle.com, owned by oraclelinux-release-el9.",
       "inputs": "tests/fixtures/dnf_state/oracle9/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "933cfbe74518e4462f2647150b9ca521f2726dad98a1a34aa624bef5e4b8361c",
+        "hash": "d4c2c59482f781c0b1fc490abe668547e54beb0beb685b8f4f601688e8dde99f",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -802,7 +802,7 @@
         "repositories": [
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -819,8 +819,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -836,7 +836,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -853,7 +853,7 @@
           },
           {
             "key": "d3d169fc81511d9d6a230b2b75cb4efc292557755cb5f2499c5769d3c1d31572",
-            "id": "ol9_appstream",
+            "id": "(d3d169fc)",
             "name": "Oracle Linux 9 Application Stream Packages (x86_64)",
             "host": "yum.oracle.com",
             "scheme": "https",
@@ -870,7 +870,7 @@
           },
           {
             "key": "59a027a4e6d894a0fd5f6e195fbb6683bc94a4f72c497cdec452f7732b9aa17d",
-            "id": "ol9_baseos_latest",
+            "id": "(59a027a4)",
             "name": "Oracle Linux 9 BaseOS Latest (x86_64)",
             "host": "yum.oracle.com",
             "scheme": "https",
@@ -944,10 +944,10 @@
       }
     },
     "rocky8": {
-      "about": "Rocky Linux 8.10 (dnf 4.7.0, bdb rpm database: /var/lib/rpm/Packages). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories (appstream, baseos, extras), owned by rocky-repos; dnf 4.7 names the probes skipped on stderr in its own words.",
+      "about": "Rocky Linux 8.10 (dnf 4.7.0, bdb rpm database: /var/lib/rpm/Packages). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories (appstream, baseos, extras), owned by rocky-repos; dnf 4.7 names the probes skipped on stderr in its own words.",
       "inputs": "tests/fixtures/dnf_state/rocky8/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "91a7b0244038f123e115d2f58470996cffc3c0a1f12cb422eeaddb91c34e5775",
+        "hash": "e108350c1ee25969c65c81afb17db91da62e0ade8fa44003e06fa23a2f4a6fd5",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -993,7 +993,7 @@
           },
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1010,8 +1010,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -1044,7 +1044,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1118,10 +1118,10 @@
       }
     },
     "rocky9": {
-      "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories, owned by rocky-repos; deadprobe failed in three refresh processes.",
+      "about": "Rocky Linux 9.9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock mirrorlist repositories, owned by rocky-repos; deadprobe failed in three refresh processes.",
       "inputs": "tests/fixtures/dnf_state/rocky9/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "e62cf61ea1057a8ffc89fc5f81eaa0201550a30a1899ebb9e8f114ae5b9a664d",
+        "hash": "5168a304ec434c428fa1205fe0068bb021ad6c2d4dcb483f8618fd6a251011e3",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -1167,7 +1167,7 @@
           },
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1184,8 +1184,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -1218,7 +1218,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1514,10 +1514,10 @@
       }
     },
     "stream10": {
-      "about": "CentOS Stream 10 (dnf 4.20.0), the repository checks on: the three metalinks answered with the metalink dnf itself fetched that day (remote timestamp equal to the local one: answered), deadprobe and nocacheprobe 404 as they answered dnf (http_error), dnsprobe's host not resolving (error, dns). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
+      "about": "CentOS Stream 10 (dnf 4.20.0), the repository checks on: the three metalinks answered with the metalink dnf itself fetched that day (remote timestamp equal to the local one: answered), deadprobe and nocacheprobe 404 as they answered dnf (http_error), dnsprobe's host not resolving (error, dns). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null).",
       "inputs": "tests/fixtures/dnf_state/stream10/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "def50484e7f1655d52e0263e05cde25d51d06b3b831ea8719d197054c1705b5e",
+        "hash": "36d290e8841b1cb6cce60c1affc682da9955305378559117bb103293b2e77601",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -1579,7 +1579,7 @@
           },
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1604,8 +1604,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -1654,7 +1654,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1736,10 +1736,10 @@
       }
     },
     "stream9": {
-      "about": "CentOS Stream 9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock metalink repositories on mirrors.centos.org (a MirrorManager host: the key keeps `repo` and `arch`), owned by centos-stream-repos.",
+      "about": "CentOS Stream 9 (dnf 4.14.0). Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The stock metalink repositories on mirrors.centos.org (a MirrorManager host: the key keeps `repo` and `arch`), owned by centos-stream-repos.",
       "inputs": "tests/fixtures/dnf_state/stream9/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "4ff8987a5e865a471c73b1ac2c724ab0a1218f52b962626a401e93916d146c72",
+        "hash": "bae7837475e6efcf28f282a7af14da1ebfd1f3c1df1481ecdc9eea66dbe7dac1",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -1785,7 +1785,7 @@
           },
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1802,8 +1802,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -1836,7 +1836,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1910,10 +1910,10 @@
       }
     },
     "ubi9": {
-      "about": "Red Hat Universal Base Image 9.9 (dnf 4.14.0, os id rhel): `subscription` is sent (RHEL only): subscription-manager installed, no consumer certificate, its dnf plugin enabled. Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so the id stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The ubi.repo repositories (cdn-ubi.redhat.com, owned by no package: release_package null, no client certificate).",
+      "about": "Red Hat Universal Base Image 9.9 (dnf 4.14.0, os id rhel): `subscription` is sent (RHEL only): subscription-manager installed, no consumer certificate, its dnf plugin enabled. Set up as root on top of the image: one refresh (dnf makecache), a repository answering 404 (deadprobe, defined twice: aa-dup.repo's definition, first in name order, is the one dnf keeps), one whose host does not resolve (dnsprobe, its name a URL so its host stands for it), both refreshed twice more, one never fetched (nocacheprobe), an exclude in [main] (expat* curl-minimal) and one in a repository (probe-only*); then every command of the read run as an unprivileged user, as the agent does. A container: no systemd (periodic null), no kernel of its own (reboot.container 'docker', kernel null). The ubi.repo repositories (cdn-ubi.redhat.com, owned by no package: release_package null, no client certificate).",
       "inputs": "tests/fixtures/dnf_state/ubi9/ (agent-side, the server ignores it)",
       "payload": {
-        "hash": "898328eff5f58e6942f281da0ae92453cacfc0f30ff71b245aef83a953dc6bfd",
+        "hash": "5e436df3be144e930638a363fe953155ba22c1274f649b706a065cc1fa7ce44f",
         "status": "ok",
         "manager": "dnf",
         "dnf_version": 4,
@@ -1925,7 +1925,7 @@
         "repositories": [
           {
             "key": "fa88db3a6d20c8814f264faee673ab7e3ee5c71626aaf4cfbf59630d014c45f3",
-            "id": "deadprobe",
+            "id": "(fa88db3a)",
             "name": "Probe dead repository (first definition)",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1942,8 +1942,8 @@
           },
           {
             "key": "3d79fedab2c7baa2ebbc5d06af9dc026097ff9c64b552ae2edf8b40dbd07ea74",
-            "id": "dnsprobe",
-            "name": "dnsprobe",
+            "id": "(3d79feda)",
+            "name": "dnf3-probe.invalid",
             "host": "dnf3-probe.invalid",
             "scheme": "https",
             "url_kind": "baseurl",
@@ -1959,7 +1959,7 @@
           },
           {
             "key": "a8230a618d08e0dd9c69cc331994133ec3c90c58429715d6587b5de7446dd304",
-            "id": "nocacheprobe",
+            "id": "(a8230a61)",
             "name": "Probe never cached",
             "host": "dl.rockylinux.org",
             "scheme": "https",
@@ -1976,7 +1976,7 @@
           },
           {
             "key": "6307db1f6abc814b9c80516d2fbae42dae154b47cf72d8f1305eb41ab056ad97",
-            "id": "ubi-9-appstream-rpms",
+            "id": "(6307db1f)",
             "name": "Red Hat Universal Base Image 9 (RPMs) - AppStream",
             "host": "cdn-ubi.redhat.com",
             "scheme": "https",
@@ -1993,7 +1993,7 @@
           },
           {
             "key": "5507bee32158a83a55bf857fffae607e0d7b52501eb8959862e0750370889943",
-            "id": "ubi-9-baseos-rpms",
+            "id": "(5507bee3)",
             "name": "Red Hat Universal Base Image 9 (RPMs) - BaseOS",
             "host": "cdn-ubi.redhat.com",
             "scheme": "https",
@@ -2010,7 +2010,7 @@
           },
           {
             "key": "6cca12c286289faffb2800e6578209454ff42833851dbc3789a79f514528ff1f",
-            "id": "ubi-9-codeready-builder-rpms",
+            "id": "(6cca12c2)",
             "name": "Red Hat Universal Base Image 9 (RPMs) - CodeReady Builder",
             "host": "cdn-ubi.redhat.com",
             "scheme": "https",
