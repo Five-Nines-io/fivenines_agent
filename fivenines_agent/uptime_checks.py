@@ -96,7 +96,7 @@ class Link:
             self._carrying = True
         return self._settled
 
-    def _settled(self):
+    def _settled(self, _taken):
         with self._lock:
             self._carrying = False
 

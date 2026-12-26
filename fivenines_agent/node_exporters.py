@@ -161,7 +161,7 @@ class _Read(NamedTuple):
     weight: int
 
 
-def _without_values(method):
+def without_values(method):
     """An exception here is a defect of ours, and the agent sends its message
     in its telemetry: it could quote a target. Its type is enough."""
 
@@ -206,7 +206,7 @@ class NodeExporters:
         self._dropping = False
         self._last_problems = None
 
-    @_without_values
+    @without_values
     def begin(self, entries, common_families, tick_started, report_interval):
         """Start the reads that are due. `entries` and `common_families` are
         the config's; the next tick starts `report_interval` after this one."""
@@ -245,7 +245,7 @@ class NodeExporters:
         for lane in (self._live, self._silent, self._test):
             lane.forget()
 
-    @_without_values
+    @without_values
     def results(self, tick_started, report_interval, stopped, queued=0):
         """data["node_exporters"]: what ended and did not leave yet, as much as
         a payload may hold. Nothing while the payloads that wait to be sent
@@ -379,8 +379,8 @@ class NodeExporters:
         for entry in entries[:MAX_ENTRIES]:
             if (
                 not isinstance(entry, dict)
-                or not _opaque(entry.get("id"))
-                or not _opaque(entry.get("version"))
+                or not opaque(entry.get("id"))
+                or not opaque(entry.get("version"))
                 or entry["id"] in seen
             ):
                 dropped += 1
@@ -626,5 +626,5 @@ def _same_boot(one, other):
     return abs(one - other) <= SAME_BOOT
 
 
-def _opaque(value):
+def opaque(value):
     return isinstance(value, str) and 0 < len(value) <= MAX_OPAQUE_CHARS
