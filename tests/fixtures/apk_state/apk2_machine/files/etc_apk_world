@@ -1,0 +1,7 @@
+alpine-baselayout
+alpine-keys
+alpine-release
+apk-tools
+busybox=1.37.0-r20
+libc-utils
+linux-virt

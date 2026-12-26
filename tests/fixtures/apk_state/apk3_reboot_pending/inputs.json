@@ -1,0 +1,82 @@
+{
+ "about": "Alpine 3.25.1, apk 3.0.12, the virt kernel package upgraded and not booted yet: uname -r as measured on the booted machine.",
+ "checks_enabled": true,
+ "commands": {
+  "apk --version": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/000.out"
+  },
+  "apk policy alpine-baselayout alpine-baselayout-data alpine-keys alpine-release apk-tools busybox busybox-binsh ca-certificates-bundle cryptsetup-libs device-mapper-libs json-c kmod kmod-libs lddtree libapk libblkid libcrypto3 libeconf libssl3 libuuid linux-virt mdev-conf mkinitfs musl musl-utils scanelf ssl_client xz-libs zlib zstd-libs": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "apk upgrade --simulate": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/002.out"
+  },
+  "apk version -l <": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/001.out"
+  }
+ },
+ "dirs": {
+  "/lib/modules/7.3.11-0-virt": 1798313683017970415
+ },
+ "empty": {},
+ "files": {
+  "/etc/apk/arch": {
+   "from": "files/etc_apk_arch",
+   "mtime_ns": 1797335055000000000
+  },
+  "/etc/apk/repositories": {
+   "from": "files/etc_apk_repositories",
+   "mtime_ns": 1798309321754433804
+  },
+  "/etc/apk/world": {
+   "from": "files/etc_apk_world",
+   "mtime_ns": 1798313685147992083
+  },
+  "/etc/os-release": {
+   "from": "files/etc_os-release",
+   "mtime_ns": 1797334965000000000
+  },
+  "/lib/apk/db/installed": {
+   "from": "files/lib_apk_db_installed",
+   "mtime_ns": 1798313685148992093
+  },
+  "/usr/share/kernel/virt/kernel.release": {
+   "from": "files/usr_share_kernel_virt_kernel.release",
+   "mtime_ns": 1798029511000000000
+  },
+  "/var/cache/apk/APKINDEX.6473a856.tar.gz": {
+   "from": "files/var_cache_apk_APKINDEX.6473a856.tar.gz",
+   "mtime_ns": 1798309324650462851
+  },
+  "/var/cache/apk/APKINDEX.65472242.tar.gz": {
+   "from": "files/var_cache_apk_APKINDEX.65472242.tar.gz",
+   "mtime_ns": 1798309324553461878
+  }
+ },
+ "http": {
+  "https://cdn.alpinelinux.org/v3.25/community/x86_64/APKINDEX.tar.gz": {
+   "headers": {
+    "last-modified": "Fri, 25 Dec 2026 18:26:12 GMT"
+   },
+   "status": 200
+  },
+  "https://cdn.alpinelinux.org/v3.25/main/x86_64/APKINDEX.tar.gz": {
+   "headers": {
+    "last-modified": "Wed, 23 Dec 2026 17:17:28 GMT"
+   },
+   "status": 200
+  }
+ },
+ "now": 1798313732,
+ "run_id": "efd2566f869842db8b6e2e4ee698521d",
+ "symlinks": {},
+ "uname_release": "6.12.123-0-virt"
+}

@@ -1,0 +1,458 @@
+C:Q1KfmXSO6h/+AfcLNAJNxFxG0hH40=
+P:alpine-baselayout
+V:3.7.0-r0
+A:x86_64
+S:8237
+I:6441
+T:Alpine base dir structure and init scripts
+U:https://git.alpinelinux.org/cgit/aports/tree/main/alpine-baselayout
+L:GPL-2.0-only
+o:alpine-baselayout
+t:1742908603
+c:540d8477019887cc6534152e92c3b12676e35d7b
+D:alpine-baselayout-data=3.7.0-r0 /bin/sh
+q:1000
+
+C:Q1c/XvZfgzOheEEC35c8B21afVtf4=
+P:alpine-baselayout-data
+V:3.7.0-r0
+A:x86_64
+S:10788
+I:19034
+T:Alpine base dir structure and init scripts
+U:https://git.alpinelinux.org/cgit/aports/tree/main/alpine-baselayout
+L:GPL-2.0-only
+o:alpine-baselayout
+t:1742908603
+c:540d8477019887cc6534152e92c3b12676e35d7b
+r:alpine-baselayout
+q:1000
+
+C:Q1sXXkgUTrrQPWuhHUWyWq/C3jEME=
+P:alpine-keys
+V:2.5-r0
+A:x86_64
+S:13390
+I:14212
+T:Public keys for Alpine Linux packages
+U:https://alpinelinux.org
+L:MIT
+o:alpine-keys
+t:1723638620
+c:6d473fb38effb2389f567b29fb7eb27039b3a279
+r:alpine-base
+
+C:Q1lRkMcRGR8SQmy/2M7WtRmt6XnDY=
+P:alpine-release
+V:3.22.8-r0
+A:x86_64
+S:2098
+I:343
+T:Alpine release data
+U:https://alpinelinux.org
+L:MIT
+o:alpine-base
+t:1793870225
+c:dd94d896d312c363b34d0f13970fde25def57bb1
+D:alpine-keys
+r:alpine-baselayout
+
+C:Q1mWs3J9trLL2EtEiPiJor1w2Mw0Y=
+P:apk-tools
+V:2.14.13-r0
+A:x86_64
+S:34582
+I:69648
+T:Alpine Package Keeper - package manager for alpine
+U:https://gitlab.alpinelinux.org/alpine/apk-tools
+L:GPL-2.0-only
+o:apk-tools
+t:1793780550
+c:32e10bb0f3fd549bd1cfd9fa90d4761639a2e12e
+D:musl>=1.2.3_git20230424 libcrypto3>=3.5 ca-certificates-bundle so:libapk.so.2.14.10 so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libz.so.1
+p:cmd:apk=2.14.13-r0
+
+C:Q1Pp11KIKAs8SS6R8w4SbCQA0XAbM=
+P:busybox
+V:1.37.0-r20
+A:x86_64
+S:506116
+I:817380
+T:Size optimized toolbox of many common UNIX utilities
+U:https://busybox.net/
+L:GPL-2.0-only
+o:busybox
+t:1763764856
+c:2e97d754a30d558f15524b8e422303c8a96832df
+D:so:libc.musl-x86_64.so.1
+p:cmd:busybox=1.37.0-r20
+r:busybox-initscripts
+
+C:Q1rNSVswVIMaejMTeqWiumGToIotI=
+P:busybox-binsh
+V:1.37.0-r20
+A:x86_64
+S:1566
+I:1
+T:busybox ash /bin/sh
+U:https://busybox.net/
+L:GPL-2.0-only
+o:busybox
+t:1763764856
+c:2e97d754a30d558f15524b8e422303c8a96832df
+k:100
+D:busybox=1.37.0-r20
+p:/bin/sh cmd:sh=1.37.0-r20
+r:busybox-initscripts
+
+C:Q1S0j4S2Jt6I+Ch50QIEvbuYBnpXs=
+P:ca-certificates-bundle
+V:20261020-r0
+A:x86_64
+S:107116
+I:178791
+T:Pre generated bundle of Mozilla certificates
+U:https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/
+L:MPL-2.0 AND MIT
+o:ca-certificates
+t:1792510364
+c:ce7bff87478cd936f5b7031ce822b02d4fdd313a
+p:ca-certificates-cacert=20261020-r0
+r:libressl2.7-libcrypto libcrypto1.1
+
+C:Q1RPd+vHHqAanjgkPwxdN1Bb2d77g=
+P:cryptsetup-libs
+V:2.7.5-r1
+A:x86_64
+S:219604
+I:465067
+T:Cryptsetup shared library
+U:https://gitlab.com/cryptsetup/cryptsetup
+L:GPL-2.0-or-later WITH cryptsetup-OpenSSL-exception
+o:cryptsetup
+t:1726658779
+c:d63289c555dc047e5c39fcff691770ce9743b464
+D:so:libblkid.so.1 so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libdevmapper.so.1.02 so:libjson-c.so.5 so:libuuid.so.1
+p:so:libcryptsetup.so.12=12.10.0
+
+C:Q1nGjsRtezgaG7zvgzMzDINmurTN0=
+P:device-mapper-libs
+V:2.03.32-r0
+A:x86_64
+S:138400
+I:301120
+T:Device-mapper shared library
+U:https://sourceware.org/lvm2/
+L:GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause
+o:lvm2
+t:1746535361
+c:cac22b1b3bd0fb3cda7e0d7d9d011f1fa5512dfd
+D:so:libc.musl-x86_64.so.1
+p:so:libdevmapper.so.1.02=1.02
+
+C:Q1HVlk1UJ6Nyck5hd3bX5Iav6mE78=
+P:json-c
+V:0.18-r1
+A:x86_64
+S:28135
+I:63576
+T:A JSON implementation in C
+U:https://github.com/json-c/json-c/wiki
+L:MIT
+o:json-c
+t:1755607315
+c:fe078081479c2be15581196ce067bac15406a5d0
+D:so:libc.musl-x86_64.so.1
+p:so:libjson-c.so.5=5.4.0
+
+C:Q1J6dzc8oSZYD4Ty6fZMIEKimkMto=
+P:kmod
+V:34.2-r0
+A:x86_64
+S:65083
+I:133320
+T:Linux kernel module management utilities
+U:http://git.kernel.org/?p=utils/kernel/kmod/kmod.git;a=summary
+L:GPL-2.0-or-later
+o:kmod
+t:1744186925
+c:0f8b0736b11ab01346f98ccd73fb356050abedb6
+D:/bin/sh so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:liblzma.so.5 so:libz.so.1 so:libzstd.so.1
+p:cmd:depmod=34.2-r0 cmd:insmod=34.2-r0 cmd:kmod=34.2-r0 cmd:lsmod=34.2-r0 cmd:modinfo=34.2-r0 cmd:modprobe=34.2-r0 cmd:rmmod=34.2-r0
+
+C:Q1XzEiezVs0f71VJQf7pLjOV3t6Mk=
+P:kmod-libs
+V:34.2-r0
+A:x86_64
+S:39745
+I:83880
+T:Linux kernel module management utilities (libraries)
+U:http://git.kernel.org/?p=utils/kernel/kmod/kmod.git;a=summary
+L:LGPL-2.1-or-later
+o:kmod
+t:1744186925
+c:0f8b0736b11ab01346f98ccd73fb356050abedb6
+D:so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:liblzma.so.5 so:libz.so.1 so:libzstd.so.1
+p:so:libkmod.so.2=2.5.1
+
+C:Q1EYBPwBf6PRBxB//0Y0stALp+Um0=
+P:lddtree
+V:1.27-r0
+A:x86_64
+S:5447
+I:9965
+T:List dynamic dependencies as a tree
+U:https://github.com/ncopa/lddtree
+L:GPL-2.0-only
+o:lddtree
+t:1674481194
+c:007305e7880a70d5c804019aa3da115da732776b
+D:scanelf
+p:cmd:lddtree=1.27-r0
+r:pax-utils
+
+C:Q1K30Lk8WI24frN7xN3FjS1U/Yr4Q=
+P:libapk2
+V:2.14.13-r0
+A:x86_64
+S:88998
+I:183992
+T:Alpine Package Keeper - package manager for alpine
+U:https://gitlab.alpinelinux.org/alpine/apk-tools
+L:GPL-2.0-only
+o:apk-tools
+t:1793780550
+c:32e10bb0f3fd549bd1cfd9fa90d4761639a2e12e
+D:musl>=1.2.3_git20230424 libcrypto3>=3.5 ca-certificates-bundle so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libssl.so.3 so:libz.so.1
+p:so:libapk.so.2.14.10=2.14.10
+
+C:Q1eQgbaQPphF8CLzAfVFdBmvzF6qw=
+P:libblkid
+V:2.41.6-r1
+A:x86_64
+S:95287
+I:199464
+T:Block device identification library from util-linux
+U:https://git.kernel.org/cgit/utils/util-linux/util-linux.git
+L:LGPL-2.1-or-later
+o:util-linux
+t:1788613871
+c:b91fb14e28957c6f5a13c02eb9ec136c82ebd50e
+D:so:libc.musl-x86_64.so.1 so:libeconf.so.0
+p:so:libblkid.so.1=1.1.0
+
+C:Q1oh3VN2UxBgaVmtvnt5CjXfB97sk=
+P:libcrypto3
+V:3.5.9-r0
+A:x86_64
+S:1986879
+I:5230166
+T:Crypto library from openssl
+U:https://www.openssl.org/
+L:Apache-2.0
+o:openssl
+t:1790753340
+c:b6d0d5c5639c0034e9073c39e9ff139e28e71818
+k:100
+D:so:libc.musl-x86_64.so.1
+p:so:libcrypto.so.3=3
+r:libcrypto1.1
+
+C:Q1GU5gIhrpYB9C9seoWe+PRHhXQV0=
+P:libeconf
+V:0.6.3-r0
+A:x86_64
+S:24446
+I:73864
+T:Enhanced Config File Parser
+U:https://github.com/openSUSE/libeconf
+L:MIT
+o:libeconf
+t:1715080109
+c:1e0aa723fba50417893fe5f6cf72f76d044b8192
+D:so:libc.musl-x86_64.so.1
+p:so:libeconf.so.0=0.6.2 cmd:econftool=0.6.3-r0
+
+C:Q1vg55k+/1wPY5bIUvUA2ERnX9nTc=
+P:libssl3
+V:3.5.9-r0
+A:x86_64
+S:383680
+I:847736
+T:SSL shared libraries
+U:https://www.openssl.org/
+L:Apache-2.0
+o:openssl
+t:1790753340
+c:b6d0d5c5639c0034e9073c39e9ff139e28e71818
+k:100
+D:libcrypto3=3.5.9-r0 so:libc.musl-x86_64.so.1 so:libcrypto.so.3
+p:so:libssl.so.3=3
+
+C:Q1Z+0XLFhANNDwV+njS0lNOfhk+14=
+P:libuuid
+V:2.41.6-r1
+A:x86_64
+S:14359
+I:30624
+T:DCE compatible Universally Unique Identifier library
+U:https://git.kernel.org/cgit/utils/util-linux/util-linux.git
+L:BSD-3-Clause
+o:util-linux
+t:1788613871
+c:b91fb14e28957c6f5a13c02eb9ec136c82ebd50e
+D:so:libc.musl-x86_64.so.1
+p:so:libuuid.so.1=1.3.0
+
+C:Q1OXSzIfS4DhSyF5uuLl13aLMEhM4=
+P:linux-virt
+V:6.12.123-r0
+A:x86_64
+S:40836292
+I:47574008
+T:Linux lts kernel
+U:https://www.kernel.org
+L:GPL-2.0-only
+o:linux-lts
+t:1797720150
+c:f4d443edab33dbc5998130192b745f1f1e76bb89
+D:initramfs-generator
+
+C:Q1Ma5YonBUuu2lh/E3eqRCnx8oP9g=
+P:mdev-conf
+V:4.8-r1
+A:x86_64
+S:5557
+I:10153
+T:Configuration files for mdev and mdevd
+U:https://gitlab.alpinelinux.org/alpine/mdev-conf
+L:MIT
+o:mdev-conf
+t:1797778136
+c:61a2af76338a0f9cde6b708e421c84869b0fdaa1
+r:busybox-initscripts
+
+C:Q10T6/JLIAQVMIQogbxkobiunZUgg=
+P:mkinitfs
+V:3.12.0-r0
+A:x86_64
+S:35773
+I:80222
+T:Tool to generate initramfs images for Alpine
+U:https://gitlab.alpinelinux.org/alpine/mkinitfs
+L:GPL-2.0-only
+o:mkinitfs
+t:1748537939
+c:b8e5b649721d57677c1b49af92a65bb9f2aba094
+k:900
+D:apk-tools>=2.9.1 busybox-binsh busybox>=1.28.2-r1 kmod lddtree>=1.25 mdev-conf so:libblkid.so.1 so:libc.musl-x86_64.so.1 so:libcryptsetup.so.12 so:libkmod.so.2
+p:initramfs-generator cmd:bootchartd=3.12.0-r0 cmd:mkinitfs=3.12.0-r0 cmd:nlplug-findfs=3.12.0-r0
+
+C:Q1Kd1D3m57UuRVKkGgKHd5yKqNj0s=
+P:musl
+V:1.2.5-r13
+A:x86_64
+S:412387
+I:662120
+T:the musl c library (libc) implementation
+U:https://musl.libc.org/
+L:MIT
+o:musl
+t:1792598497
+c:ddaf59b84bc6983a37d6e24d2210c2c4791642bb
+p:so:libc.musl-x86_64.so.1=1
+
+C:Q1XGem/TW0yHqaZFD/llk5i6wB1KY=
+P:musl-utils
+V:1.2.5-r13
+A:x86_64
+S:13651
+I:55421
+T:the musl c library (libc) implementation
+U:https://musl.libc.org/
+L:MIT AND BSD-2-Clause AND GPL-2.0-or-later
+o:musl
+t:1792598497
+c:ddaf59b84bc6983a37d6e24d2210c2c4791642bb
+D:scanelf so:libc.musl-x86_64.so.1
+p:libc-utils=1.2.5-r13 cmd:getconf=1.2.5-r13 cmd:getent=1.2.5-r13 cmd:iconv=1.2.5-r13 cmd:ldconfig=1.2.5-r13 cmd:ldd=1.2.5-r13
+r:libiconv
+
+C:Q1vW3RyCDUdrzfjuOPADvPKnMyOxM=
+P:scanelf
+V:1.3.8-r1
+A:x86_64
+S:32500
+I:67504
+T:Scan ELF binaries for stuff
+U:https://wiki.gentoo.org/wiki/Hardened/PaX_Utilities
+L:GPL-2.0-only
+o:pax-utils
+t:1737412397
+c:9818c555f344e3085d0dd1f3d917d8e23e244cb1
+D:so:libc.musl-x86_64.so.1
+p:cmd:scanelf=1.3.8-r1
+r:pax-utils
+
+C:Q1i9+6q0yZpdd4RMqYmXHIcWESZ4Q=
+P:ssl_client
+V:1.37.0-r20
+A:x86_64
+S:4686
+I:14384
+T:External ssl_client for busybox wget
+U:https://busybox.net/
+L:GPL-2.0-only
+o:busybox
+t:1763764856
+c:2e97d754a30d558f15524b8e422303c8a96832df
+D:so:libc.musl-x86_64.so.1 so:libcrypto.so.3 so:libssl.so.3
+p:cmd:ssl_client=1.37.0-r20
+i:busybox=1.37.0-r20 libssl3
+r:busybox-initscripts
+
+C:Q1nW27kDWxmq3uVYu6wbw7lrBUYJw=
+P:xz-libs
+V:5.8.5-r0
+A:x86_64
+S:120181
+I:235384
+T:Library and CLI tools for XZ and LZMA compressed files (libraries)
+U:https://tukaani.org/xz/
+L:GPL-2.0-or-later AND 0BSD AND Public-Domain AND LGPL-2.1-or-later
+o:xz
+t:1796456695
+c:289357ec7195af033bf305dd199f2a414d8d264a
+D:so:libc.musl-x86_64.so.1
+p:so:liblzma.so.5=5.8.5
+
+C:Q1/4h5E7MrlBVDXCCuIDGXwWkzrzs=
+P:zlib
+V:1.3.2-r1
+A:x86_64
+S:55457
+I:104280
+T:A compression/decompression Library
+U:https://zlib.net/
+L:Zlib
+o:zlib
+t:1791319033
+c:121fc97db0e7c59db704891b6d7ef83ae5df2cc2
+D:so:libc.musl-x86_64.so.1
+p:so:libz.so.1=1.3.2
+
+C:Q1CQ2ATWUH0YBxMat7Lj56FvF4buc=
+P:zstd-libs
+V:1.6.0-r1
+A:x86_64
+S:347800
+I:665280
+T:Zstandard - Fast real-time compression algorithm (libraries)
+U:https://facebook.github.io/zstd/
+L:BSD-3-Clause OR GPL-2.0-or-later
+o:zstd
+t:1795530364
+c:6976715f48fa7f64eff750fa550f4047844b521a
+D:so:libc.musl-x86_64.so.1
+p:so:libzstd.so.1=1.6.0
+

@@ -1,0 +1,92 @@
+{
+ "about": "Alpine 3.22.8, apk 2.14.13: main, community and edge's main behind a tag, the virt kernel package, busybox held at 1.37.0-r20 in world. uname -r as measured on the booted machine.",
+ "checks_enabled": true,
+ "commands": {
+  "apk --version": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/000.out"
+  },
+  "apk policy alpine-baselayout alpine-baselayout-data alpine-keys alpine-release apk-tools busybox busybox-binsh ca-certificates-bundle cryptsetup-libs device-mapper-libs json-c kmod kmod-libs lddtree libapk2 libblkid libcrypto3 libeconf libssl3 libuuid linux-virt mdev-conf mkinitfs musl musl-utils scanelf ssl_client xz-libs zlib zstd-libs": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/003.out"
+  },
+  "apk upgrade --simulate": {
+   "rc": 0,
+   "stderr": "WARNING: This simulation is not reliable as apk-tools upgrade is available.\n",
+   "stdout_file": "cmd/002.out"
+  },
+  "apk version -l <": {
+   "rc": 0,
+   "stderr": "",
+   "stdout_file": "cmd/001.out"
+  }
+ },
+ "dirs": {
+  "/lib/modules/6.12.123-0-virt": 1798309538480606989
+ },
+ "empty": {},
+ "files": {
+  "/etc/apk/arch": {
+   "from": "files/etc_apk_arch",
+   "mtime_ns": 1793870394000000000
+  },
+  "/etc/apk/repositories": {
+   "from": "files/etc_apk_repositories",
+   "mtime_ns": 1798309535848580603
+  },
+  "/etc/apk/world": {
+   "from": "files/etc_apk_world",
+   "mtime_ns": 1798313681275952694
+  },
+  "/etc/os-release": {
+   "from": "files/etc_os-release",
+   "mtime_ns": 1793870225000000000
+  },
+  "/lib/apk/db/installed": {
+   "from": "files/lib_apk_db_installed",
+   "mtime_ns": 1798309538495607140
+  },
+  "/usr/share/kernel/virt/kernel.release": {
+   "from": "files/usr_share_kernel_virt_kernel.release",
+   "mtime_ns": 1797720150000000000
+  },
+  "/var/cache/apk/APKINDEX.6c16d705.tar.gz": {
+   "from": "files/var_cache_apk_APKINDEX.6c16d705.tar.gz",
+   "mtime_ns": 1798309143064641145
+  },
+  "/var/cache/apk/APKINDEX.76ae5dea.tar.gz": {
+   "from": "files/var_cache_apk_APKINDEX.76ae5dea.tar.gz",
+   "mtime_ns": 1798309143120641707
+  },
+  "/var/cache/apk/APKINDEX.cf20471b.tar.gz": {
+   "from": "files/var_cache_apk_APKINDEX.cf20471b.tar.gz",
+   "mtime_ns": 1798309285302068179
+  }
+ },
+ "http": {
+  "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz": {
+   "headers": {
+    "last-modified": "Sat, 26 Dec 2026 17:38:59 GMT"
+   },
+   "status": 200
+  },
+  "https://dl-cdn.alpinelinux.org/alpine/v3.22/community/x86_64/APKINDEX.tar.gz": {
+   "headers": {
+    "last-modified": "Sun, 20 Dec 2026 00:17:36 GMT"
+   },
+   "status": 200
+  },
+  "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/APKINDEX.tar.gz": {
+   "headers": {
+    "last-modified": "Tue, 22 Dec 2026 07:42:26 GMT"
+   },
+   "status": 200
+  }
+ },
+ "now": 1798313729,
+ "run_id": "bbb8d68553244691b610176aa36b33d6",
+ "symlinks": {},
+ "uname_release": "6.12.123-0-virt"
+}

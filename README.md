@@ -1894,6 +1894,23 @@ The agent works without sudo, but these features will be unavailable (this is al
   (`/etc/fivenines_agent/.env`, or `~/.config/fivenines_agent/.env` for a
   user-level installation) and restart it; the dashboard then shows those
   repositories as not verified.
+- Package state on Alpine (apk 2.14 and 3; collected once the dashboard
+  enables it): the repositories apk is configured with and the date of each
+  one's index on the machine, the updates `apk upgrade` would install and
+  those held back (with the version `/etc/apk/world` holds them at), every
+  installed package with those no configured repository offers, and a pending
+  reboot (the running kernel against the one its package installed). Read
+  hourly as the agent's own user, from the files apk keeps and
+  `apk --version`, `apk version -l '<'`, `apk upgrade --simulate` and
+  `apk policy`: no sudo, no `apk update`, nothing downloaded and nothing
+  changed. The three lists are asked only when every repository has its index
+  on the machine, since apk 3 would download a missing one. It never sends a
+  repository URL, a path or a credential: a repository is named by its host,
+  its tag, its branch and name when they are Alpine's own (`v3.22`, `main`)
+  and a hash. Every 6 hours the agent also asks each HTTPS repository for the
+  date of its index (one `HEAD`, never a credential, 10 s each, at most 64
+  repositories, following a redirect only to the same host over HTTPS). The
+  same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off too.
 - DNF state on Red Hat-like systems (RHEL 8+, Rocky, Alma, Oracle Linux,
   CentOS Stream, Fedora, Amazon Linux 2023; collected once the dashboard
   enables it): the repositories dnf is configured with and when each one's
