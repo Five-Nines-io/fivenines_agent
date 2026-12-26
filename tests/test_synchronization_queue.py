@@ -82,22 +82,38 @@ def test_put_wakes_a_consumer_already_blocked_in_get():
     assert got == [b"payload"]
 
 
-def test_clear_empties_the_backlog_and_releases_join():
+def test_the_shutdown_keeps_the_newest_payload_alone():
+    old, last = QueuedPayload(b"old", 0.0), QueuedPayload(b"last", 0.0)
     queue = SynchronizationQueue(maxsize=10)
-    for i in range(4):
-        queue.put(i)
-
-    queue.clear()
-
-    assert queue.empty()
-    assert queue.unfinished_tasks == 0
-    # With every task retired, join() returns at once instead of blocking
-    # the shutdown path.
-    queue.join()
-    # The queue stays usable after a clear (the shutdown sentinel is put
-    # right after it).
+    for data in (old, old, {"get_config": True}, last):
+        queue.put(data)
+    # The sender is in the middle of the first.
+    assert queue.get_nowait() is old
+    queue.keep_newest()
     queue.put(None)
-    assert queue.get_nowait() is None
+    # Its task_done() must not raise: that would end the sender's thread.
+    queue.task_done()
+    assert _drain(queue) == [last, None]
+    assert queue.unfinished_tasks == 2
+
+
+def test_the_shutdown_keeps_no_config_request():
+    queue = SynchronizationQueue(maxsize=10)
+    queue.keep_newest()
+    queue.put({"get_config": True})
+    queue.put({"get_config": True})
+    queue.keep_newest()
+    assert queue.empty() and queue.unfinished_tasks == 0
+
+
+def test_the_shutdown_keeps_the_last_payload_behind_which_the_host_was_switched_off():
+    last = QueuedPayload(b"last", 0.0)
+    queue = SynchronizationQueue(maxsize=10)
+    for data in (QueuedPayload(b"old", 0.0), last, {"get_config": True}):
+        queue.put(data)
+    queue.keep_newest()
+    assert _drain(queue) == [last]
+    assert queue.unfinished_tasks == 1
 
 
 def test_the_weight_is_what_waits_on_every_way_in_and_out():
@@ -121,8 +137,7 @@ def test_the_weight_is_what_waits_on_every_way_in_and_out():
     queue.get()
     queue.put(None)
     assert queue.weight() == held() == 40
-    queue.clear()
-    assert queue.weight() == held() == 0
-    queue.put(QueuedPayload(b"x" * 5, 0.0))
+    queue.keep_newest()
+    assert queue.weight() == held() == 40
     queue.get_nowait()
     assert queue.empty() and queue.weight() == 0

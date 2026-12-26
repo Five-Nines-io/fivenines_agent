@@ -8,6 +8,11 @@ command="/opt/fivenines/fivenines_agent"
 command_user="fivenines:fivenines"
 pidfile="/run/${RC_SVCNAME}.pid"
 
+# A stop: SIGTERM, up to 60 seconds for the agent to finish its round (it ends
+# by itself within 45, STOP_TIMEOUT in shutdown.py), then SIGKILL. The default
+# schedule waits 5 seconds, and then leaves the agent running unsupervised.
+retry="SIGTERM/60/SIGKILL/5"
+
 supervise_daemon_args="--env PYTHONUNBUFFERED=1 --respawn-delay 5 --respawn-max 0"
 
 output_log="/var/log/fivenines-agent.log"

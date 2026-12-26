@@ -40,6 +40,10 @@ RestartSec=5
 Restart=always
 WatchdogSec=90
 NotifyAccess=all
+# A stop lets the agent finish its round: it ends by itself within 45
+# seconds (STOP_TIMEOUT in shutdown.py). Set here because the default is a
+# distribution's choice (90s, 45s on Fedora) and an administrator's.
+TimeoutStopSec=60
 
 # --- Sandbox hardening -------------------------------------------------------
 # MOUNT-NAMESPACE / ATTRIBUTE directives only. This is the load-bearing rule:

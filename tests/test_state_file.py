@@ -648,3 +648,22 @@ def test_mkstemp_would_retry_a_refused_create_on_windows(tmp_path):
         with pytest.raises(PermissionError):
             state_file.replace_file(str(tmp_path / "TOKEN"), b"new")
         assert len(calls) == 1
+
+
+def test_nothing_is_replaced_when_the_caller_says_so_at_the_last_moment(tmp_path):
+    path = tmp_path / "update_request"
+    path.write_bytes(b"old")
+    asked = []
+
+    def unless():
+        # The new file is whole by then: only the rename is left.
+        (temp,) = [one for one in tmp_path.iterdir() if one != path]
+        asked.append(temp.read_bytes())
+        return True
+
+    assert state_file.replace_file(str(path), b"new", unless=unless) is False
+    assert asked == [b"new"]
+    assert path.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [path]
+    assert state_file.replace_file(str(path), b"new", unless=lambda: False) is True
+    assert path.read_bytes() == b"new"

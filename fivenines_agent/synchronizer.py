@@ -8,14 +8,15 @@ import socket
 import ssl
 import threading
 import time
-from threading import Event, Lock, Thread
+from contextlib import ExitStack
+from threading import Event, Lock, Thread, current_thread
 from typing import Callable, NamedTuple, Optional
 
 import certifi
 
 from fivenines_agent import payload_json
 from fivenines_agent.agent_update import SEND_ANSWER, SEND_NETWORK, SEND_OK
-from fivenines_agent.debug import debug, debug_enabled, log
+from fivenines_agent.debug import debug, debug_enabled, lines_after, lines_later, log
 from fivenines_agent.dns_resolver import DNSResolver, forget_after_connect_failure
 from fivenines_agent.env import api_url, config_dir
 from fivenines_agent.logs import (
@@ -93,6 +94,9 @@ SEND_LADDER_BUDGET = 45
 # sends in a row end on one before no update is asked for any more.
 REFUSED_STATUSES = (401, 402)
 REFUSALS_IN_A_ROW = 3
+# Seconds between two looks at the agent's stop signal, for a thread that waits
+# for what the stop makes useless.
+STOP_LOOK = 0.25
 
 
 def _request_option(name, value):
@@ -221,6 +225,8 @@ def serialize_payload(data):
 # and msiexec has no escape for a quote, so a token that is not one word of
 # this alphabet must never reach the file (the bootstraps refuse it too).
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,256}")
+# A host's own token, which the server gives in exchange for an enrollment token.
+HOST_TOKEN_PATTERN = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 def valid_token(token):
@@ -464,19 +470,47 @@ class Synchronizer(Thread):
     # Sends to /collect refused since the last config, under config_lock.
     _refusals = 0
 
-    def __init__(self, token, queue, static_data=None, health=None, link=None):
+    # Whether the agent was asked to stop (its exit_event): the class default
+    # keeps partially-constructed instances (tests) working.
+    stopping = staticmethod(lambda: False)
+
+    # Told of each config right before it is installed, under config_lock
+    # (agent_update.UpdateRequest.withdraw).
+    before_install = staticmethod(lambda config: None)
+
+    # Whether what this thread sends now is a round's payload: not its start-up
+    # config fetch, nor a config request the loop queued.
+    _sending_a_round = False
+
+    # Whether a new host's token is in memory and not yet on disk.
+    _saving_first_token = False
+
+    def __init__(
+        self,
+        token,
+        queue,
+        static_data=None,
+        health=None,
+        link=None,
+        stopping=None,
+        before_install=None,
+    ):
         # A daemon (#284): a send stuck in a response that trickles in (the
         # socket timeout is per read) would otherwise hold the process at
         # exit, which joins every non-daemon thread without a timeout, and an
         # exception in Agent.__init__ after this thread started left a process
         # that never exited. Agent._cleanup waits for it under
-        # shutdown.JOIN_TIMEOUT; the payload in flight is then lost, like the
-        # queued ones _cleanup clears.
+        # shutdown.JOIN_TIMEOUT; a payload still in flight then is lost, like
+        # the backlog _cleanup drops.
         Thread.__init__(self, name="synchronizer", daemon=True)
         # agent_update.HealthRecords: told how each METRICS payload fared
         # (the `acked` record the updater judges a new version by), or None.
         self.health = health
         self.link = link
+        if stopping is not None:
+            self.stopping = stopping
+        if before_install is not None:
+            self.before_install = before_install
         self._stop_event = Event()
         self.config_lock = Lock()
         # Single-flight guard: at most one get_config fetch in flight at a
@@ -498,14 +532,18 @@ class Synchronizer(Thread):
 
     def run(self):
         # We fetch the config from the server before starting to collect metrics
-        self._isolated(
-            "startup config fetch failed (the collection loop fetches again)",
-            self._fetch_config_once,
-        )
+        if not self.stopping():
+            self._isolated(
+                "startup config fetch failed (the collection loop fetches again)",
+                self._fetch_config_once,
+            )
 
-        while not self._stop_event.is_set():
+        # Once stopped, what still waits is the last round's payload
+        # (SynchronizationQueue.keep_newest): it is sent, in one attempt.
+        while not (self._stop_event.is_set() and self.queue.empty()):
             data = self.queue.get()
             if data is not None:
+                self._sending_a_round = isinstance(data, QueuedPayload)
                 self._isolated("payload dropped", self.send_metrics, data)
                 self.queue.task_done()
 
@@ -552,14 +590,16 @@ class Synchronizer(Thread):
             except Exception:
                 pass  # nosec B110  # best-effort close of a connection that is being dropped
 
-    def _post(self, endpoint, data, waiting_since=None):
+    def _post(self, endpoint, data, waiting_since=None, held=None):
         """Generic POST with gzip, auth, and retries. Returns parsed JSON or None.
 
         *data* is either a dict (serialized + compressed here) or bytes already
         produced by serialize_payload (metric payloads are compressed at
         enqueue time so the buffering queue stays small). *waiting_since*,
         the time.monotonic() from which QUEUED_MS_HEADER counts, adds that
-        header to each attempt.
+        header to each attempt. *held*, the caller's ExitStack: from an attempt
+        that was refused on, this send's lines are written once the caller
+        leaves it.
         """
         if isinstance(data, (bytes, bytearray)):
             compressed_data = bytes(data)
@@ -607,6 +647,8 @@ class Synchronizer(Thread):
         deadline = time.monotonic() + SEND_LADDER_BUDGET
         try_count = 0
         while try_count < options["retry"]:
+            if self._gives_up():
+                break
             if time.monotonic() + timeout > deadline:
                 log(
                     f"Synchronizer Error: giving up after {try_count} attempts: "
@@ -649,10 +691,9 @@ class Synchronizer(Thread):
                     body = res.read(ERROR_BODY_READ_MAX + 1)
 
                 if res.status == 200:
-                    log(
-                        f"Sync time: {(time.monotonic() - start_time) * 1000} ms",
-                        "debug",
-                    )
+                    self._conn_local.took = (time.monotonic() - start_time) * 1000
+                    if endpoint != "/collect":  # it may bring a token: said later
+                        self._say_sync_time()
                     # The API answered: a body that decodes to null (None to
                     # send_metrics) is an unusable answer, not a network one.
                     self._conn_local.failure = SEND_ANSWER
@@ -711,6 +752,9 @@ class Synchronizer(Thread):
                     log(f"Reconnecting after stale connection: {e}", "debug")
                     continue
                 try_count += 1
+                if held is not None and status in REFUSED_STATUSES:
+                    held.enter_context(lines_later())
+                self._say_sync_time()  # of a 200 that brings nothing to save
                 # log_safe: a transport error can quote what the network
                 # sent too. Worded apart from _isolated's dropped-payload line.
                 log(
@@ -727,11 +771,44 @@ class Synchronizer(Thread):
                 )
                 log(f"Retrying in {sleep_time} seconds", "error")
                 sleep_time = min(sleep_time, max(deadline - time.monotonic(), 0))
-                # Wait for either the stop event or the timeout
-                if self._stop_event.wait(timeout=sleep_time):
+                if self._rest(sleep_time):
                     break
 
         return None
+
+    def _say_sync_time(self):
+        took = vars(self._conn_local).pop("took", None)
+        if took is not None:
+            log(f"Sync time: {took} ms", "debug")
+
+    def _gives_up(self):
+        """Whether a send of the current thread must start no attempt, its first
+        included: the send then fails, and nothing takes it for done.
+
+        A round's payload is still sent after a stop signal: the loop finishes
+        its round. Any other send ends there (#443), or at stop() when an error
+        ended the loop: a config request, which would take the last round's
+        time, an inventory or a log bundle, which the next agent does again."""
+        return not self._sends_rounds() and (
+            self.stopping() or self._stop_event.is_set()
+        )
+
+    def _sends_rounds(self):
+        """Whether the current thread is the sender, at a round's payload."""
+        return current_thread() is self and self._sending_a_round
+
+    def _rest(self, seconds):
+        """Wait before the next attempt; True when there must be none: at stop()
+        for a round's payload, as _gives_up says for the rest."""
+        if self._sends_rounds():
+            return self._stop_event.wait(timeout=seconds)
+        end = time.monotonic() + seconds
+        while not self._gives_up():
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            self._stop_event.wait(timeout=min(left, STOP_LOOK))
+        return True
 
     def send_metrics(self, data):
         """Send metrics to /collect and update config from response.
@@ -743,11 +820,25 @@ class Synchronizer(Thread):
         waiting_since = settled = None
         if isinstance(data, QueuedPayload):
             data, waiting_since, settled = data
-        try:
-            response = self._post("/collect", data, waiting_since=waiting_since)
-        finally:
-            if settled is not None:
-                settled()
+        # What the answer brings is done, and a refusal counted (_post), before any
+        # line about it: a stdout nobody reads would hold this thread at the line
+        # until a stop's limit ends the agent.
+        with ExitStack() as held:
+            try:
+                response = self._post(
+                    "/collect", data, waiting_since=waiting_since, held=held
+                )
+            finally:
+                if settled is not None:
+                    settled()
+            held.enter_context(lines_later())
+            self._take_in(response, waiting_since)
+            self._say_sync_time()
+
+    def _take_in(self, response, waiting_since):
+        """What an answer of /collect brings: a host's own token, on disk first,
+        then the config. In lines_later(), so config_lock is never held at a
+        line."""
         if response is None:
             if getattr(self._conn_local, "status", None) in REFUSED_STATUSES:
                 self._count_refusal()
@@ -788,7 +879,7 @@ class Synchronizer(Thread):
                 self.config["request_options"],
                 problems,
             )
-            self.config = config
+            self._install(config)
             self._refusals = 0
             log_now = self._request_options_changed(problems)
         if log_now:
@@ -799,17 +890,26 @@ class Synchronizer(Thread):
         if waiting_since is not None:
             self._record_send(SEND_OK)
 
+    def _install(self, config):
+        """Under config_lock."""
+        try:
+            # In this order: what it does is for the config that comes.
+            self.before_install(config)
+        except Exception as e:  # the config counts, whatever that met
+            log(f"Synchronizer Error: before_install: {type(e).__name__}", "error")
+        self.config = config
+
     def _count_refusal(self):
         """One send to /collect, whatever its attempts, that the server refused.
         After REFUSALS_IN_A_ROW the installed config asks for no update until
         the next one comes. The request follows the installed config
-        (UpdateRequest.apply), so it is changed there, and nothing else of the
-        config is."""
+        (UpdateRequest), so it is changed there, and nothing else of the config
+        is."""
         with self.config_lock:
             self._refusals += 1
             if self._refusals != REFUSALS_IN_A_ROW:
                 return
-            self.config = {**self.config, "agent_update": None}
+            self._install({**self.config, "agent_update": None})
         log(
             f"agent_update: refused by the server {REFUSALS_IN_A_ROW} times in a "
             "row, no update is asked for until it sends a config",
@@ -866,7 +966,8 @@ class Synchronizer(Thread):
                 "error",
             )
             return
-        log("Received per-host token, saving...", "info")
+        # Before the token, which finish_enrollment reads first.
+        self._saving_first_token = HOST_TOKEN_PATTERN.fullmatch(self.token) is None
         self.token = new_token
         token_path = os.path.join(config_dir(), "TOKEN")
         try:
@@ -891,6 +992,8 @@ class Synchronizer(Thread):
             )
         except Exception as e:
             log(f"Error saving token: {e}", "error")
+        finally:
+            self._saving_first_token = False
 
     def send_packages(self, packages_data):
         """Send packages data to /packages. Returns response or None."""
@@ -1050,8 +1153,7 @@ class Synchronizer(Thread):
         the guard free and retries as the fetcher.
         """
         if not self._config_fetch_lock.acquire(blocking=False):
-            if wait_timeout and self._config_fetch_lock.acquire(timeout=wait_timeout):
-                self._config_fetch_lock.release()
+            self._wait_for_fetch(wait_timeout)
             return
         try:
             with self.config_lock:
@@ -1062,6 +1164,44 @@ class Synchronizer(Thread):
             self.send_metrics({"get_config": True, **self.static_data})
         finally:
             self._config_fetch_lock.release()
+
+    def _wait_for_fetch(self, timeout):
+        """Wait for the fetch in flight to end, or for a stop signal: no round
+        would use the config it brings (#443). What an agent that stops still
+        needs of that answer, finish_enrollment waits for."""
+        end = time.monotonic() + timeout
+        while not self.stopping():
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            if self._config_fetch_lock.acquire(timeout=min(left, STOP_LOOK)):
+                self._config_fetch_lock.release()
+                return
+
+    def finish_enrollment(self, for_config=False):
+        """For an agent that stops while it still holds an enrollment token: wait
+        until the fetch in flight has ended and its answer's token is saved. The
+        server creates the host before it answers, and gives that token to no
+        later request but one with the same machine_id, which not every install
+        can keep: another would create the host a second time. No other attempt
+        begins (_gives_up), and the stop's own limit holds over this wait: it is
+        bounded here for an agent without the thread that counts it. With
+        `for_config`, also while no config has come yet."""
+        with self.config_lock:
+            missing = for_config and self.config.get("enabled") is None
+        if (
+            missing
+            or HOST_TOKEN_PATTERN.fullmatch(self.token) is None
+            or self._saving_first_token
+        ):
+            if self._config_fetch_lock.acquire(timeout=SEND_LADDER_BUDGET):
+                self._config_fetch_lock.release()
+
+    def with_config(self, look):
+        """look(the config installed), none other installed until it returns; it
+        fetches nothing."""
+        with lines_after(self.config_lock):
+            return look(self.config)
 
     def get_config(self):
         with self.config_lock:

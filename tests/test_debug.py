@@ -9,6 +9,7 @@ scripted one so the printed millisecond figure is exact.
 import io
 import re
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -333,3 +334,55 @@ def test_an_unknown_log_level_logs_at_info_and_says_so_once(
     lines = _lines(capsys)
     assert len(lines) == 2
     assert f"LOG_LEVEL '{'x' * 64}' is not one of" in lines[0]
+
+
+# Value: protects=a lock other threads wait for is never held by a stdout nobody
+# reads; fails_when=a line is written while it is held, is lost, or another
+# thread's is kept back; why_new=the update request is set under the config's lock
+# (#443), and both say what they did; seam=stdout is the test's; no_claim=a line
+# written before the lock is taken, or by another thread that holds it.
+@pytest.mark.parametrize("raises", [False, True])
+def test_lines_logged_under_a_lock_come_once_it_is_free(monkeypatch, raises):
+    lock, written = threading.Lock(), []
+
+    class Stdout(io.StringIO):
+        def write(self, text):
+            written.append((text.rpartition("] ")[2].strip(), lock.locked()))
+            return len(text)
+
+    monkeypatch.setattr(sys, "stdout", Stdout())
+
+    def under_it():
+        with debug_module.lines_after(lock):
+            debug_module.log("first")
+            debug_module.log("second", "error")
+            other = threading.Thread(target=debug_module.log, args=("another's",))
+            other.start()
+            other.join(20)
+            if raises:
+                raise KeyError
+
+    if raises:
+        with pytest.raises(KeyError):
+            under_it()
+    else:
+        under_it()
+    debug_module.log("after")
+    lines = [line for line in written if line[0]]
+    assert lines == [
+        ("another's", True),
+        ("first", False),
+        ("second", False),
+        ("after", False),
+    ]
+
+
+def test_lines_kept_in_a_block_inside_another_wait_for_the_outer_one(capsys):
+    lock = threading.Lock()
+    with debug_module.lines_later():
+        with debug_module.lines_after(lock):
+            debug_module.log("inner")
+        debug_module.log("outer")
+        assert not lock.locked() and capsys.readouterr().out == ""
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.rpartition("] ")[2] for line in lines] == ["inner", "outer"]

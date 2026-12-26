@@ -257,10 +257,12 @@ _DRY_RUN_CONFIG = {
 }
 
 
-# A handler only sets its flag. It runs in the middle of anything, a print()
-# included, and its own could wait for ever on a full pipe.
+# A handler only sets its flag, and a stop's wakes the thread that bounds it. It
+# runs in the middle of anything, a print() included, and its own could wait for
+# ever on a full pipe.
 def _on_exit_signal(signum, frame):
     exit_event.set()
+    shutdown.wake_watch()
 
 
 def _on_sighup(signum, frame):
@@ -268,6 +270,11 @@ def _on_sighup(signum, frame):
 
 
 def setup_signals():
+    # Not for a dry run: nothing to bound (see Agent._arm_exit_deadline).
+    # Before the handlers: a SIGTERM that comes first still ends the process,
+    # by its default action.
+    if not dry_run():
+        shutdown.watch_stop(exit_event)
     signal.signal(signal.SIGTERM, _on_exit_signal)
     signal.signal(signal.SIGINT, _on_exit_signal)
     # SIGHUP is Linux-only; on Windows the agent relies on the periodic
@@ -331,7 +338,9 @@ class Agent:
         # Auto-update (step 1 of the design): the request relayed to the
         # updater and the health records it judges a new version by. Neither
         # writes anything under --dry-run (no synchronizer, no config).
-        self.update_request = UpdateRequest(VERSION, CONFIG_DIR)
+        self.update_request = UpdateRequest(
+            VERSION, CONFIG_DIR, stopping=exit_event.is_set
+        )
         self.health_records = None if dry_run() else HealthRecords(VERSION, CONFIG_DIR)
         # A user installation's updater is started by the agent itself (no
         # timer, no root): never under --dry-run, which still reports its
@@ -339,7 +348,11 @@ class Agent:
         self.user_install = user_install_dir()
         self.user_updater = None
         if self.user_install is not None and not dry_run():
-            self.user_updater = UserUpdater(self.user_install, self.update_request.path)
+            self.user_updater = UserUpdater(
+                self.user_install,
+                self.update_request.path,
+                stopping=exit_event.is_set,
+            )
 
         # The ping and TCP checks the server assigns: their threads start with
         # the first one. The synchronizer tells its link how each send to
@@ -364,6 +377,8 @@ class Agent:
                 self.static_data,
                 health=self.health_records,
                 link=self.uptime_checks.link,
+                stopping=exit_event.is_set,
+                before_install=self.update_request.withdraw,
             )
             self.synchronizer.start()
 
@@ -473,6 +488,8 @@ class Agent:
                     self._apply_config_driven_refresh(self.config)
                 else:
                     self.config = self.synchronizer.get_config()
+                    if exit_event.is_set():
+                        break
                     # The fetch can take a whole retry ladder (up to
                     # SEND_LADDER_BUDGET, and its last attempt past it):
                     # the collection after it gets a window of its own.
@@ -483,7 +500,10 @@ class Agent:
                     # First, on the config just read: the refresh below can
                     # take seconds.
                     if self.update_request is not None:
-                        requested = self.update_request.apply(self.config)
+                        # Not self.config: another may be installed since.
+                        requested = self.synchronizer.with_config(
+                            self.update_request.apply
+                        )
                         if self.user_updater is not None:
                             self.user_updater.poll(
                                 requested,
@@ -513,7 +533,12 @@ class Agent:
                         # direct fetch above and enroll the host twice. While
                         # enabled is None, get_config() above already retries
                         # every pass, so the queued poll adds nothing.
-                        if self.config.get("enabled") is not None:
+                        # Nor once a stop is asked: the exit would wait for
+                        # the answer.
+                        if (
+                            self.config.get("enabled") is not None
+                            and not exit_event.is_set()
+                        ):
                             self.queue.put({"get_config": True, **self.static_data})
                             # The server switched this host off: its loop
                             # runs, with nothing to collect (an update the
@@ -525,6 +550,11 @@ class Agent:
                         exit_event.wait(25)
                         continue
 
+                # A stop asked during the refresh: no round begins. Before the
+                # capture, whose own look comes after a lock, which its uploader
+                # can hold while it writes to a slow disk.
+                if exit_event.is_set():
+                    break
                 self._handle_capture_request(self.config)
 
                 data = self.static_data.copy()
@@ -532,11 +562,18 @@ class Agent:
                 start = time.monotonic()
                 self._telemetry = {}
 
+                # Asked right before the round's first reading: the files read
+                # and written above can take time on a slow disk. What begins
+                # there (an update, a capture) asks right before it does.
+                if exit_event.is_set():
+                    break
                 # Handed to their own threads before the collectors run, and
                 # read once everything else is done.
                 self._begin_uptime_checks(data, start)
                 self._begin_node_exporters(data, start)
                 self._collect_metrics(data, start)
+                # The four that send apart from the round's payload begin
+                # nothing once a stop is asked: no send of theirs would start.
                 self._handle_image_inventory(data)
                 self._handle_apt_state(data)
 
@@ -606,6 +643,8 @@ class Agent:
                                 self._collection_interval(self.config)
                             )
                     self._wait_interval(start)
+            if self.synchronizer is not None:
+                self._finish_before_a_stop()
             exit_code = 0
 
         except BaseException as e:
@@ -620,9 +659,9 @@ class Agent:
             # source line, never a runtime value): format_exc() would repeat
             # the message split at its newlines, and a secret split across
             # two lines escapes the redaction.
-            # Bounded before the first line: a stdout nobody reads would
-            # otherwise hold the process here (#284).
-            self._arm_exit_deadline(exit_code)
+            # Before the first line: a stdout nobody reads would otherwise hold
+            # the process here (#284).
+            self._begin_shutdown(exit_code)
             log(f"Error: {type(e).__name__}: {log_safe(e)}", "error")
             log("Traceback (most recent call last):", "error")
             for frame in traceback.format_tb(e.__traceback__):
@@ -630,6 +669,19 @@ class Agent:
                     log(log_safe(line), "error")
         finally:
             self._cleanup(exit_code)
+
+    def _finish_before_a_stop(self):
+        """What a stop leaves for no later agent, once no round is left, whichever
+        way the loop ended: the answer on its way that can enroll this host, or
+        that can withdraw an update request from before this agent. Every later
+        answer sees to that by itself (UpdateRequest)."""
+        if self._watchdog is not None:
+            self._watchdog.notify()
+        request = self.update_request
+        held = request is not None and self.synchronizer.with_config(
+            lambda _config: request.held() is not None
+        )
+        self.synchronizer.finish_enrollment(for_config=held)
 
     def _begin_uptime_checks(self, data, tick_started):
         """Start the ping and TCP checks that are due (#494). They run on
@@ -820,7 +872,7 @@ class Agent:
     def _packages_sync_with_telemetry(self):
         # packages_sync POSTs to /packages, which we skip in --dry-run since
         # there's no synchronizer to dispatch through.
-        if self.synchronizer is None:
+        if self.synchronizer is None or exit_event.is_set():
             return
         self._collect(
             "packages_sync", packages_sync, self.config, self.synchronizer.send_packages
@@ -833,7 +885,12 @@ class Agent:
         No-op when log uploading is disabled (dry-run / no synchronizer)."""
         if self.log_uploader is None:
             return
-        evaluate_and_enqueue(self.capture_coordinator, self.log_queue, config)
+        evaluate_and_enqueue(
+            self.capture_coordinator,
+            self.log_queue,
+            config,
+            stopping=exit_event.is_set,
+        )
 
     def _image_container_map(self, data):
         """{image_id: container_id} for the distinct image digests seen running
@@ -860,7 +917,7 @@ class Agent:
         ImageInventoryUploader thread, so a 3-image tick does not extend the tick.
         No-op when the feature is disabled (top-level config key -- never nested
         under config["docker"]) or uploading is off (dry-run / no synchronizer)."""
-        if self.image_inventory_uploader is None:
+        if self.image_inventory_uploader is None or exit_event.is_set():
             return
         if not self.config.get("image_inventory"):
             return
@@ -887,6 +944,8 @@ class Agent:
         """Hand the tick's config to the apt state worker, which reads and
         posts on its own schedule; in --dry-run (no worker), read once and
         print the payload with the tick's data."""
+        if exit_event.is_set():
+            return
         journal_readable = self.permissions.get("journald")
         if self.apt_state_worker is not None:
             self.apt_state_worker.update(self.config, journal_readable)
@@ -903,7 +962,7 @@ class Agent:
     def _systemd_inventory_sync_with_telemetry(self):
         # POSTs to /systemd_inventory; skip in --dry-run (no synchronizer to
         # dispatch through), mirroring _packages_sync_with_telemetry.
-        if self.synchronizer is None:
+        if self.synchronizer is None or exit_event.is_set():
             return
         # Skip when the host is not systemd-managed. Mirrors the capability
         # gate the metrics registry already applies via _is_capability_gated.
@@ -1205,21 +1264,37 @@ class Agent:
         if not dry_run():
             shutdown.arm_exit_deadline(exit_code)
 
+    # Whether _begin_shutdown told the sender: once is enough.
+    _sender_told = False
+
+    def _begin_shutdown(self, exit_code):
+        """What comes before any line of the shutdown, since a stdout nobody
+        reads holds the thread that writes one (this one, not the sender)."""
+        try:
+            # Before anything that can wait: a stop's limit can end meanwhile.
+            shutdown.decide(exit_code)
+            if self.synchronizer is not None and not self._sender_told:
+                # The last round's payload stays: a sender that comes free in
+                # time gives it one attempt, then ends at the None. One told
+                # later would take the oldest of the backlog.
+                self.queue.keep_newest()
+                self.synchronizer.stop()
+                self.queue.put(None)
+                self._sender_told = True
+        finally:
+            # Whatever is still running after shutdown.EXIT_TIMEOUT, the process
+            # exits with exit_code (#284): a sender stuck in a response that
+            # trickles in, MQTT's teardown, a write blocked on stdout. It writes
+            # a line itself when no thread can be started for it.
+            self._arm_exit_deadline(exit_code)
+
     def _cleanup(self, exit_code=0):
-        # Whatever is still running after shutdown.EXIT_TIMEOUT, the process
-        # exits with exit_code (#284): a sender stuck in a response that
-        # trickles in, MQTT's teardown, a write blocked on stdout (armed
-        # before the first line for that reason).
-        self._arm_exit_deadline(exit_code)
+        self._begin_shutdown(exit_code)
         log("fivenines agent shutting down. Please wait...")
-        self.queue.clear()
         # Stop every worker first, then wait for them under one deadline.
         # Each is a daemon thread (#287), so one still running is abandoned:
         # its upload in flight is lost, retried by the next agent for the log
         # bundles and image inventories (see shutdown.py).
-        if self.synchronizer is not None:
-            self.synchronizer.stop()
-            self.queue.put(None)
         if self.log_uploader is not None:
             self.log_uploader.stop()
             self.log_queue.put(None)

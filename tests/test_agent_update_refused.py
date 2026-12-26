@@ -12,6 +12,7 @@ from fivenines_agent.agent_update import UpdateRequest, UserUpdater
 from fivenines_agent.package_state import PackageStateWorker
 from fivenines_agent.synchronizer import QueuedPayload, Synchronizer
 from tests.test_agent_update_wiring import make_agent, run_one_tick
+from tests.test_synchronizer_single_flight import _stdout_nobody_reads as stdout_lines
 
 ASKED = "version=9.9.9\nretry=\n"
 OPTIONS = {"timeout": 5, "retry": 1, "retry_interval": 0}
@@ -79,7 +80,9 @@ class Host:
         self.sync.get_conn = lambda: _Connection(self)
         self.agent = make_agent({})
         self.agent.synchronizer.get_config.side_effect = self.sync.get_config
+        self.agent.synchronizer.with_config.side_effect = self.sync.with_config
         self.agent.update_request = UpdateRequest("1.0.0", str(self.directory))
+        self.sync.before_install = self.agent.update_request.withdraw
         self.agent.user_updater = UserUpdater(
             str(self.directory), str(self.request), clock=lambda: self.now
         )
@@ -152,6 +155,105 @@ def test_three_refusals_in_a_row_remove_the_request(host, refusal, enabled):
     assert not host.request.exists()
     host.send(refusal)
     host.loop(2)
+    assert not host.request.exists()
+
+
+@pytest.mark.parametrize("stopping", [False, True])
+def test_the_third_refusal_removes_the_request_itself(host, stopping):
+    """No pass of the loop is needed, and a stop does not hold it back."""
+    _asked(host)
+    host.agent.update_request._stopping = lambda: stopping
+    host.refuse(2)
+    assert host.request.exists()
+    host.refuse(1)
+    assert not host.request.exists()
+
+
+def test_a_removal_that_raises_still_leaves_a_config_that_asks_for_nothing(
+    host, capsys
+):
+    _asked(host)
+    with patch("fivenines_agent.agent_update._remove", side_effect=MemoryError):
+        host.refuse(3)
+    assert host.sync.config["agent_update"] is None
+    assert "before_install: MemoryError" in capsys.readouterr().out
+    host.loop()
+    assert not host.request.exists()
+
+
+def test_the_lines_of_the_third_refusal_wait_for_the_lock(host, monkeypatch):
+    """A stdout nobody reads would hold every thread that wants the lock."""
+    _asked(host)
+    lines = stdout_lines(monkeypatch, host.sync)
+    with patch("fivenines_agent.agent_update._remove", side_effect=MemoryError):
+        host.refuse(3)
+    assert ("Synchronizer Error: before_install: MemoryError", False) in lines
+    assert not any(held for _line, held in lines)
+
+
+class _Stdout:
+    """What the agent writes, one word a line; what was done by then."""
+
+    def __init__(self, host, monkeypatch):
+        self.host, self.seen, self.done = host, [], []
+        monkeypatch.setattr("sys.stdout", self)
+
+    def write(self, text):
+        for word in ("HTTP 40", "HTTP 500", "unreachable", "Retrying", "refused by"):
+            if word in text:
+                sync = self.host.sync
+                self.seen.append(word)
+                self.done.append(
+                    (self.host.asked, sync._refusals, sync.config["agent_update"])
+                )
+
+    def flush(self):
+        pass
+
+
+@pytest.mark.parametrize("refusal", [UNAUTHORIZED, PAYMENT])
+@pytest.mark.parametrize("retry", [1, 3])
+def test_a_refusal_is_counted_before_any_line_about_it(
+    host, monkeypatch, retry, refusal
+):
+    """And what the third one brings is done."""
+    _asked(host)
+    host.refuse(2)
+    host.sync.config["request_options"] = {**OPTIONS, "retry": retry}
+    stdout = _Stdout(host, monkeypatch)
+    host.send(*[refusal] * retry)
+    assert stdout.seen == ["HTTP 40", "Retrying"] * retry + ["refused by"]
+    assert set(stdout.done) == {(retry, 3, None)}
+
+
+# A kept connection that breaks is made again first, at no attempt's cost.
+@pytest.mark.parametrize(
+    "word, first, last",
+    [
+        ("HTTP 500", (500, b"x"), [(500, b"x")]),
+        ("unreachable", OSError("unreachable"), [OSError("unreachable")] * 2),
+    ],
+)
+def test_another_failures_lines_come_at_once_unless_a_refusal_came_before(
+    host, monkeypatch, word, first, last
+):
+    """In the same send. Every line comes in the order of what it tells."""
+    _asked(host)
+    host.sync.config["request_options"] = {**OPTIONS, "retry": 3}
+    stdout, rested = _Stdout(host, monkeypatch), []
+    host.sync._rest = lambda _seconds: rested.append(len(stdout.seen))
+    host.send(first, UNAUTHORIZED, *last)
+    lines = [word, "Retrying", "HTTP 40", "Retrying", word, "Retrying"]
+    assert stdout.seen == lines
+    assert rested == [2, 2, 2]
+
+
+def test_a_config_without_enabled_is_followed_until_the_file_is_gone(host):
+    _asked(host)
+    with patch("fivenines_agent.agent_update._remove", return_value=False):
+        host.send(_config(interval=60))
+        assert host.request.exists()
+    host.loop(1, [OSError("unreachable")])
     assert not host.request.exists()
 
 
@@ -339,9 +441,9 @@ def test_a_request_still_there_after_the_third_refusal_starts_nothing(host):
     starts = host.updater_starts
     host.loop()
     assert host.updater_starts == starts
-    host.refuse(3)
     host.updater_runs = False
     with patch("fivenines_agent.agent_update._remove", return_value=False):
+        host.refuse(3)
         host.loop()
         assert host.request.exists()
         host.now += agent_update.USER_UPDATER_RECHECK
@@ -354,10 +456,10 @@ def test_a_request_still_there_after_the_third_refusal_starts_nothing(host):
 def test_a_file_that_holds_another_request_starts_nothing(host):
     _asked(host)
     host.now += agent_update.USER_UPDATER_RECHECK
-    host.send(_config(enabled=True, agent_update={"version": "9.9.10"}))
     with patch(
         "fivenines_agent.agent_update.replace_file", side_effect=OSError("full")
-    ):
+    ), patch("fivenines_agent.agent_update._remove", return_value=False):
+        host.send(_config(enabled=True, agent_update={"version": "9.9.10"}))
         host.loop(2)
     assert host.request.read_text() == ASKED
     assert host.updater_starts == 1
@@ -377,8 +479,8 @@ def test_an_unfinished_install_waits_while_the_file_holds_another_request(host):
     (host.directory / "updater").mkdir()
     (host.directory / "updater" / "journal").write_text("phase=switching\n")
     host.now += agent_update.USER_UPDATER_RECHECK
-    host.refuse(3)
     with patch("fivenines_agent.agent_update._remove", return_value=False):
+        host.refuse(3)
         host.loop(2)
     assert host.request.exists()
     assert host.updater_starts == 1

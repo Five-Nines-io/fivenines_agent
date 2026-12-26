@@ -38,23 +38,21 @@ def make_agent(config):
 
 
 def run_one_tick(agent, config):
-    """Drive agent.run() through exactly one loop iteration then shut down."""
-
-    def get_config():
-        agent_module.exit_event.set()
-        return config
-
-    agent.synchronizer.get_config.side_effect = get_config
+    """Drive agent.run() through exactly one loop iteration then shut down:
+    the stop comes while it waits for the next pass."""
+    agent.synchronizer.get_config.return_value = config
+    exit_event = MagicMock()
+    exit_event.is_set.side_effect = lambda: exit_event.wait.called
 
     original = agent_module.systemd_watchdog
     try:
         agent_module.systemd_watchdog = None
-        agent_module.exit_event.clear()
-        with pytest.raises(SystemExit):
+        with patch.object(agent_module, "exit_event", exit_event), pytest.raises(
+            SystemExit
+        ):
             agent.run()
     finally:
         agent_module.systemd_watchdog = original
-        agent_module.exit_event.clear()
 
 
 def queued_get_config_calls(queue):

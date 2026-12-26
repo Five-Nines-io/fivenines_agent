@@ -652,6 +652,9 @@ rc-service fivenines-agent status
 rc-service fivenines-agent restart
 ```
 
+At a stop, the agent finishes the round under way, tries to send it, and ends
+within 45 seconds. OpenRC waits up to 60 seconds for it, then kills it.
+
 > **Alpine 3.19 or newer is required.** The musl binary uses `pwritev2`, which
 > Alpine 3.18 and older do not provide. CI builds and tests the Alpine amd64 and
 > arm64 binaries on Alpine 3.21.

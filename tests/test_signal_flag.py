@@ -84,6 +84,24 @@ def wait(flag):
     return flag.wait(0.01)
 
 
+def test_no_memory_for_a_second_set():
+    """The flag is set all the same, and set() says so: the thread that called
+    it would otherwise not begin the stop's limit."""
+
+    class Held:
+        def release(self):
+            raise MemoryError  # in place of the RuntimeError of an open lock
+
+    # A lock is open with the flag down too: in the middle of a clear().
+    for already_set in (False, True):
+        flag = SignalFlag()
+        if already_set:
+            flag.set()
+        flag._held = Held()
+        flag.set()
+        assert flag.is_set() is True
+
+
 def test_a_signal_at_any_line_of_a_wait():
     found = at_every_line(SignalFlag, wait)
     assert len(found) >= 3
@@ -105,6 +123,38 @@ def test_a_signal_at_any_line_of_a_set():
     found = at_every_line(SignalFlag, SignalFlag.set)
     assert len(found) >= 3
     assert all(result == ([None], True) for result in found)
+
+
+def test_set_by_two_threads_at_once():
+    # A stop is: by the handler, and by shutdown.watch_stop's thread.
+    errors, before = [], sys.getswitchinterval()
+
+    def raise_it(flag, start):
+        start.wait()
+        try:
+            flag.set()
+        except BaseException as e:
+            errors.append(e)
+
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(300):
+            flag, start = SignalFlag(), threading.Barrier(3)
+            threads = [
+                threading.Thread(target=raise_it, args=(flag, start)) for _ in "ab"
+            ]
+            for thread in threads:
+                thread.start()
+            start.wait()
+            assert flag.wait(10) is True
+            for thread in threads:
+                thread.join(10)
+            assert flag.wait(10) is True
+            flag.clear()
+            assert flag.wait(0) is False
+    finally:
+        sys.setswitchinterval(before)
+    assert errors == []
 
 
 @pytest.mark.parametrize("act", [wait, threading.Event.clear])

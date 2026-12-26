@@ -59,8 +59,8 @@ PROGRESS_FILE = "progress"
 ACKED_FILE = "acked"
 LOCK_FILE = "agent.lock"
 # How long start() waits for a predecessor to release agent.lock, and how
-# often it looks: a stopping agent may finish a synchronous POST (up to ~45s
-# during an API outage) and its cleanup first.
+# often it looks: a stopping agent finishes its round first, and ends 45s
+# after the signal at the latest (shutdown.STOP_TIMEOUT).
 LOCK_WAIT = 120
 LOCK_POLL_INTERVAL = 0.5
 
@@ -166,11 +166,12 @@ def _parse_lines(raw):
     return values
 
 
-def write_state_file(path, content):
+def write_state_file(path, content, unless=None):
     """Write `content` (ASCII) to `path` owner-only, through a temp file of
     this write's own then os.replace (state_file.replace_file): no torn file,
     and the updater (or the systemd path unit watching it) only ever sees a
-    whole one. Returns True when written.
+    whole one. Returns True when written: not when `unless`, asked right before
+    the file is replaced, answers true.
 
     The temp file is `.<name>.fivenines-tmp.XXXXXXXX`, a name in the agent's
     own namespace: the uninstallers' cleanup globs match that and nothing
@@ -179,8 +180,7 @@ def write_state_file(path, content):
     read-back that keeps a restart from rewriting the request) is LF.
     """
     try:
-        replace_file(path, content.encode("ascii"))
-        return True
+        return replace_file(path, content.encode("ascii"), unless=unless)
     except (OSError, ValueError) as e:
         log(f"agent_update: cannot write {path}: {e}", "error")
         return False
@@ -229,23 +229,38 @@ def _identity_lines(version):
 
 
 class UpdateRequest:
-    """Relays config["agent_update"] to the updater through `update_request`."""
+    """Relays config["agent_update"] to the updater through `update_request`.
 
-    def __init__(self, own_version, directory=None):
+    The thread that installs a config first removes a request which that config
+    does not ask for (withdraw). The loop alone writes one, at its pass, for the
+    config installed then (apply). Both under Synchronizer.config_lock, which
+    holds everything here.
+
+    While the file is being changed, what it holds is unknown: whatever is raised
+    then, the next call reads it again."""
+
+    def __init__(self, own_version, directory=None, stopping=lambda: False):
         self.own_version = own_version
+        self._stopping = stopping
         self.path = os.path.join(directory or config_dir(), REQUEST_FILE)
         # What the file holds, None for no file; read on first use.
         self._current = None
         self._known = False
         self._last_invalid = None
+        self._unsaid = None
         # Whether the config applied last asks for a request, and whether the
         # file holds anything else than what it asks for.
         self.asked = False
         self.leftover = False
 
-    def _log_invalid_once(self, what):
+    def _invalid(self, what):
         if what != self._last_invalid:
-            self._last_invalid = what
+            self._last_invalid = self._unsaid = what
+
+    def _say_invalid(self):
+        """Once per change, and once the file is right."""
+        what, self._unsaid = self._unsaid, None
+        if what is not None:
             log(f"agent_update: ignoring the server's {what}", "error")
 
     def content_for(self, value):
@@ -254,18 +269,18 @@ class UpdateRequest:
         if value is None:
             return None
         if not isinstance(value, dict):
-            self._log_invalid_once("agent_update (not an object)")
+            self._invalid("agent_update (not an object)")
             return None
         version = value.get("version")
         if not isinstance(version, str) or VERSION_RE.fullmatch(version) is None:
             # Never the value itself: it is the server's, and lands in a log.
-            self._log_invalid_once("agent_update version (not X.Y.Z)")
+            self._invalid("agent_update version (not X.Y.Z)")
             return None
         retry = value.get("retry")
         if retry is not None and (
             not isinstance(retry, str) or RETRY_RE.fullmatch(retry) is None
         ):
-            self._log_invalid_once("agent_update retry (not a nonce)")
+            self._invalid("agent_update retry (not a nonce)")
             retry = None
         if version == self.own_version:
             return None
@@ -282,34 +297,53 @@ class UpdateRequest:
             log(f"agent_update: unexpected {self.path}: {e}", "debug")
             return ""
 
+    def held(self):
+        """What the request file holds, None for no file; read once. One that
+        cannot be read is there: "", which no config asks for."""
+        if not self._known:
+            self._current = self._read_current()
+            self._known = True
+        return self._current
+
+    def withdraw(self, config):
+        """Remove a request for a version this config does not ask for. One for
+        the same version with another nonce stays: apply replaces it in one go.
+        Returns what the config asks for, None for nothing."""
+        wanted = self.content_for(config.get("agent_update"))
+        held = self.held()
+        if held is not None and (
+            wanted is None or held.split("\n")[0] != wanted.split("\n")[0]
+        ):
+            self._known = False
+            if _remove(self.path):
+                self._current, self._known = None, True
+        self._say_invalid()
+        return wanted
+
     def apply(self, config):
-        """Write or remove the request for this config; True when a new
-        request was written. The agent's defaults, before any answer of
+        """The loop's: write or remove the request for this config; True when a
+        new request was written. The agent's defaults, before any answer of
         the server, change nothing: they have no agent_update. After three
         refusals, or a config of the server without `enabled`, it is there,
         null (Synchronizer): no request."""
-        self.asked = self.leftover = False
         if not isinstance(config, dict) or (
             config.get("enabled") is None and "agent_update" not in config
         ):
             return False
-        wanted = self.content_for(config.get("agent_update"))
+        wanted = self.withdraw(config)
         self.asked = wanted is not None
-        if not self._known:
-            self._current = self._read_current()
-            self._known = True
-        if wanted == self._current:
+        written = wanted not in (None, self.held()) and self._write(wanted)
+        self.leftover = self.held() not in (None, wanted)
+        return written
+
+    def _write(self, wanted):
+        self._known = False
+        # Never written once the agent stops: that one is the next agent's.
+        if not write_state_file(self.path, wanted, unless=self._stopping):
             return False
-        if wanted is None:
-            done = _remove(self.path)
-        else:
-            done = write_state_file(self.path, wanted)
-            if done:
-                log(f"agent_update: requested {wanted.splitlines()[0]}", "info")
-        self.leftover = not done and self._current is not None
-        if done:
-            self._current = wanted
-        return done and wanted is not None
+        self._current, self._known = wanted, True
+        log(f"agent_update: requested {wanted.splitlines()[0]}", "info")
+        return True
 
 
 class HealthRecords:
@@ -430,12 +464,15 @@ class UserUpdater:
     only starts it.
     """
 
-    def __init__(self, install, request_path, clock=time.monotonic):
+    def __init__(
+        self, install, request_path, clock=time.monotonic, stopping=lambda: False
+    ):
         self.install = install
         self.request_path = request_path
         self.script = os.path.join(install, USER_UPDATER_SCRIPT)
         self.log_path = os.path.join(install, USER_UPDATER_LOG)
         self._clock = clock
+        self._stopping = stopping
         self._child = None
         self._wanted = False
         self._asked = False
@@ -507,12 +544,19 @@ class UserUpdater:
         for key in [k for k in env if k.startswith(_PYINSTALLER_PREFIXES)]:
             del env[key]
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        # Before the log, which would be rotated and opened for nothing.
+        if self._stopping():
+            return False
         try:
             log_fd = self._open_log()
         except OSError as e:
             log(f"agent_update: cannot open {self.log_path}: {e}", "error")
             return False
         try:
+            # Asked last too: that opening can take time. The next agent looks
+            # for the same work at its first pass.
+            if self._stopping():
+                return False
             # A session of its own: the updater stops this agent, and must
             # outlive it. No terminal, no input.
             self._child = subprocess.Popen(

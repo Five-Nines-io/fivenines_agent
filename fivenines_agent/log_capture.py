@@ -128,11 +128,12 @@ class CaptureCoordinator:
             self._in_flight.discard(capture_id)
 
 
-def evaluate_and_enqueue(coordinator, log_queue, config):
+def evaluate_and_enqueue(coordinator, log_queue, config, stopping=lambda: False):
     """Glue: read capture_logs + allowlist from config; enqueue a job if it fires.
 
     Returns the job (also enqueued) or None. A free function so it is testable
-    without constructing an Agent.
+    without constructing an Agent. `stopping` is asked right before the job is
+    enqueued: none is once the agent stops.
     """
     logs_cfg = config.get("logs")
     allowed = logs_cfg.get("units", []) if isinstance(logs_cfg, dict) else []
@@ -158,6 +159,9 @@ def evaluate_and_enqueue(coordinator, log_queue, config):
     # fresh capture_id after expiry.
     if log_queue.full():
         log("evaluate_and_enqueue: log queue full, shedding capture", "error")
+        coordinator.mark_failed(job.get("capture_id"))
+        return None
+    if stopping():
         coordinator.mark_failed(job.get("capture_id"))
         return None
     log_queue.put(job)

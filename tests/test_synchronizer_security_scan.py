@@ -12,7 +12,7 @@ import socket
 import ssl
 import sys
 from threading import Event
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 
@@ -670,13 +670,13 @@ def test_post_connection_failure(mock_get_conn):
 @patch.object(Synchronizer, "get_conn")
 def test_post_stops_on_stop_event(mock_get_conn):
     sync = make_synchronizer()
-    sync._stop_event.set()
     mock_conn = MagicMock()
     mock_response = MagicMock()
     mock_response.status = 500
     mock_response.read.return_value = b"error"
     mock_conn.getresponse.return_value = mock_response
-    mock_get_conn.return_value = mock_conn
+    # The stop comes during the first attempt.
+    mock_get_conn.side_effect = lambda: sync._stop_event.set() or mock_conn
 
     result = sync._post("/test", {"data": 1})
     assert result is None
@@ -1498,9 +1498,9 @@ def test_send_metrics_sends_a_queued_payload_with_its_tick_start(mock_post):
     sync.send_metrics(blob)
 
     assert mock_post.call_args_list == [
-        call("/collect", blob, waiting_since=12.5),
-        call("/collect", {"get_config": True}, waiting_since=None),
-        call("/collect", blob, waiting_since=None),
+        call("/collect", blob, waiting_since=12.5, held=ANY),
+        call("/collect", {"get_config": True}, waiting_since=None, held=ANY),
+        call("/collect", blob, waiting_since=None, held=ANY),
     ]
 
 

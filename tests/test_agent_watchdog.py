@@ -644,6 +644,7 @@ def test_each_synchronous_send_phase_is_fed(mock_cm, mock_dr):
         "packages",
         "feed",
         "inventory",
+        "feed",  # before the wait for an enrollment, at the end
     ]
     # The sliced wait feeds the same watchdog run() made ready.
     assert agent._watchdog is wd
@@ -687,8 +688,15 @@ def test_cleanup_stops_every_worker_then_waits_once_and_names_the_abandoned():
 
     assert exc_info.value.code == 1
     names = [c[0] for c in events.mock_calls]
-    # Armed before the first line: a write blocked on stdout is bounded too.
-    assert names[:3] == ["arm_exit_deadline", "log", "queue.clear"]
+    # Before the first line, which a stdout nobody reads can hold. The backlog
+    # goes before the sender is told: it would take the oldest.
+    assert names[:5] == [
+        "queue.keep_newest",
+        "synchronizer.stop",
+        "queue.put",
+        "arm_exit_deadline",
+        "log",
+    ]
     events.arm_exit_deadline.assert_called_once_with(1)
     assert names.index("join_all") > max(
         names.index(n)
@@ -715,6 +723,24 @@ def test_cleanup_stops_every_worker_then_waits_once_and_names_the_abandoned():
     # through the interpreter's exit beside the abandoned worker.
     events.exit_now.assert_called_once_with(1)
     assert names.index("exit_now") > names.index("shutdown_mqtt")
+
+
+def test_no_memory_to_trim_the_queue_still_arms_the_exit():
+    agent = Agent.__new__(Agent)
+    agent.queue = MagicMock()
+    agent.queue.keep_newest.side_effect = MemoryError
+    agent.synchronizer = MagicMock()
+    arm = agent_module.shutdown.arm_exit_deadline
+    arm.reset_mock()
+    with patch.object(agent_module, "dry_run", return_value=False):
+        with pytest.raises(MemoryError):
+            agent._begin_shutdown(1)
+        arm.assert_called_once_with(1)
+        # Not told yet: the next call does it.
+        agent.queue.keep_newest.side_effect = None
+        agent._begin_shutdown(1)
+        agent._begin_shutdown(1)
+    agent.queue.put.assert_called_once_with(None)
 
 
 def test_cleanup_with_every_worker_finished_still_ends_through_exit_now():
