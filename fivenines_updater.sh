@@ -2436,14 +2436,16 @@ check_artifact() {
 }
 
 # Did `timeout`, whose exit status is $1 and which began at uptime $2, end the
-# command at its limit? 124 from coreutils; BusyBox's leaves the status of a
-# command its TERM ended, 143. A command can also exit with either by itself,
-# so only once SMOKE_TIMEOUT has passed: before, the check failed. Not 137:
-# this script never has a check killed with KILL, so that one was, by the
-# kernel out of memory for example: a check that failed.
+# command at its limit? Asked right after it, before anything that takes time.
+# 124 from coreutils; BusyBox's leaves the status of a command its TERM ended,
+# 143. A command can also exit with either by itself: before SMOKE_TIMEOUT has
+# passed, the check failed (an uptime that cannot be read leaves the status
+# alone to tell). Not 137: this script never has a check killed with KILL, so
+# that one was, by the kernel out of memory for example: a check that failed.
 ran_out_of_time() {
+    ro_now=$(uptime_s)
     [ "$1" -eq 124 ] || [ "$1" -eq 143 ] || return 1
-    [ $(($(uptime_s) - $2)) -ge "$SMOKE_TIMEOUT" ]
+    [ -z "$2" ] || [ -z "$ro_now" ] || [ $((ro_now - $2)) -ge "$SMOKE_TIMEOUT" ]
 }
 
 # The new binary's check $1 did not end within SMOKE_TIMEOUT: a busy host's
@@ -2581,12 +2583,13 @@ stage_tarball() {
     # shellcheck disable=SC2086 # a list of module names, checked above
     as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --check-imports $st_modules > /dev/null 2>&1
     st_code=$?
+    if ran_out_of_time "$st_code" "$st_began"; then
+        rm -rf "${st_staging:?}"
+        check_timed_out --check-imports
+        return 1
+    fi
     if [ "$st_code" -ne 0 ]; then
         rm -rf "${st_staging:?}"
-        if ran_out_of_time "$st_code" "$st_began"; then
-            check_timed_out --check-imports
-            return 1
-        fi
         log "the new binary fails --check-imports"
         FAIL_RESULT=refused
         FAIL_REASON=check_imports
