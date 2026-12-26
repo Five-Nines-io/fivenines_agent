@@ -407,7 +407,15 @@ def test_installed(root):
 
 
 @pytest.mark.parametrize(
-    "text", ["", "P:a\nV:1-r0\n\nP:busybox", "P:a\n\nP:b\nV:1-r0\n", "V:1-r0\nA:x\n"]
+    "text",
+    [
+        "",
+        "P:a\nV:1-r0\n\nP:busybox",
+        "P:a\n\nP:b\nV:1-r0\n",
+        "V:1-r0\nA:x\n",
+        "P:a\nV:\n",
+        "P:a\nV:1-r0\nP:b\nV:1-r0\n",
+    ],
 )
 def test_a_damaged_list_is_not_read(root, text):
     """What is left of it would say that the rest was removed."""
@@ -450,9 +458,12 @@ def test_simulation_rows():
         "( 6/12) Reinstalling a (1-r0)\n"
         "( 7/12) Downgrading b (2-r0 -> 1-r0)\n"
         "( 8/12) Updating pinning zlib@edge (1.4-r0)\n"
+        "\n"
         "OK: 24.6 MiB in 31 packages\n"
     )
-    assert apk_state.parse_simulation(text, f"{RELIABLE}\n{PREUPGRADE}\n") == [
+    rows, leaving = apk_state.parse_simulation(text, f"{RELIABLE}\n{PREUPGRADE}\n")
+    assert leaving == {"tree"}
+    assert rows == [
         ("musl", "1.2.5-r13", "1.2.6-r7", None),
         ("jq", "1.7-r0", "1.8-r0", "edge"),
         ("oniguruma", None, "6.9.10-r0", None),
@@ -477,7 +488,10 @@ def test_newer():
     packages = {"a-b": ("1-r0", "x"), "c": ("2-r0", "x")}
     head = "Installed:                 Available:\n"
     text = f"{head}a-b-1-r0      < 2-r0 \nc-2-r0  < 3-r0 @edge\n\n"
-    assert apk_state.parse_newer(text, packages) == {"a-b": "2-r0", "c": "3-r0"}
+    assert apk_state.parse_newer(text, packages) == {
+        "a-b": ("2-r0", None),
+        "c": ("3-r0", "edge"),
+    }
     assert apk_state.parse_newer(head, packages) == {}
     assert apk_state.parse_newer("d-1-r0 < 2-r0\n", packages) is None
     assert apk_state.parse_newer("what\n", packages) is None
@@ -570,6 +584,35 @@ def test_a_tagged_repository_counts_only_for_what_is_taken_by_its_tag(root):
     assert reader.seen[-1] == ["apk", "policy", "a", "b", "dep", "old"]
 
 
+def test_held_back(root):
+    """What the upgrade removes is not held back; a tag that world does not name
+    is the one `apk version` prints."""
+    edge = apk_state._Repository("edge", MAIN)
+    put(root, "/etc/apk/world", "other@edge\n")
+    reader = FakeReader(
+        (0, "dep-1-r0 < 2-r0 @edge\ngone-1-r0 < 2-r0\n", ""),
+        (0, "(1/1) Purging gone (1-r0)\nOK: 1 MiB in 1 packages\n", ""),
+        (0, f"dep policy:\n  2-r0:\n    @edge {MAIN}\ngone policy:\n", ""),
+    )
+    state = state_of({n: ("1-r0", "x") for n in ("dep", "gone")}, edge)
+    apk_state._read_pending(reader, state)
+    held = {r["name"]: r["keys"] for r in state.upgrade["kept_back"]}
+    assert held == {"dep": [edge.key]}
+    assert state.upgrade["install"] == []
+
+
+def test_the_message_keeps_under_the_body_s_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(dnf_state, "BODY_BUDGET_BYTES", 4000)
+    payload = apk_state_replay.collect(apk_state_replay.BASE, tmp_path)
+    whole = apk_state_replay.load_contract()["scenarios"][apk_state_replay.BASE]
+    rows = whole["payload"]["policy"]["rows"]
+    policy = payload["policy"]
+    assert 0 < len(policy["rows"]) < len(rows) and policy["truncated"] is True
+    assert policy["rows"] == rows[: len(policy["rows"])]
+    cut = {k: v for k, v in policy.items() if k != "hash"}
+    assert policy["hash"] == apt_state.section_hash(cut)
+
+
 def test_without_a_readable_world_no_upgrade(root):
     """A pin that cannot be read would say "it only follows another"."""
     reader = FakeReader(
@@ -588,7 +631,7 @@ def test_caps(root, monkeypatch):
     repositories = [apk_state._Repository(None, u) for u in (MAIN, MAIN, COMMUNITY)]
     state = state_of(packages, *repositories)
     install = [("a", "1-r0", "2-r0", None), ("b", "1-r0", "2-r0", None)]
-    newer = dict.fromkeys("abcd", "2-r0")
+    newer = dict.fromkeys("abcd", ("2-r0", None))
     upgrade = apk_state._upgrade_section(state, install, newer, None, {}, set())
     assert [r["name"] for r in upgrade["install"]] == ["a"]
     assert [r["name"] for r in upgrade["kept_back"]] == ["c"]
@@ -647,6 +690,8 @@ def reads(monkeypatch, *outcomes):
         ([("s", False)], None),
         ([("moved", True), ("s", False)], None),
         ([AptStateError("apk_failed"), ("s", False)], None),
+        ([AptStateError("busy"), ("s", False)], None),
+        ([AptStateError("busy"), AptStateError("busy")], "busy"),
         ([("moved", True), ("moved", True)], "busy"),
         ([AptStateError("apk_failed"), AptStateError("apk_failed")], "apk_failed"),
         ([AptStateError("timeout")], "timeout"),
@@ -685,6 +730,9 @@ EDITED = [
         *[("read_repositories", path) for path in EDITED],
         *[("read_installed", path) for path in EDITED],
         ("read_installed", apk_state_replay.COMMUNITY),
+        # After the last command.
+        ("_read_reboot", "/etc/apk/world"),
+        ("_read_reboot", apk_state_replay.COMMUNITY),
     ],
 )
 def test_a_file_edited_during_the_read(tmp_path, monkeypatch, moment, path):
@@ -722,6 +770,20 @@ def test_an_index_gone_before_a_command(tmp_path, monkeypatch):
     payload = apk_state_replay.collect(apk_state_replay.BASE, tmp_path, seen)
     assert seen == ["apk --version"]
     assert payload["status"] == "ok"
+    assert payload["upgrade"] is None and payload["policy"] is None
+
+
+def test_a_repository_added_before_a_command(tmp_path, monkeypatch):
+    """Its index is not there, apk 3 would fetch it: nothing is asked."""
+    real, seen = apk_state.read_installed, []
+
+    def added():
+        put(tmp_path, "/etc/apk/repositories.d/new.list", f"{COMMUNITY}\n")
+        return real()
+
+    monkeypatch.setattr(apk_state, "read_installed", added)
+    payload = apk_state_replay.collect(apk_state_replay.BASE, tmp_path, seen)
+    assert seen == ["apk --version"]
     assert payload["upgrade"] is None and payload["policy"] is None
 
 

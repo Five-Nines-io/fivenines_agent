@@ -92,7 +92,7 @@ _SIMULATION_NOTE = re.compile(
     r"WARNING: This simulation (?:is not reliable as apk-tools upgrade"
     r"|might not reliable as a preupgrade) is available\."
 )
-_NEWER = re.compile(r"(\S+)\s+< (\S+)(?: @\S+)?\s*")
+_NEWER = re.compile(r"(\S+)\s+< (\S+)(?: @(\S+))?\s*")
 _POLICY_NAME = re.compile(r"(\S+) policy:")
 _POLICY_VERSION = re.compile(r"  (\S+):")
 _POLICY_SOURCE = re.compile(r" {4}(?:@(\S+) )?(\S.*)")
@@ -401,14 +401,23 @@ def _snapshot(paths):
     return marks
 
 
+def _look(state, paths):
+    state.looked.append((paths, _snapshot(paths)))
+
+
+def _moved(state):
+    """Whether one of the files moved since the read looked at it."""
+    return any(_snapshot(paths) != marks for paths, marks in state.looked)
+
+
 class _State:
     """One read, before what it says is made a message."""
 
     def __init__(self):
+        self.looked = []
         self.version = None
         self.arch = None
         self.repositories = []
-        self.index_paths = []
         self.indexes = []
         self.unreadable = 0
         self.packages = {}
@@ -429,7 +438,7 @@ def read_installed():
 
     def close():
         if stanza:
-            if "P" not in stanza or "V" not in stanza:
+            if not stanza.get("P") or not stanza.get("V"):
                 raise AptStateError("apk_failed")
             packages[stanza["P"]] = (stanza["V"], stanza.get("A"))
             stanza.clear()
@@ -438,8 +447,10 @@ def read_installed():
         with open(_path(INSTALLED), "rb") as lines:
             for raw in lines:
                 if raw[:2] in (b"P:", b"V:", b"A:"):
-                    text = raw[2:].decode("utf-8", "replace").strip()
-                    stanza.setdefault(chr(raw[0]), text)
+                    letter = chr(raw[0])
+                    if letter in stanza:
+                        raise AptStateError("apk_failed")
+                    stanza[letter] = raw[2:].decode("utf-8", "replace").strip()
                 elif raw == b"\n":
                     close()
     except OSError:
@@ -466,9 +477,10 @@ def read_world():
 
 
 def parse_simulation(stdout, stderr):
-    """[(name, from, to, tag)] of what an upgrade would bring, None on a line
-    that is not known: a list half understood is no list."""
-    rows, done = [], False
+    """([(name, from, to, tag)] of what an upgrade would bring, the names it
+    would remove), None on a line that is not known: a list half understood is
+    no list."""
+    rows, leaving, done = [], set(), False
     for line in stdout.splitlines():
         match = _ROW.fullmatch(line)
         if match:
@@ -477,13 +489,15 @@ def parse_simulation(stdout, stderr):
                 rows.append((name, first, second, tag))
             elif word == "Installing" and not second:
                 rows.append((name, None, first, tag))
+            elif word == "Purging":
+                leaving.add(name)
         elif line.startswith("OK: "):
             done = True
         elif not _known_note(line):
             return None
     if not done or not all(_known_note(line) for line in stderr.splitlines()):
         return None
-    return rows
+    return rows, leaving
 
 
 def _known_note(line):
@@ -491,7 +505,7 @@ def _known_note(line):
 
 
 def parse_newer(text, packages):
-    """{name: version} of `apk version -l '<'`, None on a line not known. A
+    """{name: (version, tag)} of `apk version -l '<'`, None on a line not known. A
     name and its version are one word there: the installed list cuts it."""
     words = {f"{name}-{version}": name for name, (version, _a) in packages.items()}
     newer = {}
@@ -501,7 +515,7 @@ def parse_newer(text, packages):
         match = _NEWER.fullmatch(line)
         if match is None or match.group(1) not in words:
             return None
-        newer[words[match.group(1)]] = match.group(2)
+        newer[words[match.group(1)]] = match.group(2, 3)
     return newer
 
 
@@ -530,10 +544,10 @@ def _failed(section, why):
 
 
 def _ask(reader, state, *argv):
-    """One of the three commands, the indexes looked at again just before: apk
-    3 fetches one that went since."""
-    if any(_regular(path) is None for path in state.index_paths):
-        raise AptStateError("apk_failed")
+    """One of the three commands, the files looked at again just before: apk 3
+    fetches an index that went since, or that of a line just added."""
+    if _moved(state):
+        raise AptStateError("busy")
     return reader.run(["apk", *argv])
 
 
@@ -581,7 +595,7 @@ def _upgrade_section(state, install, newer, table, world, sent):
     held = []
     for name in sorted(set(newer) - coming):
         pin = world.get(name, (None, None))[1]
-        change = row(name, state.packages[name][0], newer[name])
+        change = row(name, state.packages[name][0], *newer[name])
         held.append({**change, "pin": apt_state._scrub(pin)})
     install_rows, install_cut = apt_state._capped(rows, MAX_UPGRADE)
     held_rows, held_cut = apt_state._capped(held, MAX_KEPT_BACK)
@@ -628,10 +642,13 @@ def _read_pending(reader, state):
             raise AptStateError("apk_failed")
         newer = parse_newer(out, state.packages)
         code, out, err = _ask(reader, state, "upgrade", "--simulate")
-        install = parse_simulation(out, err) if code == 0 else None
-        if install is None or newer is None or world is None:
+        simulated = parse_simulation(out, err) if code == 0 else None
+        if simulated is None or newer is None or world is None:
             _failed("upgrade", f"apk upgrade --simulate ended in {code}")
-            install = None
+        else:
+            install, leaving = simulated
+            # What the upgrade removes is not held back.
+            newer = {n: found for n, found in newer.items() if n not in leaving}
     names = set(state.packages) | {change[0] for change in install or ()}
     table = _read_policy(reader, state, sorted(names))
     if install is not None:
@@ -669,16 +686,14 @@ def _read_once(reader, version):
     state = _State()
     state.version = text
     # Before the first of them is read.
-    files = _watched(major)
-    before = _snapshot(files)
+    _look(state, _watched(major))
     state.arch = _read_arch()
     state.repositories, state.unreadable = read_repositories(major, state.arch)
     configured = _configuration_changes_read(major)
     state.unreadable += configured
     cache_dir = _cache_dir()
     paths = [r.index_path(state.arch, cache_dir) for r in state.repositories]
-    state.index_paths = paths
-    indexes = _snapshot(paths)
+    _look(state, paths)
     for path in paths:
         st = _regular(path)
         built, description = _index_head(path) if st is not None else (None, None)
@@ -687,7 +702,7 @@ def _read_once(reader, version):
     if not configured and all(st is not None for st, _b, _d in state.indexes):
         _read_pending(reader, state)
     state.reboot = _read_reboot(state.packages)
-    return state, _snapshot(files) != before or _snapshot(paths) != indexes
+    return state, _moved(state)
 
 
 def _consistent_read(reader, version):
@@ -697,7 +712,7 @@ def _consistent_read(reader, version):
         except AptStateError as e:
             # A list read while apk writes may fail: tried again too, a
             # timeout has no time left for it.
-            if e.reason != "apk_failed" or _attempt:
+            if e.reason not in ("apk_failed", "busy") or _attempt:
                 raise
             continue
         if not moved:
@@ -969,11 +984,14 @@ def collect(
         "unreadable_sources": state.unreadable,
         "checks": checks_block,
         "reboot": _reboot(state, now, identities),
-        "upgrade": apt_state._with_hash(state.upgrade),
-        "policy": apt_state._with_hash(state.policy),
+        "upgrade": state.upgrade,
+        "policy": state.policy,
         "truncated": {
             "repositories": len({r.key for r in state.repositories}) > len(rows)
         },
     }
+    payload = dnf_state.fit_budget(payload)
+    for section in ("upgrade", "policy"):
+        payload[section] = apt_state._with_hash(payload[section])
     digest = apt_state.payload_hash(payload, identities)
     return {"hash": digest, **payload}
