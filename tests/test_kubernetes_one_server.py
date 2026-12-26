@@ -7,6 +7,7 @@ import base64
 import copy
 import itertools
 import json
+import os
 
 import pytest
 
@@ -165,7 +166,7 @@ class Memory:
             self.trusted.add(ANOTHER)
 
     def read_file(self, path):
-        directory, name = path.split("/")
+        directory, name = os.path.split(path)
         fields = self.mounted if directory == "secret" else self.beside_key
         if name not in fields:
             raise FileNotFoundError(path)
