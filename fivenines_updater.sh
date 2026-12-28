@@ -629,6 +629,15 @@ root_only_chain() {
     done
 }
 
+# Can only root change the release of the program $1? Its directory and all above,
+# every link on the way to it, then each file beside it: root's program loads them.
+release_is_roots() {
+    root_only_chain "$1" || return 1
+    rir_program=$(readlink -f "$1") && [ -f "$rir_program" ] || return 1
+    rir_other=$(find "${rir_program%/*}" \( ! -user 0 -o ! -type l \( -perm -020 -o -perm -002 \) \) -print 2> /dev/null) \
+        && [ -z "$rir_other" ]
+}
+
 setup_lock_script() {
     cat << 'SETUP_LOCK_EOF'
 lock_path=/etc/fivenines_setup.lock
@@ -3339,15 +3348,14 @@ finish_commit() {
     forget_switch
     drop_way_back
     fc_rel="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater"
-    fc_active=$(kv "${STATE_DIR}/updater_version" version)
-    if [ -f "${fc_rel}/fivenines_updater.sh" ] \
-        && { ! valid_version "$fc_active" || ! version_newer "$fc_active" "$J_TARGET"; }; then
+    if [ -f "${fc_rel}/fivenines_updater.sh" ] && ! older_than_updater "$J_TARGET"; then
         place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755 || return 1
         if [ "$USER_MODE" != "1" ] && [ -f "${fc_rel}/MIN_VERSION" ]; then
             place_file "${fc_rel}/MIN_VERSION" "${ACTIVE_DIR}/MIN_VERSION" 644 || return 1
         fi
         state_write updater_version 600 "version=${J_TARGET}
 " || return 1
+        refresh_shell_units "$J_DIR"
         install_updater_units "$fc_rel" || return 1
     fi
     # A tarball an installer handed over: no manifest was read here.
@@ -3367,6 +3375,80 @@ finish_commit() {
         return 1
     fi
     log "committed ${J_TARGET} (${J_RESULT})"
+}
+
+# Does the active updater come from a newer release than X? X's files then
+# never replace those that came with it.
+older_than_updater() {
+    otu_active=$(kv "${STATE_DIR}/updater_version" version)
+    valid_version "$otu_active" && version_newer "$otu_active" "$1"
+}
+
+# The remote shell's units: those of the release directory $1, on a machine that
+# has the shell, which is when the file of its socket is there. `shell on` puts it
+# there, an update never does, nor does it enable or start a unit. Every unit that
+# the release has under that name, the session's service after those it can name and
+# the socket last; one that cannot be written ends it, so no unit names another that
+# is not there. A unit that this release no longer has stays.
+# Called at the commit only: while a release is judged the machine keeps the units it
+# had, and a rollback has none to put back. Nothing here fails or holds the update:
+# the agent's own is whole, and an installer's re-run repairs the units.
+refresh_shell_units() {
+    if [ "$INIT" != systemd ] || [ ! -e "${SYSTEMD_DIR}/fivenines-shell.socket" ]; then
+        return 0
+    fi
+    rsu_tree="${RELEASES_DIR}/${1}/${BINARY_NAME}"
+    if [ ! -d "${rsu_tree}/shell" ]; then
+        return 0
+    fi
+    # These units run its program as root.
+    if ! release_is_roots "${rsu_tree}/${BINARY_NAME}"; then
+        log "others than root can change ${rsu_tree}: the remote shell keeps the units it has"
+        return 0
+    fi
+    rsu_reload=""
+    rsu_restart=""
+    for rsu_new in "${rsu_tree}/shell/"fivenines-shell[!@]*.service \
+        "${rsu_tree}/shell/"fivenines-shell@.service "${rsu_tree}/shell/"fivenines-shell*.socket; do
+        rsu_unit="${SYSTEMD_DIR}/${rsu_new##*/}"
+        # One that the operator masked (a link to /dev/null) stays masked.
+        if [ ! -f "$rsu_new" ] || [ "$(readlink "$rsu_unit" 2> /dev/null)" = /dev/null ] \
+            || same_content "$rsu_new" "$rsu_unit"; then
+            continue
+        fi
+        if ! place_file "$rsu_new" "$rsu_unit" 644; then
+            log "could not write ${rsu_unit}: the remote shell keeps the one it has, and the ones after it were left too"
+            break
+        fi
+        rsu_reload=1
+        if [ "${rsu_unit##*/}" = fivenines-shell.socket ]; then
+            rsu_restart=1
+        fi
+    done
+    # After a run that was killed halfway the files can be the release's, and systemd
+    # not know them yet: it says so itself. Killed between the reload and the restart
+    # below, the socket is as its file says at the next boot.
+    rsu_unread=$(timeout 30 systemctl show -p Id -p NeedDaemonReload 'fivenines-shell*' 2> /dev/null \
+        | awk 'BEGIN { RS = "" } /NeedDaemonReload=yes/ && match($0, /Id=[^\n]*/) { print substr($0, RSTART + 3, RLENGTH - 3) }')
+    if [ -n "$rsu_unread" ]; then
+        rsu_reload=1
+        if printf '%s\n' "$rsu_unread" | grep -qx 'fivenines-shell\.socket' \
+            && [ "$(readlink "${SYSTEMD_DIR}/fivenines-shell.socket" 2> /dev/null)" != /dev/null ]; then
+            rsu_restart=1
+        fi
+    fi
+    if [ -n "$rsu_reload" ]; then
+        timeout 30 systemctl daemon-reload > /dev/null 2>&1 \
+            || log "systemd did not read the remote shell's new units"
+    fi
+    # The socket is as its file says only once it starts again. The others are read
+    # as they are at the next session, and a restart would close the door for nothing.
+    # An open session goes on, and a socket that is stopped stays so. Only
+    # fivenines-shell.socket is started again, should a release have another one.
+    if [ -n "$rsu_restart" ]; then
+        timeout 30 systemctl try-restart fivenines-shell.socket > /dev/null 2>&1 \
+            || log "fivenines-shell.socket was not started again: see systemctl status fivenines-shell.socket"
+    fi
 }
 
 install_updater_units() {
@@ -4929,6 +5011,9 @@ install_tarball() {
                 write_status
                 return 1
             fi
+        fi
+        if ! older_than_updater "$TARGET"; then
+            refresh_shell_units "$STAGED_DIR"
         fi
         if [ "$J_MODE" != "no-service" ] && ! restart_agent; then
             close_install_journal failed

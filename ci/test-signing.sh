@@ -72,7 +72,7 @@ FAIL=0
 check_groups() {
   cat << 'EOF'
 stand-in 38 a sleep that runs under another name, pgrep, ps, bash and /proc
-not-root 25 an account other than root
+not-root 80 an account other than root
 base64-setsid 9 base64, setsid and no agent installed here
 root-owned 3 / and /bin/sh to be root's, and /tmp root's and anyone's to write in
 EOF
@@ -701,6 +701,124 @@ in_order() {
   done
   echo yes
 }
+# --shell-key and --shell-sudo in the same box: what could not be let in at
+# the end is refused before the architecture check, so before anything.
+# Value: protects=a second key, --shell-sudo alone and a line that `shell allow` would refuse stop the installer before it changes anything, and an install without these options goes on as before;
+#   fails_when=a refusal goes, moves after a step that changes the host, or repeats the line, or a good line is refused or taken for the token;
+#   why_new=the loop above splits its words, and a key holds a space; seam=none; no_claim=the point of the key, which `shell allow` alone reads
+SHELL_KEY_A="p256:BHHIFAR/gxdoNJdH46zxE55SLU90S0ThX/OsfpE2mg+HSongixBFGgV6r+vfuOQsuDTJx/HmVRCR5sKu+WIV4FA= seb"
+# setup_says SHELL WORD...: how it stops, and what it touched.
+setup_says() {
+  _with=$(command -v "$1") # the box has a stub of that name
+  shift
+  cp "$ROOT/fivenines_setup.sh" "$ARCH_BOX/run/fivenines_setup.sh"
+  : > "$ARCH_BOX/touched"
+  (
+    cd "$ARCH_BOX/run" || exit 99
+    HOME="$ARCH_BOX" PATH="$ARCH_BOX/bin:$PATH" "$_with" ./fivenines_setup.sh "$@" > "$ARCH_BOX/out" 2>&1
+  )
+  echo "$?|$(grep -o 'Unsupported architecture\|^Usage\|--shell-key takes one key\|--shell-sudo needs --shell-key\|--shell-key takes the line' "$ARCH_BOX/out" | tr '\n' ',')|$(grep -c 'p256:B' "$ARCH_BOX/out")|$(cat "$ARCH_BOX/touched")"
+}
+for _shell in sh bash; do
+  check "fivenines_setup.sh takes one key of the remote shell, in both spellings, with or without sudo ($_shell)" \
+    "$(setup_says "$_shell" TOKEN --shell-key "$SHELL_KEY_A") $(setup_says "$_shell" --shell-sudo "--shell-key=$SHELL_KEY_A" TOKEN) $(setup_says "$_shell" --from-user someone --shell-key "$SHELL_KEY_A")" \
+    "1|Unsupported architecture,|0| 1|Unsupported architecture,|0| 1|Unsupported architecture,|0|"
+  check "it refuses a second key, --shell-sudo without a key, a key without its line or without a token ($_shell)" \
+    "$(setup_says "$_shell" TOKEN --shell-key "$SHELL_KEY_A" "--shell-key=$SHELL_KEY_A") $(setup_says "$_shell" TOKEN --shell-sudo) $(setup_says "$_shell" TOKEN --shell-key) $(setup_says "$_shell" --shell-key "$SHELL_KEY_A")" \
+    "1|--shell-key takes one key,|0| 1|--shell-sudo needs --shell-key,|0| 1|Usage,|0| 1|Usage,|0|"
+  _taken=""
+  for _line in "" "--shell-sudo" "${SHELL_KEY_A% *}" "${SHELL_KEY_A% *}  seb" "${SHELL_KEY_A% *} Seb" "${SHELL_KEY_A% *} seb x" \
+    "${SHELL_KEY_A% *} seb'; id; '" "${SHELL_KEY_A% *} abcdefghijklmnopqrstuvwxy" "p256:AAAA seb" "ssh-ed25519 AAAA seb" "$SHELL_KEY_A
+$SHELL_KEY_A"; do
+    [ "$(setup_says "$_shell" TOKEN --shell-key "$_line")" = "1|--shell-key takes the line,|0|" ] || _taken="${_taken}<$_line>"
+  done
+  check "it refuses a line that the shell's page never shows, and does not repeat it ($_shell)" "$_taken" ""
+done
+
+# Where there is no shell, still before anything: the lock is the first thing
+# that the installer makes.
+# Value: protects=the option is refused on UNRAID and OpenRC with nothing changed, and an install without it goes on there;
+#   fails_when=the refusal goes, moves after the lock, or stops an install without a key;
+#   why_new=the box above stops before the system is read; seam=detect_system stubbed; no_claim=detect_system
+# shellcheck disable=SC2016
+sed -n '/^SYSTEM_TYPE=\$(detect_system)$/,/^fi$/p' "$ROOT/fivenines_setup.sh" > "$WORK/shell_system.sh"
+_system_says=""
+for _case in "unraid 1" "openrc 1" "unknown 1" "systemd 1" "unraid 0" "openrc 0"; do
+  _system_says="$_system_says$(
+    # Called by the block.
+    # shellcheck disable=SC2317,SC2329
+    detect_system() { echo "${_case% *}"; }
+    # shellcheck disable=SC2317,SC2329
+    exit_with_contact() { echo "$1" | grep -c 'needs systemd.*Nothing was changed'; exit 1; }
+    # shellcheck disable=SC2317,SC2329
+    print_success() { :; }
+    SHELL_KEY_COUNT=${_case#* }
+    # shellcheck source=/dev/null
+    . "$WORK/shell_system.sh"
+    echo on
+  ) "
+done
+# The patterns are read as they are written.
+# shellcheck disable=SC2016
+check "a key of the remote shell is refused without systemd, before the lock is taken" \
+  "$_system_says|$(in_order "$ROOT/fivenines_setup.sh" 'SYSTEM_TYPE=$(detect_system)' 'The remote shell needs systemd' 'acquire_setup_lock' 'choose_server')" \
+  "1 1 1 on on on |yes"
+
+# The key itself, last. A stand-in for the agent says its words, how it finds
+# the lock, and leaves with the status it is told.
+# Value: protects=the key is given to the release's own command, whole and as one word, once the installer holds nothing any more, never to a release without the shell, and what stays to do is said with an exit 1;
+#   fails_when=the lock is still held (the command refuses under it) or is given back under the updater's first run (which takes it), a release without the shell is called (an older binary takes the words for a start), a refusal ends in 0 or without the command to type;
+#   why_new=no other test runs an installer to its end with a key; seam=the program's path; no_claim=what `shell allow` does and asks (ci/remote_shell_real.py)
+mkdir -p "$WORK/shell-key/agent" "$WORK/shell-key/release/shell" "$WORK/shell-key/older"
+: > "$WORK/shell-key/release/shell/fivenines-shell.socket"
+cat > "$WORK/shell-key/agent/fivenines_agent" << 'EOF'
+#!/bin/sh
+printf 'called'
+printf ' [%s]' "$@"
+[ -L "$LOCK" ] && printf ' locked'
+echo
+exit "$LEAVES"
+#!/bin/sh
+printf 'called'
+printf ' [%s]' "$@"
+[ -L "$LOCK" ] && printf ' locked'
+echo
+exit "$LEAVES"
+EOF
+chmod 755 "$WORK/shell-key/agent/fivenines_agent"
+# shellcheck disable=SC2016
+{
+  echo 'print_error() { echo "error: $1"; }'
+  # The updater's first run is at work for one look, and must find the lock.
+  echo 'systemctl() { [ -e "$LOCK.seen" ] || { echo ActiveState=activating; : > "$LOCK.seen"; }; }'
+  echo 'sleep() { [ -L "$LOCK" ] && echo waits; }'
+  sed -n '/^cleanup_on_exit() {$/,/^}$/p;/^allow_shell_key() {$/,/^}$/p' "$ROOT/fivenines_setup.sh"
+  echo 'ln -s "$$" "$SETUP_LOCK" && allow_shell_key'
+} | sed "s|/opt/fivenines/|$WORK/shell-key/agent/|g" > "$WORK/shell-key/run.sh"
+# key_goes SHELL RELEASE STATUS SUDO
+key_goes() {
+  LOCK="$WORK/shell-key/lock" SETUP_LOCK="$WORK/shell-key/lock" WORK_DIR="" LEAVES="$3" SHELL_SUDO="$4" \
+    SHELL_KEY="$SHELL_KEY_A" AGENT_DIR="$WORK/shell-key/$2" "$1" "$WORK/shell-key/run.sh" > "$WORK/shell-key/out" 2>&1
+  echo "$?|$(grep -v '^$' "$WORK/shell-key/out" | grep -vFx 'The key of the remote shell:' | sed "s|$WORK/shell-key/agent/|/opt/fivenines/|g" | tr '\n' ';')"
+  rm -f "$WORK/shell-key/lock" "$WORK/shell-key/lock.seen"
+}
+_type="  sudo /opt/fivenines/fivenines_agent shell allow '$SHELL_KEY_A'"
+for _shell in sh bash; do
+  check "the key goes to \`shell allow\` as one word, the updater's first run waited for, then the lock given back ($_shell)" \
+    "$(key_goes "$_shell" release 0 0) $(key_goes "$_shell" release 0 1)" \
+    "0|waits;called [shell] [allow] [$SHELL_KEY_A]; 0|waits;called [shell] [allow] [$SHELL_KEY_A] [--sudo];"
+  check "a key that is not let in leaves the command to type, and 1 ($_shell)" \
+    "$(key_goes "$_shell" release 1 0) $(key_goes "$_shell" release 1 1)" \
+    "1|waits;called [shell] [allow] [$SHELL_KEY_A];error: The agent is installed, but the key was not added: see above. To add it, run:;$_type; 1|waits;called [shell] [allow] [$SHELL_KEY_A] [--sudo];error: The agent is installed, but the key was not added: see above. To add it, run:;$_type --sudo;"
+  check "a release without the remote shell is never called ($_shell)" \
+    "$(key_goes "$_shell" older 0 1)" \
+    "1|waits;error: The agent is installed, but this release has no remote shell: the key was not added. Once an update brings it, run:;$_type --sudo;"
+done
+# The patterns are read as they are written.
+# shellcheck disable=SC2016
+check "the key comes once the agent runs, after all else, and only when it was given" \
+  "$(in_order "$ROOT/fivenines_setup.sh" '      setup_systemd' '  remove_user_installation' 'Happy monitoring!' 'rm -f "$0"' 'if [ "$SHELL_KEY_COUNT" = "1" ]; then' '  allow_shell_key || exit 1')|$(grep -c '^ *allow_shell_key' "$ROOT/fivenines_setup.sh")" "yes|2"
+
 # Every script prints its messages as they are: through printf %b, a
 # backslash sequence in a path a message names (a directory another account
 # chose, read by root) became an escape.
@@ -1385,8 +1503,8 @@ check "decode_state refuses a transfer whose begin marker is not on a line of it
 sed -n '/^STATE_FILES=/p;/^SYSTEM_ENV_COPY=/p;/^COPIED_STATE_FILES=/p;/^STATE_FILE_MAX=/p
         /^exit_with_error()/,/^}/p;/^as_root()/,/^}/p;/^shell_quote()/,/^}/p;/^reboot_line()/,/^}/p;/^reboot_advice()/,/^}/p
         /^copy_system_state()/,/^}/p;/^copy_system_state_files()/,/^}/p;/^restart_system_agent()/,/^}/p
-        /^abort_system_takeover()/,/^}/p;/^take_over_system_install()/,/^}/p' \
-  "$ROOT/fivenines_setup_user.sh" | sed "s|/tmp/fivenines-state\.|$MOVE/rs/fivenines-state.|g" > "$MOVE/takeover.sh"
+        /^abort_system_takeover()/,/^}/p;/^take_over_system_install()/,/^}/p;/^remote_shell_is_open()/,/^}/p' \
+  "$ROOT/fivenines_setup_user.sh" | sed "s|/tmp/fivenines-state\.|$MOVE/rs/fivenines-state.|g;s|/run/systemd/system|$MOVE/ts-booted|g" > "$MOVE/takeover.sh"
 # Runs take_over_system_install, in test mode, with $1 as the body of the
 # release's uninstaller, and prints its status.
 from_system_takeover() {
@@ -1461,6 +1579,15 @@ mkdir -p "$MOVE/svcbin"
 cat > "$MOVE/svcbin/systemctl" << EOF
 #!/bin/sh
 case "\$1" in
+  list-units)
+    case "\${MOVE_SESSION:-}" in
+      silent) exit 1 ;;
+      after) [ -e "$MOVE/svc.stopped" ] || exit 0 ;;
+      before) ;;
+      *) exit 0 ;;
+    esac
+    echo "fivenines-shell@0-12-0.service loaded active running A session"
+    exit ;;
   is-enabled) [ -z "\${MOVE_DISABLED:-}" ]; exit ;;
   is-active)
     if [ -n "\${MOVE_ISACTIVE_BROKEN:-}" ]; then
@@ -1534,7 +1661,7 @@ sed "s|/etc/systemd/system/|$MOVE/units/|g;s|\"^/opt/fivenines/\"|\"^$MOVE/opt/\
 # uninstaller's body (default: it removes the TOKEN and the unit); $3 the uid
 # id answers for the fivenines account (default: none). Prints its status.
 from_system_stop() {
-  rm -rf "$MOVE/cfg" "$MOVE/stage" "$MOVE/units"
+  rm -rf "$MOVE/cfg" "$MOVE/stage" "$MOVE/units" "$MOVE/ts-booted"
   mkdir -p "$MOVE/cfg" "$MOVE/stage" "$MOVE/units"
   : > "$MOVE/svc.log"
   rm -f "$MOVE/svc.stopped"
@@ -1552,6 +1679,8 @@ from_system_stop() {
       signal) MOVE_STOP_SIGNAL=1 && export MOVE_STOP_SIGNAL ;;
       disabled) MOVE_DISABLED=1 && export MOVE_DISABLED ;;
       inactive) MOVE_INACTIVE=1 && export MOVE_INACTIVE ;;
+      session-*) MOVE_SESSION=${1#session-} && export MOVE_SESSION && mkdir "$MOVE/ts-booted" && : > "$MOVE/units/fivenines-shell@.service" ;;
+      no-shell) MOVE_SESSION=silent && export MOVE_SESSION && mkdir "$MOVE/ts-booted" ;;
     esac
     MOVE_FIVENINES_UID=${3:-}
     export MOVE_FIVENINES_UID
@@ -1575,6 +1704,23 @@ from_system_stop() {
 check "--from-system moves nothing when the system agent's stop fails" \
   "$(from_system_stop fail)|$(grep -c 'Could not stop the system agent: nothing was moved' "$MOVE/out")|$(move_names "$MOVE/cfg")|$(cat "$MOVE/sys/TOKEN" 2>/dev/null)|$(tr '\n' '|' < "$MOVE/svc.log")" \
   "1|1||per-host-token-0001|systemctl stop fivenines-agent.service|"
+# Value: protects=a session of the remote shell that opened while --from-system downloaded is never ended by the move, nor one that opened right before the agent stopped, nor any when systemd does not answer;
+#   fails_when=the check is made at the start alone, comes after the uninstaller, or takes no answer for no session;
+#   why_new=the check was made once, before the download; seam=systemctl stubbed; no_claim=a real session
+check "--from-system stops nothing when a session of the remote shell opened during the download" \
+  "$(from_system_stop session-before)|$(grep -c 'A session of the remote shell is open' "$MOVE/out")|$(move_names "$MOVE/cfg")|$(cat "$MOVE/sys/TOKEN" 2>/dev/null)|$(tr '\n' '|' < "$MOVE/svc.log")" \
+  "1|1||per-host-token-0001|"
+check "--from-system stops nothing when systemd does not say whether a session is open" \
+  "$(from_system_stop session-silent)|$(grep -c 'or systemd does not say' "$MOVE/out")|$(move_names "$MOVE/cfg")|$(cat "$MOVE/sys/TOKEN" 2>/dev/null)|$(tr '\n' '|' < "$MOVE/svc.log")" \
+  "1|1||per-host-token-0001|"
+check "--from-system puts the system agent back when a session opened right before it stopped" \
+  "$(from_system_stop session-after)|$(grep -c 'A session of the remote shell opened meanwhile' "$MOVE/out")|$(move_names "$MOVE/cfg")|$(cat "$MOVE/sys/TOKEN" 2>/dev/null)|$(tr '\n' '|' < "$MOVE/svc.log")" \
+  "1|1||per-host-token-0001|systemctl stop fivenines-agent.service|systemctl enable fivenines-agent.service|systemctl start fivenines-agent.service|"
+# Value: protects=a machine that never had the shell moves as before when systemd does not answer, without a word of the shell;
+#   fails_when=no answer counts for a session without the shell's units; why_new=the shell's own check asks systemd; seam=systemctl stubbed; no_claim=a real systemd
+check "--from-system moves a machine that never had the shell when systemd does not answer" \
+  "$(from_system_stop no-shell)|$(cat "$MOVE/cfg/TOKEN" 2>/dev/null)|$(test -e "$MOVE/sys/TOKEN" && echo kept)|$(grep -ci 'remote shell' "$MOVE/out")|$(tr '\n' '|' < "$MOVE/svc.log")" \
+  "0|per-host-token-0001||0|systemctl stop fivenines-agent.service|"
 check "--from-system ignores a signal during the system agent's stop, and completes the move" \
   "$(from_system_stop signal)|$(cat "$MOVE/cfg/TOKEN" 2>/dev/null)|$(test -e "$MOVE/sys/TOKEN" && echo kept)|$(tr '\n' '|' < "$MOVE/svc.log")" \
   "0|per-host-token-0001||systemctl stop fivenines-agent.service|"
@@ -1902,6 +2048,39 @@ if [ "$(id -u)" != "0" ]; then
     "$(from_system_preflight pcfg/.env.system)" "1|1|0"
   GROUP=""
 fi
+
+# Value: protects=--from-system, whose uninstaller takes the remote shell off, is refused under an open session with nothing changed, says before it starts that the shell goes, and says not a word on a machine that never had it;
+#   fails_when=the check goes on under a session, is dropped from the preflight or comes after the first change;
+#   why_new=the shell's removal is new; seam=systemctl stubbed, the system paths rewritten; no_claim=a real session
+sed -n '/^RED=/p;/^YELLOW=/p;/^NC=/p;/^exit_with_error()/,/^}/p;/^print_error()/,/^}/p;/^print_warning()/,/^}/p;/^remote_shell_is_open()/,/^}/p;/^check_remote_shell()/,/^}/p' "$ROOT/fivenines_setup_user.sh" \
+  | sed "s|/run/systemd/system|$MOVE/fs-booted|g;s|/etc/|$MOVE/fs-etc/|g" > "$MOVE/remoteshell.sh"
+from_system_shell() {
+  rm -rf "$MOVE/fs-booted" "$MOVE/fs-etc"
+  mkdir -p "$MOVE/fs-booted" "$MOVE/fs-etc"
+  case "$1" in
+    never | never-silent) ;;
+    list) mkdir "$MOVE/fs-etc/fivenines_shell" && : > "$MOVE/fs-etc/fivenines_shell/accounts" ;;
+    *) mkdir -p "$MOVE/fs-etc/fivenines_shell" "$MOVE/fs-etc/systemd/system" && : > "$MOVE/fs-etc/fivenines_shell/machine_key" && : > "$MOVE/fs-etc/systemd/system/fivenines-shell.socket" ;;
+  esac
+  (
+    # shellcheck source=/dev/null
+    . "$MOVE/remoteshell.sh"
+    # Called by the check, from the sourced file.
+    # shellcheck disable=SC2317,SC2329
+    systemctl() { [ "$_shell" != open ] || echo "fivenines-shell@0-12-0.service loaded active running A session"; case "$_shell" in *silent) return 1 ;; esac; }
+    _shell=$1
+    check_remote_shell > "$MOVE/out" 2>&1
+  )
+  printf '%s|%s|%s' "$?" "$(grep -c 'A session of the remote shell is open' "$MOVE/out")" "$(grep -c 'has no remote shell' "$MOVE/out")"
+}
+check "--from-system refuses while a session of the remote shell is open" "$(from_system_shell open)" "1|1|0"
+check "--from-system refuses when systemd does not say whether a session is open" "$(from_system_shell silent)" "1|1|0"
+check "--from-system says that the remote shell goes with the system installation" "$(from_system_shell closed)" "0|0|1"
+check "--from-system says nothing of a remote shell the machine never had" "$(from_system_shell never)|$(cat "$MOVE/out")" "0|0|0|"
+check "--from-system goes on when systemd does not say, on a machine that never had the shell" "$(from_system_shell never-silent)|$(cat "$MOVE/out")" "0|0|0|"
+check "--from-system says nothing of a remote shell that an uninstall took off, its list left" "$(from_system_shell list)" "0|0|0"
+check "--from-system looks for an open session before it changes anything" \
+  "$(in_order "$ROOT/fivenines_setup_user.sh" 'preflight_system_takeover() {' '    acquire_setup_lock' '    check_remote_shell' 'take_over_system_install() {')" "yes"
 
 # --from-user: rollback_user_takeover outside test mode, as exit_with_contact
 # runs it when the import or the service failed, signalled again during the
@@ -2667,6 +2846,13 @@ check "fivenines_uninstall_user.sh removes only its own files from shared direct
   "$?|$(move_names "$MOVE_DAVE/bin")|$(move_names "$MOVE_DAVE/.config")|$(grep -c 'Kept ' "$MOVE/out")" \
   "0|my-tool |.TOKEN.fivenines-tmp.long-name acked.tmp.notmine progress.json progress.tmp.20261218 some-app |2"
 
+# Value: protects=a user-level installation has no remote shell, so its scripts neither install, update nor remove one;
+#   fails_when=one of them names a unit, a setting or an account of the shell (fivenines_setup_user.sh only where it looks for an open session, for --from-system);
+#   why_new=the shell's removal is new; seam=none, read and not run; no_claim=the updater in user mode (ci/test-updater-user.sh)
+check "the user-level scripts have nothing of the remote shell to install or to remove" \
+  "$(sed '/^remote_shell_is_open()/,/^}/d;/^        if remote_shell_is_open; then$/,/^        fi$/d;/^check_remote_shell()/,/^}/d;/^    check_remote_shell$/d;/^#/d' "$ROOT/fivenines_setup_user.sh" "$ROOT/fivenines_update_user.sh" "$ROOT/fivenines_uninstall_user.sh" \
+    | grep -c -e 'fivenines-shell' -e 'fivenines_shell' -e 'remote shell')" "0"
+
 # fivenines_uninstall.sh, run whole from a scratch copy in test mode (no
 # service management), with id answering root and an existing fivenines
 # account, su and userdel stubbed, and a sudo that records any call.
@@ -2676,8 +2862,8 @@ check "fivenines_uninstall_user.sh removes only its own files from shared direct
 #   no_claim=the systemd and OpenRC branches (test mode skips them), or a real userdel
 mkdir -p "$MOVE/uninstbin"
 # shellcheck disable=SC2016
-printf '#!/bin/sh\n[ "$*" = "-u" ] && { echo 0; exit 0; }\n[ "$*" = "-u fivenines" ] && { [ -e "%s" ] && exit 1; echo 999; exit 0; }\n[ "$1" = -g ] && [ -n "${MOVE_SETPRIV:-}" ] && { echo 999; exit 0; }\nexit 1\n' \
-  "$MOVE/fivenines-gone" > "$MOVE/uninstbin/id"
+printf '#!/bin/sh\n[ "$*" = "-u" ] && { echo 0; exit 0; }\n[ "$*" = "-u fivenines" ] && { [ -e "%s" ] && exit 1; echo 999; exit 0; }\n[ "$1" = -g ] && [ -n "${MOVE_SETPRIV:-}" ] && { echo 999; exit 0; }\n[ "$1" = -u ] && sed -n "s/^$2 //p" "%s" 2>/dev/null | grep .\n' \
+  "$MOVE/fivenines-gone" "$MOVE/shell-uids" > "$MOVE/uninstbin/id"
 # setpriv offers --reuid only with MOVE_SETPRIV set (else it stands for
 # BusyBox's applet, and chroot for one without --userspec), and records the
 # path it removes in the su log.
@@ -2692,7 +2878,7 @@ printf '#!/bin/sh\n[ -n "${MOVE_OPT_ACCEPT:-}" ] && exit 0\nexec %s "$@"\n' "$(c
 # su runs the command it is given (as this test's user), recording the
 # account and the path: what the fivenines account owns is removed as it.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\nprintf "su %%s %%s\\n" "$5" "$7" >> "%s"\n[ -e "%s" ] && case "$7" in *u-opt) exit 1 ;; esac\nexec /bin/sh -c "$4" "$6" "$7"\n' "$MOVE/uninst-su" "$MOVE/su.fails.uninst" > "$MOVE/uninstbin/su"
+printf '#!/bin/sh\nprintf "su %%s %%s\\n" "$5" "$7" >> "%s"\n[ -e "%s" ] && case "$7" in *u-opt) exit 1 ;; esac\n[ ! -e "%s" ] || case "$7" in *u-opt) . "%s" ;; esac\nexec /bin/sh -c "$4" "$6" "$7"\n' "$MOVE/uninst-su" "$MOVE/su.fails.uninst" "$MOVE/while-removing" "$MOVE/while-removing" > "$MOVE/uninstbin/su"
 printf '#!/bin/sh\necho sudo >> "%s"\necho "sudo: not found" >&2\nexit 127\n' "$MOVE/uninst-sudo" > "$MOVE/uninstbin/sudo"
 # userdel removes the account (a marker file) unless MOVE_USERDEL_FAILS is
 # set. With /etc/init.d and /etc/systemd/system rewritten below, the
@@ -2705,30 +2891,37 @@ for _tool in userdel deluser delgroup; do
     "$_tool" "$MOVE/uninst-userdel" "$MOVE/fivenines-gone" > "$MOVE/uninstbin/$_tool"
 done
 # getent: the account's home, an earlier layout's (rewritten below) when
-# MOVE_LEGACY_HOME is set, else the install directory.
+# MOVE_LEGACY_HOME is set, else the install directory. Asked for all of them,
+# the accounts of the shell, and one more of the number MOVE_SHARED.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\n[ "$1 $2" = "passwd fivenines" ] && [ -z "${MOVE_NO_GETENT:-}" ] || exit 2\nif [ -n "${MOVE_LEGACY_HOME:-}" ]; then echo "fivenines:x:${MOVE_UID:-%s}:999::%s:/sbin/nologin"; else echo "fivenines:x:${MOVE_UID:-%s}:999::%s:/sbin/nologin"; fi\n' \
-  "$(id -u)" "$MOVE/u-home" "$(id -u)" "$MOVE/u-opt" > "$MOVE/uninstbin/getent"
+printf '#!/bin/sh\nif [ $# = 1 ] && [ -z "${MOVE_NO_GETENT:-}" ]; then sed "s/ /:x:/;s/$/:100::/" "%s"; [ -z "${MOVE_SHARED:-}" ] || echo "bob:x:$MOVE_SHARED:100::"; exit 0; fi\n[ "$1 $2" = "passwd fivenines" ] && [ -z "${MOVE_NO_GETENT:-}" ] || exit 2\nif [ -n "${MOVE_LEGACY_HOME:-}" ]; then echo "fivenines:x:${MOVE_UID:-%s}:999::%s:/sbin/nologin"; else echo "fivenines:x:${MOVE_UID:-%s}:999::%s:/sbin/nologin"; fi\n' \
+  "$MOVE/shell-uids" "$(id -u)" "$MOVE/u-home" "$(id -u)" "$MOVE/u-opt" > "$MOVE/uninstbin/getent"
 chmod 755 "$MOVE/uninstbin/"*
 # SELinux reads as disabled, so no policy module is touched, but where a check
 # sets MOVE_SELINUX.
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "${MOVE_SELINUX:-Disabled}"\n' > "$MOVE/uninstbin/getenforce"
 for _tool in semanage restorecon; do printf '#!/bin/sh\nexit 0\n' > "$MOVE/uninstbin/$_tool"; done
-chmod 755 "$MOVE/uninstbin/getenforce" "$MOVE/uninstbin/semanage" "$MOVE/uninstbin/restorecon"
+# useradd says where homes are made: in MOVE_HOMES, else it names no place.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho GROUP=100\n[ -z "${MOVE_HOMES:-}" ] || echo "HOME=$MOVE_HOMES"\n' > "$MOVE/uninstbin/useradd"
+chmod 755 "$MOVE/uninstbin/getenforce" "$MOVE/uninstbin/semanage" "$MOVE/uninstbin/restorecon" "$MOVE/uninstbin/useradd"
 # Runs the uninstaller ($1 fail: userdel fails), every path it removes
 # rewritten into the scratch directory (it believes it is root: on a host with
 # an installation it must never reach the real one), and prints its status,
 # the sudo calls it made, and its last line.
 system_uninstall() {
   rm -f "$MOVE/fivenines-gone" "$MOVE/uninst-sudo" "$MOVE/uninst-su" "$MOVE/uninst-userdel"
-  sed "s|/etc/fivenines_agent|$MOVE/u-etc|g;s|/etc/sudoers.d/fivenines|$MOVE/u-sudoers|g;s|/opt/fivenines|$MOVE/u-opt|g;s|/home/fivenines|$MOVE/u-home|g
+  sed "s|/etc/fivenines_agent|$MOVE/u-etc|g;s|/etc/sudoers.d/\(\.*\)fivenines|$MOVE/\1u-sudoers|g;s|/opt/fivenines|$MOVE/u-opt|g;s|/home/fivenines|$MOVE/u-home|g
        s|/var/spool/mail/fivenines|$MOVE/u-spool|g;s|/var/mail/fivenines|$MOVE/u-mail|g;s|/etc/passwd|$MOVE/u-passwd|g
        s|/etc/systemd/system|$MOVE/u-units|g;s|/etc/init.d|$MOVE/u-init|g
        s|/boot/config/custom/fivenines_agent|$MOVE/u-boot|g;s|/var/log/fivenines-agent.log|$MOVE/u-log|g
        s|/usr/local/libexec/fivenines|$MOVE/u-libexec|g;s|/var/lib/fivenines-updater|$MOVE/u-state|g
        s|/etc/fivenines_updater.conf|$MOVE/u-conf|g;s|/etc/fivenines_server_ca.crt|$MOVE/u-ca|g;s|/var/log/fivenines-agent-updater.log|$MOVE/u-ulog|g
-       s|/etc/fivenines_setup.lock|$MOVE/u-lock|g" \
+       s|/etc/fivenines_setup.lock|$MOVE/u-lock|g;s|/etc/fivenines_shell|$MOVE/u-shell|g;s|/run/fivenines-shell|$MOVE/u-run|g
+       s|:-/home}|:-$MOVE/u-homes}|g;s|/run/systemd/system|$MOVE/u-booted|g;s|/var/spool|$MOVE/u-cron|g
+       s|/proc/self/cgroup|$MOVE/u-self/cgroup|g;s|/proc/self/sessionid|$MOVE/u-self/sessionid|g;s|/proc/self/loginuid|$MOVE/u-self/loginuid|g;s|/proc/\[0-9\]|$MOVE/u-proc/[0-9]|g
+       s|/proc/\$csa_pid|$MOVE/u-proc/\$csa_pid|g" \
     "$ROOT/fivenines_uninstall.sh" > "$MOVE/run/fivenines_uninstall.sh"
   # MOVE_OPT_ACCEPT: the link taken as linked_dir_target would take one of
   # root's (the scratch directories are not root's).
@@ -2746,8 +2939,9 @@ system_uninstall() {
     sed -i 's/semodule/semodule-that-is-missing/g' "$MOVE/run/fivenines_uninstall.sh"
     grep -q 'command -v semodule-that-is-missing ' "$MOVE/run/fivenines_uninstall.sh" || { printf 'no semodule check to stand in for|'; return; }
   fi
-  # A path the list above misses would be removed for real: refused instead.
-  if grep -nE '/etc/fivenines|/opt/fivenines|/home/fivenines|/etc/sudoers|/etc/systemd|/etc/init\.d|/boot/config|/var/log/fivenines|/var/mail|/var/spool/mail|/etc/passwd|/usr/local/libexec|/var/lib/fivenines' \
+  # A path the list above misses would be removed for real, and a process it
+  # finds in the real /proc killed: refused instead.
+  if grep -nE '/etc/fivenines|/opt/fivenines|/home(/fivenines|/\$|\})|/etc/sudoers|/etc/systemd|/etc/init\.d|/boot/config|/var/log/fivenines|/var/mail|/var/spool/mail|/etc/passwd|/usr/local/libexec|/var/lib/fivenines|/run/fivenines-|/run/systemd|/var/spool|/proc/([^s]|self/(cgroup|sessionid|loginuid))' \
     "$MOVE/run/fivenines_uninstall.sh" > "$MOVE/u-system-paths"; then
     printf 'system path left: %s|' "$(head -n 1 "$MOVE/u-system-paths")"
     return
@@ -2781,6 +2975,8 @@ system_uninstall() {
   printf 'fivenines:x:%s:999::%s:/sbin/nologin\n' "$(id -u)" "$MOVE/u-home" > "$MOVE/u-passwd"
   printf 'per-host-token-0001' > "$MOVE/u-etc/TOKEN"
   : > "$MOVE/u-opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+  rm -rf "$MOVE/u-shell" "$MOVE/u-run" "$MOVE/u-booted" "$MOVE/u-cron" "$MOVE/u-self" "$MOVE/u-proc" "$MOVE/u-units" "$MOVE/shell-uids" "$MOVE/shell-calls"
+  if [ -n "${MOVE_SHELL:-}" ]; then shell_machine; fi
   (
     cd "$MOVE/run" || exit 99
     if [ "${1:-}" = fail ]; then MOVE_USERDEL_FAILS=1 && export MOVE_USERDEL_FAILS; fi
@@ -2802,6 +2998,445 @@ if [ "$(id -u)" != "0" ]; then
   check "fivenines_uninstall.sh removes what the account owns as that account" \
     "$(sed "s|$MOVE/||g" "$MOVE/uninst-su" | sort | tr '\n' ' ')" \
     "su $(id -un) u-etc su $(id -un) u-opt "
+  # The remote shell. shell_machine makes what a machine that has it holds,
+  # as "allow" leaves it: two accounts it made (the second with sudo), a third
+  # whose name now belongs to another account, a fourth deleted since, a line
+  # cut before its number. MOVE_SHELL: what "shell off" exits with, a word for
+  # each time it is asked ("none": the release has no such program). The
+  # processes are those of u-proc, never the machine's.
+  shell_machine() {
+    mkdir -p "$MOVE/u-shell" "$MOVE/u-run/places" "$MOVE/u-units" "$MOVE/u-self" "$MOVE/u-proc" "$MOVE/u-cron/cron/crontabs"
+    [ -n "${MOVE_NOT_BOOTED:-}" ] || mkdir "$MOVE/u-booted"
+    printf '[shell]\n' | tee "$MOVE/u-shell/config" "$MOVE/u-shell/machine_key" "$MOVE/u-shell/authorized_keys" \
+      "$MOVE/u-units/fivenines-shell.socket" "$MOVE/u-units/fivenines-shell@.service" \
+      "$MOVE/u-cron/cron/crontabs/shell-seb" "$MOVE/u-cron/cron/crontabs/seb" > /dev/null
+    if [ -n "${MOVE_THIRD_UNIT:-}" ]; then
+      printf '[shell]\n' | tee "$MOVE/u-units/fivenines-shell-third@.service" \
+        "$MOVE/u-units/fivenines-shell-third@.service.fivenines-new" > /dev/null
+      mkdir "$MOVE/u-units/fivenines-shell@.service.d"
+      printf '[Service]\n' > "$MOVE/u-units/fivenines-shell@.service.d/mine.conf"
+    fi
+    if [ -n "${MOVE_CUT_SHORT:-}" ]; then
+      printf '[shell]\n' | tee "$MOVE/u-units/.fivenines-shell.socket.new" "$MOVE/u-units/.fivenines-mine.new" \
+        "$MOVE/.u-sudoers-shell-ann.new" "$MOVE/.u-sudoers-shell-ann.trial" "$MOVE/..u-sudoers-shell-ann.trial.new" > /dev/null
+    fi
+    if [ -z "${MOVE_NO_ACCOUNTS:-}" ]; then
+      printf 'shell-seb 64101\nshell-ann 64102 sudo\nshell-bob 64103\nshell-old 64104\nshell-cut\n' > "$MOVE/u-shell/accounts"
+      # shellcheck disable=SC2059 # the lines a check gives instead
+      [ -z "${MOVE_ACCOUNTS:-}" ] || printf "$MOVE_ACCOUNTS" > "$MOVE/u-shell/accounts"
+      printf 'shell-seb 64101\nshell-ann 64102\nshell-bob 1003\nshell-cut 64105\n' > "$MOVE/shell-uids"
+      printf '[shell]\n' > "$MOVE/u-sudoers-shell-ann"
+    fi
+    printf 'audit 7\n' > "$MOVE/u-run/places/1"
+    printf 'audit 4294967295\n' > "$MOVE/u-run/places/2"
+    if [ -n "${MOVE_ONLY_LIST:-}" ]; then
+      rm -rf "$MOVE/u-run" "$MOVE/u-units" "$MOVE/u-shell"
+      mkdir "$MOVE/u-shell" && printf 'shell-seb 64101\n' > "$MOVE/u-shell/accounts"
+    fi
+    [ -z "${MOVE_UNREADABLE:-}" ] || chmod 000 "$MOVE/u-shell/accounts"
+    # PID:sessionid:cgroup, a word each.
+    for _stray in ${MOVE_STRAYS:-}; do
+      mkdir "$MOVE/u-proc/${_stray%%:*}"
+      _stray_said=${_stray#*:}
+      printf '%s' "${_stray_said%%:*}" > "$MOVE/u-proc/${_stray%%:*}/sessionid"
+      printf '0::%s\n' "${_stray_said#*:}" > "$MOVE/u-proc/${_stray%%:*}/cgroup"
+    done
+    printf '%s' "${MOVE_AUDIT:-4294967295}" > "$MOVE/u-self/sessionid"
+    printf '%s' "${MOVE_LOGIN:-1000}" > "$MOVE/u-self/loginuid"
+    printf '0::%s\n' "${MOVE_CGROUP:-/user.slice/user-0.slice/session-7.scope}" > "$MOVE/u-self/cgroup"
+    : > "$MOVE/shell-calls"
+    printf '%s\n' "$MOVE_SHELL" > "$MOVE/shell-answers"
+    printf 'fivenines-shell@0-12-0.service\n' > "$MOVE/shell-sessions"
+    echo "${MOVE_CLEANER:-0}" > "$MOVE/shell-cleaner"
+    if [ "$MOVE_SHELL" != none ]; then
+      # shellcheck disable=SC2016
+      printf '#!/bin/sh\nread -r answer rest < "%s"\n[ -z "$rest" ] || printf "%%s\\n" "$rest" > "%s"\necho "agent $*" >> "%s"\necho "the program says $answer"\n[ "$answer" != 0 ] || : > "%s"\nexit "$answer"\n' \
+        "$MOVE/shell-answers" "$MOVE/shell-answers" "$MOVE/shell-calls" "$MOVE/shell-sessions" > "$MOVE/u-opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+      # shellcheck disable=SC2016
+      [ -z "${MOVE_REMOVES:-}" ] || sed -i '1a [ "$2" != remove ] || sed -i "/^shell-$3 /d" "'"$MOVE/shell-uids"'"' \
+        "$MOVE/u-opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+      chmod 755 "$MOVE/u-opt/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+      ln -s fivenines-agent-linux-amd64/fivenines-agent-linux-amd64 "$MOVE/u-opt/fivenines_agent"
+      mkdir "$MOVE/u-opt/fivenines-agent-linux-amd64/_internal"
+      : > "$MOVE/u-opt/fivenines-agent-linux-amd64/_internal/library"
+      chmod -R go-w "$MOVE/u-opt/fivenines-agent-linux-amd64"
+      [ -z "${MOVE_LIBRARY:-}" ] || chmod "$MOVE_LIBRARY" "$MOVE/u-opt/fivenines-agent-linux-amd64/_internal/library"
+    fi
+    # shellcheck disable=SC2016
+    sed -i 's/^root_only_chain() {$/root_only_chain() {\n    [ -z "${MOVE_NOT_ROOTS:-}" ]; return/;/^release_is_roots() {$/,/^}$/s/-user 0/-user '"${MOVE_ROOT:-$(id -u)}"'/' "$MOVE/run/fivenines_uninstall.sh"
+  }
+  # systemctl keeps the sessions of shell-sessions open until it is told to
+  # end them (MOVE_STUCK: whatever it is told), and says whether the mark that
+  # refuses a new one was there when the listener was stopped. A cleaner is
+  # there for the first MOVE_CLEANER looks.
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\ncase "$*" in\n  list-units*reap*) read -r looks < "%s"; [ "$looks" -le 0 ] || { echo "$((looks - 1))" > "%s"; echo "fivenines-shell-reap@9.service loaded activating auto-restart A cleaner"; }; exit 0 ;;\nesac\ncase "$1" in\n  list-units) sed "s/\\$/ loaded active running A session/" "%s"; exit 0 ;;\n  kill) [ -n "${MOVE_STUCK:-}" ] || : > "%s" ;;\n  stop) [ ! -e "%s" ] || set -- "$@" "(mark)" ;;\nesac\necho "systemctl $*" >> "%s"\n' \
+    "$MOVE/shell-cleaner" "$MOVE/shell-cleaner" "$MOVE/shell-sessions" "$MOVE/shell-sessions" "$MOVE/u-shell/off" "$MOVE/shell-calls" > "$MOVE/uninstbin/systemctl"
+  for _tool in usermod loginctl; do
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$_tool" "$MOVE/shell-calls" > "$MOVE/uninstbin/$_tool"
+  done
+  printf '#!/bin/sh\nexit 0\n' > "$MOVE/uninstbin/sleep"
+  chmod 755 "$MOVE/uninstbin/systemctl" "$MOVE/uninstbin/usermod" "$MOVE/uninstbin/loginctl" "$MOVE/uninstbin/sleep"
+  shell_calls() { sed "s|$MOVE/||g" "$MOVE/shell-calls" | tr '\n' ';'; }
+  # What is left of the shell: its settings, the runtime directory, its units,
+  # its sudo rules, the crontabs.
+  shell_left() {
+    (cd "$MOVE" && find u-shell u-run u-units/fivenines-shell* u-units/.f* u-sudoers-shell* .u-sudoers-shell* ..u-sudoers-shell* u-cron -type f 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')
+  }
+  _closed='usermod --expiredate 1 --lock shell-seb;loginctl disable-linger shell-seb;loginctl terminate-user shell-seb;usermod --expiredate 1 --lock shell-ann;loginctl disable-linger shell-ann;loginctl terminate-user shell-ann;'
+  _closed="$_closed$_closed"
+  _units_off='systemctl disable --now fivenines-shell.socket;systemctl daemon-reload;systemctl reset-failed fivenines-shell*;'
+  _removed='agent shell remove seb --yes;agent shell remove ann --yes;'
+  _by_hand='systemctl stop fivenines-shell.socket (mark);systemctl kill --kill-who=main -s TERM fivenines-shell@0-12-0.service;'
+  # Value: protects=a machine that never had the remote shell reads not one line about it and nothing of it is run, asked or locked;
+  #   fails_when=the shell's part runs, or says anything, without a trace of the shell;
+  #   why_new=the shell's removal is new; seam=the system paths rewritten; no_claim=none
+  check "fivenines_uninstall.sh says and does nothing about a remote shell the machine never had" \
+    "$(system_uninstall | cut -d'|' -f1)|$(grep -ci 'shell' "$MOVE/out")|$([ -e "$MOVE/shell-calls" ] && echo called)" "0|0|"
+  # Value: protects=the uninstall turns the shell off through the program first, then removes the units, what runs, the keys, the settings and the sudo rules, and closes exactly the accounts the shell made (name AND number), and the list alone stays, every number it gave in it, owner-only and without sudo;
+  #   fails_when=off is not the first call, a trace is left, an account of another number is closed, a number it gave loses its line, a cut line keeps one, another account's crontab goes, or sudo stays in the list;
+  #   why_new=the shell's removal is new; seam=the program, systemctl, usermod, loginctl and id stubbed, root_only_chain answering yes;
+  #   no_claim=a program that has "off"; accounts, processes and at jobs for real (ci/remote_shell_removal.py)
+  check "fivenines_uninstall.sh turns the remote shell off first, removes it, and closes the accounts it made" \
+    "$(MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(shell_left)|$(tr '\n' ';' < "$MOVE/u-shell/accounts")|$(stat -c %a "$MOVE/u-shell/accounts")" \
+    "0|agent shell off;${_removed}${_units_off}${_closed}|u-cron/cron/crontabs/seb u-shell/accounts |shell-seb 64101;shell-ann 64102;shell-bob 64103;shell-old 64104;|600"
+  # Value: protects=no unit of the shell stays behind the program it runs, whatever a release calls it, nor what a killed update left beside it, and what the operator put beside them is theirs;
+  #   fails_when=the units are removed by a list of names, a .fivenines-new file stays, or a drop-in directory goes with them;
+  #   why_new=the two names were written in the script; seam=as above; no_claim=none
+  check "fivenines_uninstall.sh removes every unit of the remote shell, one it does not know too, not a drop-in" \
+    "$(MOVE_THIRD_UNIT=1 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_left)" \
+    "0|u-cron/cron/crontabs/seb u-shell/accounts u-units/fivenines-shell@.service.d/mine.conf "
+  # Value: protects=what a command of the shell leaves when it is killed while it writes a unit or a rule goes with the shell;
+  #   fails_when=a hidden file of the shell stays in either directory, or one that is not the shell's goes;
+  #   why_new=only the final names were removed; seam=as above; no_claim=none
+  check "fivenines_uninstall.sh removes the files that a command of the remote shell was still writing" \
+    "$(MOVE_CUT_SHORT=1 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_left)" \
+    "0|u-cron/cron/crontabs/seb u-shell/accounts u-units/.fivenines-mine.new "
+  rm -f "$MOVE"/.u-sudoers-shell-ann.* "$MOVE"/..u-sudoers-shell-ann.*
+  # Value: protects=an account given by a command that was still at work when the shell was turned off is closed too, and its sudo rule goes;
+  #   fails_when=the list is read for good, or the rules removed, before the agent's files are gone (its program can still be started until then);
+  #   why_new=the list was read once, before "off"; seam=the account is given by the stub that removes the install directory; no_claim=the command itself
+  printf 'echo "shell-eve 64106 sudo" >> "%s"\necho "shell-eve 64106" >> "%s"\n: > "%s"\n' \
+    "$MOVE/u-shell/accounts" "$MOVE/shell-uids" "$MOVE/u-sudoers-shell-eve" > "$MOVE/while-removing"
+  check "fivenines_uninstall.sh closes an account that was given while the shell was turned off" \
+    "$(MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(grep -c 'usermod .*--lock shell-eve$' "$MOVE/shell-calls")|$(tr '\n' ';' < "$MOVE/u-shell/accounts")|$([ -e "$MOVE/u-sudoers-shell-eve" ] && echo sudo)" \
+    "0|1|shell-seb 64101;shell-ann 64102;shell-bob 64103;shell-old 64104;shell-eve 64106;|"
+  rm -f "$MOVE/while-removing" "$MOVE/u-sudoers-shell-eve"
+  # Value: protects=an uninstall that stops halfway (killed, the machine restarted) leaves nobody with an account of the shell and a rule of sudo;
+  #   fails_when=the rules or the accounts wait for the agent's files to be gone;
+  #   why_new=they did; seam=the stub that removes the install directory kills the uninstaller instead; no_claim=a real restart
+  # shellcheck disable=SC2016 # the stub's own parent
+  printf 'kill -KILL "$PPID"\nexit 0\n' > "$MOVE/while-removing"
+  check "fivenines_uninstall.sh, killed while the agent's files are removed, leaves no rule of sudo and no open account" \
+    "$(MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$([ -d "$MOVE/u-opt/fivenines-agent-linux-amd64" ] && echo halfway)|$([ -e "$MOVE/u-sudoers-shell-ann" ] && echo sudo)|$(sed -n 's/^usermod .*--lock //p' "$MOVE/shell-calls" | tr '\n' ' ')" \
+    "137|halfway||shell-seb shell-ann "
+  rm -f "$MOVE/while-removing"
+  # Value: protects=the operator reads what happens to people's accounts before it happens: each by name, who had sudo, which one is left alone; and at the end what stays of them, with what deletes it;
+  #   fails_when=the text comes after "off", leaves out an account or sudo, or the end names an account that is somebody else's;
+  #   why_new=the shell's removal is new; seam=as above, the accounts stay since the removal is a stub; no_claim=none
+  check "fivenines_uninstall.sh says what happens to the accounts before it does it, and at its end what stays" \
+    "$(MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(sed '/the program says/,$d' "$MOVE/out" | grep -c -e 'accounts it made are removed: shell-seb shell-ann\. ' -e 'With sudo until now: shell-ann\. ' -e 'account shell-bob (number 1003) is not known' -e 'account shell-cut (number 64105) is not known')|$(sed '1,/the program says/d' "$MOVE/out" | grep -o 'userdel -r .*' | tr '\n' ';')|$(grep -c shell-old "$MOVE/out")" \
+    "0|4|userdel -r shell-seb;userdel -r shell-ann;|0"
+  # Value: protects=a label given again has several lines: the account of today is closed by its own, the older ones are no other account and are not said, and a list that names nobody any more goes with the rest;
+  #   fails_when=an older line makes the account of today read as somebody else's, or closes it, or a list of removed accounts keeps the directory;
+  #   why_new=a number is never given twice, so a name can have more than one; seam=id stubbed; no_claim=none
+  check "fivenines_uninstall.sh finds the account of today among the lines of its name" \
+    "$(MOVE_ACCOUNTS='shell-seb 64090\nshell-seb 64101\nshell-seb 64095\nshell-seb 64101\nshell-bob 64103\nshell-bob 64107\n' MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(grep usermod "$MOVE/shell-calls")|$(grep -c 'shell-seb (number' "$MOVE/out")|$(grep -c 'shell-bob (number' "$MOVE/out")|$(tr '\n' ';' < "$MOVE/u-shell/accounts")" \
+    "0|usermod --expiredate 1 --lock shell-seb
+usermod --expiredate 1 --lock shell-seb|0|1|shell-seb 64090;shell-seb 64101;shell-seb 64095;shell-bob 64103;shell-bob 64107;"
+  # Value: protects=the operator reads which home directories of removed accounts stay, where useradd makes them on this machine (/home when it names no place), with what deletes each;
+  #   fails_when=one is not named, is looked for under /home alone or named by a link, or is touched;
+  #   why_new=nothing said that they are left; seam=/home rewritten, useradd stubbed; no_claim=who puts them aside
+  mkdir -p "$MOVE/u-homes" "$MOVE/u-srv/our homes"
+  ln -s "u-srv/our homes" "$MOVE/u-link"
+  for _homes in "u-homes" "u-srv/our homes u-link"; do
+    _in=${_homes% u-link}
+    mkdir -p "$MOVE/$_in/shell-old.64104" "$MOVE/$_in/shell-seb" "$MOVE/$_in/shell-old.1"
+    : > "$MOVE/$_in/shell-old.64104/mine"
+    _said_by=""
+    case "$_homes" in *u-link) _said_by="$MOVE/u-link" ;; esac
+    check "fivenines_uninstall.sh names the home directories of removed accounts, and leaves them: in $_in" \
+      "$(MOVE_HOMES="$_said_by" MOVE_ACCOUNTS='shell-old 64104\nshell-old 64108\n' MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(sed "s|$MOVE/||g" "$MOVE/out" | sed -n "s/^The home directory of shell-old stays.*: rm/rm/p")|$(find "$MOVE/$_in" | wc -l | tr -d ' ')|$(tr '\n' ';' < "$MOVE/u-shell/accounts")" \
+      "0|rm -r '$_in/shell-old.64104'|5|shell-old 64104;shell-old 64108;"
+    rm -rf "${MOVE:?}/$_in"
+  done
+  rm -rf "$MOVE/u-srv" "$MOVE/u-link"
+  # Value: protects=a number the shell gave is never given again, whatever is left of its account, since its files can be anywhere on the disk; the last lines of the uninstall say which file stays, why, and how to delete it;
+  #   fails_when=the list goes with its last account, stays without a number, or is taken for a remote shell at the next uninstall;
+  #   why_new=the list went once no account and no home of it was left; seam=id stubbed; no_claim=none
+  shell_list_said() { sed "s|$MOVE/||g" "$MOVE/out" | tail -n 3 | cut -d: -f1 | tr '\n' ';'; }
+  _list_stays='u-shell/accounts stays;It can be deleted by hand if this machine never gets a remote shell again;fivenines agent uninstallation complete.;'
+  check "fivenines_uninstall.sh leaves the list as soon as it holds a number, and says why at its end" \
+    "$(MOVE_ACCOUNTS='shell-old 64104 sudo\nshell-cut\n' MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(cat "$MOVE/u-shell/accounts")|$(ls -A "$MOVE/u-shell")|$(shell_list_said)" \
+    "0|shell-old 64104|accounts|$_list_stays"
+  check "fivenines_uninstall.sh does nothing about a remote shell where its list alone is left, and says why it stays" \
+    "$(MOVE_ONLY_LIST=1 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(cat "$MOVE/u-shell/accounts")|$(shell_list_said)|$(grep -c 'taken off' "$MOVE/out")" \
+    "0||shell-seb 64101|$_list_stays|0"
+  check "fivenines_uninstall.sh removes a list that holds no number" \
+    "$(MOVE_ACCOUNTS='shell-cut\n' MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$([ -e "$MOVE/u-shell" ] && echo kept)|$(grep -c 'by hand' "$MOVE/out")" "0||0"
+  check "fivenines_uninstall.sh leaves nothing of a remote shell that made no account" \
+    "$(MOVE_NO_ACCOUNTS=1 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$([ -e "$MOVE/u-shell" ] && echo kept)|$(shell_left)|$(grep -c 'userdel\|The accounts' "$MOVE/out")" \
+    "0||u-cron/cron/crontabs/seb u-cron/cron/crontabs/shell-seb |0"
+  # Value: protects=a release without "shell off" (2: a rollback left the units above it) or without a program is no error: the mark is written, the listener stopped, the session's program told, the rest as ever; a 1 is asked again once, and a program that keeps failing is said and done by hand;
+  #   fails_when=2 is read as a failure or shown, the sessions stay open, the listener stops before the mark, or a 1 is not asked again;
+  #   why_new=the shell's removal is new; seam=as above; no_claim=systemd itself (ci/remote_shell_removal.py)
+  for _case in "2|agent shell off;${_by_hand}|0" "none|${_by_hand}|0" "1 0|agent shell off;agent shell off;${_removed}|0" "1 1|agent shell off;agent shell off;${_by_hand}|1"; do
+    _answers=${_case%%|*}
+    _expected=${_case#*|}
+    check "fivenines_uninstall.sh ends the remote shell when its program answers: $_answers" \
+      "$(MOVE_SHELL="$_answers" system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(shell_left)|$(grep -c 'its own command failed' "$MOVE/out")|$(grep -c 'the program says 2' "$MOVE/out")" \
+      "0|${_expected%|*}${_units_off}${_closed}|u-cron/cron/crontabs/seb u-shell/accounts |${_expected##*|}|0"
+  done
+  # Value: protects=each account the shell made is removed by the program, which knows what it gave, then closed by this script whatever the program answered: one that has no such command (2) or does not end (124) is not asked for the next, any failure is said, a 1 once it was asked again;
+  #   fails_when=an account of another number or one deleted since is asked for, the answer spares the closing, it is asked without --yes (then it asks a question, and changes nothing), or one that hangs is waited for at each account;
+  #   why_new=this script closed them alone; seam=as above; no_claim=the command itself (ci/remote_shell_removal.py)
+  for _case in "0 2|agent shell remove seb --yes;|0" "0 124|agent shell remove seb --yes;|1" "0 3 0|${_removed}|1" "0 1 1 0|agent shell remove seb --yes;${_removed}|1"; do
+    _answers=${_case%%|*}
+    _expected=${_case#*|}
+    check "fivenines_uninstall.sh closes the accounts itself when the program answers, off then each removal: $_answers" \
+      "$(MOVE_SHELL="$_answers" system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(shell_left)|$(grep -c 'its own command (exit\|^Its own command did not' "$MOVE/out")" \
+      "0|agent shell off;${_expected%|*}${_units_off}${_closed}|u-cron/cron/crontabs/seb u-shell/accounts |${_expected##*|}"
+  done
+  # Value: protects=the operator reads each answer of the program, the one before it is asked again too, and never that an account was not removed when it is gone, whatever the program answered then;
+  #   fails_when=the first answer is lost, an account that is gone is asked for again or said not to be removed, or the next one is not asked for;
+  #   why_new=the last answer alone was shown, and the exit status alone read; seam=as above, the program takes the account from id; no_claim=what makes the command answer so
+  for _case in "0 1 1 0||agent shell remove seb --yes;${_removed}|2|1|${_closed}" "0 1 0|1|${_removed}|1|0|" "0 124 0|1|${_removed}|0|0|"; do
+    IFS='|' read -r _answers _gone _asked _ones _said _shut << EOF
+$_case
+EOF
+    check "fivenines_uninstall.sh shows each answer, and reads whether the account is there: $_answers${_gone:+, gone}" \
+      "$(MOVE_REMOVES="$_gone" MOVE_SHELL="$_answers" system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(grep -c 'the program says 1$' "$MOVE/out")|$(grep -c 'its own command (exit\|^Its own command did not' "$MOVE/out")" \
+      "0|agent shell off;${_asked}${_units_off}${_shut}|$_ones|$_said"
+  done
+  # Value: protects=the program that ends what a killed session left has 30 seconds, is stopped before its unit and its release go, and what it had not ended yet is ended here;
+  #   fails_when=its unit is removed under it (systemd starts it again every 10 seconds with no program there), it is stopped at once, or what the session left stays;
+  #   why_new=nothing looked for that program; seam=as above, sleep stubbed; no_claim=the real one (ci/remote_shell_removal.py)
+  for _case in "3|" "31|systemctl stop fivenines-shell-reap@*;"; do
+    sleep 60 &
+    _stray=$!
+    check "fivenines_uninstall.sh waits for the cleaner, 30 seconds at most, and ends what a session left: seen ${_case%%|*} times" \
+      "$(MOVE_CLEANER="${_case%%|*}" MOVE_STRAYS="$_stray:7:/user.slice/user-0.slice/session-c3.scope" MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(grep -c 'Waiting for what a session left' "$MOVE/out")|$(cat "/proc/$_stray/status" 2> /dev/null | grep -c '^State:[[:space:]]*[^ZX[:space:]]')" \
+      "0|agent shell off;${_removed}${_case#*|}${_units_off}${_closed}|1|0"
+    kill "$_stray" 2> /dev/null
+    wait "$_stray" 2> /dev/null
+  done
+  # Value: protects=what sudo moved from a session's unit to the unit of a login is ended by its audit session; what root put in a unit of its own (a virtual machine, a container) goes on, and so does what is in the unit of cron or ssh; 4294967295, which every service of the machine has, ends nothing;
+  #   fails_when=a program of the session is left, a virtual machine started in it is killed, one of cron's is, or one without an audit session;
+  #   why_new=the shell's removal is new; seam=u-proc for /proc, holding four programs of this test; no_claim=the kernel's own numbers (ci/remote_shell_removal.py)
+  _strays=""
+  for _place in 7:/user.slice/user-0.slice/session-c3.scope 7:/qemu.slice/100.scope 7:/system.slice/cron.service 4294967295:/user.slice/user-0.slice/session-c3.scope; do
+    sleep 60 &
+    _strays="$_strays $!:$_place"
+  done
+  _status=$(MOVE_STRAYS="$_strays" MOVE_SHELL=2 system_uninstall | cut -d'|' -f1)
+  _runs=""
+  for _stray in $_strays; do
+    _pid=${_stray%%:*}
+    if kill -0 "$_pid" 2>/dev/null && ! grep -q '^State:.*Z' "/proc/$_pid/status"; then
+      _runs="$_runs ${_stray#*:}"
+      kill "$_pid"
+    fi
+    wait "$_pid" 2>/dev/null
+  done
+  check "fivenines_uninstall.sh ends by hand what sudo moved to another login, not what is in a unit of root's or of cron's" \
+    "$_status|$_runs" "0| 7:/qemu.slice/100.scope 7:/system.slice/cron.service 4294967295:/user.slice/user-0.slice/session-c3.scope"
+  # Value: protects=two rules, by the whole path of the unit, systemd's own hierarchy first: what ends with a session of the shell, and what ends with a login of an account, where cron, at and ssh count too;
+  #   fails_when=the name of a unit is found inside a container's path, a user's manager counts whoever started the program, the unified line wins over systemd's, or cron counts for a session;
+  #   why_new=the rules are new; seam=/proc rewritten; no_claim=none
+  sed -n '/^unit_of()/,/^}/p;/^ends_with_sessions()/,/^}/p;/^ends_with_logins()/,/^}/p' "$ROOT/fivenines_uninstall.sh" > "$MOVE/ends.sh"
+  mkdir -p "$MOVE/place"
+  printf 64101 > "$MOVE/place/loginuid"
+  # The places on stdin that count for the rule named.
+  # shellcheck disable=SC1091 # made just above
+  places() (
+    . "$MOVE/ends.sh"
+    while read -r _place; do
+      printf '%b\n' "$_place" > "$MOVE/place/cgroup"
+      if "$1" "$MOVE/place"; then printf '%s\n' "$_place"; fi
+    done
+  )
+  cat > "$MOVE/places.session" << 'EOF'
+0::/
+0::/system.slice/fivenines-shell@0-12-0.service
+0::/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@0-12-0.service
+0::/user.slice/user-0.slice/session-c3.scope
+0::/user.slice/user-1000.slice/session-7.scope
+0::/user.slice/user-64101.slice/user@64101.service/app.slice/run-1.scope
+4:pids:/x\n1:name=systemd:/user.slice/user-0.slice/session-1.scope\n0::/qemu.slice/100.scope
+EOF
+  cat > "$MOVE/places.login" << 'EOF'
+0::/system.slice/cron.service
+0::/system.slice/crond.service
+0::/system.slice/atd.service
+0::/system.slice/ssh.service
+0::/system.slice/sshd.service
+0::/system.slice/system-ssh.slice/ssh@0-22-1.service
+0::/system.slice/system-sshd.slice/sshd@0-22-1.service
+EOF
+  cat > "$MOVE/places.other" << 'EOF'
+0::/qemu.slice/100.scope
+0::/machine.slice/libpod-0a1b.scope/container
+0::/machine.slice/libpod-0a1b.scope/system.slice/cron.service
+0::/lxc/101/ns/system.slice/ssh.service
+0::/system.slice/docker-0a1b.scope/user.slice/user-0.slice/session-1.scope
+0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-1.scope
+0::/user.slice/user-1000.slice/user@64101.service
+0::/user.slice/user-64101.slice/run-1.scope
+0::/machine.slice/cron.service
+0::/system.slice/nginx.service
+0::/system.slice/cron.service.d
+1:name=systemd:/qemu.slice/100.scope\n0::/user.slice/user-0.slice/session-1.scope
+EOF
+  for _rule in "ends_with_sessions places.session" "ends_with_logins places.session places.login"; do
+    check "fivenines_uninstall.sh, ${_rule%% *}: the units that count, and no other" \
+      "$(cat "$MOVE/places.session" "$MOVE/places.login" "$MOVE/places.other" | places "${_rule%% *}")" \
+      "$(cd "$MOVE" && for _file in ${_rule#* }; do cat "$_file"; done)"
+  done
+  check "fivenines_uninstall.sh: the unit of cron counts for an account, not for a session" \
+    "$(echo '0::/system.slice/cron.service' | places ends_with_logins)|$(echo '0::/system.slice/cron.service' | places ends_with_sessions)" "0::/system.slice/cron.service|"
+  # Value: protects=every program of a closed account is found: those of its number wherever they are, those it started under another number by the audit's (sudo, a range of its own), one that a tracer of another account holds (t) included; the dead are not waited for, and what root put in a unit of its own is not touched;
+  #   fails_when=a state but Z and X reads as dead, or one of those two as alive, the audit's number is not read, or it is believed for a virtual machine;
+  #   why_new=t was read as dead, and a program started with sudo was not seen; seam=/proc rewritten; no_claim=none
+  sed -n '/^unit_of()/,/^}/p;/^ends_with_sessions()/,/^}/p;/^ends_with_logins()/,/^}/p;/^runs_for()/,/^}/p;/^account_processes()/,/^}/p' "$ROOT/fivenines_uninstall.sh" | sed "s|/proc/|$MOVE/states/|g" > "$MOVE/states.sh"
+  # PID, state, number of the account, the audit's, unit.
+  while read -r _pid _state _uid _login _place; do
+    mkdir -p "$MOVE/states/$_pid"
+    printf 'Name:\tx\nState:\t%s (word)\nUid:\t%s\t%s\t%s\t%s\n' "$_state" "$_uid" "$_uid" "$_uid" "$_uid" > "$MOVE/states/$_pid/status"
+    printf '%s' "$_login" > "$MOVE/states/$_pid/loginuid"
+    printf '0::%s\n' "$_place" > "$MOVE/states/$_pid/cgroup"
+  done << 'EOF'
+11 R 64101 64101 /system.slice/fivenines-shell@0-12-0.service
+12 S 64101 4294967295 /qemu.slice/100.scope
+13 D 64101 4294967295 /
+14 T 64101 1000 /user.slice/user-1000.slice/session-7.scope
+15 t 64101 64101 /user.slice/user-64101.slice/user@64101.service
+16 I 64101 64101 /system.slice/cron.service
+17 Z 64101 64101 /user.slice/user-0.slice/session-c3.scope
+18 X 64101 64101 /user.slice/user-0.slice/session-c3.scope
+21 S 0 64101 /user.slice/user-0.slice/session-c3.scope
+22 S 231072 64101 /system.slice/cron.service
+23 Z 0 64101 /user.slice/user-0.slice/session-c3.scope
+24 S 0 64101 /qemu.slice/100.scope
+25 S 0 64101 /machine.slice/libpod-0a1b.scope/container
+26 S 0 641010 /user.slice/user-0.slice/session-c3.scope
+27 S 0 4294967295 /system.slice/cron.service
+EOF
+  # shellcheck disable=SC1091 # made just above
+  check "fivenines_uninstall.sh finds an account's programs in every state but dead, under another number too" \
+    "$(. "$MOVE/states.sh"; account_processes 64101 | sort | tr '\n' ' ')" "11 12 13 14 15 16 21 22 "
+  # Value: protects=nothing of another account is ended nor deleted when it has the number of one the shell made: that one is locked, its crontab goes, and what is left to do by hand is said, exit 1; the same where the accounts cannot be listed for sure;
+  #   fails_when=a process or an at job is taken by a number that two accounts have, logind (which knows accounts by number) is told to end one, or nothing says it;
+  #   why_new=the shell's own command refuses such an account, and this script then closed it; seam=/proc and /var/spool rewritten, every command that acts a function; no_claim=who gave the number twice
+  sed -n '/^unit_of()/,/^}/p;/^ends_with_sessions()/,/^}/p;/^ends_with_logins()/,/^}/p;/^runs_for()/,/^}/p;/^account_processes()/,/^}/p;/^number_is_shared()/,/^}/p;/^close_shell_account()/,/^}/p;/^end_what_sessions_left()/,/^}/p' "$ROOT/fivenines_uninstall.sh" \
+    | sed "s|/proc/|$MOVE/closed/|g;s|/var/spool|$MOVE/closed-spool|g;s|/run/systemd/system|$MOVE|g;s|/run/fivenines-shell|$MOVE/closed-run|g" > "$MOVE/closed.sh"
+  # Two programs of 64101 (one as root) and one of 1003. The first that is killed
+  # goes, and the number of the second is then a program of somebody else's.
+  # shellcheck disable=SC1091,SC2329 # made just above; called by what is read there
+  closes() (
+    rm -rf "$MOVE/closed" "$MOVE/closed-spool" "$MOVE/closed-run"
+    mkdir -p "$MOVE/closed-spool/at" "$MOVE/closed-spool/cron/crontabs" "$MOVE/closed-run/places"
+    printf 'audit 7\n' > "$MOVE/closed-run/places/1"
+    : | tee "$MOVE/closed-spool/at/of-64101" "$MOVE/closed-spool/at/of-1003" "$MOVE/closed-spool/cron/crontabs/shell-seb"
+    program() {
+      mkdir -p "$MOVE/closed/$1"
+      printf 'State:\tS (word)\nUid:\t%s\t%s\t%s\t%s\n' "$2" "$2" "$2" "$2" > "$MOVE/closed/$1/status"
+      printf '%s' "$3" > "$MOVE/closed/$1/loginuid"
+      printf '%s' "$4" > "$MOVE/closed/$1/sessionid"
+      printf '0::/user.slice/user-0.slice/session-c3.scope\n' > "$MOVE/closed/$1/cgroup"
+    }
+    program 11 64101 64101 7
+    program 22 0 64101 7
+    program 33 1003 1003 9
+    . "$MOVE/closed.sh"
+    _listed=$1
+    shift
+    getent() { [ "$_listed" != fails ] && printf '%b' "$_listed"; }
+    stat() { echo "${3##*-}"; }
+    sleep() { :; }
+    usermod() { echo "usermod $*"; }
+    loginctl() { echo "loginctl $*" >> "$MOVE/closed/said"; }
+    step_failed() { case "$1" in *64101*shell-seb*"ps -fu 64101"*) echo said ;; *) echo "$1" ;; esac; }
+    kill() {
+      echo "kill $*"
+      rm -rf "$MOVE/closed/$2"
+      program 22 1003 1003 9
+    }
+    "$@"
+    cat "$MOVE/closed/said" 2> /dev/null
+    (cd "$MOVE/closed-spool" && find . -type f | LC_ALL=C sort)
+  )
+  # Value: protects=a process is ended only when it is still one of the account, or of the session, at the instant of its own kill;
+  #   fails_when=all the numbers of a list are killed at once, or one is killed that was given to another program since;
+  #   why_new=the list was killed as it was; seam=as above; no_claim=the instant between the look and the kill
+  check "fivenines_uninstall.sh looks at a process again before it ends it: what a session left" \
+    "$(closes fails end_what_sessions_left | tr '\n' ' ')" "kill -KILL 11 ./at/of-1003 ./at/of-64101 ./cron/crontabs/shell-seb "
+  _seb='shell-seb:x:64101:100::\n'
+  for _case in "one more, of another number|${_seb}bob:x:641010:100::\n|alone" "one listed twice|$_seb$_seb|alone" \
+    "another of that number|${_seb}bob:x:64101:100::\n|shared" "another before it|bob:x:64101:100::\n$_seb|shared" \
+    "a list without it|bob:x:1003:100::\n|shared" "no list|fails|shared"; do
+    IFS='|' read -r _what _listed _is << EOF
+$_case
+EOF
+    _expected="usermod --expiredate 1 --lock shell-seb said ./at/of-1003 ./at/of-64101 "
+    [ "$_is" = shared ] || _expected="usermod --expiredate 1 --lock shell-seb kill -KILL 11 loginctl disable-linger shell-seb loginctl terminate-user shell-seb ./at/of-1003 "
+    check "fivenines_uninstall.sh closes an account by its number only when no other has it: $_what" \
+      "$(closes "$_listed" close_shell_account shell-seb 64101 | tr '\n' ' ')" "$_expected"
+  done
+  check "fivenines_uninstall.sh goes on without an account whose number is another's, says it, and exits 1" \
+    "$(MOVE_SHARED=64101 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(shell_left)|$(grep -c 'ERROR: the number 64101 of the account shell-seb is another' "$MOVE/out")|$(grep -c 'ERROR: the number 64102' "$MOVE/out")" \
+    "1|agent shell off;${_removed}${_units_off}$(printf '%s' "$_closed" | sed 's/loginctl [a-z-]* shell-seb;//g')|u-cron/cron/crontabs/seb u-shell/accounts |2|0"
+  check "fivenines_uninstall.sh kills a session that does not end, says so, removes the rest, and exits 1" \
+    "$(MOVE_STUCK=1 MOVE_SHELL=2 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(shell_left)|$(grep -c 'ERROR: a session of the remote shell did not end: fivenines-shell@0-12-0.service' "$MOVE/out")" \
+    "1|agent shell off;${_by_hand}systemctl kill -s KILL fivenines-shell@0-12-0.service;${_units_off}${_closed}|u-cron/cron/crontabs/seb u-shell/accounts |1"
+  # Value: protects=root runs no program and closes no account on the word of a file somebody else could have written: said, exit 1, the list left as it is;
+  #   fails_when=the program or the list is used without root_only_chain;
+  #   why_new=the shell's removal is new; seam=root_only_chain answering no; no_claim=root_only_chain itself
+  check "fivenines_uninstall.sh trusts neither a program nor a list that others could write" \
+    "$(MOVE_NOT_ROOTS=1 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(shell_left)|$(wc -l < "$MOVE/u-shell/accounts" | tr -d ' ')|$(grep -c 'not a file only root can change' "$MOVE/out")" \
+    "1|${_by_hand}${_units_off}|u-cron/cron/crontabs/seb u-cron/cron/crontabs/shell-seb u-shell/accounts |5|1"
+  # Value: protects=a list of the shell's accounts that cannot be read keeps all its numbers: said, exit 1, left as it is;
+  #   fails_when=a read that fails counts as an empty list, which is then removed or written again;
+  #   why_new=the status of the read was lost in a pipe; seam=as above, the file made unreadable; no_claim=a disk that fails halfway
+  check "fivenines_uninstall.sh keeps a list of accounts that it cannot read" \
+    "$(MOVE_UNREADABLE=1 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(chmod 600 "$MOVE/u-shell/accounts" && wc -l < "$MOVE/u-shell/accounts" | tr -d ' ')|$(ls -A "$MOVE/u-shell")|$(grep -c 'usermod\|remove' "$MOVE/shell-calls")|$(grep -c 'accounts cannot be read' "$MOVE/out")|$(grep -c 'deleted by hand' "$MOVE/out")" \
+    "1|5|accounts|0|1|0"
+  # Value: protects=an uninstall typed again names the list that it still cannot read, and never says that it is complete, nor that the list can be deleted;
+  #   fails_when=a list that cannot be used counts for one whose accounts were closed;
+  #   why_new=the check above is the first uninstall; seam=as above; no_claim=the accounts of a list that root corrected since
+  check "fivenines_uninstall.sh, typed again, still names a list of accounts that it cannot read" \
+    "$(MOVE_ONLY_LIST=1 MOVE_UNREADABLE=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(chmod 600 "$MOVE/u-shell/accounts" && ls -A "$MOVE/u-shell")|$(grep -c 'accounts cannot be read' "$MOVE/out")|$(grep -c 'deleted by hand\|complete' "$MOVE/out")" \
+    "1|accounts|1|0"
+  # Value: protects=root runs the live release only when every file it loads is root's alone, and says why it does not;
+  #   fails_when=the path of the program alone is looked at: one library that others can write, or that another account owns, is code run as root;
+  #   why_new=only the path was; seam=root's number replaced by this account's, or by another one; no_claim=root_only_chain itself
+  for _case in "775 $(id -u)" "646 $(id -u)" "644 0"; do
+    check "fivenines_uninstall.sh does not run a release with a file that is not root's alone: mode ${_case% *}, $([ "${_case#* }" = 0 ] && echo "another owner" || echo "root's")" \
+      "$(MOVE_LIBRARY=${_case% *} MOVE_ROOT=${_case#* } MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(shell_left)|$(grep -c 'its program is not run' "$MOVE/out")" \
+      "0|${_by_hand}${_units_off}${_closed}|u-cron/cron/crontabs/seb u-shell/accounts |1"
+  done
+  check "fivenines_uninstall.sh asks nothing of systemd where it does not run, and removes the remote shell all the same" \
+    "$(MOVE_NOT_BOOTED=1 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(shell_left)" \
+    "0|usermod --expiredate 1 --lock shell-seb;usermod --expiredate 1 --lock shell-ann;usermod --expiredate 1 --lock shell-seb;usermod --expiredate 1 --lock shell-ann;|u-cron/cron/crontabs/seb u-shell/accounts "
+  # Value: protects=an uninstall started inside a session of the remote shell is refused before anything is touched, also under a sudo that left the session's cgroup;
+  #   fails_when=only the cgroup, or only the audit session, is read, or the refusal comes after a removal;
+  #   why_new=the shell's removal is new; seam=/proc/self rewritten; no_claim=the kernel's own numbers after a sudo that moved, proven nowhere yet (a session's own cgroup: ci/remote_shell_removal.py)
+  for _inside in "7|/user.slice/user-0.slice/session-c3.scope" "4294967295|/system.slice/system-shell.slice/fivenines-shell@0-12-0.service"; do
+    check "fivenines_uninstall.sh refuses to run in a session of the remote shell (audit ${_inside%%|*})" \
+      "$(MOVE_AUDIT="${_inside%%|*}" MOVE_CGROUP="${_inside#*|}" MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(shell_calls)|$(ls "$MOVE/u-etc")|$(find "$MOVE/u-shell" -type f | wc -l | tr -d ' ')|$(grep -c 'Nothing was removed' "$MOVE/out")" \
+      "1||TOKEN|4|1"
+  done
+  # Value: protects=an uninstall started from a login of an account the shell made (ssh, cron), which is no session of the shell, is refused too: closing the account would end it halfway;
+  #   fails_when=only the sessions of the shell are looked for, or the number of an account it did not make stops an uninstall;
+  #   why_new=an account's programs are found by the audit's number now, this script among them; seam=/proc/self rewritten; no_claim=a real login
+  for _login in "64102 1||TOKEN|1" "1003 0" "64104 0" "4294967295 0"; do
+    check "fivenines_uninstall.sh in a login of the account ${_login%% *}: exit ${_login#* }" \
+      "$(MOVE_LOGIN="${_login%% *}" MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)$([ "${_login#* }" = 0 ] || printf '|%s|%s|%s' "$(shell_calls)" "$(ls "$MOVE/u-etc")" "$(grep -c 'Nothing was removed' "$MOVE/out")")" "${_login#* }"
+  done
+  check "fivenines_uninstall.sh is not stopped by an audit session that is not one of the remote shell" \
+    "$(MOVE_AUDIT=70 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)" "0"
+  rm -f "$MOVE/uninstbin/systemctl" "$MOVE/uninstbin/usermod" "$MOVE/uninstbin/loginctl" "$MOVE/uninstbin/sleep" "$MOVE/shell-cleaner" "$MOVE/shell-uids" "$MOVE/u-sudoers-shell-ann"
+  rm -rf "$MOVE/u-shell" "$MOVE/u-run" "$MOVE/u-booted" "$MOVE/u-cron" "$MOVE/u-self" "$MOVE/u-proc" "$MOVE/u-units"
   # Value: protects=with util-linux's setpriv, the uninstaller removes what the account owns as its uid without su, so no PAM session (pam_systemd's user@<uid>.service) keeps the account busy for its userdel (#401);
   #   fails_when=the uninstaller goes back to su where setpriv is there;
   #   why_new=only su was tested; seam=setpriv and id stubbed; no_claim=a real logind session
@@ -5123,6 +5758,151 @@ check "a directory at the launcher's name: installed without the updater, the di
   "$(upd_run keep none dir | cut -d'|' -f1,3,4,5)" "2|||dir"
 check "--no-auto-update still turns the installed updater off when the release installs without it" \
   "$(upd_run 0 old dir)" "2|enabled=0|old updater||dir"
+
+echo "=== fivenines_updater.sh: the remote shell's units, refreshed where they are ==="
+# refresh_shell_units and what it calls, taken from the script. The machine is
+# $SU/etc, the release $SU/releases/new, whose three units are of "new"; the
+# machine's are of "old" and one more, of a release before it. chown and
+# systemctl are stubs: systemctl is asked for the units it has not read
+# (SU_UNREAD), and mv says what lands where, or fails at SU_REFUSED.
+SU="$WORK/shell-units"
+SU_NAMES="fivenines-shell-reap@.service fivenines-shell@.service fivenines-shell.socket"
+mkdir -p "$SU/bin"
+sed -n '/^log()/,/^}/p;/^compute_sha256()/,/^}/p;/^same_content()/,/^}/p;/^place_file()/,/^}/p;/^copy_file()/,/^}/p;/^release_is_roots()/,/^}/p;/^refresh_shell_units()/,/^}/p' \
+  "$ROOT/fivenines_updater.sh" > "$SU/functions.sh"
+# shellcheck disable=SC2016 # the stubs' own
+{
+  printf '#!/bin/sh\nexit 0\n' > "$SU/bin/chown"
+  printf '#!/bin/sh\nfor to in "$@"; do :; done\n[ "${to##*/}" != "${SU_REFUSED:-}" ] || exit 1\necho "write ${to##*/}" >> "%s"\nexec %s "$@"\n' \
+    "$SU/told" "$(command -v mv)" > "$SU/bin/mv"
+  printf '#!/bin/sh\nif [ "$1" = show ]; then\n  [ -z "${SU_HANGS:-}" ] || exec sleep 20\n  for unit in fivenines-shell.socket fivenines-shell@4-1-0.service; do\n    case " ${SU_UNREAD:-} " in *" $unit "*) said=yes ;; *) said=no ;; esac\n    printf "Id=%%s\\nNeedDaemonReload=%%s\\n\\n" "$unit" "$said"\n  done\n  exit 0\nfi\necho "$*" >> "%s"\n[ -z "${SU_HANGS:-}" ] || exec sleep 20\nexit "${SU_FAILS:-0}"\n' \
+    "$SU/told" > "$SU/bin/systemctl"
+}
+chmod 755 "$SU/bin/"*
+units_machine() {
+  rm -rf "${SU:?}/etc" "${SU:?}/releases"
+  mkdir -p "$SU/etc" "$SU/releases/new/agent/shell" "$SU/releases/new/agent/_internal"
+  : > "$SU/releases/new/agent/agent"
+  : > "$SU/releases/new/agent/_internal/library"
+  for _unit in $SU_NAMES; do
+    echo new > "$SU/releases/new/agent/shell/$_unit"
+    echo old > "$SU/etc/$_unit"
+  done
+  echo older > "$SU/etc/fivenines-shell-gone.service"
+  chmod -R go-w "$SU/releases"
+}
+# units_refresh [INIT]: what systemd is told and what lands, in order, then the
+# status, then the lines it says.
+units_refresh() {
+  : > "$SU/told"
+  # The PATH is this one command's. shellcheck takes the subshells above for it.
+  # shellcheck disable=SC2016,SC2031 # expanded by the inner shell
+  PATH="$SU/bin:$PATH" sh -c '. "$1/functions.sh"
+    root_only_chain() { :; }
+    INIT=$2 USER_MODE=0 RELEASES_DIR=$1/releases BINARY_NAME=agent SYSTEMD_DIR=$1/etc
+    refresh_shell_units new' sh "$SU" "${1:-systemd}" > "$SU/said" 2>&1
+  _status=$?
+  printf '%s|%s|%s' "$(tr '\n' ';' < "$SU/told")" "$_status" \
+    "$(sed "s|$SU/||g;s/^.* fivenines-updater: //" "$SU/said" | tr '\n' ';')"
+}
+# The machine's units: the cleaner, the session's service, the socket, and what
+# is left of a write.
+units_are() {
+  for _unit in $SU_NAMES; do
+    if [ -L "$SU/etc/$_unit" ]; then
+      printf 'masked '
+    else
+      printf '%s ' "$(cat "$SU/etc/$_unit" 2> /dev/null || echo none)"
+    fi
+  done
+  find "$SU/etc" -name '*.fivenines-new'
+}
+sed -i "s/-user 0/-user $(id -u)/;s/timeout 30 /timeout 1 /" "$SU/functions.sh"
+_all_written="write fivenines-shell-reap@.service;write fivenines-shell@.service;write fivenines-shell.socket;"
+_restart="try-restart fivenines-shell.socket;"
+# Value: protects=an update brings the units of its release to a machine that has the shell, the socket's last, a unit the machine never had included, and one the release no longer has stays;
+#   fails_when=a unit of the release is left out or named in the script, the order lets a unit name one that is not there, anything is enabled or started, or a unit is removed;
+#   why_new=the refresh is new; seam=the functions alone, chown, mv and systemctl stubbed; no_claim=systemd itself (ci/test-updater-real.sh, ci/remote_shell_real.py)
+units_machine
+rm "$SU/etc/fivenines-shell-reap@.service"
+check "an update brings the release's units of the remote shell, the socket's last" \
+  "$(units_refresh)|$(units_are)|$(cat "$SU/etc/fivenines-shell-gone.service")|$(stat -c %a "$SU/etc/fivenines-shell-reap@.service")" \
+  "${_all_written}daemon-reload;${_restart}|0||new new new |older|644"
+check "an update to the same units writes nothing and tells systemd nothing" \
+  "$(units_refresh)|$(units_are)" "|0||new new new "
+# Value: protects=no update puts the remote shell, or a part of it, on a machine that does not have it, nor asks anything there;
+#   fails_when=the socket's file is not what tells, or a system without systemd, a user installation or a release from before the shell is not left alone;
+#   why_new=as above; seam=as above; no_claim=none
+units_machine
+rm "$SU/etc/fivenines-shell.socket"
+check "a machine without the remote shell's socket gets none of its units" \
+  "$(units_refresh)|$(units_are)" "|0||old old none "
+units_machine
+for _init in openrc user none; do
+  check "no unit of the remote shell is written where systemd does not run the agent: $_init" \
+    "$(units_refresh "$_init")|$(units_are)" "|0||old old old "
+done
+rm -r "${SU:?}/releases/new/agent/shell"
+check "a release from before the remote shell leaves its units" \
+  "$(units_refresh)|$(units_are)" "|0||old old old "
+# Value: protects=what the operator masked stays so, and the rest is still brought up to date;
+#   fails_when=a link to /dev/null is replaced, stops the others, or a masked socket is started again;
+#   why_new=as above; seam=as above; no_claim=none
+units_machine
+ln -sf /dev/null "$SU/etc/fivenines-shell@.service"
+check "a masked service of the remote shell stays masked, the others are the release's" \
+  "$(units_refresh)|$(units_are)" \
+  "write fivenines-shell-reap@.service;write fivenines-shell.socket;daemon-reload;${_restart}|0||new masked new "
+units_machine
+ln -sf /dev/null "$SU/etc/fivenines-shell.socket"
+check "a masked socket of the remote shell stays masked, and is not started again" \
+  "$(SU_UNREAD=fivenines-shell.socket units_refresh)|$(units_are)" \
+  "write fivenines-shell-reap@.service;write fivenines-shell@.service;daemon-reload;|0||new new masked "
+# Value: protects=no unit that runs the release as root comes from a release that somebody else can change;
+#   fails_when=the release's files are not looked at, or only the program is;
+#   why_new=as above; seam=root's number replaced by this account's; no_claim=root_only_chain itself
+units_machine
+chmod 666 "$SU/releases/new/agent/_internal/library"
+check "a release that is not root's alone gives the remote shell no unit, and it is said" \
+  "$(units_refresh)|$(units_are)" \
+  "|0|others than root can change releases/new/agent: the remote shell keeps the units it has;|old old old "
+# Value: protects=a unit that cannot be written never fails the update, and none is there that names another one that is not;
+#   fails_when=the status is not 0, nothing is said, a temporary file is left, or the units after it are written;
+#   why_new=as above; seam=mv refusing one name; no_claim=the update around it (ci/test-updater.sh)
+units_machine
+check "a unit of the remote shell that cannot be written is said, the ones after it stay, and nothing fails" \
+  "$(SU_REFUSED=fivenines-shell@.service units_refresh)|$(units_are)" \
+  "write fivenines-shell-reap@.service;daemon-reload;|0|could not write etc/fivenines-shell@.service: the remote shell keeps the one it has, and the ones after it were left too;|new old old "
+# Value: protects=the door of the remote shell closes for an instant only when its own file changed;
+#   fails_when=the service or the cleaner alone restarts the socket;
+#   why_new=as above; seam=as above; no_claim=what systemd does with it
+units_machine
+echo new > "$SU/etc/fivenines-shell.socket"
+check "the socket of the remote shell does not start again when only the other units changed" \
+  "$(units_refresh)|$(units_are)" \
+  "write fivenines-shell-reap@.service;write fivenines-shell@.service;daemon-reload;|0||new new new "
+units_machine
+check "a systemd that refuses is said twice, and nothing fails" \
+  "$(SU_FAILS=1 units_refresh | cut -d'|' -f1,2)|$(grep -c 'did not read\|was not started again' "$SU/said")" \
+  "${_all_written}daemon-reload;${_restart}|0|2"
+# Value: protects=an update killed after a unit was written and before systemd read it is finished by the next run, by what systemd says of it;
+#   fails_when=the files alone are compared (they are the release's by then), or the socket is restarted for another unit;
+#   why_new=as above; seam=systemctl show stubbed; no_claim=systemd's own answer (ci/remote_shell_real.py)
+units_machine
+units_refresh > /dev/null
+check "after a killed run, a socket that systemd has not read is read and starts again" \
+  "$(SU_UNREAD=fivenines-shell.socket units_refresh)" "daemon-reload;${_restart}|0|"
+check "after a killed run, a service that systemd has not read is read, and the socket left alone" \
+  "$(SU_UNREAD=fivenines-shell@4-1-0.service units_refresh)" "daemon-reload;|0|"
+# Value: protects=a systemd that does not answer does not hold the update;
+#   fails_when=one of the three calls has no time limit;
+#   why_new=as above; seam=systemctl sleeping, the limits cut to a second; no_claim=a systemd that is stuck
+units_machine
+_since=$(date +%s)
+check "a systemd that never answers holds no update" \
+  "$(SU_HANGS=1 units_refresh | cut -d'|' -f1,2)|$(units_are)|$([ $(($(date +%s) - _since)) -lt 15 ] && echo "in time")" \
+  "${_all_written}daemon-reload;${_restart}|0|new new new |in time"
+echo ""
 
 echo ""
 echo "=== fivenines_uninstall.sh: the setup lock --from-system already holds ==="

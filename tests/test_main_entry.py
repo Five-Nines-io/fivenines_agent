@@ -354,6 +354,8 @@ def test_check_imports_in_a_fresh_interpreter_leaves_no_package_module_out():
         "start()\n"
         "import fivenines_agent\n"
         "names = ['fivenines_agent.' + m.name for m in pkgutil.iter_modules(fivenines_agent.__path__)]\n"
+        # Windows has no remote shell, nor the library it needs.
+        "names = [n for n in names if sys.platform != 'win32' or not n.startswith('fivenines_agent.remote_shell_')]\n"
         "print(sorted(n for n in names if n not in sys.modules))\n"
     )
     result = subprocess.run(
@@ -364,9 +366,13 @@ def test_check_imports_in_a_fresh_interpreter_leaves_no_package_module_out():
         cwd=REPO_ROOT,
     )
     assert result.returncode == 0, result.stderr
+    # The Kubernetes agent is another program; the remote shell is for Linux.
+    left_out = ["fivenines_agent.cluster"]
+    if sys.platform != "linux":
+        left_out.append("fivenines_agent.shell")
     assert result.stdout.splitlines() == [
         f"fivenines-agent {cli.VERSION}: imported agent",
-        "['fivenines_agent.cluster']",
+        str(left_out),
     ]
 
 

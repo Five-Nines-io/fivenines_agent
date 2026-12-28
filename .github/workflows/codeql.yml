@@ -1,7 +1,7 @@
 name: CodeQL
 
-# Static analysis of the agent's Python code and of these workflows, with the
-# security-extended query suite.
+# Static analysis of the agent's Python code, of the shell page's JavaScript and of
+# these workflows, with the security-extended query suite.
 #
 # Code scanning alerts are visible only to people with write access to the
 # repository, so each run also writes what it found to the run summary, which
@@ -42,6 +42,7 @@ jobs:
       matrix:
         language:
           - python
+          - javascript-typescript
           - actions
     steps:
       - name: Checkout code
@@ -59,6 +60,7 @@ jobs:
           config: |
             paths-ignore:
               - tests
+              - shell-page/test
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

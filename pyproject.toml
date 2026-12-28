@@ -47,6 +47,11 @@ paho-mqtt = "^2.1.0"
 pymongo = ">=4.18,<4.19"
 # Security floor: GHSA-pq67-6m6q-mj2v (decompression bomb), GHSA-48p4-8xcf-vxj5 (header leak across origins). Brought in transitively by requests/docker; pinned here so future lock regenerations cannot drop below the patched line.
 urllib3 = "^2.8.0"
+# WebSocket client for the remote shell's connections to its relay, imported
+# lazily: a host without the shell never loads it. Every Linux build bundles
+# it; not on Windows, which has no remote shell. A pure-Python wheel exists
+# beside the manylinux2014 and musllinux ones, and it has no dependency.
+websockets = { version = "^17.4", markers = "sys_platform != 'win32'" }
 
 [tool.poetry.group.virtualization]
 optional = true

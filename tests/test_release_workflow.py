@@ -1280,6 +1280,46 @@ def test_no_build_waits_for_lint_and_both_releases_do():
         assert {"lint", "test-linux"} <= set(_needs(_job(publisher)))
 
 
+def test_both_releases_wait_for_the_sessions_on_real_machines():
+    for publisher in ("release", "pre-release"):
+        assert "test-remote-shell-real" in _needs(_job(publisher))
+
+
+_FAKE_GH_RELEASES = """
+import os, sys
+if sys.argv[1:3] == ["release", "list"]:
+    assert "--exclude-drafts" in sys.argv
+    print(os.environ["FAKE_RELEASES"])
+    sys.exit(int(os.environ["FAKE_STATUS"]))
+elif sys.argv[1:3] == ["release", "download"]:
+    os.makedirs(sys.argv[sys.argv.index("--dir") + 1])
+"""
+
+
+@_RUNS_BASH
+@pytest.mark.parametrize("published", ["", "v1.24.9", "v1.25.0\nv1.24.9"])
+@pytest.mark.parametrize("status", [0, 1])
+def test_a_tag_without_its_release_does_not_stop_the_next_one(
+    tmp_path, published, status
+):
+    work, stubs = tmp_path / "work", tmp_path / "stubs"
+    work.mkdir()
+    _stub(stubs, "gh", _FAKE_GH_RELEASES)
+    _stub(stubs, "python", 'print("v1.25.1\\nv1.25.0")')  # what the tags say
+    env = {
+        "FAKE_RELEASES": published,
+        "FAKE_STATUS": str(status),
+        "TARBALL": "artifacts/agent.tar.gz",
+        "GITHUB_REPOSITORY": "us/agent",
+    }
+    step = "Get the releases that carry the shell"
+    done = _run_step("test-remote-shell-real", step, work, env, stubs)
+    # GitHub that does not answer is no answer.
+    assert done.returncode == status, done.stderr
+    got = [path.name for path in (work / "releases").iterdir()]
+    assert got == (["v1.25.0"] if "v1.25.0" in published and not status else [])
+
+
 def test_the_python_tests_on_linux_ask_for_full_coverage():
     job = _code(_job("test-linux"))
     beside, servers, main = [
@@ -1380,10 +1420,13 @@ def test_the_selinux_vms_hold_every_test():
     job = _code(_job("test-selinux-vm"))
     matrix = re.search(r"(?m)^        part: \[(.*)\]$", job).group(1).split(", ")
     assert "bash ci/test-selinux-vm.sh ${{ matrix.part }}\n" in job
-    assert sorted(matrix) == sorted(set(parts) - {"all"})
+    # `shell` is played by hand while the shell takes no system with SELinux.
+    assert sorted(matrix) == sorted(set(parts) - {"all", "shell"})
     named = _numbered_calls(text, "begin_test")
     assert named == parts["all"]
-    assert {n for part in matrix for n in parts[part]} == set(named)
+    held = {n for part in matrix for n in parts[part]}
+    assert held | set(parts["shell"]) == set(named)
+    assert set(named) - held == {"9"}
 
 
 def test_the_real_updater_parts_hold_every_step():

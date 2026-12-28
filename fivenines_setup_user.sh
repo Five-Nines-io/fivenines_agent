@@ -2409,6 +2409,29 @@ fetch_system_uninstaller() {
     verify_from_manifest "$UNINSTALLER" "fivenines_uninstall.sh"
 }
 
+# Is somebody at work in the remote shell? Yes too when systemd does not say, on
+# a machine that has the shell's units.
+remote_shell_is_open() {
+    [ -d /run/systemd/system ] || return 1
+    rso_units=$(systemctl list-units --no-legend --plain --state=activating,active,deactivating 'fivenines-shell@*' 2>/dev/null) || {
+        [ -e /etc/systemd/system/fivenines-shell.socket ] || [ -e /etc/systemd/system/fivenines-shell@.service ]
+        return
+    }
+    [ -n "$rso_units" ]
+}
+
+# The remote shell belongs to the system installation, and its uninstaller takes
+# it off: never under a session somebody works in, and said before. Not a word
+# on a machine that never had it.
+check_remote_shell() {
+    if remote_shell_is_open; then
+        exit_with_error "A session of the remote shell is open (or systemd does not say), and the move would end it. Nothing was changed: re-run once it is closed."
+    fi
+    if [ -e /etc/fivenines_shell/machine_key ] || [ -e /etc/systemd/system/fivenines-shell.socket ]; then
+        print_warning "A user-level installation has no remote shell: this machine's is taken off with the system installation."
+    fi
+}
+
 # Before anything is installed, so a refusal leaves the host as it was.
 # The server the system installation reports to, which this one keeps: root
 # recorded it, and the token is worth nothing at another. One typed is only
@@ -2488,6 +2511,7 @@ preflight_system_takeover() {
     if ! as_root 'test -f "$1" && test -s "$1"' "$SYSTEM_CONFIG_DIR/TOKEN"; then
         exit_with_error "No system installation found: $SYSTEM_CONFIG_DIR/TOKEN is missing or empty."
     fi
+    check_remote_shell
     choose_system_server
     choose_server
     start_with_server
@@ -2772,6 +2796,11 @@ take_over_system_install() {
         case "$SYSTEM_AGENT_UID" in
             "" | *[!0-9]*) SYSTEM_AGENT_UID="" ;;
         esac
+        # Again: the download since the first look can have been long.
+        if remote_shell_is_open; then
+            undo_server_files
+            exit_with_error "A session of the remote shell is open (or systemd does not say), and the move would end it: nothing was moved. Re-run once it is closed."
+        fi
         print_warning "Stopping the system agent..."
         as_root '
             if [ -f /etc/systemd/system/fivenines-agent.service ] && command -v systemctl > /dev/null 2>&1; then
@@ -2782,6 +2811,10 @@ take_over_system_install() {
             undo_server_files
             exit_with_error "Could not stop the system agent: nothing was moved."
         }
+        # Without its agent no session opens any more: one that came in between.
+        if remote_shell_is_open; then
+            abort_system_takeover "A session of the remote shell opened meanwhile (or systemd does not say): the system installation was not changed. Re-run once it is closed."
+        fi
     else
         print_warning "Skipping the system agent stop (test mode)"
     fi

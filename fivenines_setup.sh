@@ -20,6 +20,11 @@
 #   --with-sudoers      Write /etc/sudoers.d/fivenines: the README's sudoers rules for
 #                       the monitoring tools installed here (smartctl, nvme, mdadm,
 #                       fail2ban-client, wg), each checked with visudo first.
+#   --shell-key 'p256:... PERSON'
+#                       Once the agent runs, let this key into the remote shell of this
+#                       machine (systemd only): the line as the shell's page shows it. One
+#                       key. `fivenines_agent shell allow` then asks before it adds it.
+#   --shell-sudo        With --shell-key: that person can use sudo.
 #   --server HOST[:PORT]
 #                       The agent reports to a Fivenines server of your own, and
 #                       everything this script and the updates download comes from that
@@ -4068,7 +4073,55 @@ usage() {
   echo "Usage: sudo bash fivenines_setup.sh TOKEN [--with-sudoers] [--no-auto-update]"
   echo "       sudo bash fivenines_setup.sh --from-user [USER] [--yes] [--with-sudoers] [--no-auto-update]"
   echo "       Both for a server of your own: --server HOST[:PORT] [--ca-file FILE]"
+  echo "       Both to let a key into the remote shell: --shell-key 'p256:... PERSON' [--shell-sudo]"
   exit 1
+}
+
+# A line that `shell allow` takes: a key (65 bytes in base64), one space, the
+# person's name. Nothing in it needs more than single quotes.
+is_shell_key() {
+  case "$1" in
+    *"
+"*) return 1 ;;
+  esac
+  printf '%s\n' "$1" | LC_ALL=C grep -Eqx 'p256:[A-Za-z0-9+/]{87}= [a-z][a-z0-9-]{0,23}'
+}
+
+# The last step, once the agent runs. The command says what it does and asks
+# by itself; it refuses while an installer holds the setup lock, so this run
+# gives it back first. Not under the updater's first run, which would take it
+# and which the timer starts at once where the machine has been up for a
+# while: as long as this run holds the lock, that one leaves in a second or two.
+allow_shell_key() {
+  shell_wait=30
+  while [ "$shell_wait" -gt 0 ] \
+    && [ "$(systemctl show -p ActiveState fivenines-agent-updater.service 2> /dev/null)" = "ActiveState=activating" ]; do
+    sleep 1
+    shell_wait=$((shell_wait - 1))
+  done
+  cleanup_on_exit
+  set -- /opt/fivenines/fivenines_agent shell allow "$SHELL_KEY"
+  shell_command="sudo $1 shell allow '$SHELL_KEY'"
+  if [ "$SHELL_SUDO" = "1" ]; then
+    set -- "$@" --sudo
+    shell_command="$shell_command --sudo"
+  fi
+  echo ""
+  # Without this file the release has no shell, and an older binary could take
+  # these words for a start of the agent, as root.
+  if [ ! -f "$AGENT_DIR/shell/fivenines-shell.socket" ]; then
+    print_error "The agent is installed, but this release has no remote shell: the key was not added. Once an update brings it, run:"
+  else
+    echo "The key of the remote shell:"
+    # A Ctrl-C at its question ends the command, not the lines below.
+    trap : INT
+    if (trap - PIPE; exec "$@"); then
+      return 0
+    fi
+    print_error "The agent is installed, but the key was not added: see above. To add it, run:"
+  fi
+  echo "  $shell_command"
+  return 1
 }
 
 # Only these exact words are options: anything else is the token (or, with
@@ -4127,22 +4180,30 @@ SERVER_RECORD_OWNER=0
 SERVER_UNINSTALLER=fivenines_uninstall.sh
 SERVER_GIVEN=0
 CA_FILE_GIVEN=0
+# The remote shell's key, never inherited either.
+SHELL_KEY=""
+SHELL_KEY_COUNT=0
+SHELL_SUDO=0
 NEXT_IS=""
 # What install_agent_tree moved aside, never inherited.
 AGENT_TREE_OLD=""
 AGENT_TREE_MOVED=""
 POSITIONAL_COUNT=0
 for arg in "$@"; do
-  # The word after --server or --ca-file is its value.
+  # The word after --server, --ca-file or --shell-key is its value.
   case "$NEXT_IS" in
     server) SERVER_URL="$arg"; NEXT_IS=""; continue ;;
     ca-file) SERVER_CA_SOURCE="$arg"; NEXT_IS=""; continue ;;
+    shell-key) SHELL_KEY="$arg"; NEXT_IS=""; continue ;;
   esac
   case "$arg" in
     --server) SERVER_GIVEN=1; NEXT_IS=server ;;
     --server=*) SERVER_GIVEN=1; SERVER_URL="${arg#--server=}" ;;
     --ca-file) CA_FILE_GIVEN=1; NEXT_IS=ca-file ;;
     --ca-file=*) CA_FILE_GIVEN=1; SERVER_CA_SOURCE="${arg#--ca-file=}" ;;
+    --shell-key) SHELL_KEY_COUNT=$((SHELL_KEY_COUNT + 1)); NEXT_IS=shell-key ;;
+    --shell-key=*) SHELL_KEY_COUNT=$((SHELL_KEY_COUNT + 1)); SHELL_KEY="${arg#--shell-key=}" ;;
+    --shell-sudo) SHELL_SUDO=1 ;;
     --from-user) FROM_USER=1 ;;
     --with-sudoers) WITH_SUDOERS=1 ;;
     --no-auto-update) AUTO_UPDATE=0 ;;
@@ -4175,6 +4236,18 @@ if [ "$SERVER_GIVEN" = "1" ] && ! SERVER_URL=$(server_url "$SERVER_URL"); then
   print_error "--server takes the address of your server: HOST, HOST:PORT or https://HOST[:PORT], a name or an IP address, with no path. Nothing was changed."
   exit 1
 fi
+if [ "$SHELL_KEY_COUNT" -gt 1 ]; then
+  print_error "--shell-key takes one key: add the others once the agent is installed. Nothing was changed."
+  exit 1
+fi
+if [ "$SHELL_KEY_COUNT" = "0" ] && [ "$SHELL_SUDO" = "1" ]; then
+  print_error "--shell-sudo needs --shell-key. Nothing was changed."
+  exit 1
+fi
+if [ "$SHELL_KEY_COUNT" = "1" ] && ! is_shell_key "$SHELL_KEY"; then
+  print_error "--shell-key takes the line that the shell's page shows, 'p256:... PERSON': copy it whole, quotes included. Nothing was changed."
+  exit 1
+fi
 
 # Check if running as root (use `id -u` for BusyBox/ash compatibility)
 if [ "$(id -u)" -ne 0 ]; then
@@ -4192,6 +4265,9 @@ verification_preflight "with-startup-files" || exit_with_contact "Cannot verify 
 # Detect system type
 SYSTEM_TYPE=$(detect_system)
 print_success "Detected system type: $SYSTEM_TYPE"
+if [ "$SHELL_KEY_COUNT" = "1" ] && [ "$SYSTEM_TYPE" != "systemd" ]; then
+  exit_with_contact "The remote shell needs systemd: run this again without --shell-key. Nothing was changed."
+fi
 
 # Before anything looks at, or changes, the destination (#322).
 acquire_setup_lock
@@ -4692,3 +4768,7 @@ echo "Happy monitoring!"
 
 # Remove the setup script
 rm -f "$0" 2>/dev/null || true
+
+if [ "$SHELL_KEY_COUNT" = "1" ]; then
+  allow_shell_key || exit 1
+fi
