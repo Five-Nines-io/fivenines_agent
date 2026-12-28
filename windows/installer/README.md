@@ -77,6 +77,15 @@ This directory builds the Windows MSI installer for the fivenines agent.
   the verbose log (which the bootstrap scripts always write) printed them
   three times each. The E2E and the DC runs search
   every log for the values.
+- **Nor on a command line.** The bootstrap scripts write the token and the
+  password in a file only SYSTEM and Administrators can read, in their work
+  directory, name it in `SECRETSFILE`, and delete it once msiexec has ended;
+  the account step reads it, and sets the service's account through the SCM's
+  own call (`Set-ServiceAccount`), so no `sc.exe` carries the password either.
+  An MSI says it reads the file in its `SECRETSPROPERTY` property; one that
+  does not gets `TOKEN` and `SERVICEACCOUNTPASSWORD`, as a deployment tool may
+  pass them. The E2E records the command lines of an install and of an update
+  and looks for the values.
 - **Decide before msiexec.** `CreateServiceAccount.ps1 -PlanOnly` reads the
   account, checks a supplied password and prints the plan without changing
   anything. `fivenines_setup.ps1` and `fivenines_update.ps1` run it from the
@@ -178,7 +187,7 @@ This directory builds the Windows MSI installer for the fivenines agent.
 - **Never an automatic LocalSystem service.** `ServiceInstall` registers the
   service demand-start with the LocalSystem placeholder (WiX sets no account
   there); `CreateServiceAccount.ps1` switches it to the service account with
-  `sc.exe config` and reads the account back from the service's registry key
+  `Set-ServiceAccount` and reads the account back from the service's registry key
   (`ObjectName`, a local account stored as `.\name`, compared by SID) before it succeeds, and only then does
   `ConfigureServiceStart` make it Automatic (Delayed Start). An install or
   upgrade cut short in between leaves a service no boot starts. The
@@ -242,7 +251,7 @@ This directory builds the Windows MSI installer for the fivenines agent.
 - **Domain controllers.** On a DC the account is a domain account, the BUILTIN
   groups are the domain's, and the account's qualified name is `<DOMAIN>\name`,
   not the `[ComputerName]\name` the MSI defaults to, so every script resolves it
-  by SID (`Resolve-ServiceAccountSid`) and `sc.exe` gets the name the SID
+  by SID (`Resolve-ServiceAccountSid`) and the SCM gets the name the SID
   translates back to. Whether a DC may rotate the password is `Get-AccountPlan`
   in `CreateServiceAccount.ps1`, tracked by the account's Description (the
   user-facing rules are in the main README, "Domain controllers"). No GitHub
@@ -297,15 +306,16 @@ The Windows CI runner (T14) automates this end-to-end.
 ## Silent install (for GPO / Intune)
 
 The MSI accepts `TOKEN` and (optionally) `SERVICEACCOUNT`/`SERVICEACCOUNTPASSWORD`
-as properties:
+as properties, or the token and the password in the file `SECRETSFILE` names
+(the token on its first line, the password after it):
 
 ```cmd
 msiexec /i fivenines-agent.msi TOKEN=xxxxx /qn /norestart
 ```
 
 `TOKEN` is in `MsiHiddenProperties`, so it does **not** appear in the
-installer log. Process command lines and deployment-tool history still see
-it briefly - acceptable for an enrollment-only secret since the backend
+installer log. Given as a property, process command lines and deployment-tool
+history still see it briefly - acceptable for an enrollment-only secret since the backend
 swaps it for a per-host token on first sync via `synchronizer._swap_token`.
 Cross-platform enrollment hardening is tracked separately (declined as a
 TODO in the eng review).
@@ -363,9 +373,17 @@ it, and neither runs for the default folder:
   when only SYSTEM and Administrators can write in it; else the install
   fails, and the log says what to do.
 
-Folders that already exist above it are left as they are. An update that does
-not name `INSTALLFOLDER`, an automatic one included, installs into the default
-folder. `ci/windows-install-folder.ps1` (windows.yml's `smoke-msi-folder` job)
+The installer's own steps run from a folder only administrators can write in,
+wherever the agent is installed: the four scripts, and the `MIN_VERSION` the
+updater reads beside itself, are in `%ProgramFiles%\fivenines-agent`
+(`ScriptsFolder`), whatever `INSTALLFOLDER` says. The updater and
+`UpdateHelper.ps1` read the agent's folder from the service
+(`Get-AgentInstallDir`).
+
+Folders that already exist above the agent's are left as they are: below one
+that other accounts can change, neither scheduled task is registered. An update
+that does not name `INSTALLFOLDER`, an automatic one included, installs into the
+default folder. `ci/windows-install-folder.ps1` (windows.yml's `smoke-msi-folder` job)
 installs, upgrades and removes the package in such folders.
 
 ## Uninstall
@@ -377,9 +395,9 @@ msiexec /x {ProductCode} /qn
 Or via Programs and Features. Uninstall stops + deregisters the service,
 removes the install dir, the config dir, and the logs, and the Windows Update
 helper's task, directory, event source and recorded choice. A folder named in
-`INSTALLFOLDER` stays, empty. A recorded `SERVER` stays, with whatever `.env`
-and `TOKEN` the config directory still holds: `fivenines_uninstall.ps1` removes
-the record and the address.
+`INSTALLFOLDER` stays, empty; the scripts' folder goes. A recorded `SERVER`
+stays, with whatever `.env` and `TOKEN` the config directory still holds:
+`fivenines_uninstall.ps1` removes the record and the address.
 
 ## What's verified vs what needs Windows-side polish
 

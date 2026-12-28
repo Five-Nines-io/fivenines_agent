@@ -140,7 +140,7 @@ def test_the_uninstall_forgets_the_address_before_the_record():
 # Value: protects=an agent from reporting to fivenines.io under the record of a server of your own; fails_when=a script starts or updates it without reading the address in its .env, installs an MSI that ignores SERVER, or takes one from another place; why_new=each was a way to lose the address; seam=none; no_claim=what each refusal says and leaves, which the Windows run checks
 def test_what_is_refused_with_a_server_of_your_own():
     for path in (SETUP, UPDATE):
-        main = _read(path).split("\n$passwordArgument = $null\n")[1]
+        main = _read(path).split("\nif ($ServiceAccountPassword) {\n")[1]
         download = main.index("Save-ReleaseFile -Uri $MsiUrl")
         assert main.index('ContainsKey("MsiUrl")') < download
         old = main.index('-Name "SERVERPROPERTY") -cne "SERVER"')
@@ -148,7 +148,7 @@ def test_what_is_refused_with_a_server_of_your_own():
         preflight = main.index("Invoke-AccountPreflight")
         assert download < old < preflight
         assert address < preflight
-    setup = _read(SETUP).split("\n$passwordArgument = $null\n")[1]
+    setup = _read(SETUP).split("\nif ($ServiceAccountPassword) {\n")[1]
     assert setup.index('Get-DotEnvSetting "API_CA_FILE"') < setup.index(
         "Confirm-OwnServer -ServerUrl"
     )

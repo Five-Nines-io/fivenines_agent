@@ -1238,18 +1238,41 @@ is_failed() {
     [ -n "$(field_of failed "$1" 1)" ]
 }
 
+# Failed here, and no retry taken up since (take_up_retry).
+is_held() {
+    is_failed "$1" && [ -z "$(field_of failed "$1" 3)" ]
+}
+
 failed_nonce() {
     field_of failed "$1" 2
 }
 
-# A version that failed here, with the retry nonce current when it did
-# ("-" for none): refused until another nonce arrives.
+# A version that failed here, with the retry nonce current when it did, else
+# the last one seen ("-" for none): refused until another nonce arrives.
 mark_failed() {
-    replace_line failed "$1" "$1 ${2:--}"
+    mf_nonce=${2:-$(kv "${STATE_DIR}/retry_seen" nonce)}
+    replace_line failed "$1" "$1 ${mf_nonce:--}"
 }
 
 clear_failed() {
     replace_line failed "$1" ""
+}
+
+# A retry of version $1 is taken up: tried as often as it takes to reach its
+# switch, and still failed here until that switch is committed.
+take_up_retry() {
+    if is_failed "$1"; then
+        replace_line failed "$1" "$1 $(failed_nonce "$1") retried"
+    fi
+}
+
+# The retries of any version but $1, no longer asked for: held again, until
+# another nonce arrives.
+end_retries() {
+    er_versions=$(awk -v v="$1" '$1 != v && $3 != "" { print $1 }' "${STATE_DIR}/failed" 2> /dev/null)
+    for er_version in $er_versions; do
+        mark_failed "$er_version" "" || true
+    done
 }
 
 # Retry backoff per version: "<version> <until> <count>".
@@ -1615,7 +1638,9 @@ read_acked() {
 
 # The request, into REQ_VERSION and REQ_RETRY. Refused unread unless the
 # stat says it is the agent's regular file under 256 bytes; then read as the
-# agent and held to the grammars.
+# agent and held to the grammars. 1: there is none; 2: there is one that could
+# not be read (a busy host cuts the read) or is refused, which says nothing of
+# what the server asks for.
 read_request() {
     REQ_VERSION=""
     REQ_RETRY=""
@@ -1625,14 +1650,14 @@ read_request() {
     fi
     if ! rr=$(agent_read "$rr_path" 256); then
         log "refusing ${rr_path}: not a regular file of ${AGENT_USER} under 256 bytes"
-        return 1
+        return 2
     fi
     REQ_VERSION=$(kv_text "$rr" version)
     REQ_RETRY=$(kv_text "$rr" retry)
     if ! valid_version "$REQ_VERSION"; then
         log "refusing ${rr_path}: no valid version"
         REQ_VERSION=""
-        return 1
+        return 2
     fi
     if [ -n "$REQ_RETRY" ] && ! valid_nonce "$REQ_RETRY"; then
         REQ_RETRY=""
@@ -1641,10 +1666,11 @@ read_request() {
 }
 
 # Is TARGET still what the agent asks for? Its file goes, or names another
-# version, once the server withdraws or changes the update. Its retry nonce is
-# then the newest one too.
+# version, once the server withdraws or changes the update (1); 2: it could not
+# be read. Its retry nonce is then the newest one too.
 request_stands() {
-    read_request && [ "$REQ_VERSION" = "$TARGET" ]
+    read_request || return "$?"
+    [ "$REQ_VERSION" = "$TARGET" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -2444,6 +2470,34 @@ check_artifact() {
     return 0
 }
 
+# Runs the new binary ($2 and its arguments) as the agent account, at most
+# SMOKE_TIMEOUT seconds; what it prints goes to the file $1. CHECK_ENDED is its
+# exit status, empty when it gave none: our timer cut it, or it never ran (a
+# change of account that fails). The shell around the binary says that status
+# itself, on an output the binary does not have: no clock, and not the status
+# of `timeout`, which a command can exit with too. A binary that is cut gets a
+# KILL, whatever it does with a TERM; neither check starts another process.
+run_check() {
+    rc_output="$1"
+    shift
+    # shellcheck disable=SC2016 # expanded by the shell around the binary
+    CHECK_ENDED=$(as_agent timeout "$SMOKE_TIMEOUT" sh -c '
+        trap "kill -KILL \"\$p\" 2> /dev/null; exit 1" TERM
+        "$@" >&2 2> /dev/null &
+        p=$!
+        wait "$p"
+        echo "ended $?"
+    ' sh "$@" 2> "$rc_output" | sed -n 's/^ended \([0-9]*\)$/\1/p')
+}
+
+# The new binary's check $1 gave no exit status: the host's doing (too busy, or
+# no change of account), not the release's. Tried again after a doubling wait.
+check_timed_out() {
+    log "the new binary's ${1} gave no answer (${SMOKE_TIMEOUT} seconds allowed)"
+    FAIL_RESULT=refused
+    FAIL_REASON=check_timeout
+}
+
 # ---------------------------------------------------------------------------
 # Staging: a fresh root-owned tree, extracted with --no-same-owner, every
 # member under the agent's directory and no "..", modes normalised, labelled,
@@ -2526,13 +2580,22 @@ stage_tarball() {
     fi
     # The version the binary itself prints, as the agent account: it binds
     # the release to the binary (D5).
-    st_out=$(as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --version 2> /dev/null)
-    st_version=$(printf '%s\n' "$st_out" | sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' | head -n 1)
+    run_check "${st_staging}/.output" "$st_bin" --version
+    if [ -z "$CHECK_ENDED" ]; then
+        rm -rf "${st_staging:?}"
+        check_timed_out --version
+        return 1
+    fi
+    st_version=""
+    if [ "$CHECK_ENDED" = "0" ]; then
+        st_version=$(sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' "${st_staging}/.output" | head -n 1)
+    fi
+    rm -f "${st_staging}/.output"
     # A binary that does not print the target's version is the release's
     # fault (FAIL_BINARY: into the failed set), unlike a mirror's VERSION.
     if ! valid_version "$st_version"; then
-        # No version at all may be the host (a timeout under load, as_agent):
-        # retried after the backoff, not held against the release.
+        # No version at all may be the host (no memory left): retried after
+        # the backoff, not held against the release.
         rm -rf "${st_staging:?}"
         log "the new binary does not print its version"
         FAIL_RESULT=refused
@@ -2561,7 +2624,13 @@ stage_tarball() {
     fi
     st_modules=$(tr ' ' '\n' < "$st_list" | grep -Ex '[A-Za-z_][A-Za-z0-9_.]{0,99}' | head -n 32 | tr '\n' ' ')
     # shellcheck disable=SC2086 # a list of module names, checked above
-    if ! as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --check-imports $st_modules > /dev/null 2>&1; then
+    run_check /dev/null "$st_bin" --check-imports $st_modules
+    if [ -z "$CHECK_ENDED" ]; then
+        rm -rf "${st_staging:?}"
+        check_timed_out --check-imports
+        return 1
+    fi
+    if [ "$CHECK_ENDED" != "0" ]; then
         rm -rf "${st_staging:?}"
         log "the new binary fails --check-imports"
         FAIL_RESULT=refused
@@ -3818,7 +3887,15 @@ reconcile() {
             if window_to_reopen; then
                 log "no run watched ${J_TARGET} meanwhile: its health window is opened again"
                 read_progress || true
-                start_health_window
+                # Never shorter than the window it had on this boot: without
+                # its record, a slow agent reads as one that reports each
+                # minute.
+                rw_length=$(health_timeout)
+                if [ "$J_BOOT" = "$(boot_id)" ] && valid_uint "$J_TIMEOUT" \
+                    && [ "$J_TIMEOUT" -gt "$rw_length" ] && [ "$J_TIMEOUT" -le "$HEALTH_MAX" ]; then
+                    rw_length=$J_TIMEOUT
+                fi
+                start_health_window "$rw_length"
                 # Watched to its end even when that cannot be noted (a full
                 # disk): this run decides then. Ending it here, as every
                 # later run would, never judged an agent that crashes in a
@@ -3870,10 +3947,14 @@ run_switch() {
     rs_wait=""
     if [ "$MODE" = "auto" ]; then
         # The service first: one that is stopping is waited for.
+        rs_asked=0
         if agent_stopped_by_hand; then
             rs_wait="the agent's service was stopped meanwhile: ${TARGET} waits until it runs again"
-        elif ! request_stands; then
+        elif request_stands || rs_asked=$?; [ "$rs_asked" = "2" ]; then
+            rs_wait="the request for ${TARGET} could not be read again: nothing was changed"
+        elif [ "$rs_asked" != "0" ]; then
             rs_wait="${TARGET} is no longer asked for: nothing was changed"
+            end_retries ""
         elif ! updater_enabled; then
             rs_wait="automatic updates were turned off meanwhile: nothing was changed"
         fi
@@ -4091,8 +4172,8 @@ handle_request() {
         fi
         clear_disk_tries "$TARGET"
     fi
-    if is_failed "$TARGET" || set_aside_for_disk "$TARGET"; then
-        if is_failed "$TARGET"; then
+    if is_held "$TARGET" || set_aside_for_disk "$TARGET"; then
+        if is_held "$TARGET"; then
             hr_nonce=$(failed_nonce "$TARGET")
         else
             hr_nonce=$(field_of disk_tries "$TARGET" 3)
@@ -4102,11 +4183,11 @@ handle_request() {
             fi
         fi
         if retry_asked "$hr_nonce"; then
-            clear_failed "$TARGET"
+            take_up_retry "$TARGET"
             clear_backoff "$TARGET"
             clear_disk_tries "$TARGET"
             log "retrying ${TARGET} (new retry nonce)"
-        elif ! is_failed "$TARGET"; then
+        elif ! is_held "$TARGET"; then
             case "$(kv "${STATE_DIR}/last" version) $(kv "${STATE_DIR}/last" result) $(kv "${STATE_DIR}/last" reason)" in
                 "$TARGET failed disk_space") ;;
                 "$TARGET failed "* | "$TARGET refused "*)
@@ -4146,6 +4227,7 @@ handle_request() {
     if floor_unproven "$TARGET"; then
         if ! prove_floor; then
             back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN" || true
+            note_retry
             log "update to ${TARGET}: failed (download)"
             last_record "$TARGET" "$hr_live" failed download
             return 1
@@ -4185,9 +4267,10 @@ handle_request() {
     if ! fetch_and_stage; then
         if [ "$FAIL_REASON" = "download" ] || [ "$FAIL_REASON" = "disk_space" ]; then
             back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN"
-        elif [ "${FAIL_NO_VERSION:-0}" = "1" ]; then
-            # No version printed: the host (a timeout) or the release (a
-            # binary this host cannot run). Retried, but less and less often.
+        elif [ "$FAIL_REASON" = "check_timeout" ] || [ "${FAIL_NO_VERSION:-0}" = "1" ]; then
+            # A check that ran out of time: the host. No version printed: the
+            # host or the release (a binary this host cannot run). Retried,
+            # but less and less often.
             back_off_doubling "$TARGET" "$REFUSAL_BACKOFF"
         else
             set_backoff "$TARGET" "$REFUSAL_BACKOFF" 0
@@ -4778,11 +4861,18 @@ run_once() {
     fi
     case "$MODE" in
         auto)
-            if ! read_request; then
+            ro_asked=0
+            read_request || ro_asked=$?
+            if [ "$ro_asked" != "0" ]; then
+                # Withdrawn, never one that could not be read: a retry goes on.
+                if [ "$ro_asked" = "1" ]; then
+                    end_retries ""
+                fi
                 write_status
                 return 0
             fi
             TARGET="$REQ_VERSION"
+            end_retries "$TARGET"
             ;;
         update-now)
             TARGET="$UPDATE_TO"

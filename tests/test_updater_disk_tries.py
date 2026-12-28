@@ -28,7 +28,7 @@ STATE_DIR=$D/state INSTALL_DIR=$D/opt RELEASES_DIR=$D/opt/releases
 ACTIVE_DIR=$D/active AGENT_CONFIG_DIR=$D/cfg LAUNCHER=$D/opt/agent
 USER_MODE=0 INIT=systemd MODE=auto NO_SERVICE=0 AGENT_UNIT="" RELEASE_UNIT=""
 mkdir -p "$STATE_DIR" "$RELEASES_DIR" "$ACTIVE_DIR" "$AGENT_CONFIG_DIR"
-LIVE=1.0.0 CLOCK=1000000 REFUSED="" UNREAD="" TRIES=0 STOPPED="" FETCHED=0
+LIVE=1.0.0 CLOCK=1000000 REFUSED="" UNREAD="" CUT="" TRIES=0 STOPPED="" FETCHED=0
 now() { echo "$CLOCK"; }
 log() { echo "$*" >> "$D/log"; }
 live_version() { echo "$LIVE"; }
@@ -44,7 +44,7 @@ request() {
     printf 'version=%s\nretry=%s\n' "$1" "${2:-}" > "$AGENT_CONFIG_DIR/r"
     mv "$AGENT_CONFIG_DIR/r" "$AGENT_CONFIG_DIR/update_request"
 }
-agent_read() { cat "$1"; }
+agent_read() { [ -z "$CUT" ] && cat "$1"; }
 last() { echo "$(kv "$STATE_DIR/last" version) $(kv "$STATE_DIR/last" result) $(kv "$STATE_DIR/last" reason)"; }
 fetch_and_stage() {
     FETCHED=$((FETCHED + 1))
@@ -53,6 +53,7 @@ fetch_and_stage() {
         signature) FAIL_RESULT=refused FAIL_REASON=signature; return 1 ;;
         stopped) STOPPED=1 ;;
         withdrawn) rm "$AGENT_CONFIG_DIR/update_request" ;;
+        unread) CUT=1 ;;
         changed) request 1.3.0 ;;
         disabled) updater_enabled() { return 1; } ;;
         renewed) request 1.2.0 r-2; MEETS=judged ;;
@@ -119,7 +120,7 @@ asked() {
     handle_request
 }
 installer() {
-    CLOCK=$((CLOCK + 3600)) MODE=install MEETS=ok TARGET=$1 REQ_RETRY=""
+    CLOCK=$((CLOCK + 3600)) MODE=install MEETS=${2:-ok} TARGET=$1 REQ_RETRY=""
     reconcile
     J_MODE=install J_TRIES="" STAGED_DIR=$1-aaaaaaaaaaaa
     run_switch
@@ -300,6 +301,20 @@ def test_updates_turned_off_during_a_download(tmp_path, mode, live):
     staged = [] if mode == "auto" else ["1.2.0-aaaaaaaaaaaa"]
     result = "failed interrupted" if mode == "auto" else "installed "
     assert out == [f"{live} 1", *staged, f"1.2.0 {result}"], err
+
+
+def test_an_installer_run_by_hand_is_not_held_back_for_room(tmp_path):
+    """Its operator reads the outcome. The updates the updater downloads are,
+    the one asked for with --update-now included."""
+    out, err = _play(
+        tmp_path,
+        "asked 0 1.2.0 noroom; echo $LIVE; last",
+        "MODE=update-now asked 0 1.2.0 noroom; echo $LIVE; last",
+        "installer 1.2.0 noroom; echo $LIVE; last; disk_tries 1.2.0",
+    )
+    held = ["1.0.0", "1.2.0 failed disk_space"]
+    assert out[:6] == [*held, *held, "1.2.0", "1.2.0 installed "], err
+    assert "".join(out[6:]) in ("", "0"), err
 
 
 @pytest.mark.parametrize("meets", ["withdrawn", "changed"])
@@ -540,6 +555,110 @@ def test_a_retry_installs_nothing_that_is_no_longer_asked_for(tmp_path, meets):
     assert out == ["1.0.0 0 2", "1.2.0 failed interrupted"], err
 
 
+# 1.2.0 never reported once installed, and is refused from then on.
+FAILED_HERE = (
+    "asked 0 1.2.0 silent; asked 2 1.2.0 ok; echo $LIVE $TRIES; TRIES=0 FETCHED=0"
+)
+
+
+@pytest.mark.parametrize("meets", ["withdrawn", "changed"])
+@pytest.mark.parametrize("then", ["", "r-1"])
+def test_a_retry_withdrawn_before_its_switch_counts_no_more(tmp_path, meets, then):
+    """The version failed here: asked for again, with the nonce of that retry or
+    without one, it stays refused until another retry."""
+    out, err = _play(
+        tmp_path,
+        f"{FAILED_HERE}; asked 2 1.2.0 {meets} r-1; last",
+        f"asked 2 1.2.0 ok {then}; echo $LIVE $FETCHED; last",
+        "asked 0 1.2.0 ok r-2; echo $LIVE",
+    )
+    assert out == [
+        "1.0.0 1",
+        "1.2.0 failed interrupted",
+        "1.0.0 1",
+        "1.2.0 refused failed_before",
+        "1.2.0",
+    ], err
+
+
+@pytest.mark.parametrize(
+    "gone", ["rm $AGENT_CONFIG_DIR/update_request", "request 1.0.0"]
+)
+def test_a_retry_withdrawn_during_its_wait_counts_no_more(tmp_path, gone):
+    """Its download failed, then it was no longer asked for."""
+    out, err = _play(
+        tmp_path,
+        f"{FAILED_HERE}; asked 2 1.2.0 download r-1; last; {gone}; updater_main --once",
+        "asked 48 1.2.0 ok r-1; echo $LIVE $FETCHED; last",
+        "asked 0 1.2.0 ok r-2; echo $LIVE",
+    )
+    assert out == [
+        "1.0.0 1",
+        "1.2.0 failed download",
+        "1.0.0 1",
+        "1.2.0 refused failed_before",
+        "1.2.0",
+    ], err
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        "asked 2 1.2.0 download r-1",
+        "asked 2 1.2.0 signature r-1",
+        "asked 2 1.2.0 stopped r-1; STOPPED=",
+        "asked 2 1.2.0 disabled r-1; updater_enabled() { :; }",
+        "(fetch_and_stage() { exit 0; }; asked 2 1.2.0 ok r-1)",
+        "(asked 2 1.2.0 cut r-1)",
+        "asked 2 1.2.0 switching r-1",
+        "asked 2 1.2.0 unread r-1; CUT=",
+        "asked 2 1.2.0 download r-1; CUT=1; updater_main --once; CUT=",
+    ],
+    ids=[
+        *("download", "signature", "stopped", "off", "killed", "cut", "full_disk"),
+        *("request_unread_before_its_switch", "request_unread_during_its_wait"),
+    ],
+)
+def test_a_retry_still_asked_for_goes_on_until_its_switch(tmp_path, ends):
+    """Something else than the release ended its try: no other retry is needed.
+    The release then fails again: refused, that retry used up."""
+    out, err = _play(
+        tmp_path,
+        f"{FAILED_HERE}; {ends}; TRIES=0",
+        "asked 48 1.2.0 silent r-1; echo $TRIES; last",
+        "asked 48 1.2.0 ok r-1; echo $LIVE $TRIES",
+        "asked 0 1.2.0 ok r-2; echo $LIVE; cat $STATE_DIR/failed",
+    )
+    assert out == [
+        "1.0.0 1",
+        "1",
+        "1.2.0 rolled_back health_timeout",
+        "1.0.0 1",
+        "1.2.0",
+    ], err
+
+
+def test_a_retry_pressed_again_after_a_failed_download_is_no_refusal(tmp_path):
+    """Within the hour: the wait of the download goes on, as for any version."""
+    out, err = _play(
+        tmp_path,
+        f"{FAILED_HERE}; asked 2 1.2.0 download r-1; asked 0 1.2.0 ok r-2; last",
+        "echo $LIVE; asked 1 1.2.0 ok r-2; echo $LIVE",
+    )
+    assert out == ["1.0.0 1", "1.2.0 failed download", "1.0.0", "1.2.0"], err
+
+
+def test_update_now_that_fails_brings_no_earlier_retry_back(tmp_path):
+    """That retry had its try, and the request still carries its nonce."""
+    out, err = _play(
+        tmp_path,
+        f"{FAILED_HERE}; asked 2 1.2.0 silent r-1",
+        "MODE=update-now; asked 2 1.2.0 silent; MODE=auto; echo $TRIES",
+        "asked 2 1.2.0 ok r-1; echo $LIVE; asked 0 1.2.0 ok r-2; echo $LIVE",
+    )
+    assert out == ["1.0.0 1", "2", "1.0.0", "1.2.0"], err
+
+
 @pytest.mark.parametrize(
     "first",
     [
@@ -559,6 +678,17 @@ def test_a_retry_ends_no_wait_of_the_try_it_was_read_in(tmp_path, first):
     assert out == ["1.0.0 1", "1.2.0 2"], err
 
 
+def test_a_retry_noted_during_a_download_keeps_the_hour_of_the_last_one(tmp_path):
+    """One an hour, also when another was asked for during that try."""
+    out, err = _play(
+        tmp_path,
+        "asked 0 1.2.0 judged; asked 0 1.2.0 renewed r-1; echo $FETCHED",
+        "asked 0 1.2.0 ok r-3; echo $LIVE $FETCHED",
+        "asked 1 1.2.0 ok r-3; echo $LIVE $FETCHED",
+    )
+    assert out == ["2", "1.0.0 2", "1.2.0 3"], err
+
+
 @pytest.mark.parametrize("then, ends", [("ok", "1 1.2.0 2"), ("download", "1 1.0.0 2")])
 def test_a_retry_asked_for_during_a_download_that_fails_gets_its_own_try(
     tmp_path, then, ends
@@ -570,6 +700,16 @@ def test_a_retry_asked_for_during_a_download_that_fails_gets_its_own_try(
         "echo $? $LIVE $FETCHED; updater_main --once; echo $FETCHED",
     )
     assert out == [ends, "2"], err
+
+
+def test_a_version_set_aside_is_named_when_asked_for_after_another(tmp_path):
+    """The last record is another version's by then."""
+    out, err = _play(
+        tmp_path,
+        "for i in 1 2 3 4 5; do asked 12 1.2.0 judged; done",
+        "asked 0 1.3.0 signature; last; asked 0 1.2.0 ok; echo $? $TRIES; last",
+    )
+    assert out == ["1.3.0 refused signature", "1 5", "1.2.0 failed disk_space"], err
 
 
 def test_a_retry_that_cannot_be_noted_waits(tmp_path):
@@ -589,6 +729,18 @@ def test_a_retry_already_seen_ends_no_setting_aside(tmp_path):
         "asked 2 1.2.0 ok r-1; echo $LIVE; asked 0 1.2.0 ok r-2; echo $LIVE",
     )
     assert out == ["1.0.0", "1.2.0"], err
+
+
+def test_update_now_installs_a_version_set_aside_at_once(tmp_path):
+    """While its wait lasts, and its count starts again from zero."""
+    out, err = _play(
+        tmp_path,
+        f"FULL=judged; {FOUR_FULL_DISKS}; asked 12 1.2.0 judged; disk_tries 1.2.0; echo",
+        "asked 0 1.2.0 ok; echo $LIVE",
+        "MODE=update-now asked 0 1.2.0 judged; echo $TRIES; disk_tries 1.2.0; echo",
+        "MODE=update-now asked 0 1.2.0 ok; echo $LIVE",
+    )
+    assert out == ["5", "1.0.0", "6", "1", "1.2.0"], err
 
 
 def test_a_rollback_whose_journal_was_not_written_is_a_full_disk(tmp_path):

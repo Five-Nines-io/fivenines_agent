@@ -1438,6 +1438,7 @@ jobs:
             @('Resolve-ServiceAccountSid', 'windows/installer/CreateServiceAccount.ps1', 'fivenines_setup.ps1'),
             @('Resolve-ServiceAccountSid', 'windows/installer/CreateServiceAccount.ps1', 'fivenines_update.ps1'),
             @('ConvertTo-MsiPasswordArgument', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-SecretArguments', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProductCode', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProperty', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Test-ServiceRunsAsAgentAccount', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1486,7 +1487,8 @@ jobs:
             @('Get-ManifestDigest', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Resolve-ServiceAccountSid', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Test-ServiceRunsAsAgentAccount', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
-            @('Remove-UpdaterStateDirectory', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1')
+            @('Remove-UpdaterStateDirectory', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1'),
+            @('Get-AgentInstallDir', 'fivenines_updater.ps1', 'windows/installer/UpdateHelper.ps1')
           )
           foreach ($p in $pairs) {
             if ((Get-Fn $p[1] $p[0]) -ne (Get-Fn $p[2] $p[0])) { throw "$($p[0]) differs between $($p[1]) and $($p[2])" }
@@ -1506,6 +1508,15 @@ jobs:
           $arg = ConvertTo-MsiPasswordArgument (ConvertTo-SecureString 'p a$s\w;rd' -AsPlainText -Force)
           if ($arg -ne 'SERVICEACCOUNTPASSWORD="p a$s\w;rd"') { throw "unexpected msiexec argument: $arg" }
           Write-Host "ConvertTo-MsiPasswordArgument refuses '', a quote, a trailing backslash and a leading '-'."
+
+      # Value: protects=the token and the account's password handed to msiexec in a file that SYSTEM and Administrators alone read; fails_when=the file inherits its folder's permissions, holds something else, or is written for an MSI that does not read it; why_new=the file is new; seam=the MSI's property, faked; no_claim=that the MSI reads it, which the installs below play
+      - name: Verify the file that hands msiexec the token and the password
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\ci\windows-secrets-file.ps1
+          & pwsh -NoProfile -File .\ci\windows-secrets-file.ps1
+          if ($LASTEXITCODE -ne 0) { throw "ci/windows-secrets-file.ps1 failed under PowerShell 7" }
 
       # The bootstraps' release check, under Windows PowerShell 5.1 (and its
       # .NET Framework): the release's real SHA256SUMS verifies against the
@@ -3207,7 +3218,7 @@ jobs:
           if ($accountAfter -ne $accountBefore) { throw "the failed install changed the service account: $accountBefore -> $accountAfter" }
           Write-Host "Refused without TOKEN (msiexec $($p.ExitCode)); account: $accountAfter."
 
-      # Three installs over what earlier ones left, then the uninstall script:
+      # Four installs over what earlier ones left, then the uninstall script:
       # 1. the account kept (an upgrade or reinstall): Rotate, through WinNT
       #    SetPassword, on a local SAM -- the DC run is the only other place
       #    it runs;
@@ -3216,8 +3227,11 @@ jobs:
       #    must cope (GetSecurityDescriptor failed outright on one, which a
       #    domain controller showed). That install passes the password, one
       #    with a space, a '-', '$', ';' and an inner '\', as an operator
-      #    would: the service runs only if it reached sc.exe intact;
-      # 3. fivenines_uninstall.ps1 must delete the account and its grant.
+      #    would: the service runs only if it reached the SCM intact;
+      # 3. the same password in the file SECRETSFILE names, with the token: the
+      #    account step checks it against the account, and neither is on a
+      #    command line Windows recorded;
+      # 4. fivenines_uninstall.ps1 must delete the account and its grant.
       - name: Reinstall keeping the account, over an orphaned WMI grant, then fivenines_uninstall.ps1
         shell: powershell
         # A hung bootstrap (msiexec stuck, or the Windows Installer service
@@ -3233,9 +3247,8 @@ jobs:
             return @($sd.DiscretionaryAcl | Where-Object { $_ -is [System.Security.AccessControl.KnownAce] } |
                      ForEach-Object { $_.SecurityIdentifier.Value })
           }
-          function Install-Msi($Log, $Extra, $Secret) {
-            $token = "ci-reinstall-$(Get-Random)"
-            $arguments = "/i fivenines-agent.msi TOKEN=$token /qn /l*v $Log $Extra"
+          function Install-Msi($Log, $Extra, $Secret, $token = "ci-reinstall-$(Get-Random)", $Given = "TOKEN=$token") {
+            $arguments = "/i fivenines-agent.msi $Given /qn /l*v $Log $Extra"
             $p = Start-Process msiexec -ArgumentList $arguments -Wait -PassThru
             if ($p.ExitCode -ne 0) {
               Get-Content $Log | Select-String "WixQuietExec" | Where-Object { $_.Line -notmatch "powershell\.exe" } |
@@ -3275,10 +3288,26 @@ jobs:
           if ($count -ne 1) { throw "expected exactly one WMI grant for $sid, found $count" }
           Write-Host "Reinstalled as $sid with the operator's password, granted once, the agent runs."
 
-          # 3. The uninstall script.
           $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall2.log" -Wait -PassThru
           Write-Host "msiexec /x (uninstall2.log) exit code: $($p.ExitCode)"
           if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall2.log) failed: $($p.ExitCode)" }
+
+          # 3. The same password, in a file.
+          . ./ci/windows-command-lines.ps1
+          $token = "ci-file-$(Get-Random)"
+          $secrets = Join-Path $env:RUNNER_TEMP "secrets"
+          [System.IO.File]::WriteAllText($secrets, "$token`n$password")
+          $began = Get-Date
+          Install-Msi "secrets-file.log" "" $password $token "SECRETSFILE=`"$secrets`""
+          Assert-AgentRunning "after the install that read the token and the password in a file" -StartedAfter $began
+          if ([System.IO.File]::ReadAllText((Join-Path $env:ProgramData "fivenines_agent\TOKEN")) -cne $token) { throw "TOKEN is not the one of the file" }
+          if (-not [System.IO.File]::ReadAllText((Resolve-Path "secrets-file.log")).Contains("already exists; using provided password")) { throw "the account step did not take the file's password" }
+          Assert-OnNoCommandLine "the install" $token, $password
+          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall3.log" -Wait -PassThru
+          Write-Host "msiexec /x (uninstall3.log) exit code: $($p.ExitCode)"
+          if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall3.log) failed: $($p.ExitCode)" }
+
+          # 4. The uninstall script.
           & .\fivenines_uninstall.ps1 -LogFile uninstall-script.log
           if (Get-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "fivenines_uninstall.ps1 kept the account" }
           if ((Get-StorageAceSids) -contains $sid) { throw "fivenines_uninstall.ps1 left the WMI grant for $sid" }
@@ -3303,6 +3332,8 @@ jobs:
             uninstall-rotate.log
             reinstall.log
             uninstall2.log
+            secrets-file.log
+            uninstall3.log
             install-planted.log
             uninstall-planted.log
             install-squatted.log
@@ -3614,7 +3645,8 @@ jobs:
             # One patch version above the branch's: see "Build MSI". From
             # v1.22.1 by msiexec with a new token; from v1.24.7 through
             # fivenines_update.ps1, which reads TOKEN back through handles
-            # and passes it on, so the token must be the one installed.
+            # and passes it on in a file, so the token must be the one
+            # installed and on no command line Windows recorded.
             if ($old.Plain) {
               $token = "ci-upgrade-$(Get-Random)"
               Install-Msi fivenines-agent-next.msi "upgrade-$v.log" $token
@@ -3623,6 +3655,7 @@ jobs:
               $next = (Resolve-Path fivenines-agent-next.msi).Path
               # This build is in no signed SHA256SUMS: its digest is pinned.
               $env:FIVENINES_AGENT_SHA256 = (Get-FileHash $next -Algorithm SHA256).Hash
+              . ./ci/windows-command-lines.ps1
               $savedPreference = $ErrorActionPreference
               $ErrorActionPreference = "Continue"
               try {
@@ -3635,6 +3668,8 @@ jobs:
               }
               Write-Host $out
               if ($code -ne 0) { throw "fivenines_update.ps1 from v$v failed (exit $code)" }
+              Assert-OnNoCommandLine "the update from v$v" $token
+              if (Get-ChildItem -Path "$env:SystemRoot\Temp\fivenines-update-*\secrets") { throw "fivenines_update.ps1 left the file it handed msiexec" }
             }
             $products = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
                           Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
@@ -4850,7 +4885,7 @@ jobs:
           Rename-LocalGroup -SID "S-1-5-32-545" -NewName "Benutzer"
           Rename-LocalGroup -SID "S-1-5-32-544" -NewName "Administratoren"
 
-      # Value: protects=the agent's folder writable by administrators only wherever INSTALLFOLDER puts it (its permissions and those of all it holds, after a first install, an upgrade over the same folder and until the removal), a folder that cannot be the agent's alone refused with nothing changed, a name used as it is, and the default folder's permissions as v1.24.11 left them; fails_when=either folder action is removed, moved, skipped or stops checking, an upgrade over the same folder is refused, or a file there has other permissions, a refusal stops the installed agent, or a name is read as a command; why_new=only Windows Installer and NTFS answer, and no other job names a folder but the helper's refusal; seam=none; no_claim=the folders above the agent's
+      # Value: protects=the agent's folder writable by administrators only wherever INSTALLFOLDER puts it (its permissions and those of all it holds, after a first install, an upgrade over the same folder and until the removal), a folder that cannot be the agent's alone refused with nothing changed, a name used as it is, the default folder's permissions as v1.24.11 left them, and the installer's scripts in that folder alone, run from there wherever the agent is; fails_when=a script is installed or run anywhere else, is missing after an upgrade or stays after a removal, either folder action is removed, moved, skipped or stops checking, an upgrade over the same folder is refused, or a file there has other permissions, a refusal stops the installed agent, or a name is read as a command; why_new=only Windows Installer and NTFS answer, and no other job names a folder but the helper's refusal; seam=none; no_claim=the folders above the agent's
       - name: Install, upgrade and remove the agent in named folders
         shell: powershell
         run: |

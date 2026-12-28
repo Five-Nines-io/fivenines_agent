@@ -197,6 +197,18 @@ def test_preflight():
     assert at == sorted(at), order
     assert '"refused" "needs_password"' in body
     assert '"failed" "check_imports"' in body
+    # A check cut at its limit is the host's, looked at before its exit code.
+    timeout = 'if ($run.TimedOut) {\n        throw (New-UpdaterFailure "refused" "check_timeout"'
+    assert body.count(timeout) == 2
+    first = body.index(timeout)
+    assert first < body.index('"failed" "version_mismatch"')
+    second = body.index(timeout, first + 1)
+    assert body.index('"--check-imports"') < second
+    assert second < body.index('"failed" "check_imports"')
+    request = _function(UPDATER, "Invoke-Request")
+    assert (
+        '"check_timeout" { Set-DoublingBackoff $Target $RefusalBackoff }\n' in request
+    )
     clean = _function(UPDATER, "Invoke-CleanProcess")
     assert "$info.EnvironmentVariables.Clear()" in clean
     assert '$info.EnvironmentVariables["CONFIG_DIR"] = $config' in clean
@@ -439,7 +451,7 @@ def test_msi_gives_the_updater_what_it_needs():
         wxs,
     )
     assert (
-        '<Launch Condition="Installed OR TOKEN OR EXISTINGTOKEN OR ACTION = &quot;ADMIN&quot;"'
+        '<Launch Condition="Installed OR TOKEN OR SECRETSFILE OR EXISTINGTOKEN OR ACTION = &quot;ADMIN&quot;"'
         in wxs
     )
     assert '<Property Id="UNATTENDEDUPGRADE" Value="1" />' in wxs
@@ -559,6 +571,14 @@ def test_transaction_guards():
     assert register.index("Get-UnsafeScriptPath $ScriptPath") < register.index(
         "Register-ScheduledTask"
     )
+    # The agent's own folder too, when it is another one than the script's.
+    assert (
+        "    if (-not $unsafe -and $agentDir -ne $AgentInstallDir) {\n"
+        "        $unsafe = Get-UnsafeScriptPath (Join-Path $agentDir $AgentExeName)\n"
+        "    }\n"
+        "    if ($unsafe) {\n" in register
+    )
+    assert "    $agentDir = Get-AgentInstallDir\n" in register
     unsafe = _function(UPDATER, "Get-UnsafeScriptPath")
     assert "0x500D0156" in unsafe and "0x100D0040" in unsafe
     assert "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" in unsafe

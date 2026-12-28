@@ -943,6 +943,15 @@ os.kill(keys, signal.SIGKILL)
 """
 
 
+def takes_more(pid):
+    """Whether the terminal of a program takes what it writes: not after a Ctrl-S."""
+    its = os.open(f"/proc/{pid}/fd/1", os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        return bool(select.select([], [its], [], 0)[1])
+    finally:
+        os.close(its)
+
+
 @pytest.mark.parametrize("over", ["the page", "an error"])
 @pytest.mark.parametrize("key", [b"\x13", b"\x1a"], ids=["Ctrl-S", "Ctrl-Z"])
 @pytest.mark.parametrize("above", ["", CARRIES], ids=["the terminal", "one in it"])
@@ -965,9 +974,13 @@ def test_a_frozen_one_goes_on(fake, agent, lock, monkeypatch, above, key, over):
         first = int(processes._fields(pid)[3])
         sudo = int(processes._fields(first)[1])
         assert os.minor(int(processes._fields(sudo)[4])) != mine
+    assert takes_more(pid)
     agent.type("typed", key)
+    # The key is taken before the program is told to end, however long it was on its way.
     if key == b"\x1a":
         wait_for(lambda: processes._fields(pid)[0] == b"T")
+    else:
+        wait_for(lambda: not takes_more(pid))
     open(lock + ".go", "w").close()
     time.sleep(0.3)
     assert is_alive(pid) and not os.path.exists(lock + ".done")

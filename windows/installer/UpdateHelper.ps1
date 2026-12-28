@@ -50,7 +50,8 @@ $TaskFolder = "\Fivenines\"
 $TaskName = "fivenines-agent-update-helper"
 $EventSource = "fivenines-agent-update-helper"
 $HelperDirName = "fivenines_update_helper"
-# The installed agent's folder: the script's own (INSTALLFOLDER).
+# This script's own folder. The agent may be in another one (INSTALLFOLDER):
+# Get-AgentInstallDir.
 $AgentInstallDir = $PSScriptRoot
 
 # ---------------------------------------------------------------------------
@@ -563,6 +564,20 @@ function Add-HelperDirectoryType {
 "@
 }
 
+# The installed agent's folder: the one of the service's executable (the MSI
+# installs it beside the agent's), else this script's own (identical to
+# fivenines_updater.ps1's).
+function Get-AgentInstallDir {
+    try {
+        $image = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name ImagePath -ErrorAction Stop).ImagePath
+        $match = [regex]::Match($image, '^\s*(?:"([^"]+)"|(\S+))')
+        $exe = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
+        $dir = [System.IO.Path]::GetDirectoryName([Environment]::ExpandEnvironmentVariables($exe))
+        if ($dir) { return $dir }
+    } catch { }
+    return $AgentInstallDir
+}
+
 function Get-ProgramData {
     # The shell's path, never an environment variable a launcher could set.
     return [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
@@ -735,10 +750,11 @@ function Install-Helper {
 # Install-Helper's steps: the checks, the directory, the event source, then
 # the task. Returns why it stopped, or throws; the caller removes the task.
 function Register-Helper {
-    $exe = Join-Path $AgentInstallDir $AgentExeName
+    $agentDir = Get-AgentInstallDir
+    $exe = Join-Path $agentDir $AgentExeName
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return ("{0} is not installed" -f $exe) }
     $unsafe = Get-UnsafeScriptPath $exe
-    if (-not $unsafe) { $unsafe = Get-UnsafeInstallTreePath $AgentInstallDir }
+    if (-not $unsafe) { $unsafe = Get-UnsafeInstallTreePath $agentDir }
     if ($unsafe) {
         return ("{0} can be changed by another account than SYSTEM and Administrators, and the task would run it as SYSTEM: install the agent in a directory only administrators can change" -f $unsafe)
     }
@@ -789,7 +805,7 @@ function Register-Helper {
     if ($existing) {
         if ($actions.Count -ne 1) { $differs += ("{0} actions" -f $actions.Count) }
         elseif ($action.Execute -ne $exe -or $action.Arguments -ne "--windows-update-snapshot" -or
-                $action.WorkingDirectory -ne $AgentInstallDir) { $differs += "its action" }
+                $action.WorkingDirectory -ne $agentDir) { $differs += "its action" }
         if ($principalSid -ne "S-1-5-18") { $differs += ("principal {0}" -f $principalSid) }
         if (-not $enabled) { $differs += "disabled" }
         if ($triggers.Count -ne 1) { $differs += ("{0} triggers" -f $triggers.Count) }

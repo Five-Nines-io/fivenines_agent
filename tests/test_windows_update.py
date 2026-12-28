@@ -662,9 +662,30 @@ def test_the_automatic_search_s_event_is_within_ten_seconds(ago, matches):
     [((3593, 3602), 3602), ((3598, 3607), 3598), ((3597, 3603), 3597)],
     ids=["the_older", "the_newer", "as_near_the_newer"],
 )
-def test_the_nearest_of_two_events_is_the_automatic_search_s(agos, nearest):
-    services = _searches(*((ago, 26, WU, str(ago)) for ago in agos))
-    assert services[WU]["automatic_success"] == {"age_s": nearest, "found": nearest}
+def test_the_nearest_of_two_events_that_found_as_many_is_the_automatic_search_s(
+    agos, nearest
+):
+    services = _searches(*((ago, 26, WU, "4") for ago in agos))
+    assert services[WU]["automatic_success"] == {"age_s": nearest, "found": 4}
+
+
+@pytest.mark.parametrize(
+    "newer, older, kept",
+    [
+        ((3597, "2"), (3601, "0"), {"age_s": 3597, "found": 2}),
+        ((3599, "0"), (3605, "2"), {"age_s": 3605, "found": 2}),
+        ((3599, "0"), (3605, "x"), {"age_s": 3605, "found": None}),
+        ((3599, "0"), (3611, "2"), {"age_s": 3599, "found": 0}),
+        ((3597, "0"), (3601, "0"), {"age_s": 3601, "found": 0}),
+    ],
+    ids=["other_before", "other_after", "unread", "too_far", "both_none"],
+)
+def test_another_client_s_search_in_the_same_seconds_never_makes_a_zero(
+    newer, older, kept
+):
+    services = _searches(*((ago, 26, WSUS, count) for ago, count in (newer, older)))
+    assert services[WSUS]["automatic_success"] == kept
+    assert services[WSUS]["last_success"]["age_s"] == newer[0]
 
 
 def test_no_automatic_search_without_its_event():

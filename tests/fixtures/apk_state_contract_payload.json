@@ -2078,5 +2078,381 @@
     ]
    }
   }
+ },
+ "history": {
+  "config_contract": "The TOP-LEVEL `apk_events` key, truthy, beside `apk`: the full payload also carries `package_events` and `truncated.package_events`. Without it neither is there.",
+  "ack": "The answer {status: ok, package_events: stored}, as for dnf: until it comes, the same events are sent again under the same keys, and no unchanged message is.",
+  "rules": {
+   "after": "null: `time` is exact, the start of the run whose line apk 3 wrote in its own log. Else the change happened between `after` (the read before) and `time` (the last change of apk's installed list).",
+   "transaction": "The same instant as `time`.",
+   "action": "install (`from` null), remove (`to` null), upgrade, downgrade (apk's own version order).",
+   "first": "The first read sends [] and starts from there; so does the read after the agent's own file was lost.",
+   "null": "The agent could not keep its own file: nothing is said of the changes, the next read sees them.",
+   "caps": "The oldest 5,000 events or 1,500,000 bytes; `truncated.package_events` says that more follow, 10 minutes after the answer."
+  },
+  "scenarios": {
+   "apk2": {
+    "about": "Alpine 3.22.8, apk 2.14.13, which keeps no history",
+    "steps": [
+     {
+      "package_events": []
+     },
+     {
+      "command": "apk upgrade"
+     },
+     {
+      "package_events": [
+       {
+        "key": "23b9d8b5253b541a98f5b5a17876d9eb427c1e93f8b4c13800ac390e45f3c8bf",
+        "time": "2026-12-26T19:59:21Z",
+        "after": "2026-12-26T19:59:16Z",
+        "transaction": "2026-12-26T19:59:21Z",
+        "action": "upgrade",
+        "name": "apk-tools",
+        "arch": "x86_64",
+        "from": "2.14.13-r0",
+        "to": "2.14.15-r0"
+       },
+       {
+        "key": "9e1041439249316354582bd318d14e8d8d1a85b09772f3897d8ceeba9c1ca44d",
+        "time": "2026-12-26T19:59:21Z",
+        "after": "2026-12-26T19:59:16Z",
+        "transaction": "2026-12-26T19:59:21Z",
+        "action": "upgrade",
+        "name": "busybox",
+        "arch": "x86_64",
+        "from": "1.37.0-r20",
+        "to": "1.37.0-r24"
+       },
+       {
+        "key": "97132f2385fe6b8a9f2ea5cf6a45c784ad0951b29ea6161b365e2e264ca6aec4",
+        "time": "2026-12-26T19:59:21Z",
+        "after": "2026-12-26T19:59:16Z",
+        "transaction": "2026-12-26T19:59:21Z",
+        "action": "upgrade",
+        "name": "busybox-binsh",
+        "arch": "x86_64",
+        "from": "1.37.0-r20",
+        "to": "1.37.0-r24"
+       },
+       {
+        "key": "811ce89fe8d8adfbb62ec706e8cbbd0bdfe5f8c720efef9aa786b81e97c3473b",
+        "time": "2026-12-26T19:59:21Z",
+        "after": "2026-12-26T19:59:16Z",
+        "transaction": "2026-12-26T19:59:21Z",
+        "action": "upgrade",
+        "name": "libapk2",
+        "arch": "x86_64",
+        "from": "2.14.13-r0",
+        "to": "2.14.15-r0"
+       },
+       {
+        "key": "fe3c2ade6e7fff72902b416ba6060fdc50de539c328e6247732d02c4c2dbc668",
+        "time": "2026-12-26T19:59:21Z",
+        "after": "2026-12-26T19:59:16Z",
+        "transaction": "2026-12-26T19:59:21Z",
+        "action": "upgrade",
+        "name": "libcrypto3",
+        "arch": "x86_64",
+        "from": "3.5.9-r0",
+        "to": "3.5.10-r0"
+       },
+       {
+        "key": "e29181be139402ad005b416f8200b58a7c0daa9ca6527ef8daa60aed9f2e74ad",
+        "time": "2026-12-26T19:59:21Z",
+        "after": "2026-12-26T19:59:16Z",
+        "transaction": "2026-12-26T19:59:21Z",
+        "action": "upgrade",
+        "name": "libssl3",
+        "arch": "x86_64",
+        "from": "3.5.9-r0",
+        "to": "3.5.10-r0"
+       },
+       {
+        "key": "d2bc6f5846c30490971c82915009acc75d48c384c2641fc0c05233f17f8d64a8",
+        "time": "2026-12-26T19:59:21Z",
+        "after": "2026-12-26T19:59:16Z",
+        "transaction": "2026-12-26T19:59:21Z",
+        "action": "upgrade",
+        "name": "ssl_client",
+        "arch": "x86_64",
+        "from": "1.37.0-r20",
+        "to": "1.37.0-r24"
+       },
+       {
+        "key": "40fd2f3a55b21fbb7d7019e8e46d495ca82f671e06bdde8a4669e86eabec4e9e",
+        "time": "2026-12-26T19:59:21Z",
+        "after": "2026-12-26T19:59:16Z",
+        "transaction": "2026-12-26T19:59:21Z",
+        "action": "upgrade",
+        "name": "zlib",
+        "arch": "x86_64",
+        "from": "1.3.2-r1",
+        "to": "1.4-r0"
+       }
+      ]
+     },
+     {
+      "command": "apk add -q jq && apk del -q jq && apk add tree"
+     },
+     {
+      "package_events": [
+       {
+        "key": "d6c5e461ec846b36499387fb0ecc60e4238ac30c0d2e8e2ec5a55657e53928fa",
+        "time": "2026-12-26T19:59:27Z",
+        "after": "2026-12-26T19:59:22Z",
+        "transaction": "2026-12-26T19:59:27Z",
+        "action": "install",
+        "name": "tree",
+        "arch": "x86_64",
+        "from": null,
+        "to": "2.2.1-r0"
+       }
+      ]
+     },
+     {
+      "command": "apk del tree"
+     },
+     {
+      "package_events": [
+       {
+        "key": "6d82ce69340bcd67af142d96d2677c8a112aa56f5c4f570965d49ec8b9804e09",
+        "time": "2026-12-26T19:59:32Z",
+        "after": "2026-12-26T19:59:29Z",
+        "transaction": "2026-12-26T19:59:32Z",
+        "action": "remove",
+        "name": "tree",
+        "arch": "x86_64",
+        "from": "2.2.1-r0",
+        "to": null
+       }
+      ]
+     }
+    ]
+   },
+   "apk3": {
+    "about": "Alpine 3.25.1, apk 3.0.12, its log on; the second change was made under -q, which leaves the packages out of the log",
+    "steps": [
+     {
+      "package_events": []
+     },
+     {
+      "command": "apk upgrade"
+     },
+     {
+      "package_events": [
+       {
+        "key": "cd10035ffe8bd799064ee968fa475a2053261dc3b3620d46a820dbf228276c90",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "upgrade",
+        "name": "apk-tools",
+        "arch": "x86_64",
+        "from": "3.0.12-r0",
+        "to": "3.0.15-r0"
+       },
+       {
+        "key": "90bafbfe2dc56ab948de733d4a4bcefd72edc11b9f54b4bf9d6c80788779a82c",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "upgrade",
+        "name": "busybox",
+        "arch": "x86_64",
+        "from": "1.38.0-r9",
+        "to": "1.38.0-r13"
+       },
+       {
+        "key": "29119a3d37def56bebb4cc75afe488385241d729ea794ac1ed14635f5d182136",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "upgrade",
+        "name": "busybox-binsh",
+        "arch": "x86_64",
+        "from": "1.38.0-r9",
+        "to": "1.38.0-r13"
+       },
+       {
+        "key": "61921579bc38abdad1c3504b20db8e0cc76c8b9008a275cbd7a9e6480ff06fdf",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "remove",
+        "name": "jq",
+        "arch": "x86_64",
+        "from": "1.8.2-r0",
+        "to": null
+       },
+       {
+        "key": "41f8bf349463646b0d67983816a752f564ea758055491bd815fb3c1361b1b2c9",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "upgrade",
+        "name": "libapk",
+        "arch": "x86_64",
+        "from": "3.0.12-r0",
+        "to": "3.0.15-r0"
+       },
+       {
+        "key": "e453b5c306c47d2552f2afde3f060560cd61eff7d94fdaee471eb28358e93a54",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "remove",
+        "name": "libcap",
+        "arch": "x86_64",
+        "from": "2.78-r1",
+        "to": null
+       },
+       {
+        "key": "8037a813a433ccdc8bf956fb796fe95e416024f55a69314d0526b2d3a89d4ec8",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "remove",
+        "name": "libcap-getcap",
+        "arch": "x86_64",
+        "from": "2.78-r1",
+        "to": null
+       },
+       {
+        "key": "26f6240a78e1b3474f78a79f73b82a14ac0f497d7b4621537796be9275660f51",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "remove",
+        "name": "libcap-setcap",
+        "arch": "x86_64",
+        "from": "2.78-r1",
+        "to": null
+       },
+       {
+        "key": "65996e6097dee638fd8cd7b5e4f84dccd7954ad718e07b1d7be0795ee333c521",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "remove",
+        "name": "libcap-utils",
+        "arch": "x86_64",
+        "from": "2.78-r1",
+        "to": null
+       },
+       {
+        "key": "ff4413566fba558433dcaf63496582fc5b5f1aac6869b22a3bebc6a26269cdaf",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "remove",
+        "name": "libcap2",
+        "arch": "x86_64",
+        "from": "2.78-r1",
+        "to": null
+       },
+       {
+        "key": "88708a9ddafae8b0c37b7a2fe000a40acaea2fea914f32e82540687566a917ac",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "remove",
+        "name": "oniguruma",
+        "arch": "x86_64",
+        "from": "6.9.10-r0",
+        "to": null
+       },
+       {
+        "key": "7da80a368b7a13e367115fbb0ad3531bb8f20b4f7075f1b57d07f8131dea3444",
+        "time": "2026-12-26T19:59:19Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:19Z",
+        "action": "upgrade",
+        "name": "ssl_client",
+        "arch": "x86_64",
+        "from": "1.38.0-r9",
+        "to": "1.38.0-r13"
+       }
+      ]
+     },
+     {
+      "command": "apk add -q jq"
+     },
+     {
+      "package_events": [
+       {
+        "key": "1787b73eb7241f3e5143d2a9e2b350f16529bcf5bca0dc84965a917298b4fa3c",
+        "time": "2026-12-26T19:59:23Z",
+        "after": "2026-12-26T19:59:21Z",
+        "transaction": "2026-12-26T19:59:23Z",
+        "action": "install",
+        "name": "jq",
+        "arch": "x86_64",
+        "from": null,
+        "to": "1.8.2-r0"
+       },
+       {
+        "key": "014ddc09000a9c6e0bebd9c0c6b03a0dea7eab5cfac6c5421963cd0e4959c720",
+        "time": "2026-12-26T19:59:23Z",
+        "after": "2026-12-26T19:59:21Z",
+        "transaction": "2026-12-26T19:59:23Z",
+        "action": "install",
+        "name": "oniguruma",
+        "arch": "x86_64",
+        "from": null,
+        "to": "6.9.10-r0"
+       }
+      ]
+     },
+     {
+      "command": "apk del jq"
+     },
+     {
+      "package_events": [
+       {
+        "key": "ff72098a669774287a2e37df75d46cc6f890c701facc9b9582af4c8b68079d29",
+        "time": "2026-12-26T19:59:27Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:27Z",
+        "action": "remove",
+        "name": "jq",
+        "arch": "x86_64",
+        "from": "1.8.2-r0",
+        "to": null
+       },
+       {
+        "key": "5d64836e50fadc8ecbca440ed1b087c1c6127364a3004cb385ca41a2fc1e59cb",
+        "time": "2026-12-26T19:59:27Z",
+        "after": null,
+        "transaction": "2026-12-26T19:59:27Z",
+        "action": "remove",
+        "name": "oniguruma",
+        "arch": "x86_64",
+        "from": "6.9.10-r0",
+        "to": null
+       }
+      ]
+     },
+     {
+      "command": "apk add --logfile=no tree"
+     },
+     {
+      "package_events": [
+       {
+        "key": "a397d077ab4c93dee3435c874b50227690d9eadb2c51c60957aec4f2689e1a3f",
+        "time": "2026-12-26T19:59:32Z",
+        "after": "2026-12-26T19:59:29Z",
+        "transaction": "2026-12-26T19:59:32Z",
+        "action": "install",
+        "name": "tree",
+        "arch": "x86_64",
+        "from": null,
+        "to": "2.3.2-r0"
+       }
+      ]
+     }
+    ]
+   }
+  }
  }
 }

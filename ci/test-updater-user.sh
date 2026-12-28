@@ -263,8 +263,8 @@ sha() {
     sha256sum "$1" | cut -d' ' -f1
 }
 
-# make_release VERSION BEHAVIOR [checkfail|noupdater] [printed-version]: a
-# signed release on both mirrors, stating $STATED_MIN as its MIN_VERSION when
+# make_release VERSION BEHAVIOR [checkfail|slowversion|slowcheck|noupdater]
+# [printed-version]: a signed release on both mirrors, stating $STATED_MIN as its MIN_VERSION when
 # that is set.
 STATED_MIN=""
 make_release() {
@@ -281,6 +281,8 @@ make_release() {
     printf 'library\n' > "$mr_tree/$BIN/_internal/base_library.zip"
     case "${3:-}" in
         checkfail) : > "$mr_tree/$BIN/FAKE_CHECK_FAIL" ;;
+        slowversion) echo "--version" > "$mr_tree/$BIN/FAKE_SLOW" ;;
+        slowcheck) echo "--check-imports" > "$mr_tree/$BIN/FAKE_SLOW" ;;
     esac
     if [ "${3:-}" != noupdater ]; then
         # What a real release carries, put there by the script that puts it
@@ -394,6 +396,8 @@ for spec in "1.29.0 healthy" "1.30.0 healthy" "1.30.1 healthy" "1.30.2 answer" "
     make_release $spec
 done
 make_release 1.30.4 healthy checkfail
+make_release 1.30.11 healthy slowversion
+make_release 1.30.12 healthy slowcheck
 make_release 1.30.5 healthy
 sign_release 1.30.5 other
 cp "$MIRROR/r2/v1.30.5/SHA256SUMS.sig" "$MIRROR/gh/v1.30.5/SHA256SUMS.sig"
@@ -466,13 +470,37 @@ for case in "1.30.4 check_imports" "1.30.5 signature" "1.30.6 hash" "1.30.9 vers
     if [ "$1" = 1.30.4 ]; then
         # In the failed set: refused again, the reason still on record (#512).
         run_updater
-        check "$1 refused again: $2 still on record" "grep -q 'refusing $1: failed_before' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused $2' ]"
+        check "$1 refused again: $2 still on record, in the failed set" "grep -q '^$1 ' '$INST/updater/failed' && grep -q 'refusing $1: failed_before' '$SBX/last.log' && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused $2' ]"
     fi
 done
 check "no staging directory is left behind" "! ls -A '$INST/releases' | grep -q '^\.staging'"
 request 1.29.0
 run_updater
 check "1.29.0, below the high-water mark: refused" "live_is 1.30.1 && [ \"\$(status_of last_reason)\" = below_high_water ]"
+rm -f "$CFG/update_request"
+
+echo "=== a check of the new binary that runs out of time ==="
+# Does version $1 wait for $2 seconds, but for what time this test took?
+waits_seconds() {
+    ws_until=$(sed -n "s/^$1 \([0-9]*\) .*/\1/p" "$INST/updater/backoff" 2> /dev/null)
+    ws_left=$((${ws_until:-0} - $(date +%s)))
+    [ "$ws_left" -gt "$(($2 - 60))" ] && [ "$ws_left" -le "$2" ]
+}
+sed -i 's/^SMOKE_TIMEOUT=.*/SMOKE_TIMEOUT=5/' "$INST/fivenines_updater.sh"
+for case in "1.30.11 --version" "1.30.12 --check-imports"; do
+    # shellcheck disable=SC2086 # two words
+    set -- $case
+    request "$1"
+    run_updater
+    check "$1, whose $2 never ends: check_timeout, not in the failed set" "live_is 1.30.1 && [ \"\$(status_of last_version) \$(status_of last_result) \$(status_of last_reason)\" = '$1 refused check_timeout' ] && grep -q 'binary.s $2 gave no answer (5 seconds allowed)' '$RUN_LOG' && ! grep -q '^$1 ' '$INST/updater/failed'"
+    check "$1 waits an hour" "waits_seconds $1 3600"
+done
+run_updater
+check "within its wait it is not tried" "! grep -q 'gave no answer' '$RUN_LOG'"
+sed -i 's/^1.30.12 [0-9]*/1.30.12 0/' "$INST/updater/backoff"
+run_updater
+check "past its wait it is tried again by itself, then waits twice as long" "live_is 1.30.1 && grep -q 'gave no answer' '$RUN_LOG' && waits_seconds 1.30.12 7200"
+sed -i 's/^SMOKE_TIMEOUT=.*/SMOKE_TIMEOUT=20/' "$INST/fivenines_updater.sh"
 rm -f "$CFG/update_request"
 
 echo "=== hostile requests ==="

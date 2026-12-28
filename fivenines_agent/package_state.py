@@ -26,7 +26,14 @@ offering `collect(checks, version)`, `naming(version)` and its
 import os
 import time
 
-from fivenines_agent import apk_state, apt_state, dnf_events, dnf_state, yum_state
+from fivenines_agent import (
+    apk_events,
+    apk_state,
+    apt_state,
+    dnf_events,
+    dnf_state,
+    yum_state,
+)
 from fivenines_agent.apt_state import AptStateWorker, apt_requested
 from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir
@@ -136,14 +143,23 @@ def _reader_of(choice):
 def _reader_options(manager, config):
     """What the read answers beside step 1: the dnf reader's step 2 under the
     top-level `dnf_pending` key (G1), its step 3 under `dnf_events` (G2);
-    the yum reader takes nothing (Y46), the apk reader neither."""
+    the apk reader's
+    history under `apk_events`; the yum reader takes nothing (Y46)."""
     options = {}
     if manager == dnf_state.MANAGER:
         if dnf_state.pending_requested(config):
             options["pending"] = True
         if dnf_state.events_requested(config):
             options["events"] = True
+    if manager == apk_state.MANAGER and apk_state.events_requested(config):
+        options["events"] = True
     return options
+
+
+def apk_events_log(newest=False):
+    """The apk reader's history, beside the agent's own files."""
+    path = os.path.join(config_dir(), apk_events.STATE_FILE)
+    return apk_events.ApkEvents(path, newest=newest)
 
 
 def events_log(version, cursor_path=None, newest=False):
@@ -159,6 +175,12 @@ def _collect_options(options, log_for):
     if kwargs.pop("events", False):
         kwargs["events"] = log_for()
     return kwargs
+
+
+def _dry_run_events(manager, version):
+    if manager == apk_state.MANAGER:
+        return apk_events_log(newest=True)
+    return events_log(version, newest=True)
 
 
 def dry_run_payload(journal_readable, config=None):
@@ -183,7 +205,7 @@ def dry_run_payload(journal_readable, config=None):
         detail,
         check_budget=apt_state.DRY_RUN_CHECK_BUDGET,
         **_collect_options(
-            _reader_options(kind, config), lambda: events_log(detail, newest=True)
+            _reader_options(kind, config), lambda: _dry_run_events(kind, detail)
         ),
     )
 
@@ -200,9 +222,11 @@ class PackageStateWorker(AptStateWorker):
         self._apk = False
         self._dnf_pending = False
         self._dnf_events = False
+        self._apk_events = False
         self._unavailable_last = None
-        # Step 3's reader per dnf version (one cursor file: a cursor of the
-        # other version is ignored), and the one this cycle's read used.
+        # The history's reader: apk's, or step 3's per dnf version (one cursor
+        # file: a cursor of the other version is ignored), and the one this
+        # cycle's read used.
         self._events_logs = {}
         self._events_used = None
 
@@ -218,6 +242,7 @@ class PackageStateWorker(AptStateWorker):
         apk = apk_state.apk_requested(config)
         pending = dnf_state.pending_requested(config)
         events = dnf_state.events_requested(config)
+        history = apk_state.events_requested(config)
         with self._lock:
             self._config = config
             self._journal_readable = bool(journal_readable)
@@ -226,12 +251,13 @@ class PackageStateWorker(AptStateWorker):
             newly_apt = apt and not self._apt
             newly_dnf = dnf and not self._dnf
             newly_yum = yum and not self._yum
-            newly_apk = apk and not self._apk
+            newly_apk = (apk and not self._apk) or (history and not self._apk_events)
             newly_pending = pending and not self._dnf_pending
             newly_events = events and not self._dnf_events
             self._apt, self._dnf, self._yum, self._apk = apt, dnf, yum, apk
             self._dnf_pending = pending
             self._dnf_events = events
+            self._apk_events = history
             if newly:
                 self._next_run = 0.0
                 self._wakes += 1
@@ -328,7 +354,11 @@ class PackageStateWorker(AptStateWorker):
             return None
         return message
 
-    def _events_log(self, version):
+    def _events_log(self, version, manager=dnf_state.MANAGER):
+        if manager == apk_state.MANAGER:
+            if manager not in self._events_logs:
+                self._events_logs[manager] = apk_events_log()
+            return self._events_logs[manager]
         log_ = self._events_logs.get(version)
         if log_ is None:
             log_ = self._events_logs[version] = events_log(
@@ -348,7 +378,7 @@ class PackageStateWorker(AptStateWorker):
         return super()._draining() or (used is not None and used.more)
 
     def _acknowledge(self, message, response):
-        """apt's dpkg events, and step 3's: only a dnf message carrying a
+        """apt's dpkg events, and step 3's: only a dnf or apk message carrying a
         hash (full or unchanged) from a read that ran step 3, answered
         `package_events: "stored"`, moves its cursor."""
         super()._acknowledge(message, response)
@@ -356,7 +386,7 @@ class PackageStateWorker(AptStateWorker):
         if (
             used is not None
             and "hash" in message
-            and message.get("manager") == dnf_state.MANAGER
+            and message.get("manager") in (dnf_state.MANAGER, apk_state.MANAGER)
             and dnf_events.acknowledged(response)
         ):
             used.commit()
@@ -370,7 +400,7 @@ class PackageStateWorker(AptStateWorker):
         payload = reader.collect(
             checks,
             version,
-            **_collect_options(options, lambda: self._events_log(version)),
+            **_collect_options(options, lambda: self._events_log(version, manager)),
         )
         with self._lock:
             enabled = self._enabled
@@ -397,7 +427,7 @@ class PackageStateWorker(AptStateWorker):
             log(f"package_state: {manager} read failed: {payload['reason']}", "error")
             return payload
         if "package_events" in payload:
-            self._events_used = self._events_log(version)
+            self._events_used = self._events_log(version, manager)
         # Never the unchanged ping while events are pending (apt's rule):
         # the payload stored under that hash may have carried them to a
         # server that did not store them.

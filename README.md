@@ -301,7 +301,8 @@ script; `$env:FIVENINES_SKIP_VERIFY = "1"` installs without any check, loudly
 
 `fivenines_setup.ps1` and `fivenines_update.ps1` end once the agent has run
 for 10 seconds. If it keeps ending, they say so after about a minute, name the
-folder of its log and exit with 1.
+folder of its log and exit with 1, or with 3010 when Windows needs a restart to
+finish the install, which may be the cure.
 
 > **The MSI is not code-signed yet.** SmartScreen will warn on a manual
 > double-click ("Windows protected your PC" -> **More info** -> **Run anyway**),
@@ -328,18 +329,20 @@ msiexec /i fivenines-agent-windows-amd64.msi TOKEN=xxxxx /qn /norestart
 | `TOKEN` | Enrollment token (required on a first install; an upgrade over an installed agent keeps its token when none is given). |
 | `AUTOUPDATE` | `0` installs with automatic updates off, `1` turns them back on; absent leaves the setting as it is (see [Automatic updates (Windows)](#automatic-updates-windows)). |
 | `UPDATEHELPER` | `1` installs the optional [Windows Update helper](#windows-update-helper-optional) (a refusal fails a first install), `0` removes it; absent keeps the choice an earlier install recorded, so an upgrade keeps it. Off unless asked. |
-| `INSTALLFOLDER` | Installs into another folder than `%ProgramFiles%\fivenines-agent`. Name a new or an empty folder of its own for the agent, on a local NTFS or ReFS volume, without `[` or `%` in its name: one that holds other files, a junction or a symbolic link, a folder below a link, a mounted volume or a file, or one of the agent's data folders under `%ProgramData%` is refused and nothing is changed. The installer keeps the agent's folder writable by administrators only, wherever it is installed. Name a folder below ones that only administrators can change; below another one, automatic updates stay off. An update that does not name `INSTALLFOLDER`, an automatic one included, installs into the default folder. An uninstall leaves the folder there, empty. |
+| `INSTALLFOLDER` | Installs into another folder than `%ProgramFiles%\fivenines-agent`. Name a new or an empty folder of its own for the agent, on a local NTFS or ReFS volume, without `[` or `%` in its name: one that holds other files, a junction or a symbolic link, a folder below a link, a mounted volume or a file, or one of the agent's data folders under `%ProgramData%` is refused and nothing is changed. The installer keeps the agent's folder writable by administrators only, wherever it is installed. Its own scripts stay in `%ProgramFiles%\fivenines-agent`. Name a folder below ones that only administrators can change; below another one, automatic updates stay off. An update that does not name `INSTALLFOLDER`, an automatic one included, installs into the default folder. An uninstall leaves the folder there, empty. |
 | `SERVICEACCOUNT` | Use an existing **local** account instead of the MSI-managed one. Domain accounts must be pre-staged by the deployer. |
 | `SERVICEACCOUNTPASSWORD` | Required when `SERVICEACCOUNT` names an account the MSI did not create, so operator-managed credentials are never silently rotated, and on a domain controller whose account the MSI may not rotate (see [Domain controllers](#domain-controllers)). For an existing account it is checked first: a password that does not log the account on is refused. It cannot contain `"`, end with `\` or start with `-`. |
+| `SECRETSFILE` | Path of a file that holds the token on its first line and the service account's password after it (nothing after it when there is none), read instead of `TOKEN` and `SERVICEACCOUNTPASSWORD`. Let only SYSTEM and administrators read it, and delete it after the install. |
 
 `TOKEN` and `SERVICEACCOUNTPASSWORD` are declared in `MsiHiddenProperties`,
 and so is the custom-action data built from them, so neither lands in the
 installer log (`fivenines_setup.ps1` and `fivenines_update.ps1` always write a
-verbose one). Both are still briefly visible on the process command line, and
-so in process-creation auditing if your policy records command lines, and in
-your deployment tool's history -- acceptable for an enrollment-only secret,
-which the backend swaps for a per-host token on the agent's first sync; for a
-service account password, prefer the account the MSI manages itself.
+verbose one). Given as properties, both are briefly visible on the process
+command line, and so in process-creation auditing if your policy records
+command lines, and in your deployment tool's history -- acceptable for an
+enrollment-only secret, which the backend swaps for a per-host token on the
+agent's first sync; for a service account password, prefer the account the MSI
+manages itself, or `SECRETSFILE`, which the two scripts use.
 
 - **GPO**: assign the MSI per-machine (Computer Configuration -> Software
   Installation). Per-user assignment will not work; the service is machine-scoped.
@@ -1219,7 +1222,11 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    that failed here before is refused as well.
 2. It unpacks the release in its own directory under
    `/opt/fivenines/releases/` and runs its `--version` and `--check-imports`
-   as the `fivenines` account, before anything changes.
+   as the `fivenines` account, before anything changes. A server too busy to
+   run one of them within 2 minutes keeps its release (`refused` /
+   `check_timeout` in the status): the new one is not marked failed, and the
+   updater tries it again after an hour, then less and less often, down to
+   every 6 hours.
 3. It points `/opt/fivenines/fivenines_agent` at the new release (an atomic
    link swap) and restarts the agent: it stops it, rewrites the copy of a
    Proxmox VE node's Ceph configuration (see
@@ -1379,11 +1386,13 @@ rest:
    ran is refused, unless it ran here too and is still on disk. A release
    that failed here before is refused as well.
 2. Before anything changes, it extracts the MSI (`msiexec /a`), runs the
-   release's agent with `--version` and `--check-imports`, and asks the
-   release's account step what it would do with the service account. An
-   account whose password the operator manages (`SERVICEACCOUNTPASSWORD`)
-   cannot be updated unattended: the updater has no password to pass, and
-   leaves that host to `fivenines_update.ps1 -ServiceAccountPassword`.
+   release's agent with `--version` and `--check-imports` (a check cut after
+   2 minutes is `refused` / `check_timeout`, tried again later as on Linux),
+   and asks the release's account step what it would do with the service
+   account. An account whose password the operator manages
+   (`SERVICEACCOUNTPASSWORD`) cannot be updated unattended: the updater has
+   no password to pass, and leaves that host to
+   `fivenines_update.ps1 -ServiceAccountPassword`.
    Before each download and each install step it also checks that every
    disk it writes to (the system drive, `%ProgramData%` and
    `%ProgramFiles%\fivenines-agent`, where the MSI installs the agent) keeps
@@ -1836,6 +1845,10 @@ The agent works without sudo, but these features will be unavailable (this is al
   interface type (bridge / physical / virtual), link speed from
   `/sys/class/net/<if>/speed`, and bridge member count, so the dashboard can
   compute per-interface saturation (agent version **1.11.6+**)
+- The machine's own network interfaces, once a minute when the dashboard asks
+  for them: name, addresses (private and public), MAC, state, speed, MTU, and
+  which one carries the default route. Those of containers, pods and VMs are
+  only counted
 - Disk partition usage
 - Open file handles (kernel handle count on Windows)
 - Listening ports
@@ -1911,6 +1924,13 @@ The agent works without sudo, but these features will be unavailable (this is al
   date of its index (one `HEAD`, never a credential, 10 s each, at most 64
   repositories, following a redirect only to the same host over HTTPS). The
   same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off too.
+  Once the dashboard asks for that too, the agent keeps the installed list it
+  read in its configuration directory (`apk_events_state`) and sends what
+  changed since: each package installed, removed, upgraded or downgraded, with
+  its versions and when. The time is exact when apk 3's own log has the change;
+  otherwise it is given as between two reads. A package added and removed
+  between two reads is not seen. Nothing else of the log is sent, its command
+  lines least of all. Deleting the file starts the history again.
 - DNF state on Red Hat-like systems (RHEL 8+, Rocky, Alma, Oracle Linux,
   CentOS Stream, Fedora, Amazon Linux 2023; collected once the dashboard
   enables it): the repositories dnf is configured with and when each one's

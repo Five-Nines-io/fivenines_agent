@@ -1,9 +1,11 @@
 import os
 import re
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 from fivenines_agent.cache import TTLCache
-from fivenines_agent.debug import debug, log
+from fivenines_agent.debug import adopt_log_capture, current_log_capture, debug, log
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.subprocess_utils import get_clean_env, run_privileged
 from fivenines_agent.sudo_refusals import refusal_line
@@ -17,6 +19,16 @@ _cache = TTLCache()
 # on the single-threaded collection loop would stall it into the systemd
 # watchdog (90s) and a restart loop.
 _DATA_SUBPROCESS_TIMEOUT = 30
+
+# The arrays are read side by side, at most this many at once: N arrays that
+# do not answer cost the tick one timeout, not N.
+_MAX_READERS = 16
+
+# All the reads of a tick end within this, whatever the number of arrays that
+# do not answer: past _MAX_READERS, a read that starts late has what is left of
+# it. On the next tick an array whose mdadm is still blocked costs nothing
+# (`_stalled`), which leaves the time to those not reached.
+_ALL_READS_BUDGET = 40
 
 # mdadm version, cached for the process lifetime: it only changes on a package
 # upgrade (which restarts hosts/agents in practice), and fetching it was a
@@ -118,17 +130,32 @@ def _log_failure(device, failure, message):
     log(message, 'debug' if repeated else 'error')
 
 
-# The arrays this process has read, while /proc/mdstat keeps listing them:
-# the server holds them, so one of them is never left out later (a sudoers
-# rule removed, an sssd backend answering "a password is required" while it
-# is down, a node udev is recreating): that read fails the collection
-# instead. An array mdstat no longer lists is forgotten (the list no longer
-# names it either), so a new array reusing its name starts afresh. An agent
-# restarted meanwhile has forgotten them all (known limit).
-_read_arrays: set = set()
-# The arrays sudo refused to read in this collection: when sudo refused one
-# and none was read, the collection fails rather than ship [] (sudo
-# refusing everything is a policy backend down as often as no rule).
+# What an array /proc/mdstat lists says instead of its state when its
+# `mdadm --detail` failed: {"device", "read_error"}, nothing else. The server
+# keeps what it read last, the incident on it included, and the other arrays
+# report (before #421 one failed read made the whole collection null).
+READ_ERROR_TIMEOUT = "timeout"  # no answer in time (_DATA_SUBPROCESS_TIMEOUT)
+READ_ERROR_REFUSED = "refused"  # sudo refuses an array listed before
+READ_ERROR_FAILED = "failed"  # mdadm exited non-zero, or the node is gone
+READ_ERROR_UNPARSABLE = "unparsable"
+
+# The arrays this process has listed, read or with a read_error, while
+# /proc/mdstat keeps listing them: the server holds them, so one of them is
+# never left out later (a sudoers rule removed, an sssd backend answering "a
+# password is required" while it is down, a node udev is recreating): it is
+# listed with a read_error instead. An array mdstat no longer lists is
+# forgotten (the list no longer names it either), so a new array reusing its
+# name starts afresh. An agent restarted meanwhile has forgotten them all
+# (known limit).
+_listed_arrays: set = set()
+# The worker still blocked in an array's `sudo mdadm --detail` after its
+# timeout (run_privileged abandons it, bounded.py): while it lives, that array
+# reads timeout and no second mdadm is started on it.
+_stalled: dict = {}
+# The arrays left out of this collection because sudo refused them: when there
+# is one and no array was read, the collection fails rather than ship a list
+# without it (sudo refusing everything is a policy backend down as often as
+# no rule).
 _refused_arrays: set = set()
 
 
@@ -141,27 +168,53 @@ def _has_node(device):
     return True
 
 
-def get_raid_info(device):
-    """Get comprehensive RAID device information using mdadm.
+def _unreadable(device, read_error):
+    """The entry of an array whose read failed (see READ_ERROR_TIMEOUT)."""
+    _listed_arrays.add(device)
+    return {"device": device.split('/')[-1], "read_error": read_error}
 
-    None, the array left out of the list as before #329, when it is not this
-    host's to read: no /dev node (a container sees the host's /proc/mdstat,
-    not its devices), or sudo refused `mdadm --detail` on it (it never ran:
-    no sudoers rule names this array, e.g. one created after --with-sudoers
-    wrote exact entries under sudo-rs); the others keep reporting. Raises
-    instead for an array this process has read (`_read_arrays`: the server
-    holds it, and would delete it), and on any other failure (#329): see the
-    except clause below."""
+
+def get_raid_info(device, deadline=None):
+    """Get comprehensive RAID device information using mdadm, before
+    `deadline` (time.monotonic) when there is one.
+
+    An array whose read fails is {"device", "read_error"}: mdadm gave no
+    answer in time, exited non-zero, or answered what cannot be parsed.
+
+    None, the array left out of the list, when it is not this host's to
+    read: no /dev node (a container sees the host's /proc/mdstat, not its
+    devices), or sudo refused `mdadm --detail` on it (it never ran: no
+    sudoers rule names this array, e.g. one created after --with-sudoers
+    wrote exact entries under sudo-rs). One this process has listed
+    (`_listed_arrays`: the server holds it, and would delete it) carries a
+    read_error then. Any other failure (sudo cannot be started) raises, and
+    the collection fails."""
     if not _has_node(device):
-        if device in _read_arrays:
+        if device in _listed_arrays:
             _log_failure(
                 device,
                 ("no node",),
-                f"{device} was read but has no device node now; failing collection",
+                f"{device} was read but has no device node now; reported as not read",
             )
-            raise FileNotFoundError(device)
+            return _unreadable(device, READ_ERROR_FAILED)
         log(f"{device} is listed by /proc/mdstat but has no device node: not read", 'debug')
         return None
+    stalled = _stalled.get(device)
+    if stalled is not None:
+        if stalled.is_alive():
+            log(f"mdadm --detail is still blocked on {device}: not started again", 'debug')
+            return _unreadable(device, READ_ERROR_TIMEOUT)
+        del _stalled[device]
+    timeout = _DATA_SUBPROCESS_TIMEOUT
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            _log_failure(
+                device,
+                ("not reached",),
+                f"{device} was not reached in time, other arrays did not answer; reported as not read",
+            )
+            return _unreadable(device, READ_ERROR_TIMEOUT)
     try:
         raid_info = {
             "device": device.split('/')[-1],
@@ -203,7 +256,7 @@ def get_raid_info(device):
         detail_result = run_privileged(
             ["sudo", "-n", "mdadm", "--detail", device],
             capture_output=True, text=True, check=True,
-            timeout=_DATA_SUBPROCESS_TIMEOUT,
+            timeout=timeout,
             env=get_clean_env()
         )
 
@@ -294,54 +347,61 @@ def get_raid_info(device):
             raid_info["component_devices"] = _parse_device_table(device_table_lines)
 
         _last_failure.pop(device, None)
-        _read_arrays.add(device)
+        _listed_arrays.add(device)
         return raid_info
 
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        # A member disk in uninterruptible I/O, the state this collector
+        # exists to report.
+        worker = getattr(e, "worker", None)
+        if worker is not None:
+            _stalled[device] = worker
         _log_failure(
-            device, ("timeout",), f"mdadm --detail timed out for {device}; failing collection"
+            device,
+            ("timeout",),
+            f"mdadm --detail timed out for {device}; reported as not read",
         )
-        raise
-    except Exception as e:
-        stderr = getattr(e, "stderr", None) or ""
-        if isinstance(e, subprocess.CalledProcessError):
-            refused = refusal_line(e.returncode, stderr)
-            if refused is not None:
-                outcome = (
-                    "failing collection: it was read before"
-                    if device in _read_arrays
-                    else "not monitored"
-                )
-                _log_failure(
-                    device,
-                    ("refused", refused),
-                    f"sudo refused mdadm --detail {device} ({log_safe(refused)}):"
-                    f" {outcome}; re-run the installer with --with-sudoers to write"
-                    " a rule for it",
-                )
-                if device in _read_arrays:
-                    raise
-                _refused_arrays.add(device)
-                return None
-        # An array whose read fails -- a timeout (a member disk in
-        # uninterruptible I/O, the state this collector exists to report),
-        # mdadm (run by sudo) exiting non-zero, a count that does not
-        # parse -- fails the WHOLE collection rather than be left out of
-        # an otherwise-healthy list (#329): the server reads a list as every
-        # array the host has, so the array left out would be deleted and its
-        # raid_status incident resolved, exactly when its data matters (and
-        # with every array's read failing, [] deleted them all). The raise
-        # propagates out of the cache compute (nothing is cached) and
-        # surfaces as a collection failure (null payload), which the server
-        # reads as "keep every array"; the next tick retries. Same honesty
-        # contract as docker's COLLECT_DEADLINE. The log line quotes mdadm's
-        # last stderr line, which CalledProcessError does not show.
+        return _unreadable(device, READ_ERROR_TIMEOUT)
+    except subprocess.CalledProcessError as e:
+        stderr = e.stderr or ""
+        refused = refusal_line(e.returncode, stderr)
+        if refused is not None:
+            listed = device in _listed_arrays
+            outcome = "it was read before, reported as not read" if listed else "not monitored"
+            _log_failure(
+                device,
+                ("refused", refused),
+                f"sudo refused mdadm --detail {device} ({log_safe(refused)}):"
+                f" {outcome}; re-run the installer with --with-sudoers to write"
+                " a rule for it",
+            )
+            if listed:
+                return _unreadable(device, READ_ERROR_REFUSED)
+            _refused_arrays.add(device)
+            return None
+        # The log line quotes mdadm's last stderr line, which
+        # CalledProcessError does not show.
         said = stderr.strip().splitlines()
         detail = f": {log_safe(said[-1])}" if said else ""
         _log_failure(
             device,
-            (type(e).__name__, str(e), detail),
-            f"Error fetching RAID info for device {device}: {e}{detail}; failing collection",
+            ("failed", str(e), detail),
+            f"Error fetching RAID info for device {device}: {e}{detail}; reported as not read",
+        )
+        return _unreadable(device, READ_ERROR_FAILED)
+    except ValueError as e:
+        # A count that is no integer, or bytes that are no text.
+        _log_failure(
+            device,
+            ("unparsable", type(e).__name__, str(e)),
+            f"mdadm --detail {device} could not be parsed: {log_safe(str(e))}; reported as not read",
+        )
+        return _unreadable(device, READ_ERROR_UNPARSABLE)
+    except Exception as e:
+        _log_failure(
+            device,
+            (type(e).__name__, str(e)),
+            f"Error fetching RAID info for device {device}: {e}; failing collection",
         )
         raise
 
@@ -380,9 +440,18 @@ def _parse_device_table(table_lines):
 def raid_storage_health():
     """
     Collect health info for all RAID devices managed by mdadm.
-    Cached for 60 seconds.
+    Cached for 60 seconds, unless an array did not answer: a read that waited
+    for it ends late in its tick, and the next tick reads every array again.
+    A refusal answers at once, and each one asked again can mail root.
     """
-    return _cache.get_or_compute("health", 60, _compute_raid_storage_health)
+    return _cache.get_or_compute(
+        "health",
+        60,
+        _compute_raid_storage_health,
+        store_if=lambda data: all(
+            info.get("read_error") in (None, READ_ERROR_REFUSED) for info in data
+        ),
+    )
 
 
 def _compute_raid_storage_health():
@@ -398,20 +467,57 @@ def _compute_raid_storage_health():
         _forget_unlisted(devices)
         return []
 
-    mdadm_version = get_mdadm_version()
-
-    # Every array or none (#329): get_raid_info raises when a read fails, and
-    # is None only for an array that is not this host's to read (no device
-    # node, sudo refused the read) and that this process never read.
-    data = [info for info in map(get_raid_info, devices) if info is not None]
-    if not data and _refused_arrays:
+    # Every array the server holds, or none (#329): the list is every array
+    # the host has, and one left out of it is deleted, its incident resolved.
+    # get_raid_info is None only for an array that is not this host's to read
+    # (no device node, sudo refused the read) and that was never listed.
+    infos = _read_all(devices)
+    data = [info for info in infos if info is not None]
+    if _refused_arrays and not data:
         # Each refusal was logged above (at error once, then debug).
         log("sudo refused mdadm --detail and no array was read; failing collection", 'debug')
-        raise PermissionError("sudo refused every mdadm --detail")
-    for raid_info in data:
-        raid_info["mdadm_version"] = mdadm_version
+        raise PermissionError("sudo refused mdadm --detail and no array was read")
+    if any("read_error" in info for info in data):
+        # While an array of the host is not read, one left out may be one an
+        # earlier process read: it is listed as not read too, which the server
+        # keeps, and is left out again once every other array is read.
+        data = [
+            info
+            or {
+                "device": device.split('/')[-1],
+                "read_error": (
+                    READ_ERROR_REFUSED if device in _refused_arrays else READ_ERROR_FAILED
+                ),
+            }
+            for device, info in zip(devices, infos)
+        ]
+    read = [info for info in data if "read_error" not in info]
+    if read:
+        # Last, and only once an array was read: while sudo gives no answer
+        # this command would hold the tick for its own timeout too.
+        mdadm_version = get_mdadm_version()
+        for raid_info in read:
+            raid_info["mdadm_version"] = mdadm_version
     _forget_unlisted(devices)
     return data
+
+
+def _read_all(devices):
+    """get_raid_info of each device, in order, read side by side: an array
+    that does not answer does not hold back the others, and all of them
+    together hold the tick _ALL_READS_BUDGET at most. An exception of one of
+    them is raised once all have ended."""
+    if len(devices) == 1:
+        return [get_raid_info(devices[0])]
+    deadline = time.monotonic() + _ALL_READS_BUDGET
+    with ThreadPoolExecutor(
+        min(len(devices), _MAX_READERS),
+        "mdadm-detail",
+        # Their error lines reach this collector's telemetry.
+        initializer=adopt_log_capture,
+        initargs=(current_log_capture(),),
+    ) as readers:
+        return list(readers.map(lambda device: get_raid_info(device, deadline), devices))
 
 
 def _forget_unlisted(devices):
@@ -419,6 +525,6 @@ def _forget_unlisted(devices):
     longer lists: the list shipped no longer names them, so the server
     deletes them, and a new array reusing a name starts afresh. Never after
     a failed collection (null), when the server still holds them."""
-    _read_arrays.intersection_update(devices)
+    _listed_arrays.intersection_update(devices)
     for device in set(_last_failure) - set(devices):
         del _last_failure[device]

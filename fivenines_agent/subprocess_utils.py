@@ -208,7 +208,8 @@ def run_privileged(cmd: Sequence[Union[str, bytes]], timeout: float, **kwargs):
     When the deadline passes it raises subprocess.TimeoutExpired -- the same exception the caller would have seen
     from a bounded command, so every existing handler treats it correctly
     without a None check at ten call sites. The difference from a normal
-    timeout is only that the child is still out there.
+    timeout is only that the child is still out there; the exception then
+    carries the abandoned thread as `worker`.
     """
     kwargs.setdefault("env", clean_env_for(cmd))
 
@@ -232,7 +233,7 @@ def run_privileged(cmd: Sequence[Union[str, bytes]], timeout: float, **kwargs):
             timeout + _ABANDON_GRACE,
             name="run-privileged",
         )
-    except WorkerTimeout:
+    except WorkerTimeout as abandoned:
         # The command outlived its own timeout AND the interpreter's teardown,
         # which in practice means sudo is wedged and unkillable. Abandon it:
         # the worker is a daemon, so it dies with the process, and the caller
@@ -245,4 +246,7 @@ def run_privileged(cmd: Sequence[Union[str, bytes]], timeout: float, **kwargs):
             f"{timeout + _ABANDON_GRACE}s (unkillable sudo child)",
             "error",
         )
-        raise subprocess.TimeoutExpired(cmd, timeout + _ABANDON_GRACE) from None
+        expired = subprocess.TimeoutExpired(cmd, timeout + _ABANDON_GRACE)
+        # For a caller that must not start a second one behind it (raid_storage).
+        expired.worker = abandoned.worker  # type: ignore[attr-defined]  # diff-guard-ok: an attribute the standard class does not declare
+        raise expired from None

@@ -1,0 +1,1554 @@
+{
+  "description": "Shared network_interfaces contract fixture between fivenines-agent and fivenines-server (server issue #4569). Source of truth: fivenines-agent tests/fixtures/network_interfaces_contract_payload.json, asserted end to end by tests/test_network_interfaces.py::test_contract_fixture_round_trip: each scenario's 'sysfs' is built as a real /sys/class/net tree ('dirs' are entries whose presence counts, 'links' are symbolic links), 'addresses' and 'stats' are what psutil answers, 'routes' the interface index the kernel gives for a far address, 'sources' the source address Windows picks for it, 'vlan_ids' the kernel's answer for a VLAN; the collector must then send payload['network_interfaces']. The server ingests data['network_interfaces'] and ignores the inputs. Change the payload shape only in lockstep across both repos.",
+  "contract": {
+    "config_key": "network_interfaces: a top-level plain boolean. An older agent ignores it.",
+    "absent": "An older agent, or a round between two reads (one a minute at most): nothing is written.",
+    "null": "The read failed: nothing is written, what is stored stays.",
+    "a_list": "The full set, which replaces what is stored. Never empty.",
+    "null_field": "Unknown. default_route: null when the system could not be asked, [] when no family leaves through it. speed_bps: always null on a tunnel or a veth, whose driver makes one up.",
+    "type": [
+      "physical",
+      "bridge",
+      "bond",
+      "vlan",
+      "tunnel",
+      "virtual"
+    ],
+    "state": [
+      "up",
+      "down",
+      "off"
+    ],
+    "caps": "64 interfaces, 16 addresses each; the rest is counted in interfaces_left_out and addresses_left_out. Order, also without a cap: the default route's interfaces, then those with an address, then the rest; cards first in each of the three; then by name.",
+    "link_local": "An IPv6 one is never sent. An IPv4 one (169.254.0.0/16) is sent only on an interface that is up, where it says that DHCP did not answer. Neither is counted."
+  },
+  "scenarios": {
+    "vps": {
+      "description": "One card with a public IPv4 and IPv6; the loopback and the tunnels that kernel modules leave are not sent.",
+      "platform": "linux",
+      "sysfs": {
+        "lo": {
+          "attrs": {
+            "uevent": "IFINDEX=1\n",
+            "type": "772",
+            "ifindex": "1",
+            "iflink": "1",
+            "flags": "0x9",
+            "operstate": "unknown",
+            "address": "00:00:00:00:00:00",
+            "mtu": "65536"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "eth0": {
+          "attrs": {
+            "uevent": "IFINDEX=2\n",
+            "type": "1",
+            "ifindex": "2",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "-1"
+          },
+          "dirs": [
+            "device"
+          ],
+          "links": {}
+        },
+        "tunl0": {
+          "attrs": {
+            "uevent": "IFINDEX=3\n",
+            "type": "768",
+            "ifindex": "3",
+            "iflink": "0",
+            "flags": "0x80",
+            "operstate": "down",
+            "address": "",
+            "mtu": "1480"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "sit0": {
+          "attrs": {
+            "uevent": "IFINDEX=4\n",
+            "type": "776",
+            "ifindex": "4",
+            "iflink": "0",
+            "flags": "0x80",
+            "operstate": "down",
+            "address": "",
+            "mtu": "1480"
+          },
+          "dirs": [],
+          "links": {}
+        }
+      },
+      "addresses": {
+        "lo": [
+          [
+            "ipv4",
+            "127.0.0.1",
+            "255.0.0.0"
+          ],
+          [
+            "ipv6",
+            "::1",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+          ]
+        ],
+        "eth0": [
+          [
+            "ipv4",
+            "203.0.113.12",
+            "255.255.255.0"
+          ],
+          [
+            "ipv6",
+            "2001:db8:4::12",
+            "ffff:ffff:ffff:ffff::"
+          ],
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:1%eth0",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ]
+      },
+      "routes": {
+        "ipv4": 2,
+        "ipv6": 2
+      },
+      "vlan_ids": {},
+      "payload": {
+        "network_interfaces": {
+          "interfaces": [
+            {
+              "name": "eth0",
+              "type": "physical",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "203.0.113.12/24",
+                "2001:db8:4::12/64"
+              ],
+              "addresses_left_out": 0,
+              "default_route": [
+                "ipv4",
+                "ipv6"
+              ]
+            }
+          ],
+          "guests_left_out": 0,
+          "interfaces_left_out": 0
+        }
+      }
+    },
+    "proxmox_node": {
+      "description": "A Proxmox VE node: a card in the bridge that holds the address, a second bridge without an address, a card without a cable, a card switched off, WireGuard. VM 100 has the firewall on its card (tap, fwbr, fwpr, fwln), VM 101 has not, container 102 has its veth in the bridge: six interfaces of guests.",
+      "platform": "linux",
+      "sysfs": {
+        "lo": {
+          "attrs": {
+            "uevent": "IFINDEX=1\n",
+            "type": "772",
+            "ifindex": "1",
+            "iflink": "1",
+            "flags": "0x9",
+            "operstate": "unknown",
+            "address": "00:00:00:00:00:00",
+            "mtu": "65536"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "eno1": {
+          "attrs": {
+            "uevent": "IFINDEX=2\n",
+            "type": "1",
+            "ifindex": "2",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [
+            "device"
+          ],
+          "links": {
+            "master": "vmbr0"
+          }
+        },
+        "eno2": {
+          "attrs": {
+            "uevent": "IFINDEX=3\n",
+            "type": "1",
+            "ifindex": "3",
+            "iflink": "3",
+            "flags": "0x1003",
+            "operstate": "down",
+            "address": "bc:24:11:5e:20:02",
+            "mtu": "1500",
+            "speed": "-1"
+          },
+          "dirs": [
+            "device"
+          ],
+          "links": {}
+        },
+        "eno3": {
+          "attrs": {
+            "uevent": "IFINDEX=4\n",
+            "type": "1",
+            "ifindex": "4",
+            "iflink": "4",
+            "flags": "0x1002",
+            "operstate": "down",
+            "address": "bc:24:11:5e:20:03",
+            "mtu": "1500"
+          },
+          "dirs": [
+            "device"
+          ],
+          "links": {}
+        },
+        "vmbr0": {
+          "attrs": {
+            "uevent": "DEVTYPE=bridge\nIFINDEX=5\n",
+            "type": "1",
+            "ifindex": "5",
+            "iflink": "5",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [
+            "bridge"
+          ],
+          "links": {
+            "lower_eno1": "eno1",
+            "lower_fwpr100p0": "fwpr100p0",
+            "lower_tap101i0": "tap101i0",
+            "lower_veth102i0": "veth102i0"
+          }
+        },
+        "vmbr1": {
+          "attrs": {
+            "uevent": "DEVTYPE=bridge\nIFINDEX=6\n",
+            "type": "1",
+            "ifindex": "6",
+            "iflink": "6",
+            "flags": "0x1003",
+            "operstate": "down",
+            "address": "bc:24:11:5e:20:04",
+            "mtu": "1500"
+          },
+          "dirs": [
+            "bridge"
+          ],
+          "links": {}
+        },
+        "wg0": {
+          "attrs": {
+            "uevent": "DEVTYPE=wireguard\nIFINDEX=7\n",
+            "type": "65534",
+            "ifindex": "7",
+            "iflink": "7",
+            "flags": "0x91",
+            "operstate": "unknown",
+            "address": "",
+            "mtu": "1420"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "tap100i0": {
+          "attrs": {
+            "uevent": "IFINDEX=10\n",
+            "type": "1",
+            "ifindex": "10",
+            "iflink": "10",
+            "flags": "0x1103",
+            "operstate": "unknown",
+            "address": "fe:00:00:00:00:0a",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [
+            "tun_flags"
+          ],
+          "links": {
+            "master": "fwbr100i0"
+          }
+        },
+        "fwbr100i0": {
+          "attrs": {
+            "uevent": "DEVTYPE=bridge\nIFINDEX=11\n",
+            "type": "1",
+            "ifindex": "11",
+            "iflink": "11",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "fe:00:00:00:00:0b",
+            "mtu": "1500"
+          },
+          "dirs": [
+            "bridge"
+          ],
+          "links": {
+            "lower_tap100i0": "tap100i0",
+            "lower_fwln100i0": "fwln100i0"
+          }
+        },
+        "fwpr100p0": {
+          "attrs": {
+            "uevent": "IFINDEX=12\n",
+            "type": "1",
+            "ifindex": "12",
+            "iflink": "13",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "fe:00:00:00:00:0c",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [],
+          "links": {
+            "master": "vmbr0"
+          }
+        },
+        "fwln100i0": {
+          "attrs": {
+            "uevent": "IFINDEX=13\n",
+            "type": "1",
+            "ifindex": "13",
+            "iflink": "12",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "fe:00:00:00:00:0d",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [],
+          "links": {
+            "master": "fwbr100i0"
+          }
+        },
+        "tap101i0": {
+          "attrs": {
+            "uevent": "IFINDEX=14\n",
+            "type": "1",
+            "ifindex": "14",
+            "iflink": "14",
+            "flags": "0x1103",
+            "operstate": "unknown",
+            "address": "fe:00:00:00:00:0e",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [
+            "tun_flags"
+          ],
+          "links": {
+            "master": "vmbr0"
+          }
+        },
+        "veth102i0": {
+          "attrs": {
+            "uevent": "IFINDEX=15\n",
+            "type": "1",
+            "ifindex": "15",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "fe:00:00:00:00:0f",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [],
+          "links": {
+            "master": "vmbr0"
+          }
+        }
+      },
+      "addresses": {
+        "lo": [
+          [
+            "ipv4",
+            "127.0.0.1",
+            "255.0.0.0"
+          ],
+          [
+            "ipv6",
+            "::1",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+          ]
+        ],
+        "vmbr0": [
+          [
+            "ipv4",
+            "10.0.4.12",
+            "255.255.255.0"
+          ],
+          [
+            "ipv6",
+            "2001:db8:4::12",
+            "ffff:ffff:ffff:ffff::"
+          ],
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:1%vmbr0",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ],
+        "vmbr1": [
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:4%vmbr1",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ],
+        "wg0": [
+          [
+            "ipv4",
+            "10.8.0.1",
+            "255.255.255.0"
+          ]
+        ],
+        "eno1": [],
+        "tap101i0": [
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:14%tap101i0",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ]
+      },
+      "routes": {
+        "ipv4": 5,
+        "ipv6": 5
+      },
+      "vlan_ids": {},
+      "payload": {
+        "network_interfaces": {
+          "interfaces": [
+            {
+              "name": "vmbr0",
+              "type": "bridge",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": 10000000000,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "10.0.4.12/24",
+                "2001:db8:4::12/64"
+              ],
+              "addresses_left_out": 0,
+              "default_route": [
+                "ipv4",
+                "ipv6"
+              ]
+            },
+            {
+              "name": "wg0",
+              "type": "tunnel",
+              "state": "up",
+              "mac": null,
+              "mtu": 1420,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "10.8.0.1/24"
+              ],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "eno1",
+              "type": "physical",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": 10000000000,
+              "member_of": "vmbr0",
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "eno2",
+              "type": "physical",
+              "state": "down",
+              "mac": "bc:24:11:5e:20:02",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "eno3",
+              "type": "physical",
+              "state": "off",
+              "mac": "bc:24:11:5e:20:03",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "vmbr1",
+              "type": "bridge",
+              "state": "down",
+              "mac": "bc:24:11:5e:20:04",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [],
+              "addresses_left_out": 0,
+              "default_route": []
+            }
+          ],
+          "guests_left_out": 6,
+          "interfaces_left_out": 0
+        }
+      }
+    },
+    "bond_and_vlan": {
+      "description": "Two cards in a bond, a VLAN over the bond that holds the address.",
+      "platform": "linux",
+      "sysfs": {
+        "lo": {
+          "attrs": {
+            "uevent": "IFINDEX=1\n",
+            "type": "772",
+            "ifindex": "1",
+            "iflink": "1",
+            "flags": "0x9",
+            "operstate": "unknown",
+            "address": "00:00:00:00:00:00",
+            "mtu": "65536"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "eno1": {
+          "attrs": {
+            "uevent": "IFINDEX=2\n",
+            "type": "1",
+            "ifindex": "2",
+            "iflink": "2",
+            "flags": "0x1803",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [
+            "device",
+            "bonding_slave"
+          ],
+          "links": {
+            "master": "bond0"
+          }
+        },
+        "eno2": {
+          "attrs": {
+            "uevent": "IFINDEX=3\n",
+            "type": "1",
+            "ifindex": "3",
+            "iflink": "3",
+            "flags": "0x1803",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [
+            "device",
+            "bonding_slave"
+          ],
+          "links": {
+            "master": "bond0"
+          }
+        },
+        "bond0": {
+          "attrs": {
+            "uevent": "DEVTYPE=bond\nIFINDEX=4\n",
+            "type": "1",
+            "ifindex": "4",
+            "iflink": "4",
+            "flags": "0x1403",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "9000",
+            "speed": "20000"
+          },
+          "dirs": [
+            "bonding"
+          ],
+          "links": {
+            "lower_eno1": "eno1",
+            "lower_eno2": "eno2",
+            "upper_bond0.100": "bond0.100"
+          }
+        },
+        "bond0.100": {
+          "attrs": {
+            "uevent": "DEVTYPE=vlan\nIFINDEX=5\n",
+            "type": "1",
+            "ifindex": "5",
+            "iflink": "4",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "20000"
+          },
+          "dirs": [],
+          "links": {
+            "lower_bond0": "bond0"
+          }
+        }
+      },
+      "addresses": {
+        "lo": [
+          [
+            "ipv4",
+            "127.0.0.1",
+            "255.0.0.0"
+          ],
+          [
+            "ipv6",
+            "::1",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+          ]
+        ],
+        "bond0": [
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:1%bond0",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ],
+        "bond0.100": [
+          [
+            "ipv4",
+            "198.51.100.20",
+            "255.255.255.0"
+          ],
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:1%bond0.100",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ]
+      },
+      "routes": {
+        "ipv4": 5,
+        "ipv6": null
+      },
+      "vlan_ids": {
+        "bond0.100": 100
+      },
+      "payload": {
+        "network_interfaces": {
+          "interfaces": [
+            {
+              "name": "bond0.100",
+              "type": "vlan",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": 20000000000,
+              "member_of": null,
+              "vlan_id": 100,
+              "vlan_parent": "bond0",
+              "addresses": [
+                "198.51.100.20/24"
+              ],
+              "addresses_left_out": 0,
+              "default_route": [
+                "ipv4"
+              ]
+            },
+            {
+              "name": "eno1",
+              "type": "physical",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": 10000000000,
+              "member_of": "bond0",
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "eno2",
+              "type": "physical",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": 10000000000,
+              "member_of": "bond0",
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "bond0",
+              "type": "bond",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 9000,
+              "speed_bps": 20000000000,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [],
+              "addresses_left_out": 0,
+              "default_route": []
+            }
+          ],
+          "guests_left_out": 0,
+          "interfaces_left_out": 0
+        }
+      }
+    },
+    "docker_host": {
+      "description": "A Docker host: docker0 without a container (down), a network of its own with two containers.",
+      "platform": "linux",
+      "sysfs": {
+        "lo": {
+          "attrs": {
+            "uevent": "IFINDEX=1\n",
+            "type": "772",
+            "ifindex": "1",
+            "iflink": "1",
+            "flags": "0x9",
+            "operstate": "unknown",
+            "address": "00:00:00:00:00:00",
+            "mtu": "65536"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "eth0": {
+          "attrs": {
+            "uevent": "IFINDEX=2\n",
+            "type": "1",
+            "ifindex": "2",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "1000"
+          },
+          "dirs": [
+            "device"
+          ],
+          "links": {}
+        },
+        "docker0": {
+          "attrs": {
+            "uevent": "DEVTYPE=bridge\nIFINDEX=3\n",
+            "type": "1",
+            "ifindex": "3",
+            "iflink": "3",
+            "flags": "0x1003",
+            "operstate": "down",
+            "address": "02:42:0a:00:00:01",
+            "mtu": "1500"
+          },
+          "dirs": [
+            "bridge"
+          ],
+          "links": {}
+        },
+        "br-3f1c5a9d2b7e": {
+          "attrs": {
+            "uevent": "DEVTYPE=bridge\nIFINDEX=4\n",
+            "type": "1",
+            "ifindex": "4",
+            "iflink": "4",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "02:42:0a:00:00:02",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [
+            "bridge"
+          ],
+          "links": {
+            "lower_veth1a2b3c4": "veth1a2b3c4",
+            "lower_veth5d6e7f8": "veth5d6e7f8"
+          }
+        },
+        "veth1a2b3c4": {
+          "attrs": {
+            "uevent": "IFINDEX=6\n",
+            "type": "1",
+            "ifindex": "6",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "fe:00:00:00:00:06",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [],
+          "links": {
+            "master": "br-3f1c5a9d2b7e"
+          }
+        },
+        "veth5d6e7f8": {
+          "attrs": {
+            "uevent": "IFINDEX=8\n",
+            "type": "1",
+            "ifindex": "8",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "fe:00:00:00:00:08",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [],
+          "links": {
+            "master": "br-3f1c5a9d2b7e"
+          }
+        }
+      },
+      "addresses": {
+        "lo": [
+          [
+            "ipv4",
+            "127.0.0.1",
+            "255.0.0.0"
+          ],
+          [
+            "ipv6",
+            "::1",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+          ]
+        ],
+        "eth0": [
+          [
+            "ipv4",
+            "192.0.2.30",
+            "255.255.255.0"
+          ],
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:1%eth0",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ],
+        "docker0": [
+          [
+            "ipv4",
+            "172.17.0.1",
+            "255.255.0.0"
+          ]
+        ],
+        "br-3f1c5a9d2b7e": [
+          [
+            "ipv4",
+            "172.18.0.1",
+            "255.255.0.0"
+          ],
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:2%br-3f1c5a9d2b7e",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ],
+        "veth1a2b3c4": [
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:6%veth1a2b3c4",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ],
+        "veth5d6e7f8": [
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:8%veth5d6e7f8",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ]
+      },
+      "routes": {
+        "ipv4": 2,
+        "ipv6": null
+      },
+      "vlan_ids": {},
+      "payload": {
+        "network_interfaces": {
+          "interfaces": [
+            {
+              "name": "eth0",
+              "type": "physical",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": 1000000000,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "192.0.2.30/24"
+              ],
+              "addresses_left_out": 0,
+              "default_route": [
+                "ipv4"
+              ]
+            },
+            {
+              "name": "br-3f1c5a9d2b7e",
+              "type": "bridge",
+              "state": "up",
+              "mac": "02:42:0a:00:00:02",
+              "mtu": 1500,
+              "speed_bps": 10000000000,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "172.18.0.1/16"
+              ],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "docker0",
+              "type": "bridge",
+              "state": "down",
+              "mac": "02:42:0a:00:00:01",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "172.17.0.1/16"
+              ],
+              "addresses_left_out": 0,
+              "default_route": []
+            }
+          ],
+          "guests_left_out": 2,
+          "interfaces_left_out": 0
+        }
+      }
+    },
+    "kubernetes_node": {
+      "description": "A Kubernetes node: flannel, the CNI's bridge with one pod, one Calico pod, and kube-ipvs0, which carries every Service address of the cluster: 16 are sent, 4 are counted.",
+      "platform": "linux",
+      "sysfs": {
+        "lo": {
+          "attrs": {
+            "uevent": "IFINDEX=1\n",
+            "type": "772",
+            "ifindex": "1",
+            "iflink": "1",
+            "flags": "0x9",
+            "operstate": "unknown",
+            "address": "00:00:00:00:00:00",
+            "mtu": "65536"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "eth0": {
+          "attrs": {
+            "uevent": "IFINDEX=2\n",
+            "type": "1",
+            "ifindex": "2",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "-1"
+          },
+          "dirs": [
+            "device"
+          ],
+          "links": {}
+        },
+        "kube-ipvs0": {
+          "attrs": {
+            "uevent": "IFINDEX=3\n",
+            "type": "1",
+            "ifindex": "3",
+            "iflink": "3",
+            "flags": "0x82",
+            "operstate": "down",
+            "address": "0a:00:00:00:00:03",
+            "mtu": "1500"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "flannel.1": {
+          "attrs": {
+            "uevent": "DEVTYPE=vxlan\nIFINDEX=4\n",
+            "type": "1",
+            "ifindex": "4",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "unknown",
+            "address": "0a:00:00:00:00:04",
+            "mtu": "1450"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "cni0": {
+          "attrs": {
+            "uevent": "DEVTYPE=bridge\nIFINDEX=5\n",
+            "type": "1",
+            "ifindex": "5",
+            "iflink": "5",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "0a:00:00:00:00:05",
+            "mtu": "1450",
+            "speed": "10000"
+          },
+          "dirs": [
+            "bridge"
+          ],
+          "links": {
+            "lower_vethabcdef01": "vethabcdef01"
+          }
+        },
+        "vethabcdef01": {
+          "attrs": {
+            "uevent": "IFINDEX=6\n",
+            "type": "1",
+            "ifindex": "6",
+            "iflink": "2",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "fe:00:00:00:00:06",
+            "mtu": "1450",
+            "speed": "10000"
+          },
+          "dirs": [],
+          "links": {
+            "master": "cni0"
+          }
+        },
+        "cali12f8a0b3c4d": {
+          "attrs": {
+            "uevent": "IFINDEX=7\n",
+            "type": "1",
+            "ifindex": "7",
+            "iflink": "3",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "fe:00:00:00:00:07",
+            "mtu": "1450",
+            "speed": "10000"
+          },
+          "dirs": [],
+          "links": {}
+        }
+      },
+      "addresses": {
+        "lo": [
+          [
+            "ipv4",
+            "127.0.0.1",
+            "255.0.0.0"
+          ],
+          [
+            "ipv6",
+            "::1",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+          ]
+        ],
+        "eth0": [
+          [
+            "ipv4",
+            "10.0.8.21",
+            "255.255.255.0"
+          ]
+        ],
+        "kube-ipvs0": [
+          [
+            "ipv4",
+            "10.96.0.1",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.2",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.3",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.4",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.5",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.6",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.7",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.8",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.9",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.10",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.11",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.12",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.13",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.14",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.15",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.16",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.17",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.18",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.19",
+            "255.255.255.255"
+          ],
+          [
+            "ipv4",
+            "10.96.0.20",
+            "255.255.255.255"
+          ]
+        ],
+        "flannel.1": [
+          [
+            "ipv4",
+            "10.244.1.0",
+            "255.255.255.255"
+          ],
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:4%flannel.1",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ],
+        "cni0": [
+          [
+            "ipv4",
+            "10.244.1.1",
+            "255.255.255.0"
+          ]
+        ],
+        "vethabcdef01": [
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:6%vethabcdef01",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ],
+        "cali12f8a0b3c4d": [
+          [
+            "ipv6",
+            "fe80::ecee:eeff:feee:eeee%cali12f8a0b3c4d",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ]
+      },
+      "routes": {
+        "ipv4": 2,
+        "ipv6": null
+      },
+      "vlan_ids": {},
+      "payload": {
+        "network_interfaces": {
+          "interfaces": [
+            {
+              "name": "eth0",
+              "type": "physical",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "10.0.8.21/24"
+              ],
+              "addresses_left_out": 0,
+              "default_route": [
+                "ipv4"
+              ]
+            },
+            {
+              "name": "cni0",
+              "type": "bridge",
+              "state": "up",
+              "mac": "0a:00:00:00:00:05",
+              "mtu": 1450,
+              "speed_bps": 10000000000,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "10.244.1.1/24"
+              ],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "flannel.1",
+              "type": "tunnel",
+              "state": "up",
+              "mac": "0a:00:00:00:00:04",
+              "mtu": 1450,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "10.244.1.0/32"
+              ],
+              "addresses_left_out": 0,
+              "default_route": []
+            },
+            {
+              "name": "kube-ipvs0",
+              "type": "virtual",
+              "state": "off",
+              "mac": "0a:00:00:00:00:03",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "10.96.0.1/32",
+                "10.96.0.2/32",
+                "10.96.0.3/32",
+                "10.96.0.4/32",
+                "10.96.0.5/32",
+                "10.96.0.6/32",
+                "10.96.0.7/32",
+                "10.96.0.8/32",
+                "10.96.0.9/32",
+                "10.96.0.10/32",
+                "10.96.0.11/32",
+                "10.96.0.12/32",
+                "10.96.0.13/32",
+                "10.96.0.14/32",
+                "10.96.0.15/32",
+                "10.96.0.16/32"
+              ],
+              "addresses_left_out": 4,
+              "default_route": []
+            }
+          ],
+          "guests_left_out": 2,
+          "interfaces_left_out": 0
+        }
+      }
+    },
+    "lxc_container": {
+      "description": "Inside an LXC container: its own eth0 is a veth, and is sent.",
+      "platform": "linux",
+      "sysfs": {
+        "lo": {
+          "attrs": {
+            "uevent": "IFINDEX=1\n",
+            "type": "772",
+            "ifindex": "1",
+            "iflink": "1",
+            "flags": "0x9",
+            "operstate": "unknown",
+            "address": "00:00:00:00:00:00",
+            "mtu": "65536"
+          },
+          "dirs": [],
+          "links": {}
+        },
+        "eth0": {
+          "attrs": {
+            "uevent": "IFINDEX=2\n",
+            "type": "1",
+            "ifindex": "2",
+            "iflink": "15",
+            "flags": "0x1003",
+            "operstate": "up",
+            "address": "bc:24:11:5e:20:01",
+            "mtu": "1500",
+            "speed": "10000"
+          },
+          "dirs": [],
+          "links": {}
+        }
+      },
+      "addresses": {
+        "lo": [
+          [
+            "ipv4",
+            "127.0.0.1",
+            "255.0.0.0"
+          ],
+          [
+            "ipv6",
+            "::1",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+          ]
+        ],
+        "eth0": [
+          [
+            "ipv4",
+            "10.0.4.40",
+            "255.255.255.0"
+          ],
+          [
+            "ipv6",
+            "fe80::5054:ff:fe00:1%eth0",
+            "ffff:ffff:ffff:ffff::"
+          ]
+        ]
+      },
+      "routes": {
+        "ipv4": 2,
+        "ipv6": null
+      },
+      "vlan_ids": {},
+      "payload": {
+        "network_interfaces": {
+          "interfaces": [
+            {
+              "name": "eth0",
+              "type": "virtual",
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "10.0.4.40/24"
+              ],
+              "addresses_left_out": 0,
+              "default_route": [
+                "ipv4"
+              ]
+            }
+          ],
+          "guests_left_out": 0,
+          "interfaces_left_out": 0
+        }
+      }
+    },
+    "windows_server": {
+      "description": "Windows: the kind of an interface, its bridge or team and its VLAN are not known, nor the prefix of an IPv6 address, which comes with the number of its interface. The adapter without a cable has given itself a 169.254 address, which is not sent.",
+      "platform": "windows",
+      "stats": {
+        "Ethernet": {
+          "isup": true,
+          "speed": 1000,
+          "mtu": 1500
+        },
+        "Ethernet 2": {
+          "isup": false,
+          "speed": 0,
+          "mtu": 1500
+        },
+        "Loopback Pseudo-Interface 1": {
+          "isup": true,
+          "speed": 1073,
+          "mtu": 4294967295
+        }
+      },
+      "addresses": {
+        "Ethernet": [
+          [
+            "mac",
+            "BC-24-11-5E-20-01",
+            null
+          ],
+          [
+            "ipv4",
+            "192.0.2.50",
+            "255.255.255.0"
+          ],
+          [
+            "ipv6",
+            "2001:db8:4::50%12",
+            null
+          ],
+          [
+            "ipv6",
+            "fe80::1c2d:3e4f:5a6b:7c8d",
+            null
+          ]
+        ],
+        "Ethernet 2": [
+          [
+            "mac",
+            "BC-24-11-5E-20-02",
+            null
+          ],
+          [
+            "ipv4",
+            "169.254.77.3",
+            "255.255.0.0"
+          ]
+        ],
+        "Loopback Pseudo-Interface 1": [
+          [
+            "ipv4",
+            "127.0.0.1",
+            "255.0.0.0"
+          ],
+          [
+            "ipv6",
+            "::1",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+          ]
+        ]
+      },
+      "sources": {
+        "ipv4": "192.0.2.50",
+        "ipv6": "2001:db8:4::50"
+      },
+      "payload": {
+        "network_interfaces": {
+          "interfaces": [
+            {
+              "name": "Ethernet",
+              "type": null,
+              "state": "up",
+              "mac": "bc:24:11:5e:20:01",
+              "mtu": 1500,
+              "speed_bps": 1000000000,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [
+                "192.0.2.50/24",
+                "2001:db8:4::50"
+              ],
+              "addresses_left_out": 0,
+              "default_route": [
+                "ipv4",
+                "ipv6"
+              ]
+            },
+            {
+              "name": "Ethernet 2",
+              "type": null,
+              "state": "down",
+              "mac": "bc:24:11:5e:20:02",
+              "mtu": 1500,
+              "speed_bps": null,
+              "member_of": null,
+              "vlan_id": null,
+              "vlan_parent": null,
+              "addresses": [],
+              "addresses_left_out": 0,
+              "default_route": []
+            }
+          ],
+          "guests_left_out": 0,
+          "interfaces_left_out": 0
+        }
+      }
+    }
+  }
+}

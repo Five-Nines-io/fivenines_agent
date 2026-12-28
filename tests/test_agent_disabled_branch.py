@@ -9,7 +9,7 @@ twice.
 """
 
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -86,3 +86,24 @@ def test_no_queued_poll_before_first_successful_fetch(mock_dr):
     agent = make_agent(config)
     run_one_tick(agent, config)
     assert queued_get_config_calls(agent.queue) == []
+
+
+@patch("fivenines_agent.agent.log")
+@patch("fivenines_agent.agent.dry_run", return_value=False)
+def test_a_disabled_host_forgets_its_network_devices(mock_dr, log):
+    """Value: protects=a host switched off drops the state of its device
+    polls, so an answer still on its way is not read as fresh once it is back;
+    a failure to do so changes nothing else of the pass; fails_when=the
+    disabled pass leaves the polls as they are, or ends the loop; why_new=no
+    pass of a disabled host reached the SNMP collector; seam=snmp's
+    forget_targets, whose effect tests/test_snmp.py holds; no_claim=a poll
+    already sent to a device."""
+    config = {"enabled": False, "snmp_targets": [{"device_id": "dev-a"}]}
+    agent = make_agent(config)
+    with patch(
+        "fivenines_agent.snmp.forget_targets", side_effect=RuntimeError("boom")
+    ) as forget:
+        run_one_tick(agent, config)
+    forget.assert_called_once_with()
+    assert log.call_args_list.count(call("SNMP state reset failed: boom", "error")) == 1
+    assert len(queued_get_config_calls(agent.queue)) == 1
