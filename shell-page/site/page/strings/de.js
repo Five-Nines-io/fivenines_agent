@@ -21,6 +21,7 @@ export default {
       device: 'Dieses Gerät',
       deviceHint: 'Damit Sie wissen, welchen Schlüssel Sie widerrufen, wenn Sie es verlieren.',
       act: 'Schlüssel erstellen',
+      notMade: ['Hier ist kein Schlüssel angekommen', 'In Fivenines wurde nichts gespeichert. Sie können es gleich noch einmal versuchen. Hat Ihr Gerät trotzdem einen Passkey gespeichert, löschen Sie ihn: Er öffnet nichts.'],
       then: 'Ihr Browser fragt dann nach Ihrem Fingerabdruck, Ihrem Gesicht oder Ihrer PIN.'
     },
     rename: {
@@ -36,6 +37,7 @@ export default {
       lead: 'Zuerst Ihr Passkey: Er beweist, dass der Schlüssel im Befehl Ihnen gehört.',
       account: 'Konto auf den Maschinen',
       act: 'Meinen Befehl anzeigen',
+      notSigned: ['Ihr Schlüssel hat nicht signiert', 'Es gibt noch keinen Befehl zu zeigen. Sie können es gleich noch einmal versuchen. Ihr Passwortmanager muss auf diesem Gerät aktuell sein: Eine alte Version zeigt den Eintrag ohne den Passkey.'],
       none: 'Dieses Gerät hat noch keinen Schlüssel?',
       create: 'Schlüssel erstellen'
     },
@@ -115,7 +117,8 @@ export default {
     act: (name) => name ? `Signieren und Shell auf ${name} öffnen` : 'Signieren und Shell öffnen',
     waits: (name) => [`${name ?? 'Die Maschine'} wartet noch `, ' auf Ihre Signatur.'],
     notRight: 'Nicht die richtige?',
-    nothingSigned: { title: 'Es wurde nichts signiert', text: 'Sie haben das Fenster des Browsers geschlossen, oder dieses Gerät hat Ihren Schlüssel nicht.' },
+    notSigned: ['Ihr Schlüssel hat nicht signiert', 'Es ist noch nichts geöffnet. Sie können es gleich noch einmal versuchen. Ihr Passwortmanager muss auf diesem Gerät aktuell sein: Eine alte Version zeigt den Eintrag ohne den Passkey.'],
+    notAllowed: (name, user) => [`Dieser Schlüssel ist auf ${name ?? 'dieser Maschine'} nicht zugelassen`, `Er gehört dort nicht zu den Schlüsseln von ${user}. Versuchen Sie es mit einem anderen, oder erstellen Sie einen Schlüssel in Fivenines: root fügt ihn mit dem Befehl hinzu, den Sie dann erhalten.`],
     stop: 'Halt',
     changed: {
       title: (name) => `Das ist vielleicht nicht ${name}`,

@@ -34,6 +34,8 @@ for (const engine of ENGINES) {
       return page
     }
     const title = (page) => page.textContent('h1')
+    // What is said of a passkey that did not answer: two sentences, and the technical name.
+    const said = (page) => page.$$eval('.said :is(b, span, code)', (all) => all.map(({ textContent }) => textContent))
     const waitTitle = (page, text) => page.waitForFunction((text) => document.querySelector('h1')?.textContent === text, text)
     const asked = async (page, count = 1) => {
       for (const from = Date.now(); browser.host.app.asked.length < count;) {
@@ -204,18 +206,22 @@ for (const engine of ENGINES) {
 
     test('the passkey asked for is ES256, verified, for this site, and never takes the place of another', async () => {
       const page = await open('new', NEW, { fault: 'closed' })
-      for (let time = 1; time <= 2; time++) {
-        await page.click('[type=submit]')
+      for (const [time, device] of [[1, ' Work laptop '], [2, '']]) {
+        await page.fill('[name=device]', device)
+        await page.click('.button.primary')
         await page.waitForFunction((time) => passkeyAsked.length === time && !document.querySelector('[data-busy]'), time)
       }
-      const [first, second] = await page.evaluate(() => passkeyAsked.map(({ rp, user, challenge, ...rest }) => ({ rp: rp.id, user: [...user.id], challenge: [...challenge], name: user.name, ...rest })))
-      assert.deepEqual([first.rp, first.name, first.pubKeyCredParams, first.authenticatorSelection, first.attestation],
-        ['shell.fivenines.io', 'marc@lark.example', [{ type: 'public-key', alg: -7 }], { residentKey: 'preferred', userVerification: 'required' }, 'none'])
+      const [first, second] = await page.evaluate(() => passkeyAsked.map(({ rp, user, challenge, ...rest }) => ({ rp: rp.id, user: [...user.id], challenge: [...challenge], name: user.name, display: user.displayName, ...rest })))
+      // The device first: a password manager cuts a long name at its end.
+      assert.deepEqual([first, second].map(({ name, display }) => [name, display]), ['Work laptop, marc@lark.example', 'marc@lark.example'].map((name) => [name, name]))
+      assert.deepEqual([first.rp, first.pubKeyCredParams, first.authenticatorSelection, first.attestation],
+        ['shell.fivenines.io', [{ type: 'public-key', alg: -7 }], { residentKey: 'preferred', userVerification: 'required' }, 'none'])
       assert.equal(first.user.length, 32)
       assert.notDeepEqual(first.user, second.user)
       assert.notDeepEqual(first.challenge, second.challenge)
-      // The window closed: the same screen, and the button works again.
+      // The window closed: the same screen, which says so, and the button works again.
       assert.equal(await title(page), 'Create your key')
+      assert.deepEqual(await said(page), ['No key reached this page', 'Nothing was saved in Fivenines. You can try again now. If a passkey was saved on your device all the same, delete it: it opens nothing.', 'NotAllowedError'])
       assert.equal(browser.host.app.asked.length, 0)
       assert.equal(await page.evaluate(() => document.activeElement.type), 'submit', 'the keyboard lost its place')
       await page.context().close()
@@ -237,14 +243,35 @@ for (const engine of ENGINES) {
       await page.context().close()
     })
 
+    test('a key made is read in whatever shape it comes, and one that did not come is said', async () => {
+      const views = await open('new', NEW, { fault: 'views' })
+      const sent = await makeKey(views, ({ credential }) => ['saved', { credential, locale: 'en' }])
+      await waitTitle(views, 'Your key is ready')
+      assert.match(sent.key, /^B[A-Za-z0-9_-]{86}$/)
+      await views.context().close()
+
+      const page = await open('new', NEW, { fault: 'failed' })
+      await page.fill('[name=device]', 'ThinkPad')
+      for (const [fault, name] of [['failed', 'UnknownError'], ['empty', 'UnreadableAnswer'], ['unreadable', 'UnreadableAnswer']]) {
+        await page.evaluate((fault) => { globalThis.passkeyFault = fault }, fault)
+        await page.click('.button.primary')
+        await page.waitForSelector(`.said code:text-is("${name}")`)
+        assert.deepEqual([await title(page), browser.host.app.asked.length], ['Create your key', 0], fault)
+      }
+      await page.evaluate(() => { globalThis.passkeyFault = 'text' })
+      await page.click('.said button:text-is("Try again")')
+      assert.equal((await asked(page)).device, 'ThinkPad')
+      await page.context().close()
+    })
+
     test('a passkey that cannot serve is said, and what was typed is still there', async () => {
-      for (const fault of ['algorithm', 'unverified', 'absent']) {
+      for (const [fault, name] of Object.entries({ algorithm: 'UnusableKey', unverified: 'UnusableKey', absent: 'NoPasskeys' })) {
         const page = await open('new', NEW, { fault })
         await page.fill('[name=device]', 'ThinkPad')
         await page.fill('[name=label]', 'marc-d')
         await page.click('[type=submit]')
         await waitTitle(page, 'This passkey cannot be used')
-        assert.equal(browser.host.app.asked.length, 0)
+        assert.deepEqual([browser.host.app.asked.length, await page.textContent('.body code')], [0, name])
         await page.click('.button')
         await waitTitle(page, 'Create your key')
         assert.deepEqual([await page.inputValue('[name=label]'), await page.inputValue('[name=device]')], ['marc-d', 'ThinkPad'])
@@ -458,18 +485,35 @@ for (const engine of ENGINES) {
       await show({ key: Buffer.from([4, ...Array(64).fill(1)]).toString('base64url') })
       await waitTitle(page, 'This key is not yours')
 
-      // The window closed: the same card. A browser that cannot ask: it says so.
+      // The window closed, or an answer that says nothing: the same card, which says so. A browser
+      // that cannot ask: another one.
       await show()
       await waitTitle(page, 'Your key is ready')
+      await page.evaluate((credential) => {
+        const kept = JSON.parse(localStorage.getItem('test:passkeys'))
+        localStorage.setItem('test:passkeys', JSON.stringify({ ...kept, BBBB: kept[credential] }))
+      }, credential)
       await page.context().addInitScript(() => { globalThis.passkeyFault = 'closed' })
       await page.context().addInitScript(softPasskey)
       await show()
       await page.waitForFunction(() => passkeyAsked.length === 1 && !document.querySelector('[data-busy]'))
       assert.equal(await title(page), 'Show your command')
+      const silent = ['Your key did not sign', 'There is no command to show yet. You can try again now. Your password manager must be up to date on this device: an old version shows the entry without the passkey.']
+      assert.deepEqual(await said(page), [...silent, 'NotAllowedError'])
+      await page.evaluate(() => { globalThis.passkeyFault = 'unreadable' })
+      await page.click('.said button:text-is("Try again")')
+      await page.waitForSelector('.said code:text-is("UnreadableAnswer")')
+      assert.deepEqual([await title(page), await said(page)], ['Show your command', [...silent, 'UnreadableAnswer']])
+      // Another passkey of the person's answered: theirs, and not the one asked for.
+      await page.evaluate(() => { globalThis.passkeyFault = 'other' })
+      await page.click('.said button')
+      await page.waitForSelector('.said code:text-is("KeyNotAsked")')
+      assert.deepEqual([await title(page), await said(page)], ['Show your command', [...silent, 'KeyNotAsked']])
       await page.evaluate(() => Object.defineProperty(navigator, 'credentials', { configurable: true, value: undefined }))
-      await page.click('[type=submit]')
+      await page.click('.button.primary')
       await waitTitle(page, 'This passkey cannot be used')
       assert.equal(await page.getAttribute('.button', 'href'), 'https://app.fivenines.io/shell/keys')
+      assert.equal(await page.textContent('.body code'), 'NoPasskeys')
       await page.context().close()
     })
 
