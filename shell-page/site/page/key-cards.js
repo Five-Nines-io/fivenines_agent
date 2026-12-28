@@ -1,9 +1,10 @@
 import { h } from './dom.js'
 import { facts, field, form, linkButton, showCard, submitButton } from './card.js'
 import { HOME, KEYS, keyCreated } from './addresses.js'
-import { createKey, holdsKey, isClosed, keepKey, keptKey } from './keys.js'
+import { cannotServe, createKey, holdsKey, keepKey, keptKey } from './keys.js'
 import { isLabel } from './link.js'
 import { showCommand } from './command-card.js'
+import { errorName, unsignedPlace } from './unsigned.js'
 
 const LABEL_MOST = 24
 const DEVICE_MOST = 60 // the app's
@@ -20,10 +21,10 @@ const leave = (address) => {
 }
 
 const expired = (t) => end(t, t.key.expired, t.back, HOME)
-const unusable = (t, href, act) => {
+const unusable = (t, href, act, error) => {
   const button = linkButton(t.tryAgain, href, { primary: true })
   if (act) button.addEventListener('click', (event) => { event.preventDefault(); act() })
-  card(t, t.key.unusable, { body: [button] })
+  card(t, t.key.unusable, { body: [button, error && h('p', { class: 'note centered' }, errorName(error))] })
 }
 
 // Once sent with a key, a name stays: the app may have kept it, however late its answer. It is
@@ -42,21 +43,25 @@ const create = (t, link, signal) => {
   const label = field({ name: 'label', label: words.label, value: link.label, most: LABEL_MOST, hint: account(t, link.label), plain: true })
   const device = field({ name: 'device', label: words.device, value: link.device, most: DEVICE_MOST, hint: words.deviceHint })
   label.input.addEventListener('input', () => label.hint(account(t, label.input.value)))
+  const unsigned = unsignedPlace(t)
   let made // once: a second try sends the same passkey
 
   card(t, words, {
     body: form(async () => {
       const typed = { label: label.input.value.trim(), device: device.input.value.trim() }
       if (!isLabel(typed.label)) { label.fault(t.key.rename.invalid); return label.input.focus() }
+      unsigned.clear()
       try {
-        made ??= await createKey(email, signal)
+        made ??= await createKey({ device: typed.device, email }, signal)
       } catch (error) {
-        return signal.aborted || isClosed(error) ? undefined : unusable(t, KEYS, () => create(t, { ...link, ...typed }, signal))
+        if (signal.aborted) return
+        return cannotServe(error) ? unusable(t, KEYS, () => create(t, { ...link, ...typed }, signal), error) : unsigned.say(error, words.notMade)
       }
       if (signal.aborted) return
       keepKey({ ...made, ...typed, machine })
       return send(label, keyCreated({ state, ...made, ...typed }))
     },
+    unsigned.element,
     facts([[words.person, email], [words.organization, organization]]),
     label.element,
     device.element,
@@ -118,18 +123,21 @@ const show = (t, link, signal) => {
   const words = t.key.show
   const kept = keptKey(link.credential)
   const ours = kept?.key === link.key ? kept : link
+  const unsigned = unsignedPlace(t)
   card(t, words, {
     body: form(async () => {
       let theirs
+      unsigned.clear()
       try {
         theirs = await holdsKey(link, signal)
       } catch (error) {
-        return signal.aborted || isClosed(error) ? undefined : unusable(t, KEYS)
+        if (signal.aborted) return
+        return cannotServe(error) ? unusable(t, KEYS, null, error) : unsigned.say(error, words.notSigned)
       }
       if (signal.aborted) return
       if (theirs) showCommand(t, { ...ours, machine: link.machine })
       else end(t, t.key.notYours, t.key.seeKeys, KEYS)
-    }, facts([[words.account, `shell-${ours.label}`]]), submitButton(words.act, { iconName: 'key' })),
+    }, unsigned.element, facts([[words.account, `shell-${ours.label}`]]), submitButton(words.act, { iconName: 'key' })),
     foot: [[words.none, ' ', h('a', { href: KEYS }, words.create)]]
   })
 }

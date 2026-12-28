@@ -21,6 +21,7 @@ export default {
       device: 'Cet appareil',
       deviceHint: 'Pour savoir quelle clé révoquer si vous le perdez.',
       act: 'Créer la clé',
+      notMade: ["Aucune clé n'est arrivée ici", "Rien n'a été enregistré dans Fivenines. Vous pouvez réessayer tout de suite. Si votre appareil a quand même enregistré une clé d'accès, supprimez-la : elle n'ouvre rien."],
       then: 'Votre navigateur demande ensuite votre empreinte, votre visage ou votre code PIN.'
     },
     rename: {
@@ -36,6 +37,7 @@ export default {
       lead: "Votre clé d'accès d'abord : elle prouve que la clé de la commande est la vôtre.",
       account: 'Compte sur les machines',
       act: 'Afficher ma commande',
+      notSigned: ["Votre clé n'a pas signé", "Il n'y a pas encore de commande à montrer. Vous pouvez réessayer tout de suite. Votre gestionnaire de mots de passe doit être à jour sur cet appareil : une ancienne version montre l'entrée sans la clé d'accès."],
       none: "Cet appareil n'a pas encore de clé ?",
       create: 'En créer une'
     },
@@ -115,7 +117,8 @@ export default {
     act: (name) => name ? `Signer et ouvrir un shell sur ${name}` : 'Signer et ouvrir le shell',
     waits: (name) => [`${name ?? 'La machine'} attend votre signature encore `, '.'],
     notRight: "Ce n'est pas la bonne ?",
-    nothingSigned: { title: "Rien n'a été signé", text: "Vous avez fermé la fenêtre du navigateur, ou cet appareil n'a pas votre clé." },
+    notSigned: ["Votre clé n'a pas signé", "Rien n'est encore ouvert. Vous pouvez réessayer tout de suite. Votre gestionnaire de mots de passe doit être à jour sur cet appareil : une ancienne version montre l'entrée sans la clé d'accès."],
+    notAllowed: (name, user) => [`Cette clé n'est pas autorisée sur ${name ?? 'cette machine'}`, `Elle ne fait pas partie des clés de ${user} là-bas. Réessayez avec une autre, ou créez une clé dans Fivenines : root l'ajoute avec la commande que vous obtenez alors.`],
     stop: 'Attention',
     changed: {
       title: (name) => `Ce n'est peut-être pas ${name}`,
