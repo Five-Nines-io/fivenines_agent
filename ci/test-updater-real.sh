@@ -474,8 +474,48 @@ check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"resu
 check "the agent reports 9.0.1" "wait_for 60 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 check "the agent removed its request" "wait_for 60 '[ ! -e /etc/fivenines_agent/update_request ]'"
 check "high-water 9.0.1" "[ \"\$(status_of high_water)\" = 9.0.1 ]"
+check "9.0.1 brings the remote shell's units, and the updater installs none" \
+    "[ -s \"\$(dirname \"\$(readlink /opt/fivenines/fivenines_agent)\")/shell/fivenines-shell.socket\" ] && [ -s \"\$(dirname \"\$(readlink /opt/fivenines/fivenines_agent)\")/shell/fivenines-shell@.service\" ] && ! ls /etc/systemd/system /etc/init.d 2> /dev/null | grep -q fivenines-shell"
 check "the switch wrote the Proxmox VE Ceph copy, the account's" \
     "[ \"\$(pve_copy)\" = '10.10.10.11 10.10.10.12 10.10.10.13' ] && [ \"\$(stat -c '%U %a' /etc/fivenines_agent/pve_ceph.conf)\" = 'fivenines 600' ] && [ \"\$(stat -c '%U:%G %a' /etc/fivenines_agent)\" = 'fivenines:fivenines 750' ]"
+
+# From here on the machine has the remote shell, as an older release left it:
+# its two units, whose socket listens, and root's files. No update touches a
+# byte of these files.
+SHELL_UNITS="/etc/systemd/system/fivenines-shell.socket /etc/systemd/system/fivenines-shell@.service"
+# shellcheck disable=SC2086 # two paths
+shell_units_end() {
+    [ "$(tail -qn 1 $SHELL_UNITS | sort -u)" = "$1" ]
+}
+shell_units_are_live() {
+    shell_live="$(dirname "$(readlink /opt/fivenines/fivenines_agent)")/shell"
+    cmp -s "$shell_live/fivenines-shell.socket" /etc/systemd/system/fivenines-shell.socket \
+        && cmp -s "$shell_live/fivenines-shell@.service" /etc/systemd/system/fivenines-shell@.service
+}
+shell_files() {
+    find /etc/fivenines_shell /etc/sudoers.d/fivenines-shell-none -exec stat -c '%n %a %U:%G %s %Y' {} + | sort
+    find /etc/fivenines_shell /etc/sudoers.d/fivenines-shell-none -type f -exec sha256sum {} + | sort
+}
+if [ "$INIT" = systemd ]; then
+    mkdir -m 755 /etc/fivenines_shell
+    for shell_file in config machine_key authorized_keys accounts; do
+        printf '# %s of this machine\n' "$shell_file" > "/etc/fivenines_shell/$shell_file"
+    done
+    chmod 600 /etc/fivenines_shell/machine_key /etc/fivenines_shell/accounts
+    printf '# a rule of the shell\n' > /etc/sudoers.d/fivenines-shell-none
+    chmod 440 /etc/sudoers.d/fivenines-shell-none
+    shell_live="$(dirname "$(readlink /opt/fivenines/fivenines_agent)")/shell"
+    for shell_unit in $SHELL_UNITS; do
+        cp "$shell_live/$(basename "$shell_unit")" "$shell_unit"
+        sed -i 's/^SocketMode=0660$/SocketMode=0600/' "$shell_unit"
+        printf '# older\n' >> "$shell_unit"
+    done
+    systemctl daemon-reload
+    systemctl enable --now fivenines-shell.socket
+    shell_before=$(shell_files)
+    check "the shell's socket of an older release listens" \
+        "systemctl is-active --quiet fivenines-shell.socket && [ \"\$(stat -c %a /run/fivenines-shell/shell.sock)\" = 600 ]"
+fi
 
 step 3 "the server asks for 9.0.2, then refuses it: rollback"
 printf '9.0.2\n' > "$API/refuse"
@@ -543,6 +583,10 @@ check "the reason is the crash loop, found within 150 seconds" "[ \"\$(status_of
 check "the updater's log names the processes that ended after they reported" "ends_logged 'after it reported'"
 check "9.0.1 runs and reports again after 9.0.5" "[ \"\$(live_version)\" = 9.0.1 ] && wait_for 90 '[ \"\$(reported_version)\" = 9.0.1 ]'"
 : > "$API/target"
+if [ "$INIT" = systemd ]; then
+    check "the rollbacks leave the shell's units and root's files" \
+        "shell_units_end '# older' && systemctl is-active --quiet fivenines-shell.socket && [ \"\$(shell_files)\" = \"\$shell_before\" ]"
+fi
 
 step 4 "a manual update to 9.0.3, through the updater"
 sed -i 's/mon_host = .*/mon_host = 10.10.10.21 10.10.10.22/' /etc/pve/ceph.conf
@@ -554,6 +598,22 @@ check "fivenines_update.sh succeeds" "[ $rc -eq 0 ]"
 [ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/update.log"
 check "9.0.3 is live and committed" "[ \"\$(live_version)\" = 9.0.3 ] && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 9.0.3 ]"
 check "the agent reports 9.0.3" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.3 ]'"
+if [ "$INIT" = systemd ]; then
+    check "the update refreshed the shell's units, and the socket listens by them" \
+        "shell_units_are_live && systemctl is-active --quiet fivenines-shell.socket && [ \"\$(stat -c %a /run/fivenines-shell/shell.sock)\" = 660 ]"
+    check "and left root's files" "[ \"\$(shell_files)\" = \"\$shell_before\" ]"
+    # `off`, then a unit that is damaged: a re-run of the update.
+    : > /etc/fivenines_shell/off
+    systemctl disable --now fivenines-shell.socket
+    printf '# damaged\n' > /etc/systemd/system/fivenines-shell.socket
+    shell_before=$(shell_files)
+    (cd "$T" && sh ./run-update.sh > "$T/update-again.log" 2>&1)
+    rc=$?
+    check "fivenines_update.sh over the same version repairs the unit" "[ $rc -eq 0 ] && shell_units_are_live"
+    [ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/update-again.log"
+    check "a shell that is off stays off" \
+        "[ \"\$(systemctl is-active fivenines-shell.socket) \$(systemctl is-enabled fivenines-shell.socket)\" = 'inactive disabled' ] && [ \"\$(shell_files)\" = \"\$shell_before\" ]"
+fi
 check "the update recorded 9.0.3 as the oldest accepted version" "min_version_is 9.0.3"
 printf '9.0.1\n' > "$API/target"
 check "9.0.1, committed here before, is refused below it" \
@@ -617,6 +677,8 @@ check "fivenines_uninstall.sh succeeds" "[ $rc -eq 0 ]"
 [ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/uninstall.log"
 check "the updater is gone" "[ ! -e /usr/local/libexec/fivenines ] && [ ! -e /var/lib/fivenines-updater ] && [ ! -e /etc/fivenines_updater.conf ] && [ ! -e /etc/systemd/system/fivenines-agent-updater.path ] && [ ! -e /etc/init.d/fivenines-agent-updater ]"
 check "the agent is gone" "[ ! -e /opt/fivenines ] && ! id fivenines > /dev/null 2>&1"
+check "the remote shell is gone" \
+    "[ ! -e /etc/fivenines_shell ] && [ ! -e /etc/sudoers.d/fivenines-shell-none ] && [ ! -e /etc/systemd/system/fivenines-shell.socket ] && [ ! -e /etc/systemd/system/fivenines-shell@.service ]"
 }
 
 run_user_steps() {

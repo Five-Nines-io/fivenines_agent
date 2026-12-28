@@ -17,7 +17,10 @@ poetry run pytest tests/test_collectors.py -v   # one file
 ```
 
 The agent supports Python 3.11 to 3.13. Source files are ASCII-only, which CI
-enforces.
+enforces, with one exception: the shell page's French and German sentences
+(`shell-page/site/page/strings/fr.js` and `de.js`), which may hold the letters,
+quotation marks and non-breaking spaces of their language, and nothing else
+(`shell-page/test/strings.test.mjs`).
 
 The linters are not Poetry dependencies, so `make install` does not provide
 them: install isort, black, flake8, mypy and bandit yourself. CI runs Bandit
@@ -32,6 +35,7 @@ with tests that cover it. `make test` fails below 100% line coverage of
 (`build-release.yml`'s `test-linux` job); it runs it on Windows too
 (`windows.yml`, where the tests that need Linux skip), and runs the built Linux
 binaries across a matrix of distributions (`build-release.yml`).
+The shell page has tests of its own (`shell-page.yml`, `shell-page/README.md`).
 `tests/test_icmp.py` sends real pings to `127.0.0.1` and `::1`: it fails on a
 machine where your account cannot ping (see
 [What a ping needs](README.md#what-a-ping-needs)) or without IPv6 on loopback.
@@ -93,7 +97,7 @@ These run on every pull request and every push to `main`:
 | Check | Workflow | Fails when |
 |-------|----------|------------|
 | Bandit (Python security lint) | [`bandit.yml`](.github/workflows/bandit.yml) | any finding the policy below does not cover |
-| CodeQL (Python and the workflows, `security-extended` queries) | [`codeql.yml`](.github/workflows/codeql.yml) | any result at all (on a pull request, any result in the lines it changes) |
+| CodeQL (Python, the shell page and the workflows, `security-extended` queries) | [`codeql.yml`](.github/workflows/codeql.yml) | any result at all (on a pull request, any result in the lines it changes) |
 
 CodeQL also runs weekly, so new queries reach code that has not changed.
 [OpenSSF Scorecard](.github/workflows/scorecard.yml) scores the repository's

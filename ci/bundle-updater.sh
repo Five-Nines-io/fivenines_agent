@@ -1,6 +1,6 @@
 #!/bin/sh
-# Put the updater and the startup definitions it installs into an agent
-# release tree, before the tarball is made:
+# Put the updater, the startup definitions it installs and the remote shell's
+# units into an agent release tree, before the tarball is made:
 #
 #   ci/bundle-updater.sh dist/linux/fivenines-agent-linux-amd64
 #
@@ -36,4 +36,13 @@ chmod 644 "${TREE}/updater/fivenines-agent.service" "${TREE}/updater/MIN_VERSION
     "${TREE}/updater/fivenines-agent-updater.timer"
 chmod 755 "${TREE}/updater/fivenines-agent.openrc" \
     "${TREE}/updater/fivenines-agent-updater.openrc"
-echo "Bundled the updater into ${TREE}/updater"
+
+# The units of the remote shell, in a directory of their own: no updater
+# installs what it finds here. They are put on a machine only when it asks for
+# the shell, and an update then keeps them the release's.
+mkdir -p "${TREE}/shell"
+for f in "${ROOT}/systemd/"fivenines-shell*; do
+    cp "$f" "${TREE}/shell/"
+    chmod 644 "${TREE}/shell/${f##*/}"
+done
+echo "Bundled the updater into ${TREE}/updater, the remote shell's units into ${TREE}/shell"

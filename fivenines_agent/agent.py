@@ -63,6 +63,7 @@ from fivenines_agent.pbs import reset_timeout_holds as reset_pbs_timeout_holds
 from fivenines_agent.permissions import get_permissions, print_capabilities_banner
 from fivenines_agent.ping import tcp_ping
 from fivenines_agent.prometheus_lookup import PrometheusLookup, without_addresses
+from fivenines_agent.remote_shell import make_remote_shell
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.server_address import load_env_file
 from fivenines_agent.signal_flag import SignalFlag
@@ -302,6 +303,9 @@ class Agent:
     # under systemd). Class default for partially-constructed instances.
     _watchdog = None
     health_records = None
+    # The remote shell (remote_shell.RemoteShell), None off Linux and under
+    # --dry-run.
+    remote_shell = None
     # The ping and TCP checks the server assigns (#494).
     uptime_checks = None
     # The neighbours' node_exporters it reads.
@@ -387,6 +391,14 @@ class Agent:
                 stopping=exit_event.is_set,
                 before_install=self.update_request.withdraw,
             )
+            # Told of each config as its answer is read, not at the next tick:
+            # somebody may be waiting for a shell. Not among the workers
+            # _cleanup stops: its one thread is a daemon that writes no file.
+            self.remote_shell = make_remote_shell(
+                self.static_data["user_context"], exit_event.is_set
+            )
+            if self.remote_shell is not None:
+                self.synchronizer.on_config = self.remote_shell.configure
             self.synchronizer.start()
 
         # Dedicated channel for incident log-capture bundles (Brique A), kept off
@@ -847,6 +859,10 @@ class Agent:
             directory=CONFIG_DIR,
             install=self.user_install,
         )
+        if self.remote_shell is not None:
+            data["remote_shell"] = self._collect(
+                "remote_shell", self.remote_shell.report
+            )
 
         # Conditional metrics via registry, gated by capability where available
         collect_metrics(self.config, data, self._telemetry, self.permissions.get_all())

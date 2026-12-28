@@ -177,6 +177,7 @@ sleep 1
 CFG="$SBX/etc/fivenines_agent"
 REAL_CHOWN=$(command -v chown)
 REAL_LS=$(command -v ls)
+REAL_MV=$(command -v mv)
 INSTALL="$SBX/opt/fivenines"
 STATE="$SBX/var/lib/fivenines-updater"
 UPDATER="$SBX/updater.sh"
@@ -307,7 +308,10 @@ EOF
 # when the Ceph configuration's copy lands ($SBX/pve_writes), and refuses to
 # give the config directory back while $SBX/chown_fails exists; an ls whose
 # listing of the Proxmox VE directory does not answer in time while
-# $SBX/pve_hangs exists (a deadlocked pmxcfs).
+# $SBX/pve_hangs exists (a deadlocked pmxcfs). An mv that $SBX/mv_hook stops
+# once, at one file's last step into place: "fail PATH", or "crash PATH", the
+# updater killed right before it. The shell's socket does not start again while
+# $SBX/shell_restart_fails exists.
 make_stubs() {
     mkdir -p "$SBX/bin" "$SBX/run/systemd/system"
     cat > "$SBX/bin/chown" << EOF
@@ -339,7 +343,19 @@ case "\$*" in
 esac
 exec "$REAL_LS" "\$@"
 EOF
-    chmod 755 "$SBX/bin/chown" "$SBX/bin/ls"
+    cat > "$SBX/bin/mv" << EOF
+#!/bin/sh
+for mv_to in "\$@"; do :; done
+if read -r mv_what mv_path 2> /dev/null < "$SBX/mv_hook" && [ "\$mv_to" = "\$mv_path" ]; then
+    : > "$SBX/mv_hook"
+    if [ "\$mv_what" = crash ]; then
+        kill -9 "\$PPID"
+    fi
+    exit 1
+fi
+exec "$REAL_MV" "\$@"
+EOF
+    chmod 755 "$SBX/bin/chown" "$SBX/bin/ls" "$SBX/bin/mv"
     cat > "$SBX/bin/systemctl" << EOF
 #!/bin/sh
 echo "systemctl \$*" >> "$SBX/systemctl.log"
@@ -381,6 +397,9 @@ case "\$*" in
     "show -p ExecMainPID -p SubState fivenines-agent.service")
         printf 'ExecMainPID=%s\nSubState=%s\n' "\$(cat "$SBX/main_pid")" "\$(cat "$SBX/main_state")"
         ;;
+    "try-restart fivenines-shell.socket")
+        [ ! -f "$SBX/shell_restart_fails" ] || exit 1
+        ;;
 esac
 exit 0
 EOF
@@ -408,14 +427,14 @@ sha() {
 
 # make_release VERSION BEHAVIOR [checkfail] [printed-version]: a signed
 # release on both mirrors, stating $STATED_MIN as its MIN_VERSION when that is
-# set.
+# set. With noshell in the third place, it is one from before the remote shell.
 STATED_MIN=""
 make_release() {
     mr_dir="$MIRROR/r2/v$1"
     rm -rf "$mr_dir" "$MIRROR/gh/v$1"
     mkdir -p "$mr_dir"
     mr_tree=$(mktemp -d)
-    mkdir -p "$mr_tree/$BIN/updater" "$mr_tree/$BIN/_internal"
+    mkdir -p "$mr_tree/$BIN/_internal"
     cp "$FAKE_BIN" "$mr_tree/$BIN/$BIN"
     cp "$SRC/ci/fake_agent.sh" "$mr_tree/$BIN/fake_agent.sh"
     printf '%s\n' "${4:-$1}" > "$mr_tree/$BIN/FAKE_VERSION"
@@ -425,26 +444,42 @@ make_release() {
     if [ "${3:-}" = "checkfail" ]; then
         : > "$mr_tree/$BIN/FAKE_CHECK_FAIL"
     fi
+    # What a real release carries, put there by the script that puts it there.
+    sh "$SRC/ci/bundle-updater.sh" "$mr_tree/$BIN" > /dev/null || exit 1
     cp "$UPDATER" "$mr_tree/$BIN/updater/fivenines_updater.sh"
     if [ "${3:-}" = "migratefail" ]; then
         # A release whose migration hook fails.
         # shellcheck disable=SC2016 # the hook's own $1
         printf '#!/bin/sh\n[ "$1" = --migrate ] && exit 1\nexit 0\n' > "$mr_tree/$BIN/updater/fivenines_updater.sh"
     fi
-    for mr_f in fivenines-agent.service fivenines-agent.openrc fivenines-agent-updater.service \
-        fivenines-agent-updater.path fivenines-agent-updater.timer fivenines-agent-updater.openrc; do
-        cp "$SRC/$mr_f" "$mr_tree/$BIN/updater/$mr_f"
+    # A third unit of the shell, should the repository have two: an update takes
+    # what the release has.
+    mr_reap="$mr_tree/$BIN/shell/fivenines-shell-reap@.service"
+    [ -e "$mr_reap" ] || cp "$mr_tree/$BIN/shell/fivenines-shell@.service" "$mr_reap"
+    for mr_unit in "$mr_tree/$BIN/updater/fivenines-agent.service" "$mr_tree/$BIN/shell/"*; do
+        printf '# release %s\n' "$1" >> "$mr_unit"
     done
-    printf '# release %s\n' "$1" >> "$mr_tree/$BIN/updater/fivenines-agent.service"
     if [ -n "$STATED_MIN" ]; then
         printf '%s\n' "$STATED_MIN" > "$mr_tree/$BIN/updater/MIN_VERSION"
         cp "$mr_tree/$BIN/updater/MIN_VERSION" "$mr_dir/MIN_VERSION"
+    else
+        # The repository's own came with the script: a release from before it.
+        rm -f "$mr_tree/$BIN/updater/MIN_VERSION"
     fi
-    (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" "$BIN")
+    mr_without=nothing
+    if [ "${3:-}" = "noshell" ]; then
+        mr_without="$BIN/shell"
+    fi
+    (cd "$mr_tree" && tar -czf "$mr_dir/$BIN.tar.gz" --exclude="$mr_without" "$BIN")
     rm -rf "$mr_tree"
     printf '%s\n' "$1" > "$mr_dir/VERSION"
     sign_release "$1" test
     cp -R "$mr_dir" "$MIRROR/gh/v$1"
+}
+
+# Where the live release holds the units of the remote shell.
+live_shell_units() {
+    printf '%s/shell' "$(dirname "$(readlink "$INSTALL/fivenines_agent")")"
 }
 
 # sign_release VERSION KEY: SHA256SUMS over what v<VERSION> holds.
@@ -629,6 +664,8 @@ check "1.30.0 -> 1.30.1 installed" "live_is 1.30.1 && [ \"\$(status_of last_resu
 check "high-water 1.30.1, both on disk" "[ \"\$(status_of high_water)\" = 1.30.1 ] && [ \"\$(status_of on_disk)\" = '1.30.0 1.30.1' ]"
 check "the release's updater became the active one" "cmp -s '$UPDATER' '$SBX/libexec/fivenines_updater.sh' && grep -q '^version=1.30.1' '$STATE/updater_version'"
 check "the release's updater units were installed" "[ -f '$SBX/etc/systemd/system/fivenines-agent-updater.path' ] && [ -f '$SBX/etc/systemd/system/fivenines-agent-updater.timer' ]"
+check "the release brings the remote shell's units, and the updater installs none" \
+    "sed '\$d' \"\$(live_shell_units)/fivenines-shell.socket\" | cmp -s '$SRC/systemd/fivenines-shell.socket' - && sed '\$d' \"\$(live_shell_units)/fivenines-shell@.service\" | cmp -s '$SRC/systemd/fivenines-shell@.service' - &&! find '$SBX/etc' '$SBX/libexec' -name '*fivenines-shell*' | grep -q ."
 run_updater
 check "the same request again: nothing to do" "live_is 1.30.1 && ! grep -q 'refusing\|committed' '$SBX/last.log'"
 
@@ -1367,6 +1404,105 @@ mv "$INSTALL/fivenines_agent" "$INSTALL/fivenines_agent.legacy"
 request 1.30.2
 run_updater
 check "a failing release rolls back to the moved single binary" "[ \"\$(readlink '$INSTALL/fivenines_agent')\" = '$INSTALL/fivenines_agent.legacy' ] && [ \"\$(running_version)\" = 1.29.8 ] && [ \"\$(status_of last_result)\" = rolled_back ]"
+
+half 1
+echo "=== the remote shell's units, refreshed where they are ==="
+# `shell on` puts them on a machine; a commit then keeps them the release's.
+reset_sandbox
+make_release 1.47.0 healthy noshell
+SHELL_UNITS="$SBX/etc/systemd/system"
+SHELL_REAP="$SHELL_UNITS/fivenines-shell-reap@.service"
+SHELL_SERVICE="$SHELL_UNITS/fivenines-shell@.service"
+SHELL_SOCKET="$SHELL_UNITS/fivenines-shell.socket"
+# shell_units_are CLEANER SERVICE SOCKET: the release each one comes from.
+shell_units_are() {
+    [ "$(tail -n 1 "$SHELL_REAP")" = "# release $1" ] && [ "$(tail -n 1 "$SHELL_SERVICE")" = "# release $2" ] \
+        && [ "$(tail -n 1 "$SHELL_SOCKET")" = "# release $3" ] \
+        && [ "$(stat -c '%U:%G %a' "$SHELL_UNITS/fivenines-shell"* | sort -u)" = 'root:root 644' ] \
+        && [ -z "$(find "$SHELL_UNITS" -name '*.fivenines-new')" ]
+}
+# What systemd was told since the mark: "reload", "try" (the socket's
+# try-restart), and any other word about the shell as it is, but the question
+# whether it has read the units.
+systemd_mark() { SYSTEMD_MARK=$(wc -l < "$SBX/systemctl.log"); }
+systemd_told() {
+    tail -n "+$((SYSTEMD_MARK + 1))" "$SBX/systemctl.log" \
+        | sed -n -e '/^systemctl show /d' -e 's/^systemctl daemon-reload$/reload/p; t' \
+            -e 's/^systemctl try-restart fivenines-shell.socket$/try/p; t' -e '/fivenines-shell/p' \
+        | tr '\n' ' '
+}
+# The switch reloads for the agent's unit, and each commit for the updater's.
+QUIET="reload reload "
+REFRESHED="reload reload try reload "
+update_to() {
+    request "$1"
+    systemd_mark
+    run_updater
+}
+# reinstall VERSION: an installer's re-run of the live build.
+reinstall() {
+    rm -f "$CFG/update_request"
+    cp "$MIRROR/r2/v$1/$BIN.tar.gz" "$SBX/a.tar.gz"
+    systemd_mark
+    run_updater --install-tarball "$SBX/a.tar.gz" --version "$1"
+}
+installed_is() { live_is "$1" && [ "$(status_of last_version) $(status_of last_result)" = "$1 installed" ]; }
+
+cp "$MIRROR/r2/v1.30.0/$BIN.tar.gz" "$SBX/a.tar.gz"
+run_updater --install-tarball "$SBX/a.tar.gz" --version 1.30.0
+printf '# release 1.0.0\n' > "$SHELL_SERVICE"
+update_to 1.30.1
+check "no socket: none is installed, nothing refreshed" \
+    "installed_is 1.30.1 && [ ! -e '$SHELL_SOCKET' ] && [ ! -e '$SHELL_REAP' ] && [ \"\$(cat '$SHELL_SERVICE')\" = '# release 1.0.0' ] && [ \"\$(systemd_told)\" = '$QUIET' ]"
+printf '# release 1.0.0\n' > "$SHELL_SOCKET"
+update_to 1.31.0
+check "the socket's there: all are the release's after the commit, one reload, then one try-restart" \
+    "installed_is 1.31.0 && shell_units_are 1.31.0 1.31.0 1.31.0 && [ \"\$(systemd_told)\" = '$REFRESHED' ]"
+update_to 1.44.3
+check "a rollback leaves them" \
+    "live_is 1.31.0 && [ \"\$(status_of last_result)\" = rolled_back ] && shell_units_are 1.31.0 1.31.0 1.31.0 && ! systemd_told | grep -q 'try\|shell'"
+printf 'crash %s\n' "$SHELL_SOCKET" > "$SBX/mv_hook"
+update_to 1.42.0
+check "a run killed between two of them: the commit is open" \
+    "grep -q '^phase=committed' '$STATE/journal' && ! grep -q '^finished=1' '$STATE/journal' && [ \"\$(tail -n 1 '$SHELL_SERVICE') \$(tail -n 1 '$SHELL_SOCKET')\" = '# release 1.42.0 # release 1.31.0' ]"
+systemd_mark
+run_updater
+check "the next run finishes it with all" \
+    "installed_is 1.42.0 && shell_units_are 1.42.0 1.42.0 1.42.0 && [ \"\$(systemd_told)\" = 'reload try reload ' ]"
+printf 'fail %s\n' "$SHELL_SERVICE" > "$SBX/mv_hook"
+update_to 1.43.0
+check "a unit that cannot be written is said, those after it stay, and the update is whole" \
+    "installed_is 1.43.0 && grep -q '^finished=1' '$STATE/journal' && grep -qF 'could not write $SHELL_SERVICE' '$SBX/last.log' && shell_units_are 1.43.0 1.42.0 1.42.0 && [ \"\$(systemd_told)\" = 'reload reload reload ' ]"
+: > "$SBX/shell_restart_fails"
+update_to 1.44.0
+rm -f "$SBX/shell_restart_fails"
+check "a socket that does not start again is said, asked once, and the update is whole" \
+    "installed_is 1.44.0 && grep -q '^finished=1' '$STATE/journal' && grep -q 'fivenines-shell.socket was not started again' '$SBX/last.log' && shell_units_are 1.44.0 1.44.0 1.44.0 && [ \"\$(systemd_told)\" = '$REFRESHED' ]"
+ln -sf /dev/null "$SHELL_SERVICE"
+update_to 1.44.1
+check "a unit the operator masked stays masked, the others are refreshed" \
+    "installed_is 1.44.1 && [ \"\$(readlink '$SHELL_SERVICE')\" = /dev/null ] && [ \"\$(tail -n 1 '$SHELL_SOCKET')\" = '# release 1.44.1' ] && [ \"\$(tail -n 1 '$SHELL_REAP')\" = '# release 1.44.1' ]"
+rm -f "$SHELL_SERVICE"
+tar -xzf "$MIRROR/r2/v1.44.2/$BIN.tar.gz" -C "$SBX" "$BIN/shell"
+cp "$SBX/$BIN/shell/"* "$SHELL_UNITS/"
+chown 0:0 "$SHELL_UNITS/fivenines-shell"*
+chmod 644 "$SHELL_UNITS/fivenines-shell"*
+update_to 1.44.2
+check "nothing to change: the socket is left alone" \
+    "installed_is 1.44.2 && shell_units_are 1.44.2 1.44.2 1.44.2 && [ \"\$(systemd_told)\" = '$QUIET' ]"
+printf 'damaged\n' > "$SHELL_SOCKET"
+reinstall 1.44.2
+check "an installer's re-run of the live build repairs them" \
+    "live_is 1.44.2 && shell_units_are 1.44.2 1.44.2 1.44.2 && systemd_told | grep -q '^reload try '"
+update_to 1.44.1
+check "a return to an older release keeps the newer ones" \
+    "installed_is 1.44.1 && shell_units_are 1.44.2 1.44.2 1.44.2 && ! systemd_told | grep -q 'try\|shell'"
+reinstall 1.44.1
+check "and so does a re-run of that older one" \
+    "live_is 1.44.1 && shell_units_are 1.44.2 1.44.2 1.44.2 && ! systemd_told | grep -q 'try\|shell'"
+update_to 1.47.0
+check "a release without the shell's units leaves them" \
+    "installed_is 1.47.0 && [ ! -e \"\$(live_shell_units)\" ] && shell_units_are 1.44.2 1.44.2 1.44.2 && ! systemd_told | grep -q 'try\|shell'"
 
 half 2
 echo "=== a full disk while a release is judged ==="

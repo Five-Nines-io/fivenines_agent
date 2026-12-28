@@ -1,0 +1,63 @@
+# This file can run above an older or a newer program, and open sessions follow it.
+[Unit]
+Description=Five Nines remote shell, one session
+# An order, not a dependency: when the machine stops, the session stops before the
+# agent and before the network do, or the end of its recording could not leave. What
+# brings the network up asks for this target itself, so it is there to wait.
+After=fivenines-agent.service network.target
+# needrestart restarts services after an upgrade of packages, one that was typed
+# in this very shell too: a session is not to be stopped by hand. A shutdown
+# still stops it.
+RefuseManualStop=yes
+# A session that failed leaves no unit behind.
+CollectMode=inactive-or-failed
+# For a program that was killed, the cleaner once more: systemd starts it itself here,
+# when the command of ExecStopPost could not. One that is at work already goes on.
+OnFailure=fivenines-shell-reap@%i.service
+
+[Service]
+# The link of the live release. This line never changes: a rollback can leave
+# this file above an older program.
+ExecStart=/opt/fivenines/fivenines_agent shell session %i
+# It only asks systemd to start the cleaner, which ends what a session left whose
+# program was killed (fivenines-shell-reap@.service). When systemd's own socket and
+# the bus are both dead, the end of the unit is held 20 s, the journal says only that
+# the last step timed out, and OnFailure, or the next opening, is what starts it.
+# "-": a cleaner that cannot be started is no failure of the session.
+ExecStopPost=-/bin/systemctl start --no-block fivenines-shell-reap@%i.service
+WorkingDirectory=/
+# The library reads its settings, when it is loaded, at a path nobody owns.
+Environment=OPENSSL_CONF=/dev/null
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+# No LogRateLimitIntervalSec=0: what the person's programs write in the journal
+# counts for this unit too. Without the limit they could write until journald
+# throws away the older lines of the whole machine. With it, a line of ours can
+# be missing after such a flood; the recording has all of it.
+# SELinux restrains nothing there, whatever domain the program of the agent has.
+# Not `unconfined_t`, the domain of a login over ssh: systemd gives the socket the
+# domain of its service, and the policy does not let it make one with that.
+# Without a "-" before it: a policy that does not know this domain opens no
+# session, rather than one in some other domain. The cleaner's unit has the "-", for
+# the opposite reason. Ignored where SELinux is off.
+SELinuxContext=system_u:system_r:unconfined_service_t:s0
+# systemd signals the program alone, which says goodbye to the page, ends what it
+# started itself and leaves about 10 seconds later, some more if it was opening a
+# session. What a program that was killed leaves is the cleaner's to end: systemd
+# would kill a package manager in the middle of its work, and nobody could let it
+# finish. What root has put in another unit goes on.
+#
+# When the machine stops while a package manager is at work, that one has 90 seconds
+# before, as systemd gives a login.
+KillMode=process
+TimeoutStopSec=110
+# When the memory is full the kernel kills one program of the person, and the
+# session goes on.
+OOMPolicy=continue
+#
+# NO HARDENING DIRECTIVE HERE. Whatever this file sets, the person's shell
+# inherits: NoNewPrivileges breaks sudo, ProtectSystem breaks apt, PrivateTmp
+# hides files, and what is filtered by seccomp stays so in every program they
+# start. The program restricts itself instead: it leaves the network, and the
+# shell goes back to the machine's just before it starts.

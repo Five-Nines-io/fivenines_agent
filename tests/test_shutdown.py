@@ -878,12 +878,16 @@ def test_nothing_else_in_the_agent_takes_the_signals_descriptor():
     signals to it before its exec. subprocess uses one, and blocks no signal,
     as soon as it is given one of the four arguments below."""
     package = os.path.join(REPO_ROOT, "fivenines_agent")
-    users, forks = set(), []
+    users, forks, of_the_shell = set(), [], set()
 
     def word_of(node):
         return getattr(node, "attr", None) or getattr(node, "id", None)
 
     for folder, _, names in os.walk(package):
+        if folder == os.path.join(package, "shell"):
+            # The remote shell's root side is a process of its own, which never
+            # comes to watch_stop(). The agent loads this one of its files.
+            names = ["systems.py"]
         for name in names:
             if not name.endswith(".py"):
                 continue
@@ -891,6 +895,10 @@ def test_nothing_else_in_the_agent_takes_the_signals_descriptor():
                 tree = ast.parse(f.read())
             for node in ast.walk(tree):
                 words = _words(node)
+                # __main__.shell() is that other process.
+                if isinstance(node, ast.ImportFrom) and name != "__main__.py":
+                    if (node.module or "").startswith("fivenines_agent.shell"):
+                        of_the_shell |= {node.module, *(x.name for x in node.names)}
                 if "set_wakeup_fd" in words:
                     users.add(name)
                 forks += [(name, word) for word in FORKS & words]
@@ -902,6 +910,7 @@ def test_nothing_else_in_the_agent_takes_the_signals_descriptor():
                     given = {one.arg for one in node.keywords}
                     forks += [(name, one) for one in given & {"user", "group", None}]
     assert users == {"shutdown.py"}
+    assert of_the_shell == {"fivenines_agent.shell", "systems"}
     # run_privileged's, which hands its callers' arguments over: those are
     # looked at where it is called.
     assert forks == [("subprocess_utils.py", None)]

@@ -164,9 +164,29 @@ def _bindings(fn):
     return bound
 
 
+def _fixed_envs(tree):
+    """The module's constants that are a whole environment of literals, a PATH and
+    the C locale: nothing of the agent's own can be in it. Bound once, or not here."""
+    named = [n for n in ast.walk(tree) if isinstance(n, ast.Name)]
+    bound = [n.id for n in named if not isinstance(n.ctx, ast.Load)]
+    fixed = set()
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)):
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except ValueError:
+            continue
+        if set(value) == {"PATH", "LC_ALL"} and value["LC_ALL"] == "C":
+            for target in node.targets:
+                fixed.update(_names_in(target))
+    return {name for name in fixed if bound.count(name) == 1}
+
+
 def _spawn_offenders(path):
     """(["file:line (reason)", ...], spawn sites checked) for one module."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    fixed = _fixed_envs(tree)
     parents = {
         child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
     }
@@ -219,6 +239,8 @@ def _spawn_offenders(path):
             owner = None
             if isinstance(env, ast.Name):
                 owner = next((b for b in map(_bindings, scopes) if env.id in b), None)
+                if owner is None and env.id in fixed:
+                    continue
             if owner is None or not owner[env.id]:
                 refuse(node, "env not provably get_clean_env()")
     return offenders, checked
@@ -272,6 +294,26 @@ def _spawn_offenders(path):
             "    env['LC_ALL'] = 'C'\n    subprocess.run(['x'], env=env)\n",
             False,
         ),
+        *(
+            (
+                f"import subprocess\nE = {env}\n{more}def f():\n"
+                "    subprocess.run(['x'], env=E)\n",
+                refused,
+            )
+            for env, more, refused in (
+                ("{'PATH': '/bin', 'LC_ALL': 'C'}", "", False),
+                ("{'PATH': '/bin', 'LC_ALL': 'fr_FR.UTF-8'}", "", True),
+                ("{'PATH': '/bin'}", "", True),
+                ("{'PATH': '/bin', 'LC_ALL': 'C', 'A': 'b'}", "", True),
+                ("{**os.environ, 'LC_ALL': 'C'}", "", True),
+                ("{'PATH': '/bin', 'LC_ALL': 'C'}", "E = dict(os.environ)\n", True),
+            )
+        ),
+        (
+            "import subprocess\nE = {'PATH': '/bin', 'LC_ALL': 'C'}\ndef f(E):\n"
+            "    subprocess.run(['x'], env=E)\n",
+            True,
+        ),
         ("def f():\n    run_privileged(['sudo'], timeout=1)\n", False),
         ("from subprocess import TimeoutExpired\n", False),
     ],
@@ -289,7 +331,8 @@ def test_the_spawn_guard_refuses_what_it_claims_to(tmp_path, source, refused):
 def test_every_spawn_site_passes_the_clean_env():
     """#172: the C locale lives in get_clean_env(), so "every child runs in C"
     holds only while every spawn site passes that env -- or a name every
-    binding in its scope sets to it, like packages' copy that re-pins LC_ALL. A
+    binding in its scope sets to it, like packages' copy that re-pins LC_ALL, or a
+    constant that holds a PATH and the C locale and nothing else (the shell's). A
     hand-built env, or a dropped env=, silently puts that command back in the
     host's language (and drops the PyInstaller library-path strip with it).
     Before this test, mutating raid_storage, fail2ban, systemd, snmp,
@@ -300,7 +343,7 @@ def test_every_spawn_site_passes_the_clean_env():
     cannot take an env."""
     package = pathlib.Path(inspect.getfile(get_clean_env)).parent
     offenders, checked = [], 0
-    for path in sorted(package.glob("*.py")):
+    for path in sorted(package.rglob("*.py")):  # the shell too
         if path.name == "subprocess_utils.py":
             continue
         found, count = _spawn_offenders(path)

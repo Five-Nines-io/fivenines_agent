@@ -265,6 +265,11 @@ check_function_pair setup_lock_script \
 check_function_pair setup_lock_script \
     "$SCRIPT_DIR/fivenines_setup.sh" "$SCRIPT_DIR/fivenines_uninstall.sh"
 
+# What root runs, or what its units run, for the remote shell: a release that only
+# root can change.
+check_function_pair release_is_roots \
+    "$SCRIPT_DIR/fivenines_uninstall.sh" "$SCRIPT_DIR/fivenines_updater.sh"
+
 # How the agent's SELinux modules are unloaded, by the setup before it loads
 # its own and by the uninstaller (#481).
 check_function_pair remove_selinux_modules \
