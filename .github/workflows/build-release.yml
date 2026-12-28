@@ -1291,7 +1291,7 @@ jobs:
 
   # The remote shell with the units, the built agent as root, and an account with
   # sudo, on the systems and processors of fivenines_agent/shell/systems.py, under
-  # their own systemd (not released). On x86_64 each is a virtual machine of the image
+  # their own systemd. On x86_64 each is a virtual machine of the image
   # its makers give: GitHub has no Debian, and its Ubuntu is not one that a host has.
   # Its ARM runners cannot run one.
   test-remote-shell-real:

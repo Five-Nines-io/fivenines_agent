@@ -11,7 +11,8 @@ This page says, to the byte, what the two ends exchange.
 - **The machine's administrator** wrote on the machine which passkeys may open a shell. Nothing that
   comes over the network adds one.
 
-Status: **not released.** Until the first release that carries it, this page can still change.
+Status: **released** since version 1.25.0 of the agent. Machines run releases of different ages: what this
+page says of version 1 does not change any more, and a change is a new version.
 
 The vectors, [`tests/fixtures/remote_shell/protocol.json`](../tests/fixtures/remote_shell/protocol.json),
 hold good and bad examples of each section. They are made by
