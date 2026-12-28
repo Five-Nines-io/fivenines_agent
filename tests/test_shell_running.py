@@ -2,6 +2,7 @@
 connections that drop, and the ends."""
 
 import contextlib
+import dataclasses
 import errno
 import os
 import re
@@ -48,6 +49,7 @@ from tests.test_shell_session import outputs
 ACCOUNT = "shell-seb"
 AUDIT = 4_000_000_001
 FAILED = packages.Look({}, OSError(24, "Too many open files"))
+HANG_UP_LIMIT = running.HANG_UP_LIMIT  # the tests have less
 
 
 def audited(pid):
@@ -67,6 +69,7 @@ def agent(fake, monkeypatch):
     monkeypatch.setattr(terminal, "_become", lambda *_: None)
     monkeypatch.setattr(terminal, "_name_in_the_audit", lambda *_: None)
     monkeypatch.setattr(running, "audit_session", audited)
+    monkeypatch.setattr(running, "HANG_UP_LIMIT", 0.3)
     before = signal.getsignal(signal.SIGCHLD)
     kernel.keep_descendants()
     agent = here(fake)
@@ -312,13 +315,13 @@ def test_what_the_terminal_still_holds_at_an_end_is_recorded(
     hides[0] = True  # the loop does not come to it before the end
     agent.type("typed", b"echo la''st; touch %s; sleep 1000\n" % str(proof).encode())
     wait_for(proof.exists)
-    ends = running.end_all
+    looks = running.is_left
 
     def shows():
         hides[0] = False
-        return ends()
+        return looks()
 
-    monkeypatch.setattr(running, "end_all", shows)
+    monkeypatch.setattr(running, "is_left", shows)  # right before the hang-up
     if end == "close":
         agent.type("close")
     else:
@@ -1343,8 +1346,7 @@ def test_off_ends_the_wait(fake, agent, name):
 
 
 def test_off_names_one_that_began_since_the_last_look(fake, agent, monkeypatch):
-    """One more look, for the line alone: the place says before it that nobody is
-    waited for."""
+    """One more look, for the line alone. Nobody is waited for."""
     monkeypatch.setattr(running, "LOCKS_EVERY", 1000.0)
     order, real = [], (running.holders, places.Place.no_wait)
 
@@ -1366,7 +1368,7 @@ def test_off_names_one_that_began_since_the_last_look(fake, agent, monkeypatch):
     said = [line for line in agent.lines if f"process {pid} " in line]
     text = f"process {pid} had {lock} and still runs, and nothing of this session may "
     assert len(said) == 1 and f"{text}go on: {packages.repair(lock)}" in said[0], said
-    assert order == ["no wait", "look"]
+    assert order == ["look", "no wait"]
     nothing_is_left(fake)
 
 
@@ -2232,6 +2234,451 @@ def test_what_grew_old_while_we_looked_is_not_typed(fake, agent, monkeypatch):
     assert not os.path.exists(late)
 
 
+# --- what a program has to clean ------------------------------------------------------------------------
+
+# It says each hang-up, and leaves `done` when it had the time. To one that was stopped
+# bash sends a TERM as well, before it goes on. The one in front is hung up twice, and `sh`
+# would clean twice.
+CLEANS = """trap '' TERM
+trap 'trap "" HUP; echo heard >>$1.heard; sleep '$2'; echo >$1.done; exit' HUP
+echo >$1.on
+while :; do sleep 0.02; done
+"""
+
+
+class Cleaning:
+    def __init__(self, agent, top):
+        self.agent, self.top = agent, top
+        (top / "cleans.sh").write_text(CLEANS)
+        self.began = 0.0
+
+    def command(self, name, takes=0.3):
+        return f"sh {self.top}/cleans.sh {self.top}/{name} {takes}"
+
+    def types(self, line, *names):
+        self.agent.type("typed", line.encode())
+        wait_for(lambda: all((self.top / f"{name}.on").exists() for name in names))
+
+    def bash(self):
+        """What people have: it hangs up its jobs."""
+        self.agent.open()
+        self.agent.type("typed", b"exec bash --norc --noprofile\n")
+
+    def heard(self, name):
+        path = self.top / f"{name}.heard"
+        return path.read_text().count("heard") if path.exists() else 0
+
+    def is_done(self, name):
+        return (self.top / f"{name}.done").exists()
+
+    def ends(self, how):
+        self.began = program.now()
+        how(self.agent)
+
+    def lasted(self):
+        """Until the program left."""
+        self.agent.end()
+        self.agent.thread.join(20)
+        assert not self.agent.thread.is_alive()
+        return program.now() - self.began
+
+
+@pytest.fixture
+def cleaning(agent, tmp_path, monkeypatch):
+    monkeypatch.setattr(running, "HANG_UP_LIMIT", 10.0)
+    return Cleaning(agent, tmp_path)
+
+
+def stops_the_machine(monkeypatch):
+    monkeypatch.setattr(running, "why_stopped", lambda *_: running.MACHINE_STOPPING)
+    return lambda agent: agent.program.wake.stop()
+
+
+def test_how_long_a_program_has():
+    assert (HANG_UP_LIMIT, running.OTHERS_AFTER) == (5.0, 2.0)
+
+
+@pytest.mark.parametrize("ends", [*ENDS.values(), None], ids=[*ENDS, "the machine"])
+def test_a_program_has_time_to_clean(fake, cleaning, monkeypatch, ends):
+    """As under ssh: the one in front, one in the background, and one that was stopped.
+    It is over as soon as nothing is left."""
+    cleaning.bash()
+    cleaning.types(cleaning.command("back") + " &\n", "back")
+    cleaning.types(cleaning.command("stopped") + "\n", "stopped")
+    cleaning.types("\x1a", "stopped")
+    cleaning.types(cleaning.command("front") + "\n", "front")
+    cleaning.ends(ends or stops_the_machine(monkeypatch))
+    assert cleaning.lasted() < 8
+    assert all(map(cleaning.is_done, ("back", "stopped", "front")))
+    nothing_is_left(fake)
+
+
+def test_a_program_that_the_shell_left(fake, cleaning):
+    """After an `exit` the kernel tells nobody. We do."""
+    cleaning.bash()
+    line = f"{cleaning.command('back')} & {cleaning.command('away')} & disown\n"
+    cleaning.types(line, "back", "away")
+    cleaning.ends(lambda agent: agent.type("typed", b"exit\n"))
+    assert cleaning.lasted() < 8
+    assert cleaning.is_done("back") and cleaning.is_done("away")
+    assert cleaning.heard("back") == cleaning.heard("away") == 1
+    nothing_is_left(fake)
+
+
+# As sudo does for a command that has a terminal of its own.
+HANDS_ON = """setsid $1 &
+trap "kill -HUP $!" HUP
+while kill -0 $! 2>/dev/null; do wait $!; done
+"""
+
+
+@pytest.mark.parametrize("ends", ["close", "exit"])
+def test_a_program_that_hands_the_hang_up_on(fake, cleaning, tmp_path, ends):
+    """The command below it has a session of its own."""
+    (tmp_path / "hands_on.sh").write_text(HANDS_ON)
+    cleaning.bash()
+    line = f"sh {tmp_path}/hands_on.sh '{cleaning.command('below')}'"
+    cleaning.types(f"{line}{' &' if ends == 'exit' else ''}\n", "below")
+    said = ("close",) if ends == "close" else ("typed", b"exit\n")
+    cleaning.ends(lambda agent: agent.type(*said))
+    assert cleaning.lasted() < 8 and cleaning.is_done("below")
+    nothing_is_left(fake)
+
+
+def tells(monkeypatch):
+    """When we tell those that are left."""
+    told, real = [], running.hang_up
+    monkeypatch.setattr(
+        running, "hang_up", lambda: told.append(program.now()) or real()
+    )
+    return told
+
+
+@pytest.mark.parametrize("ends", ["close", "exit"])
+def test_one_with_a_session_of_its_own(fake, cleaning, monkeypatch, ends):
+    """No terminal tells it. We do, once, and it has time after that. At once when the
+    shell had ended."""
+    told = tells(monkeypatch)
+    cleaning.agent.open()
+    cleaning.types(f"(setsid {cleaning.command('daemon')} &)\n", "daemon")
+    said = ("close",) if ends == "close" else ("typed", b"exit\n")
+    cleaning.ends(lambda agent: agent.type(*said))
+    lasted = cleaning.lasted()
+    assert cleaning.is_done("daemon") and cleaning.heard("daemon") == len(told) == 1
+    after = told[0] - cleaning.began
+    assert (after < running.OTHERS_AFTER) == (ends == "exit")
+    assert after + 0.3 <= lasted < 8
+    nothing_is_left(fake)
+
+
+def test_one_in_front_that_still_cleans(fake, cleaning, monkeypatch):
+    """The shell and the kernel told it. Nobody disturbs it."""
+    told = tells(monkeypatch)
+    cleaning.bash()
+    cleaning.types(cleaning.command("front", 1.0) + "\n", "front")
+    cleaning.ends(lambda agent: agent.type("close"))
+    assert 1.0 <= cleaning.lasted() < 8
+    assert cleaning.is_done("front") and told == []
+    nothing_is_left(fake)
+
+
+def test_one_that_does_not_listen(fake, cleaning, monkeypatch):
+    """It has the same time, and is ended after it. The place is taken until then."""
+    monkeypatch.setattr(running, "HANG_UP_LIMIT", 1.0)
+    cleaning.agent.open()
+    cleaning.types(f"trap '' HUP; {cleaning.command('deaf', 30)} &\n", "deaf")
+    cleaning.ends(lambda agent: agent.type("typed", b"exit\n"))
+    wait_for(lambda: any("ended: exit" in line for line in cleaning.agent.lines))
+    assert not has_room(fake)
+    assert 1.0 <= cleaning.lasted() < 6
+    assert cleaning.heard("deaf") == 0 and not cleaning.is_done("deaf")
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("how", [b"close", b"exit"])
+def test_a_shell_that_left_nothing(cleaning, monkeypatch, how):
+    looks, real = [], running.is_left
+    monkeypatch.setattr(running, "is_left", lambda: looks.append(real()) or looks[-1])
+    told = tells(monkeypatch)
+    cleaning.agent.open()
+    typed = how == b"exit"
+    said = ("typed", b"exit\n") if typed else ("close",)
+    cleaning.ends(lambda agent: agent.type(*said))
+    assert cleaning.lasted() < 5
+    assert not looks[-1] and not told
+    assert not typed or looks == [False]
+
+
+def test_the_time_to_clean_does_not_begin_again(fake, cleaning, monkeypatch):
+    """One that no look found, and that `end_all` finds."""
+    looks = [False]
+    monkeypatch.setattr(running, "is_left", lambda: looks.pop() if looks else True)
+    cleaning.bash()
+    cleaning.types(cleaning.command("front", 30) + "\n", "front")
+    cleaning.ends(lambda agent: agent.type("close"))
+    assert cleaning.lasted() < 5 and not looks
+    nothing_is_left(fake)
+
+
+def test_the_machine_stops_once_all_is_ended(fake, cleaning, monkeypatch):
+    """Nobody needs time any more, and the recording has its 10 seconds."""
+    monkeypatch.setattr(relayed, "STOP_LIMIT", 0.2)
+    agent = cleaning.agent
+    agent.stores = False
+    agent.open()
+    agent.type("close")
+    wait_for(lambda: any("recording's hash" in line for line in agent.lines))
+    wait_for(lambda: has_room(fake))
+    cleaning.ends(stops_the_machine(monkeypatch))
+    assert cleaning.lasted() < 5
+
+
+@pytest.mark.parametrize("ends", ["off", "remove", "an admin"])
+@pytest.mark.parametrize("first", [False, True], ids=["at once", "in the middle"])
+def test_an_end_that_leaves_no_time(fake, cleaning, monkeypatch, ends, first):
+    """Neither to begin, nor to go on once it began."""
+    cleaning.bash()
+    cleaning.types(cleaning.command("front", 30) + "\n", "front")
+    if first:
+        cleaning.agent.type("close")
+        wait_for(lambda: cleaning.heard("front"))
+    if ends == "off":
+        cleaning.ends(lambda agent: turned_off(agent, fake))
+    elif ends == "remove":
+        monkeypatch.setattr(running, "why_stopped", lambda *_: opening.KEY_REMOVED)
+        cleaning.ends(lambda agent: agent.program.wake.stop())
+    else:
+        which = local.RECORDING if first else local.MACHINE
+        cleaning.ends(lambda agent: agent.lose(which, 4003, "ended_by_admin"))
+    assert cleaning.lasted() < 5
+    if not first:
+        assert cleaning.heard("front") == 0
+    assert not cleaning.is_done("front")
+    nothing_is_left(fake)
+
+
+def test_the_machine_stops_while_a_program_cleans(fake, cleaning, monkeypatch):
+    """It keeps what is left of its time, and the rest of the end has its own after."""
+    asked, stops = [], opening.MACHINE_STOPPING
+    monkeypatch.setattr(running, "why_stopped", lambda *_: asked.append(1) or stops)
+    cleaning.bash()
+    cleaning.types(cleaning.command("front", 1.0) + "\n", "front")
+    cleaning.ends(lambda agent: agent.type("close"))
+    wait_for(lambda: cleaning.heard("front"))
+    cleaning.agent.program.wake.stop()
+    wait_for(lambda: asked)
+    lasted = cleaning.lasted()
+    assert cleaning.is_done("front") and lasted < 8
+    most = cleaning.began + lasted + relayed.STOP_LIMIT
+    assert cleaning.agent.program._leave_at <= most
+    nothing_is_left(fake)
+
+
+def wakes_late(monkeypatch):
+    """Whether we wake too late, at each round that gives time to clean."""
+    late, real = [], running.Running._lets_clean
+
+    def lets_clean(self):
+        if waits := real(self):
+            until = min(self._hang_up_until or running.NEVER, self._stop_until)
+            late.append(self._clean_at > until)
+        return waits
+
+    monkeypatch.setattr(running.Running, "_lets_clean", lets_clean)
+    return late
+
+
+def test_a_machine_that_stops_gives_no_more_than_it_has(fake, cleaning, monkeypatch):
+    """Cleaning is within the time of a package manager, never after it."""
+    monkeypatch.setattr(running, "STOP_FINISH", 0.5)
+    cleaning.bash()
+    cleaning.types(cleaning.command("front", 30) + "\n", "front")
+    late = wakes_late(monkeypatch)
+    cleaning.ends(stops_the_machine(monkeypatch))
+    assert 0.5 <= cleaning.lasted() < 5 and late and not any(late)
+    assert cleaning.heard("front") and not cleaning.is_done("front")
+    nothing_is_left(fake)
+
+
+def test_what_runs_beside_a_package_manager(fake, cleaning, lock):
+    """Nobody is hung up before that one has finished."""
+    cleaning.bash()
+    cleaning.types(cleaning.command("back") + " &\n", "back")
+    with open(lock + ".sh", "w") as f:
+        f.write(f"{sys.executable} -c '{WORKS}' {lock} a lockf\n")
+    agent = cleaning.agent
+    agent.type("typed", f"sh {lock}.sh\n".encode())
+    agent.until(lambda: b"pid=" in agent.page.shown)
+    agent.type("close")
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    time.sleep(0.5)
+    assert cleaning.heard("back") == 0
+    open(lock + ".go", "w").close()
+    cleaning.lasted()
+    assert os.path.exists(lock + ".done") and cleaning.is_done("back")
+    verdict, text = agent.store.verdict()[:2]
+    assert verdict == "whole" and b"all is set up" in text
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("first", [False, True], ids=["before", "in the middle"])
+def test_an_error_of_ours_leaves_no_time_to_clean(fake, cleaning, monkeypatch, first):
+    """Only a package manager is waited for."""
+    monkeypatch.setattr("threading.excepthook", lambda hook: None)
+    cleaning.bash()
+    cleaning.types(cleaning.command("back", 30) + " &\n", "back")
+    if first:
+        cleaning.agent.type("close")
+        wait_for(lambda: cleaning.heard("back"))
+    told = tells(monkeypatch)
+    monkeypatch.setattr(relayed.Relayed, "tick", lambda *_: 1 / 0)
+    cleaning.ends(lambda agent: agent.program.wake.child())
+    assert cleaning.lasted() < 5 and told == []
+    assert not cleaning.is_done("back")
+    nothing_is_left(fake)
+
+
+def test_the_time_counts_from_the_close(fake, cleaning, monkeypatch):
+    """What comes before it can be long: nobody was hung up yet."""
+    monkeypatch.setattr(running, "HANG_UP_LIMIT", 0.8)
+    monkeypatch.setattr(running, "OTHERS_AFTER", 0.4)
+    looks, closed, killed = [], [], []
+    left, close, ends = running.is_left, terminal.Terminal.close, running.end_all
+
+    def slow():
+        looks.append(1)
+        time.sleep(1.0 if len(looks) == 1 else 0)
+        return left()
+
+    def closes(one):
+        time.sleep(1.0)
+        close(one)
+        closed.append(program.now())
+
+    monkeypatch.setattr(running, "is_left", slow)
+    monkeypatch.setattr(terminal.Terminal, "close", closes)
+    monkeypatch.setattr(
+        running, "end_all", lambda: killed.append(program.now()) or ends()
+    )
+    told = tells(monkeypatch)
+    cleaning.agent.open()
+    cleaning.types(f"trap '' HUP; {cleaning.command('deaf', 30)} &\n", "deaf")
+    cleaning.ends(lambda agent: agent.type("close"))
+    cleaning.lasted()
+    assert told[0] - closed[0] >= 0.4 and killed[0] - closed[0] >= 0.8
+    nothing_is_left(fake)
+
+
+# Under `nohup`, and it comes to its package manager when we say so.
+COMES_LATE = """trap '' HUP
+echo >$1.on
+while [ ! -e $1.now ]; do sleep 0.02; done
+$2 >$1.out
+echo >$1.after
+while :; do sleep 0.02; done
+"""
+
+
+def comes_late(cleaning, lock, monkeypatch):
+    """It takes its lock while we look at who is left, the second time."""
+    top, looks, left = cleaning.top, [], running.is_left
+    (top / "late.sh").write_text(COMES_LATE)
+    (top / "works.sh").write_text(f"{sys.executable} -c '{WORKS}' {lock} a lockf\n")
+    out = top / "late.out"
+
+    def look():
+        looks.append(1)
+        if len(looks) == 2:
+            (top / "late.now").touch()
+            wait_for(lambda: out.exists() and out.read_text().count("=") == 2)
+            time.sleep(0.1)  # so our hang-up is due once this look is over
+        return left()
+
+    monkeypatch.setattr(running, "is_left", look)
+    cleaning.agent.open()
+    line = f"(setsid sh {top}/late.sh {top}/late 'sh {top}/works.sh' &)\n"
+    cleaning.types(line, "late")
+    return looks
+
+
+@pytest.mark.parametrize("ends", ["close", "exit"])
+@pytest.mark.parametrize("then", ["", "it let go", "the machine", "off"])
+def test_a_package_manager_that_begins_meanwhile(
+    fake, cleaning, lock, monkeypatch, ends, then
+):
+    """It finishes, whether it began before we told those that are left or after. The
+    others are ended then: their time does not begin again."""
+    told, agent = tells(monkeypatch), cleaning.agent
+    looks = comes_late(cleaning, lock, monkeypatch)
+    if ends == "close":
+        monkeypatch.setattr(running, "OTHERS_AFTER", 0.05)
+    else:
+        monkeypatch.setattr(running, "HANG_UP_LIMIT", 0.05)
+    if then == "it let go":  # right after our look, and it writes what it did
+        real, found = running.holders, []
+
+        def once(*args):
+            look = real(*args) if not found else packages.Look({}, None)
+            found.extend(look.held)
+            return look
+
+        monkeypatch.setattr(running, "holders", once)
+    agent.type(*(("close",) if ends == "close" else ("typed", b"exit\n")))
+    wait_for(lambda: any("may finish" in line for line in agent.lines))
+    assert the_place(fake).startswith("wait yes\n")
+    assert len(told) == (ends == "exit") and len(looks) >= 2
+    before = len(looks)
+    if then == "off":
+        cleaning.ends(lambda agent: turned_off(agent, fake))
+    else:
+        if then == "the machine":
+            stops_the_machine(monkeypatch)(agent)
+            time.sleep(0.5)
+            assert not os.path.exists(lock + ".done") and not has_room(fake)
+        cleaning.ends(lambda _: open(lock + ".go", "w").close())
+    assert cleaning.lasted() < 5
+    assert os.path.exists(lock + ".done") == (then != "off")
+    assert len(looks) == before and len(told) == (ends == "exit")
+    assert (agent.program._leave_at < float("inf")) == (then in ("the machine", "off"))
+    nothing_is_left(fake)
+
+
+@pytest.mark.parametrize("slow", [0.0, 0.05], ids=["", "a slow look"])
+def test_a_look_now_and_then(fake, cleaning, monkeypatch, slow):
+    """However often something ends meanwhile: a look reads every process, and one at the
+    locks reads more. Never one right after another, and we wake at the end in time."""
+    looks, locks = [], []
+    left, holders = running.is_left, running.holders
+
+    def look():
+        began = time.monotonic()
+        time.sleep(slow)
+        looks.append((began, left(), time.monotonic()))
+        return looks[-1][1]
+
+    def at_the_locks(*args):
+        locks.extend([args[1]] if looks else [])
+        return holders(*args)
+
+    monkeypatch.setattr(running, "HANG_UP_LIMIT", 2.0)
+    monkeypatch.setattr(running, "OTHERS_AFTER", 0.5)
+    cleaning.agent.open()
+    busy = f"echo >{cleaning.top}/busy.on; while :; do (sleep 0.01 &); sleep 0.01; done"
+    busy = f"trap : HUP; {busy}"
+    cleaning.types(f"(setsid sh -c '{busy}' &)\n", "busy")
+    monkeypatch.setattr(running, "is_left", look)
+    monkeypatch.setattr(running, "holders", at_the_locks)
+    late = wakes_late(monkeypatch)
+    cleaning.ends(lambda agent: agent.type("close"))
+    assert 2.0 <= cleaning.lasted() < 8
+    assert len(looks) < 60
+    gaps = [after[0] - before[2] for before, after in zip(looks, looks[1:])]
+    assert min(gaps) >= running.HANG_UP_EVERY
+    assert late and not any(late)
+    assert locks == [True, True]  # before our hang-up, and once the time is over
+    nothing_is_left(fake)
+
+
 # --- as a process of its own -----------------------------------------------------------
 
 # As systemd starts it: the umask of the program, its environment, and what
@@ -2309,6 +2756,36 @@ def test_the_shell_has_nothing_of_the_program(alone, tmp_path):
     said = alone.child.stderr.read()
     assert "late import" not in said and "ended: exit" in said
     assert alone.store.verdict()[0] == "whole"
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["nobody", "one at work"])
+def test_killed_while_a_program_cleans(alone, tmp_path, monkeypatch, held):
+    """The place does not say yet that nobody is waited for, so the cleaner looks. All are
+    ended at once when no package manager is at work."""
+    alone.open()
+    cleaning = Cleaning(alone, tmp_path)
+    cleaning.types(f"(setsid {cleaning.command('daemon', 1.0)} &)\n", "daemon")
+    alone.type("typed", b"exit\n")
+    wait_for(lambda: cleaning.heard("daemon"))
+    alone.child.kill()
+    alone.child.wait(20)
+    os.mkdir(tmp_path / "other")
+    other = FakeMachine(tmp_path / "other").machine
+    here = tmp_path / "machine"
+    machine = dataclasses.replace(other, run=str(here / "run"), top=str(here))
+    said: list[str] = []
+    every = Places(machine.run, machine.top, os.getuid())
+    waits = cleaner.Waits(machine, every, said.append)
+    look = packages.Look({(1, 1): "a lock"} if held else {}, None)
+    monkeypatch.setattr(cleaner, "of_killed", lambda _: ({1: (8, 1)}, True))
+    monkeypatch.setattr(packages, "holders", lambda *a: a[3]() and look)
+    monkeypatch.setattr(cleaner.Waits, "_is_allowed", lambda *_: True)
+    place = here / "run/places/1"
+    assert place.read_text().startswith("wait yes\n")
+    assert "\nwaits " in place.read_text()
+    assert waits.look(every.left()) == ({1} if held else set())
+    assert place.read_text().startswith("wait yes\n" if held else "wait not\n"), said
+    wait_for(lambda: cleaning.is_done("daemon"))
 
 
 def test_a_term_and_the_end_of_all_it_started(alone):

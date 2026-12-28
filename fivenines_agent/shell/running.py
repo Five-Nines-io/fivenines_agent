@@ -28,7 +28,9 @@ from fivenines_agent.shell.processes import (
     NO_NUMBER,
     audit_session,
     end_all,
+    hang_up,
     has_ended,
+    is_left,
     take_away_others,
     terminals_of,
     wake,
@@ -66,6 +68,10 @@ STOP_FINISH = 90.0  # for the same when the machine stops, as systemd gives a lo
 # ago is still at work; later, it can be a shell of root that took it once.
 AFTER_LOCK = 60.0
 UNSURE_LIMIT = 10.0  # when it cannot be known whether there is one
+HANG_UP_LIMIT = 5.0  # for a program to clean, once it is hung up
+OTHERS_AFTER = 2.0  # of it, when the shell and what is in front were told
+HANG_UP_EVERY = 0.01  # and a tenth of the time since then
+OVER = 0.0  # that time, for good
 
 WORDS = {
     1: "exit",
@@ -129,6 +135,7 @@ class Running:
         self._finish_until = self._stop_until = NEVER
         self._shows = False  # it was told to go on, if a Ctrl-S had stopped it
         self._finished = False  # nobody is waited for any more
+        self._hung_up_at = self._others_at = self._hang_up_until = NEVER
 
     def _say(self, text: str) -> None:
         self._log(f"session {self._opened.session}: {text}")
@@ -205,7 +212,7 @@ class Running:
         """What a TERM means, and how long a package manager may still go on. Only
         when the machine stops: root who signals for another reason wants an end."""
         why = why_stopped(self._machine, fingerprint(self._opened.account.point))
-        if why != MACHINE_STOPPING or self._finished:
+        if why != MACHINE_STOPPING or self._finished and self._hang_up_until == OVER:
             return why, 0.0
         self._stop_until = min(self._stop_until, self._clock() + STOP_FINISH)
         return why, STOP_FINISH
@@ -351,9 +358,10 @@ class Running:
     # --- the end ----------------------------------------------------------------------
 
     def _end(self, now: float) -> None:
-        """Nobody types any more, then nothing of it is left, then its place is
-        another's. A process that the kernel holds is waited for until `END_LIMIT`: if it
-        has not ended by then, the place stays taken. The recording can still be on its way.
+        """Nobody types any more, then what runs is hung up and has a few seconds to
+        clean, then nothing of it is left, then its place is another's. A process that
+        the kernel holds is waited for until `END_LIMIT`: if it has not ended by then,
+        the place stays taken. The recording can still be on its way.
         """
         self._more_dead = False
         if self._finish_until == NEVER:
@@ -367,8 +375,11 @@ class Running:
             self._more_dead = take_away_others()
             self._read_last(now, 1, whole=False)
             return
+        if self._lets_clean():
+            return
         now = self._clock()  # the look can have taken long
         if self._clean_until == NEVER:
+            self._waits_no_more(now)
             self._clean_until = now + END_LIMIT
             self._seal_until = now + SEAL_LIMIT
         self._clean_at = now + END_EVERY
@@ -427,10 +438,7 @@ class Running:
     def _lets_finish(self, now: float) -> bool:
         """Whether a package manager is still at work, and may be. Until all are done
         nothing is ended, since what reads its output counts too. It is done when it
-        ends: dnf lets go of the lock first, and then writes what it did.
-
-        Nobody of the session is signalled before this says no, and it writes that in
-        the place first: the cleaner then waits for nobody when we are killed."""
+        ends: dnf lets go of the lock first, and then writes what it did."""
         if self._finished:
             return False
         waits = self._holds or self._unsure_until != NEVER
@@ -452,8 +460,6 @@ class Running:
         for one, path in held.items():
             if one not in self._holds:
                 self._say(f"process {one[0]} holds {path}: it may finish")
-        if not held:
-            self._place.no_wait()
         cut = self._say_who_is_cut(now) if not held else set()
         for one in self._holds.keys() - held.keys() - cut:
             self._say(f"process {one[0]} is waited for no more")
@@ -461,9 +467,63 @@ class Running:
         self._seen = {one: (path, NEVER) for one, path in held.items()}
         self._unsure_until = NEVER
         self._finished = not held
-        if self._finished and self._stop_until != NEVER:
-            self._relayed.leave_soon(now)  # what is left has the time from now on
         return not self._finished
+
+    def _lets_clean(self) -> bool:
+        """Whether something of the session still runs, and has time to clean. As ssh
+        does, we close the terminal: that hangs up the shell, its jobs and what is in
+        front. Whoever is left is told by us, once: a little later, for a second hang-up
+        can cut short what the first one began, and at once when the shell had ended,
+        since nobody was told then. A package manager that began meanwhile finishes
+        first, and then the time is over.
+
+        A stop of the machine leaves what is left of that time, within what it leaves a
+        package manager."""
+        now, begins = self._clock(), self._hang_up_until == NEVER
+        if self._hang_up_until == OVER:
+            return False
+        until = min(self._hang_up_until, self._stop_until)
+        if now < until and not self._relayed.all_at_once:
+            self._more_dead = take_away_others()
+            if not begins and now < self._clean_at:
+                return True
+            if is_left():
+                if begins:
+                    told = self._terminal is not None and self._terminal.has_a_shell()
+                    self._read_last(now, LAST_READS)
+                    self._close_terminal()
+                    now = self._hung_up_at = self._clock()
+                    self._others_at = self._hung_up_at + OTHERS_AFTER * told
+                    self._hang_up_until = self._hung_up_at + HANG_UP_LIMIT
+                elif now >= self._others_at and self._has_begun(now):
+                    return True
+                if now >= self._others_at:
+                    self._others_at = NEVER
+                    hang_up()
+                every = max(HANG_UP_EVERY, (now - self._hung_up_at) / 10)
+                until = min(self._hang_up_until, self._stop_until)
+                self._clean_at = min(self._clock() + every, until)
+                return True
+        elif self._has_begun(now):
+            return True
+        self._hang_up_until = OVER
+        return False
+
+    def _has_begun(self, now: float) -> bool:
+        """Whether a package manager is at work, and may be, though nobody was waited for
+        any more. It is then, within the time that runs."""
+        may = now < min(self._finish_until, self._stop_until)
+        if may and not self._relayed.all_at_once and (held := self._holders(now, True)):
+            self._seen = {one: (path, NEVER) for one, path in held.items()}
+            self._finished, self._hang_up_until = False, OVER
+        return not self._finished
+
+    def _waits_no_more(self, now: float) -> None:
+        """Right before anybody is killed. The cleaner waits for nobody from then on,
+        should we be killed, and what is left to send has the time of a stop."""
+        self._place.no_wait()
+        if self._stop_until != NEVER:
+            self._relayed.leave_soon(now)
 
     def _say_who_is_cut(self, now: float) -> set[Process]:
         """Those that are at work when nobody may be waited for any more. One in a unit
@@ -497,7 +557,8 @@ class Running:
 
     def _end_after_an_error(self) -> None:
         """The loop is broken, and only a TERM is still heard. A package manager that
-        could not write what it does would fail: it is read, and goes nowhere."""
+        could not write what it does would fail: it is read, and goes nowhere. The rest
+        has no time to clean: nobody would hear that it may not go on."""
         now = self._clock()
         if self._finish_until == NEVER:
             self._end_begins(now)
@@ -511,6 +572,7 @@ class Running:
             if self._wake.told_to_stop() and not self._told()[1]:
                 self._relayed.all_at_once = True
             now = self._clock()
+        self._waits_no_more(now)
         self._close_terminal()
         until = self._clock() + END_LIMIT
         while (left := end_all()) and self._clock() < until:

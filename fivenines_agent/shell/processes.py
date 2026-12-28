@@ -373,6 +373,23 @@ def wake(found: dict[int, set[One]]) -> None:
             _signal(pid, signal.SIGCONT)  # the smaller harm, as in `end_all`
 
 
+def hang_up() -> None:
+    """What the kernel does for the programs of a terminal, for all that `end_all` would
+    end, whatever their terminal is. Each one that is seen gets it once, but not one
+    that is another unit's by now: the look can take long."""
+    for pid, one in _below().ours.items():
+        with contextlib.suppress(OSError):  # it ended, or cannot be asked
+            if one.runs and ends_with_sessions(pid):
+                _signal_seen(pid, signal.SIGHUP, {(pid, one.began)})
+                _signal_seen(pid, signal.SIGCONT, {(pid, one.began)})
+
+
+def is_left() -> bool:
+    """Whether anybody may be. One look, and no signal."""
+    found = _below()
+    return bool(found.ours) or not found.whole
+
+
 def _take_away(pids: Collection[int]) -> None:
     """Those of them that are dead children of ours."""
     for pid in pids:

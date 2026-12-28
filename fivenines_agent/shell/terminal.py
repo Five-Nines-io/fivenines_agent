@@ -185,8 +185,14 @@ class Terminal:
             data += more
         return data
 
+    def has_a_shell(self) -> bool:
+        """Whether the kernel has somebody to hang up at the end of it: nobody once the
+        shell has ended, or this terminal was taken from it (`leave_no_background`)."""
+        return os.tcgetpgrp(self._master) > 0
+
     def close(self) -> None:
-        """The kernel sends SIGHUP to what is in the foreground."""
+        """The hang-up: the kernel sends SIGHUP and SIGCONT to the shell, a shell sends
+        them to its jobs, and at its end the kernel does to what is in front."""
         os.close(self._master)
 
 

@@ -12,7 +12,7 @@ says `late` there when it is at that for long, or cannot begin.
 
 The cleaner also reads there whether a package manager may finish first. `wait yes`
 is the first line, and `not` is written over `yes` before anybody of the session is
-signalled because of its end, whoever does it. Nothing writes `yes` again. `waits`
+killed because of its end, whoever does it. Nothing writes `yes` again. `waits`
 says since when it is waited for, on the clock of one boot: a second program goes on
 from there. `births` says what a group of the machine might have before the cleaner let
 nothing more start there: the last line of a group counts, and it gets that back before
@@ -166,7 +166,7 @@ class Place:
             self._say(f"a session's place cannot say when its end began: {error}")
 
     def no_wait(self) -> None:
-        """Before the first signal. It never fails: the end does not depend on it."""
+        """Before anybody is killed. It never fails: the end does not depend on it."""
         _say_no_wait(self._fd, self._say)
 
     def leave(self, clean: bool = True) -> None:
@@ -348,7 +348,7 @@ class Places:
         return since
 
     def no_wait(self, number: int, audits: set[int]) -> None:
-        """Before anybody of it is signalled, as its own program does."""
+        """Before anybody of it is killed, as its own program does."""
 
         def says(fd: int) -> bool:
             said = os.pread(fd, MOST, 0) if _is_free(fd) else b""
