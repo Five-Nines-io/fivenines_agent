@@ -54,7 +54,7 @@ from fivenines_agent.cgroup import detect_hierarchy, read_unit_resources
 from fivenines_agent.cgroup import reset_cache as cgroup_reset_cache
 from fivenines_agent.debug import debug, log
 from fivenines_agent.env import dry_run
-from fivenines_agent.logs import redact_excerpt
+from fivenines_agent.logs import KeyLines, journal_source, redact_excerpt
 from fivenines_agent.subprocess_utils import get_clean_env
 
 # Subprocess timeouts (seconds)
@@ -92,6 +92,9 @@ DEFAULT_UNIT_TYPES = "service,timer,socket"
 
 # Number of journal lines to capture per failed unit
 JOURNAL_TAIL_LINES = 5
+# Read before them, never shipped: what tells that a line of the tail is a
+# private key's (its last one, short, looks like any word).
+JOURNAL_LINES_BEFORE = 50
 
 # Failure signature LRU max size (per-host bound)
 FAILURE_SIG_MAX = 1024
@@ -476,10 +479,11 @@ def _parse_show_bulk(stdout):
 
 
 def _parse_journalctl_failed(stdout):
-    """Parse journalctl --output=json output. Returns list of message strings."""
+    """The last JOURNAL_TAIL_LINES messages of journalctl --output=json, masked."""
     messages = []
     if not stdout:
         return messages
+    keys = KeyLines()
     for line in stdout.splitlines():
         line = line.strip()
         if not line:
@@ -495,14 +499,18 @@ def _parse_journalctl_failed(stdout):
             except (TypeError, ValueError):
                 msg = ""
         if msg:
-            # Journal tails ship in the /collect payload, so scrub secrets/PII
-            # with the same best-effort redaction as the log-monitoring digests
-            # (an error line often embeds the credential that caused the
-            # failure). Redact BEFORE truncating: truncating first could split
-            # a token and let the remainder slip past the patterns.
-            # Payload bound: journald's LineMax default is 48K per line.
-            messages.append(redact_excerpt(msg, JOURNAL_MSG_MAX_CHARS))
-    return messages
+            # The lines before the tail are read for the keys alone.
+            messages.append((msg, keys.hidden(journal_source(entry), msg)))
+    return [
+        # Journal tails ship in the /collect payload, so scrub secrets/PII
+        # with the same best-effort redaction as the log-monitoring digests
+        # (an error line often embeds the credential that caused the
+        # failure). Redact BEFORE truncating: truncating first could split
+        # a token and let the remainder slip past the patterns.
+        # Payload bound: journald's LineMax default is 48K per line.
+        redact_excerpt(msg, JOURNAL_MSG_MAX_CHARS, hidden)
+        for msg, hidden in messages[-JOURNAL_TAIL_LINES:]
+    ]
 
 
 # Box-drawing characters systemctl uses for the dependency tree, plus the
@@ -1046,7 +1054,7 @@ class SystemdCollector:
             "-u",
             unit_name,
             "-n",
-            str(JOURNAL_TAIL_LINES),
+            str(JOURNAL_LINES_BEFORE + JOURNAL_TAIL_LINES),
             "-p",
             "err",
             # Bound the reverse journal scan: a unit with few/zero err-priority

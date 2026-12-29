@@ -9,7 +9,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
-from fivenines_agent import logs
+from fivenines_agent import logs, systemd
 from fivenines_agent.logs import KeyLines, redact
 from tests.linear_time import LIMIT, growth
 
@@ -342,3 +342,48 @@ def test_programs_without_a_pid_are_told_by_their_name(monkeypatch):
     read = logs._capture_entries("a.service", None, 100)
     out = [redact(entry["message"], entry.get("hidden")) for entry in read]
     assert out[1:] == ["ready", "[REDACTED]"]
+
+
+def _tail(monkeypatch, entries):
+    """The failure tail of a unit that wrote *entries*, as journalctl gives as
+    many of the last ones as it is asked for."""
+
+    def run(args, **kwargs):
+        asked = int(args[args.index("-n") + 1])
+        return "\n".join(map(json.dumps, entries[-asked:])), None
+
+    monkeypatch.setattr(systemd, "_run_journalctl", run)
+    monkeypatch.setattr(systemd.journal_policy, "unit_allowed", lambda unit: True)
+    return systemd.SystemdCollector()._journal_tail("a.service")
+
+
+@pytest.mark.parametrize("after", range(systemd.JOURNAL_TAIL_LINES + 1))
+def test_a_failure_tail_holds_no_line_of_a_key(pems, monkeypatch, after):
+    """Wherever the tail begins: on the key's first lines, or on its last."""
+    ended = [{"_PID": "7", "MESSAGE": f"stopped {n}"} for n in range(after)]
+    for pem in pems:
+        entries = [{"_PID": "7", "MESSAGE": line} for line in pem.splitlines()]
+        shown = _tail(monkeypatch, entries + ended)
+        assert not _shows("\n".join(shown), pem)
+        assert [m for m in shown if "stopped" in m] == [e["MESSAGE"] for e in ended]
+        assert len(shown) == min(systemd.JOURNAL_TAIL_LINES, len(entries + ended))
+
+
+def test_a_failure_tail_follows_each_program(pems, monkeypatch):
+    for pem in pems:
+        entries = []
+        for line in pem.splitlines():
+            entries.append({"_PID": "7", "MESSAGE": line})
+            entries.append({"_PID": "8", "MESSAGE": "ready"})
+        shown = _tail(monkeypatch, entries)
+        assert not _shows("\n".join(shown), pem)
+        assert shown.count("ready") == 3
+
+
+def test_a_failure_tail_tells_programs_without_a_pid_by_their_name(monkeypatch):
+    entries = [
+        {"SYSLOG_IDENTIFIER": "web", "MESSAGE": BEGIN},
+        {"SYSLOG_IDENTIFIER": "worker", "MESSAGE": "ready"},
+        {"SYSLOG_IDENTIFIER": "web", "MESSAGE": "ab12"},
+    ]
+    assert _tail(monkeypatch, entries)[1:] == ["ready", "[REDACTED]"]
