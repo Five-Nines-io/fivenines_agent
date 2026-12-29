@@ -19,6 +19,7 @@ OTHERS = (
 SYSTEMS = (
     ("debian", "12", None, "Debian 12"),
     ("debian", "13", None, "Debian 13"),
+    ("ubuntu", "22.04", None, "Ubuntu 22.04"),
     ("ubuntu", "24.04", None, "Ubuntu 24.04"),
     ("ubuntu", "26.04", None, "Ubuntu 26.04"),
     ("debian", "12", PROXMOX, "Proxmox VE 8"),
