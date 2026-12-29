@@ -477,6 +477,14 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   that the person had changed is as it was, and apt refuses all work until it is repaired: `sudo dpkg --configure -a`
   finishes what was begun; if `sudo dpkg --audit` still says that a package must be reinstalled:
   `sudo apt install --reinstall PACKAGE`, or `sudo dpkg -i` with the same file.
+- **Then the rest is hung up, and has 5 seconds at most to clean**, as under ssh: the terminal is closed, and what is
+  still in it is recorded whole first. Nothing can be shown after that, and what a program still writes goes nowhere.
+  What the terminal did not tell is told after 2 seconds, or at once when the shell had ended. What still runs after
+  the 5 seconds is stopped. They are over as soon as nothing runs, there are none in the cases above where nothing is
+  waited for, and when the machine stops they are within the 90 seconds. A package manager that begins meanwhile is
+  waited for as above, within the same 600 seconds, and then the rest is stopped at once. As under ssh, the shell
+  hangs up its own jobs wherever they run: one that is still its job from another unit (`systemd-run --scope`,
+  `podman run` in front) hears it too. What we tell ourselves never leaves the session's units.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says

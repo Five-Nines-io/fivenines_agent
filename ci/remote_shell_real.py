@@ -351,6 +351,72 @@ def a_close():
     leaves_nothing("after a close")
 
 
+CLEANS = """trap '' TERM
+trap 'echo heard >>$1.heard; sleep ${2:-1}; echo >$1.done; exit' HUP
+echo >$1.on
+while :; do sleep 0.1; done
+"""
+
+
+def a_program_that_cleans():
+    """Hung up as under ssh: in front, or left in the background by an `exit`. Under
+    sudo it can have a terminal of its own. With nothing to wait for, no time is lost.
+    """
+    print("=== a program that cleans when the shell closes", flush=True)
+    top = pathlib.Path("/run/fivenines-shell-cleans")
+    top.mkdir(mode=0o777, exist_ok=True)
+    top.chmod(0o777)
+    write(top / "cleans.sh", CLEANS)
+    for name, above, behind, end, most in (
+        ("in front", "", "", "close", 3),
+        ("in front, with sudo", "sudo -n ", "", "close", 3),
+        ("in the background", "", " &", "exit", 3),
+        ("in the background, with sudo", "sudo -n ", " &", "exit", 3),
+        # No terminal tells it: we do, after 2 seconds or at once.
+        ("in a session of its own", "sudo -n setsid -w ", " &", "close", 4.9),
+        ("in a session of its own, after an exit", "setsid -w ", " &", "exit", 3),
+    ):
+        mark = top / re.sub(r"\W+", "-", name)
+        agent = session()
+        line = f"{above}sh {top}/cleans.sh {mark}{behind}\n"
+        agent.type("typed", line.encode())
+        on = in_time(mark.with_suffix(".on").exists, 20)
+        began = time.monotonic()
+        agent.type(*(("close",) if end == "close" else ("typed", b"exit\n")))
+        agent.end()
+        took = time.monotonic() - began
+        check(f"{name}: it had the time", on and mark.with_suffix(".done").exists())
+        check(f"{name}: and no more than it took", took < most, took)
+        heard = mark.with_suffix(".heard")
+        times = heard.read_text().count("heard") if heard.exists() else 0
+        print(f"    {name}: told {times} times, over in {took:.2f} s", flush=True)
+        leaves_nothing(name)
+    for end in ("close", "exit"):
+        agent = session()
+        runs(agent, "true")
+        began = time.monotonic()
+        agent.type(*(("close",) if end == "close" else ("typed", b"exit\n")))
+        agent.end()
+        took = time.monotonic() - began
+        check(f"{end}, nothing running: over at once", took < 1, took)
+        print(f"    {end}, nothing running: over in {took * 1000:.0f} ms", flush=True)
+    mark, agent = top / "killed", session()
+    agent.type("typed", f"sudo -n sh {top}/cleans.sh {mark} 60 &\n".encode())
+    wait_for(mark.with_suffix(".on").exists, 20)
+    unit = instances()[0]
+    agent.type("typed", b"exit\n")
+    wait_for(mark.with_suffix(".heard").exists, 20)
+    began = time.monotonic()
+    os.kill(int(show("MainPID", unit)), signal.SIGKILL)
+    agent.end()
+    place_is_free("killed while a program cleans")
+    took = time.monotonic() - began
+    check("and the cleaner waited for nobody", took < 30, took)
+    check("which had no more time", not mark.with_suffix(".done").exists())
+    leaves_nothing("killed while a program cleans")
+    shutil.rmtree(top)
+
+
 def the_agent_starts_again():
     print("=== the agent starts again", flush=True)
     agent = session()
@@ -2293,6 +2359,7 @@ def main():
         the_socket,
         a_whole_session,
         a_close,
+        a_program_that_cleans,
         the_agent_starts_again,
         the_agent_holds_no_lock_of_ours,
         the_ends_from_root,

@@ -4,6 +4,7 @@ stores behind it: they answer by themselves, and the test says what else comes."
 import base64
 import json
 import os
+import select
 import socket
 import struct
 import threading
@@ -52,8 +53,18 @@ class Agent:
     def send(self, *messages):
         self.here.sendall(b"".join(local.pack(message) for message in messages))
 
+    def _wait(self):
+        """In short waits. On Python 3.11 a thread that is traced, as coverage does it,
+        turns in place while a signal is there for this one, and one that comes right
+        before a wait is seen after it only: the program would stand still meanwhile."""
+        here, until = select.poll(), time.monotonic() + self.here.gettimeout()
+        here.register(self.here, select.POLLIN)
+        while not here.poll(100):
+            assert time.monotonic() < until, "the program says nothing"
+
     def _message(self):
         while not self.waiting:
+            self._wait()
             try:
                 data = self.here.recv(65_536)
             except ConnectionResetError:
