@@ -430,6 +430,77 @@ def test_highest_release_tag(tmp_path, ref, listing, status, highest, latest):
         assert output.read_text() == "tag=%s\nlatest=%s\n" % (highest, latest)
 
 
+_HIGHER = "Refuse a higher tag without a published release"
+
+_HIGHER_CURL = """import os, sys
+args = sys.argv[1:]
+url = "https://api.github.com/repos/o/r/releases/tags/v2.0.0"
+if args[-1] != url or args[0] != "-q":
+    sys.exit("unexpected curl call: %r" % args)
+with open(args[args.index("-o") + 1], "w") as answer:
+    answer.write(os.environ["FAKE_ANSWER"])
+sys.stdout.write(os.environ["FAKE_CODE"])
+sys.exit(int(os.environ.get("FAKE_STATUS", "0")))
+"""
+
+
+def _release_answer(tag="v2.0.0", draft=False, prerelease=False):
+    fields = {"tag_name": tag, "draft": draft, "prerelease": prerelease}
+    return json.dumps({**fields, "body": '"prerelease": false, "draft": false'})
+
+
+# Value: protects=every release after a stray higher tag becomes the latest or says why not; fails_when=a higher tag without a published release, or an answer that cannot be read, lets this one be published; why_new=only the tags were asked; seam=a fake curl; no_claim=what GitHub's API answers
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "code, answer, status, said",
+    [
+        ("200", _release_answer(), 0, None),
+        ("200", _release_answer(prerelease=True), 0, "Finish the release of v2.0.0"),
+        ("200", _release_answer(draft=True), 0, "Finish the release of v2.0.0"),
+        ("404", '{"message": "Not Found"}', 0, "Finish the release of v2.0.0"),
+        ("200", _release_answer("v1.0.0"), 0, "Finish the release of v2.0.0"),
+        ("403", '{"message": "rate limit"}', 0, "did not say whether"),
+        ("000", "", 6, "did not say whether"),
+    ],
+    ids="published pre-release draft none another-tag refused no-answer".split(),
+)
+def test_a_higher_tag_needs_a_published_release(tmp_path, code, answer, status, said):
+    work = tmp_path / "work"
+    work.mkdir()
+    result = _run_step(
+        "release",
+        _HIGHER,
+        work,
+        {
+            "FAKE_CODE": code,
+            "FAKE_ANSWER": answer,
+            "FAKE_STATUS": str(status),
+            "HIGHEST": "v2.0.0",
+            "GITHUB_REF_NAME": "v1.25.2",
+            "GITHUB_REPOSITORY": "o/r",
+            "RUNNER_TEMP": str(tmp_path),
+        },
+        _stub(tmp_path / "stubs", "curl", _HIGHER_CURL),
+    )
+    if said is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "::error::" not in result.stdout
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "::error::" in result.stdout and said in result.stdout
+
+
+def test_a_higher_tag_is_asked_about_without_a_token():
+    step = _step(_job("release"), _HIGHER)
+    assert "if: steps.highest.outputs.latest == 'false'\n" in step
+    assert "HIGHEST: ${{ steps.highest.outputs.tag }}\n" in step
+    # Nor can it reach what the other steps of the job are given.
+    assert re.findall(r"\$\{\{ (.*?) \}\}", step) == ["steps.highest.outputs.tag"]
+    assert not re.search(r"\bgh\b|git |TOKEN|secrets", _code(step))
+    # A 429 names its own wait, an hour for example: bounded for all tries.
+    assert " --retry-max-time 120 --max-time 30 " in step
+
+
 # Value: protects=VERSION and every name the release derives from its tag are a plain MAJOR.MINOR.PATCH; fails_when=a malformed or pre-release tag reaches the release assets or the signature; why_new=VERSION was written from the tag unchecked; seam=none; no_claim=the tag ruleset on GitHub
 @_RUNS_BASH
 @pytest.mark.parametrize(
@@ -899,7 +970,7 @@ def test_publish_only_a_complete_draft(tmp_path, case, accepted):
     # The latest decision is taken right before the publication, never when
     # the job started: two overlapping tag runs must not publish an older
     # tag as the latest after a newer one.
-    assert names[-2] == "Find the highest release tag"
+    assert names[-3:-1] == ["Find the highest release tag", _HIGHER]
     assert names.index("Attest build provenance") < names.index(
         "Upload the release as a draft"
     )
@@ -1327,10 +1398,17 @@ def test_the_python_tests_on_linux_ask_for_full_coverage():
         for c in job.split("poetry run pytest ")[1:]
     ]
     # What the last process leaves out, the two others run, and nothing else.
-    assert beside == '"${scripts[@]}" -rs --no-cov'
-    assert servers == '"${databases[@]}" -rs --no-cov'
+    stacks = "-o faulthandler_timeout=300"
+    assert beside == f'"${{scripts[@]}}" -rs --no-cov {stacks}'
+    assert servers == f'"${{databases[@]}}" -rs --no-cov {stacks}'
     assert main.startswith(
-        'tests/ "${scripts[@]/#/--ignore=}" "${databases[@]/#/--ignore=}" -rs '
+        'tests/ "${scripts[@]/#/--ignore=}" "${databases[@]/#/--ignore=}" -rs ' + stacks
+    )
+    # Cut at the job's limit, the logs of the two others are shown all the same.
+    assert "    timeout-minutes: 30\n" in job
+    assert (
+        "        if: always()\n        run: tail -n +1 scripts.log databases.log || true\n"
+        in job
     )
     # Job control: a background command would else ignore INT and QUIT.
     assert (
