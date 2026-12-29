@@ -3,7 +3,7 @@
 # PowerShell 5.1 and PowerShell 7, whose .NET creates such a file another way.
 $ErrorActionPreference = "Stop"
 $source = Get-Content (Join-Path $PSScriptRoot "..\fivenines_setup.ps1") -Raw
-foreach ($fn in "ConvertTo-MsiPasswordArgument", "Get-SecretArguments") {
+foreach ($fn in "ConvertTo-MsiPasswordArgument", "Get-SecretArguments", "Remove-SecretsFile") {
     $m = [regex]::Match($source, "(?ms)^function $fn \{.*?^\}")
     if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
     Invoke-Expression $m.Value
@@ -71,4 +71,41 @@ foreach ($case in @{ Extra = @{}; Password = "" }, @{ Extra = @{ Password = $pas
         Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     }
 }
+
+# Its removal while another program holds it open: for a moment, then for good.
+$warned = @()
+function Write-Warning {
+    [CmdletBinding()]
+    param([string]$Message)
+
+    $script:warned += $Message
+    Microsoft.PowerShell.Utility\Write-Warning @PSBoundParameters
+}
+# As a caller of the bootstraps can ask: it never ends them there.
+$WarningPreference = "Stop"
+[System.IO.File]::WriteAllText($path, "x")
+$held = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+$looks = 0
+function Start-Sleep([int]$Milliseconds) { if (++$script:looks -eq 3) { $script:held.Dispose() } }
+Remove-SecretsFile $path
+if ((Test-Path -LiteralPath $path) -or $looks -ne 3 -or $warned.Count) { throw "a file held for a moment: $looks waits, $($warned.Count) warnings, still there: $(Test-Path -LiteralPath $path)" }
+[System.IO.File]::WriteAllText($path, "x")
+$held = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+$looks = 100
+try {
+    Remove-SecretsFile $path
+    if ($warned.Count -ne 1 -or -not $warned[0].Contains($path)) { throw "a file that could not be deleted was not said: $($warned -join '|')" }
+} finally {
+    $held.Dispose()
+    Remove-Item -LiteralPath $path -Force
+}
+# Held by a program that lets it be deleted.
+[System.IO.File]::WriteAllText($path, "x")
+$held = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]"Read, Delete")
+try { Remove-SecretsFile $path } finally { $held.Dispose() }
+if ((Test-Path -LiteralPath $path) -or $warned.Count -ne 1) { throw "a file that may be deleted while it is held: $($warned.Count) warnings, still there: $(Test-Path -LiteralPath $path)" }
+# None was written: nothing to wait for, nothing to say.
+$looks = 0
+Remove-SecretsFile $path
+if ($looks -ne 0 -or $warned.Count -ne 1) { throw "a file that was never written was waited for" }
 Write-Host "PowerShell $($PSVersionTable.PSVersion): the token and the password go in a file only SYSTEM and Administrators can read."

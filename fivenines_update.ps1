@@ -454,6 +454,26 @@ function Get-SecretArguments {
     "SECRETSFILE=`"$Path`""
 }
 
+# The file Get-SecretArguments wrote goes once msiexec has ended. Another
+# program (an antivirus) can hold it open for a moment: tried for some
+# seconds, then said, never left without a word.
+function Remove-SecretsFile {
+    param([string]$Path)
+
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        if ($attempt -gt 1) { Start-Sleep -Milliseconds 500 }
+        # Nothing here ends the script: what follows may have to start the
+        # agent again.
+        try {
+            Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $Path -ErrorAction Stop)) { return }
+        } catch {
+            continue
+        }
+    }
+    Write-Warning -WarningAction Continue ("{0}, which only SYSTEM and administrators can read, still holds what msiexec was handed (the token, the account's password): another program has it open. Delete it once that program is done." -f $Path)
+}
+
 
 # Whether the service is registered to log on as an account other than
 # LocalSystem, LocalService or NetworkService (its ObjectName, resolved by
@@ -1543,7 +1563,7 @@ if (-not $applied) {
         $msiArgs += Get-SecretArguments -MsiPath $MsiPath -Path $secretsFile -Token $token -Password $ServiceAccountPassword
         $exitCode = Invoke-Msiexec -Arguments $msiArgs
     } finally {
-        Remove-Item -LiteralPath $secretsFile -Force -ErrorAction SilentlyContinue
+        Remove-SecretsFile $secretsFile
     }
     if ($exitCode -eq 3010) {
         $restartPending = $true

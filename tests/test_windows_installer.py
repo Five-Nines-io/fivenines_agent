@@ -106,6 +106,7 @@ def _constant(path, name):
         ("Resolve-ServiceAccountSid", CREATE_ACCOUNT, UPDATE),
         ("ConvertTo-MsiPasswordArgument", SETUP, UPDATE),
         ("Get-SecretArguments", SETUP, UPDATE),
+        ("Remove-SecretsFile", SETUP, UPDATE),
         ("Get-MsiProductCode", SETUP, UPDATE),
         ("Get-MsiProperty", SETUP, UPDATE),
         ("Test-ServiceRunsAsAgentAccount", SETUP, UPDATE),
@@ -1211,8 +1212,20 @@ def test_bootstrap_checks_the_password_first_and_hands_both_over_in_a_file(path,
         r" \$secretsFile -Token %s -Password \$ServiceAccountPassword\n"
         r"        \$exitCode = Invoke-Msiexec -Arguments \$msiArgs\n"
         r"    \} finally \{\n"
-        r"        Remove-Item -LiteralPath \$secretsFile -Force" % re.escape(token),
+        r"        Remove-SecretsFile \$secretsFile\n    \}\n" % re.escape(token),
         code,
+    )
+    # A file another program holds open is tried again, then said.
+    remover = _function(path, "Remove-SecretsFile")
+    assert "$attempt -le 10" in remover and "Start-Sleep -Milliseconds 500" in remover
+    # Neither the look nor the warning ends the script: a failed msiexec's
+    # cure comes after.
+    assert re.search(
+        r"        try \{\n            Remove-Item [^\n]+\n"
+        r"            if \(-not \(Test-Path [^\n]+\)\) \{ return \}\n"
+        r"        \} catch \{\n            continue\n        \}\n    \}\n"
+        r"    Write-Warning -WarningAction Continue \(",
+        remover,
     )
     # Nothing else in the script puts either of them on a command line.
     for value in ("TOKEN=", "SERVICEACCOUNTPASSWORD="):
@@ -1664,7 +1677,7 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
     outside = _code_without(path, "Invoke-Msiexec")
     site = re.search(
         r"\$exitCode = Invoke-Msiexec -Arguments [^\n]+\n"
-        r"(\s*\} finally \{\n\s*Remove-Item -LiteralPath \$secretsFile [^\n]+\n\s*\}\n)?"
+        r"(\s*\} finally \{\n\s*Remove-SecretsFile \$secretsFile\n\s*\}\n)?"
         r"\s*if \(\$exitCode -eq 3010\) \{\n\s*\$restartPending = \$true\n"
         r"\s*Write-Warning [^\n]+\n"
         r"\s*\} elseif \(\$exitCode -ne 0\) \{\n"

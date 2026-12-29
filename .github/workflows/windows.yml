@@ -1454,6 +1454,7 @@ jobs:
             @('Resolve-ServiceAccountSid', 'windows/installer/CreateServiceAccount.ps1', 'fivenines_update.ps1'),
             @('ConvertTo-MsiPasswordArgument', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-SecretArguments', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Remove-SecretsFile', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProductCode', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProperty', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Test-ServiceRunsAsAgentAccount', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
