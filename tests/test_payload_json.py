@@ -1,5 +1,6 @@
 """Tests for payload_json.encode, the encoder of every payload sent (#447)."""
 
+import contextlib
 import json
 import sys
 import tracemalloc
@@ -207,29 +208,45 @@ def test_long_or_deep_paths_cost_bounded_memory():
     never the RecursionError no caller catches."""
     # Value: protects=the fallback walk's memory stays bounded on the watchdog-bounded loop; fails_when=a path keeps its full prefix per value or per level; why_new=the other tests check what is shown, not what is kept; seam=tracemalloc; no_claim=an exact allocation figure
     wide = {"x" * 65536: {str(i): NAN for i in range(256)}}
-    deep = 1
-    for _ in range(3000):
-        deep = [deep]
+
+    def nested(depth):
+        value = 1
+        for _ in range(depth):
+            value = [value]
+        return value
+
+    # Python 3.11 refuses it, later ones encode it: walked either way.
+    deep = nested(3000)
+    try:
+        json.dumps([0, deep])
+        outcome = contextlib.nullcontext()
+    except RecursionError:
+        outcome = pytest.raises(ValueError, match="nested deeper")
     tracing = tracemalloc.is_tracing()  # python -X tracemalloc
     if not tracing:
         tracemalloc.start()
     try:
         base = tracemalloc.get_traced_memory()[0]
         tracemalloc.reset_peak()
-        with patch.object(payload_json, "log") as mock_log:
+        with patch.object(payload_json, "log"):
             encode(wide)
-            with pytest.raises(ValueError, match="nested deeper"):
+            with outcome:
                 encode([NAN, deep])
-            # Without a non-finite value it is refused before any walk.
-            mock_log.reset_mock()
-            with pytest.raises(ValueError, match="nested deeper"):
-                encode(deep)
-            mock_log.assert_not_called()
         peak = tracemalloc.get_traced_memory()[1] - base
     finally:
         if not tracing:
             tracemalloc.stop()
     assert peak < 4 * 2**20
+    # Deeper than json encodes on any of these versions.
+    deep = nested(20000)
+    with patch.object(payload_json, "log") as mock_log:
+        with pytest.raises(ValueError, match="nested deeper"):
+            encode([NAN, deep])
+        # Without a non-finite value it is refused before any walk.
+        mock_log.reset_mock()
+        with pytest.raises(ValueError, match="nested deeper"):
+            encode(deep)
+        mock_log.assert_not_called()
 
 
 def test_alternating_sets_are_each_said_once_and_a_forgotten_one_again(
