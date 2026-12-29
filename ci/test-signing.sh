@@ -5523,7 +5523,7 @@ user_extract_run() {
     ln() { if [ -n "$no_link" ] && [ "$clock" -gt 0 ]; then return 1; fi; command ln "$@"; }
     # shellcheck disable=SC2317,SC2329
     agent_started() {
-      [ "$(head -n 1 "$INSTALL_DIR/current")" != "$dies" ] && [ "$clock" -ge "$up_from" ] && [ "$clock" -lt "$up_to" ]
+      [ "$(head -n 1 "$ROOTDIRS/ux/inst/current")" != "$dies" ] && [ "$clock" -ge "$up_from" ] && [ "$clock" -lt "$up_to" ]
     }
     rm -rf "$ROOTDIRS/ux"
     INSTALL_DIR="$ROOTDIRS/ux/inst"
@@ -5622,8 +5622,9 @@ unraid_restore_run() {
         printf 'kept-id' > "$ROOTDIRS/ub/etc/MACHINE_ID" ;;
       link) rm -f "$FLASH_DIR/MACHINE_ID" ;;
       # A ramdisk that takes the first bytes of MACHINE_ID, then no more.
-      # shellcheck disable=SC2317,SC2329
-      full) cat() { case "$1" in */flash/MACHINE_ID) printf 'fla'; return 1 ;; *) command cat "$@" ;; esac; } ;;
+      full)
+        # shellcheck disable=SC2317,SC2329
+        cat() { case "$1" in */flash/MACHINE_ID) printf 'fla'; return 1 ;; *) command cat "$@" ;; esac; } ;;
     esac
     rc=0
     # shellcheck source=/dev/null
