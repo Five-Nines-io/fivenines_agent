@@ -25,7 +25,8 @@ def check():
 def _collector(check, host_ms, spoil=None, only=None):
     """disk_health_windows() on a host whose every Storage read ends host_ms
     after the process started: two disks with counters and one image. spoil
-    makes its rows wrong, in the one collection only names or in all three."""
+    makes its rows wrong, in the one collection only names or in all of them."""
+    check._last_confirmed.clear()
 
     def collect(bounds):
         if host_ms >= bounds.process_seconds * 1000:
@@ -35,7 +36,9 @@ def _collector(check, host_ms, spoil=None, only=None):
             row = dict.fromkeys(check.KEYS, "x")
             row.update(ObjectId=name, DiskNumber=number)
             row["BusType"] = 15 if name == "image" else 17
-            if host_ms >= bounds.msft_disk_skip_after_ms:
+            if host_ms < bounds.msft_disk_skip_after_ms:
+                check._last_confirmed[str(number)] = (number, name)
+            elif str(number) not in check._last_confirmed:
                 row["DiskNumber"] = None
             if name != "image" and host_ms < bounds.reliability_budget_ms:
                 row["reliability"] = {"Wear": 0}
@@ -148,7 +151,9 @@ def test_a_wrong_collector_fails_at_any_speed(
 @pytest.mark.parametrize(
     "spoil, message",
     [
-        (_set(0, DiskNumber=0), "a disk is still numbered"),
+        (_no_number, "the rows differ"),
+        (_set(0, DiskNumber=None), "the rows differ"),
+        (_swap, "the rows differ"),
         (_no_counters, "the reliability counters differ"),
         (_set(2, SerialNumber=None), "the rows differ"),
         (_set(0, Extra=1), "the rows differ"),
@@ -156,12 +161,24 @@ def test_a_wrong_collector_fails_at_any_speed(
         (list.pop, "the rows differ"),
     ],
 )
-def test_a_skipped_read_costs_the_numbers_alone(
+def test_a_skipped_read_costs_nothing_after_one_that_was_made(
     check, monkeypatch, host_ms, spoil, message
 ):
     collector = _collector(check, host_ms, spoil, check.SKIPPING)
     failure = _run(check, monkeypatch, collector)
     assert failure is not None and f"MSFT_Disk skipped: {message}" in failure
+
+
+def test_a_collector_that_never_skips_the_read_fails(check, monkeypatch):
+    collector = _collector(check, 900)
+    failure = _run(
+        check,
+        monkeypatch,
+        lambda bounds: collector(
+            check.UNHURRIED if bounds == check.SKIPPING else bounds
+        ),
+    )
+    assert failure == "MSFT_Disk skipped: numbered without a read"
 
 
 @pytest.mark.parametrize(

@@ -31,6 +31,11 @@ _FIXTURE_PATH = os.path.join(
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_disk_read_before():
+    dhw._last_confirmed.clear()
+
+
 def _completed(stdout="", stderr="", returncode=0):
     return SimpleNamespace(
         stdout=stdout.encode("utf-8"),
@@ -330,6 +335,32 @@ def test_disk_number_is_null_for_every_disk_when_msft_disk_failed():
         {"PhysicalDisk": [_pd("0", "eui.A"), _pd("1", "eui.B")], "Disk": None}, []
     )
     assert [r["DiskNumber"] for r in result] == [None, None]
+
+
+# Value: protects=the disk numbers of a slow host on a tick whose MSFT_Disk was not read; fails_when=they are forgotten, or kept for a disk that has moved, was replaced or appeared since, or for one that left and came back, or outlive a read that no longer lists the disk; why_new=every number read null on such a tick; seam=_run_powershell; no_claim=a skip on the real classes, which ci/windows-disk-number-check.py plays
+def test_a_disk_keeps_its_number_on_a_tick_without_msft_disk():
+    disks = [("0", "eui.A"), ("1", "eui.B"), ("2", "image.C")]
+
+    def numbers(physical, read=None):
+        rows = [_pd(device_id, unique_id) for device_id, unique_id in physical]
+        result = _collect({"PhysicalDisk": rows, "Disk": read}, [])
+        return [row["DiskNumber"] for row in result]
+
+    read = [{"Number": int(n), "UniqueId": unique_id} for n, unique_id in disks]
+    assert numbers(disks) == [None, None, None]
+    assert numbers(disks, read) == [0, 1, 2]
+    # More than one such tick in a row.
+    assert numbers(disks) == numbers(disks) == [0, 1, 2]
+    # Another image took number 2, the disk that had 1 has 3, one is new.
+    changed = [("0", "eui.A"), ("2", "image.D"), ("3", "eui.B"), ("4", "eui.E")]
+    assert numbers(changed) == [0, None, None, None]
+    # Back since, but not confirmed again.
+    assert numbers(disks) == [0, None, None]
+    assert numbers(disks, read) == [0, 1, 2]
+    # A read replaces the whole of the one before.
+    assert numbers(disks, read[:1]) == [0, None, None]
+    assert numbers(disks) == [0, None, None]
+    assert numbers(disks, []) == numbers(disks) == [None, None, None]
 
 
 def test_disk_number_is_null_when_the_unique_ids_disagree():
