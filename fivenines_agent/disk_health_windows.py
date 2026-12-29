@@ -32,8 +32,8 @@ WMI_TIMEOUT_SECONDS = 5
 # it is skipped when MSFT_PhysicalDisk has already used MSFT_DISK_SKIP_AFTER_MS
 # of the script (a cold or busy Storage provider), it is asked for its two
 # properties only with a 1s operation timeout, and its failure is caught; each
-# case leaves Disk null, so every DiskNumber reads unknown and the rows still
-# go out. DeviceId and UniqueId are read for the join and dropped before the
+# case leaves Disk null: the last read confirms what it can (_last_confirmed),
+# any other DiskNumber reads unknown, and the rows still go out. DeviceId and UniqueId are read for the join and dropped before the
 # rows are sent; MSFT_Disk.Location is never requested. Both lists are built
 # with @() so a single row stays a list, but the parser accepts the collapsed
 # form too.
@@ -193,6 +193,13 @@ def _confirmed_numbers(disk_rows):
     }
 
 
+# _confirmed_numbers() of the last MSFT_Disk read, for the ticks without one. A
+# disk is given its number only while its row of this tick still has that
+# DeviceId and that UniqueId, and had them on each tick since: a number that
+# went to another disk meanwhile waits for the next read.
+_last_confirmed: dict[str, tuple[int, str]] = {}
+
+
 def _disk_number(disk, confirmed):
     """The PhysicalDriveN index of a MSFT_PhysicalDisk row, or None.
 
@@ -251,7 +258,10 @@ def disk_health_windows(bounds=DEFAULT_BOUNDS):
     if disks is None:
         log("disk_health_windows: unexpected PhysicalDisk shape", "debug")
         return None
-    confirmed = _confirmed_numbers(_rows(result.get("Disk")) or [])
+    disk_rows = _rows(result.get("Disk"))
+    if disk_rows is not None:
+        _last_confirmed.clear()
+        _last_confirmed.update(_confirmed_numbers(disk_rows))
 
     counter_by_object_id = _counters_by_object_id(
         _rows(_run_powershell(_reliability_query(bounds), bounds.process_seconds)) or []
@@ -260,11 +270,16 @@ def disk_health_windows(bounds=DEFAULT_BOUNDS):
     for disk in disks:
         if not isinstance(disk, dict):
             continue
-        disk["DiskNumber"] = _disk_number(disk, confirmed)
+        disk["DiskNumber"] = _disk_number(disk, _last_confirmed)
         for key in _JOIN_KEYS:
             disk.pop(key, None)
         object_id = disk.get("ObjectId")
         if isinstance(object_id, str) and object_id in counter_by_object_id:
             disk["reliability"] = counter_by_object_id[object_id]
+
+    given = [disk["DiskNumber"] for disk in disks if isinstance(disk, dict)]
+    for device_id, (number, _) in list(_last_confirmed.items()):
+        if number not in given:
+            del _last_confirmed[device_id]
 
     return disks
