@@ -3530,6 +3530,32 @@ fi
 check "fivenines_uninstall.sh searches the sbin directories before its first step" \
   "$(in_order "$ROOT/fivenines_uninstall.sh" 'PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"' 'export PATH' 'detect_system() {')" "yes"
 
+# The scripts a user-level installation is driven with, as both installers
+# write them.
+# Value: protects=start.sh and the control scripts run on a host that has no bash (a stock Alpine), where cron's @reboot line and the user run them directly;
+#   fails_when=one of them names another interpreter than /bin/sh, or is no longer accepted by the sh that runs this test;
+#   why_new=every other check runs them with sh or bash in front, which passes over their first line; seam=none;
+#   no_claim=what they do (the checks below, and ci/test-updater-user.sh, which runs them directly on Alpine)
+for _script in fivenines_setup_user.sh fivenines_update_user.sh; do
+  sed -n '/^agent_pattern()/,/^}/p;/^write_control_scripts()/,/^}/p;/^write_start_script()/,/^}/p' \
+    "$ROOT/$_script" > "$MOVE/scripts.sh"
+  (
+    # shellcheck source=/dev/null
+    . "$MOVE/scripts.sh"
+    INSTALL_DIR="$MOVE/scripts-$_script"
+    CONFIG_DIR="$INSTALL_DIR/cfg"
+    LOG_FILE="$INSTALL_DIR/agent.log"
+    mkdir -p "$INSTALL_DIR"
+    write_control_scripts > /dev/null
+    write_start_script
+  )
+  check "$_script writes scripts /bin/sh runs" \
+    "$(for _f in logs refresh start status stop; do
+      _file="$MOVE/scripts-$_script/$_f.sh"
+      printf '%s%s ' "$(head -n 1 "$_file")" "$(sh -n "$_file" 2>&1)"
+    done)" "#!/bin/sh #!/bin/sh #!/bin/sh #!/bin/sh #!/bin/sh "
+done
+
 # The control scripts write_control_scripts generates (fivenines_setup_user.sh,
 # and fivenines_update_user.sh over an existing installation), run against a
 # fake agent in a directory whose name holds a space, a +, a dot, both quotes
