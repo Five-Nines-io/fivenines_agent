@@ -13,6 +13,7 @@ DEBIAN = 'PRETTY_NAME="Debian GNU/Linux"\nVERSION_ID="%s"\nID=debian\n'
 NAMED = {
     "Debian 12": DEBIAN % 12,
     "Debian 13": DEBIAN % 13,
+    "Ubuntu 22.04": 'VERSION_ID="22.04"\nID=ubuntu\nID_LIKE=debian\n',
     "Ubuntu 24.04": 'VERSION_ID="24.04"\nID=ubuntu\nID_LIKE=debian\n',
     "Ubuntu 26.04": 'VERSION_ID="26.04"\nID=ubuntu\nID_LIKE=debian\n',
 }
@@ -20,12 +21,12 @@ NAMED = {
 PROXMOX = {"Proxmox VE 8": DEBIAN % 12, "Proxmox VE 9": DEBIAN % 13}
 NOT_VE = "a Proxmox system that is not Proxmox VE"
 FOR = (
-    "the shell is for Debian 12, Debian 13, Ubuntu 24.04, Ubuntu 26.04, "
-    "Proxmox VE 8 and Proxmox VE 9, and this is "
+    "the shell is for Debian 12, Debian 13, Ubuntu 22.04, Ubuntu 24.04, "
+    "Ubuntu 26.04, Proxmox VE 8 and Proxmox VE 9, and this is "
 )
 FOR_ARM = (
-    "the shell is for Debian 12, Debian 13, Ubuntu 24.04 and Ubuntu 26.04, "
-    "and this is "
+    "the shell is for Debian 12, Debian 13, Ubuntu 22.04, Ubuntu 24.04 "
+    "and Ubuntu 26.04, and this is "
 )
 OTHERS = {
     "debian 11": "ID=debian\nVERSION_ID='11'\n",
@@ -34,7 +35,8 @@ OTHERS = {
     "debian 120": 'ID=debian\nVERSION_ID="120"\n',
     "rocky 9.6": 'ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="9.6"\n',
     "almalinux 9.6": 'ID="almalinux"\nID_LIKE="rhel rocky"\nVERSION_ID="9.6"\n',
-    "ubuntu 22.04": 'ID=ubuntu\nVERSION_ID="22.04"\n',
+    "ubuntu 20.04": 'ID=ubuntu\nVERSION_ID="20.04"\n',
+    "ubuntu 22.10": 'ID=ubuntu\nVERSION_ID="22.10"\n',
     "ubuntu 24.10": 'ID=ubuntu\nVERSION_ID="24.10"\n',
     "ubuntu 26.10": 'ID=ubuntu\nVERSION_ID="26.10"\n',
     "a system without a name": 'NAME="\u00e9"\n',

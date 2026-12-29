@@ -1305,6 +1305,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {runner: ubuntu-24.04, processor: amd64, machine: ubuntu-22.04}
+          # Until GitHub takes it away, on 17 April 2027 (failures from 23 March): then by hand.
+          - {runner: ubuntu-22.04-arm, processor: arm64}
           - {runner: ubuntu-24.04, processor: amd64, machine: ubuntu-24.04}
           - {runner: ubuntu-24.04-arm, processor: arm64}
           - {runner: ubuntu-24.04, processor: amd64, machine: ubuntu-26.04}
@@ -1380,6 +1383,7 @@ jobs:
           case "$MACHINE" in
             debian-12) image=https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2 ;;
             debian-13) image=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2 ;;
+            ubuntu-22.04) image=https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img ;;
             ubuntu-24.04) image=https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img ;;
             ubuntu-26.04) image=https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-amd64.img ;;
           esac
