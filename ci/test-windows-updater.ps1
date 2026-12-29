@@ -322,9 +322,50 @@ Check "the state directory is removed without following a link in it, and only w
     Assert-True (Test-Path -LiteralPath (Join-Path $outside "keep.txt")) "what the junction named"
 }
 
+# --- The installed product. -------------------------------------------------
+
+# Value: protects=a host where a removal left its line in Apps & Features beside the agent's: it is still updated, and its status still written; fails_when=a line that Windows Installer does not know counts, or one is dropped although it cannot answer, or a lookup that fails stops the status; why_new=two lines of that name ended every run; seam=the registry's lines, Windows Installer's answer in the last three cases; no_claim=how such a line comes to stay
+Check "a product Windows Installer does not know is no second agent" {
+    $list = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    $codes = "{11111111-2222-3333-4444-555555555551}", "{11111111-2222-3333-4444-555555555552}"
+    Assert-True (-not (Test-ProductInstalled $codes[0])) "Windows Installer knows a product nobody installed"
+    try {
+        foreach ($i in 0, 1) {
+            New-Item -Path "$list\$($codes[$i])" -Force | Out-Null
+            New-ItemProperty -LiteralPath "$list\$($codes[$i])" -Name DisplayName -Value "Fivenines Monitoring Agent" | Out-Null
+            New-ItemProperty -LiteralPath "$list\$($codes[$i])" -Name DisplayVersion -Value "1.2.$i" | Out-Null
+        }
+        Assert-True ($null -eq (Get-InstalledAgent)) "a line nobody installed read as the agent"
+        function Test-ProductInstalled { param([string]$ProductCode) return $ProductCode -eq $codes[1] }
+        Assert-Equal (Get-InstalledAgent).Version "1.2.1" "the agent beside what a removal left"
+        Remove-Item -LiteralPath "$list\$($codes[1])" -Recurse -Force
+        Assert-True ($null -eq (Get-InstalledAgent)) "what a removal left, alone, read as the agent"
+        New-Item -Path "$list\$($codes[1])" -Force | Out-Null
+        New-ItemProperty -LiteralPath "$list\$($codes[1])" -Name DisplayName -Value "Fivenines Monitoring Agent" | Out-Null
+        New-ItemProperty -LiteralPath "$list\$($codes[1])" -Name DisplayVersion -Value "1.2.1" | Out-Null
+        function Test-ProductInstalled { param([string]$ProductCode) return $true }
+        $message = ""
+        try { Get-InstalledAgent | Out-Null } catch { $message = "$_" }
+        Assert-True ($message -like "more than one*") "two agents did not end in an error: '$message'"
+        # A question that fails says nothing against the only line.
+        Remove-Item -LiteralPath "$list\$($codes[1])" -Recurse -Force
+        Assert-Equal (Get-InstalledAgent).Version "1.2.0" "the only line, Windows Installer not answering"
+        New-Item -Path "$list\$($codes[1])" -Force | Out-Null
+        New-ItemProperty -LiteralPath "$list\$($codes[1])" -Name DisplayName -Value "Fivenines Monitoring Agent" | Out-Null
+        New-ItemProperty -LiteralPath "$list\$($codes[1])" -Name DisplayVersion -Value "1.2.1" | Out-Null
+        Remove-StateFile "status"
+        Write-UpdaterStatus
+        $status = ConvertFrom-KeyValue (Read-StateText "status")
+        Assert-Equal "$($status["updater"])|$($status["updater_version"])" "windows|" "the status without a version"
+    } finally {
+        foreach ($code in $codes) { Remove-Item -LiteralPath "$list\$code" -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 # --- The veto and the status file. ------------------------------------------
 
 $script:Installed = @{ ProductCode = "{11111111-1111-1111-1111-111111111123}"; Version = "1.2.3" }
+$script:RealInstalledAgent = ${function:Get-InstalledAgent}
 function Get-InstalledAgent {
     if (-not $script:Installed) { return $null }
     return @{ ProductCode = $script:Installed.ProductCode; Version = $script:Installed.Version }
@@ -1394,6 +1435,27 @@ Check "a machine that never stays up judges the release in the end" {
     Assert-Equal ($script:Looks -join ",") "100,100,100,100,200,200,200,200,200,320" "seconds of the window over at the end of each boot"
     Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.3<" "installs"
     Assert-Last "1.2.4" "rolled_back" "health_timeout"
+}
+# Value: protects=a host where an earlier removal left its line in Apps & Features, when an update removes the agent and then fails: the earlier release is put back; fails_when=the line left alone reads as another release somebody installed, and the rollback closes with no agent; why_new=two such lines stopped every update; seam=the registry's lines, Windows Installer's answer, msiexec scripted; no_claim=the real registry, which "a product Windows Installer does not know" reads
+Check "what a removal left does not stop a rollback" {
+    Reset-Machine
+    $left = Get-TestCode "1.2.2"
+    function Get-ItemProperty {
+        param($Path, $LiteralPath, $Name, $ErrorAction)
+
+        if ("$Path" -notlike "*\Uninstall\*") { return Microsoft.PowerShell.Management\Get-ItemProperty @PSBoundParameters }
+        $lines = @([pscustomobject]@{ PSChildName = $left; DisplayName = "Fivenines Monitoring Agent"; DisplayVersion = "1.2.2" })
+        if ($script:Installed) { $lines += [pscustomobject]@{ PSChildName = $script:Installed.ProductCode; DisplayName = "Fivenines Monitoring Agent"; DisplayVersion = $script:Installed.Version } }
+        return $lines
+    }
+    function Test-ProductInstalled { param([string]$ProductCode) return $ProductCode -ne $left }
+    function Get-InstalledAgent { return & $script:RealInstalledAgent }
+    $script:InstallCodes["1.2.4"] = 1603
+    $script:RemovedOnFailure = $true
+    Request-Version "1.2.4"
+    Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.3<" "installs"
+    Assert-Equal (Get-InstalledAgent).Version "1.2.3" "installed after the rollback"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
 }
 Check "a release the API refuses is rolled back to the kept MSI, then held" {
     Reset-Machine

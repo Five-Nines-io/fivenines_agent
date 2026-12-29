@@ -1123,7 +1123,9 @@ function Set-UpdaterEnabled {
 }
 
 function Write-UpdaterStatus {
-    $installed = Get-InstalledAgent
+    # Written without the version too: an installed product that cannot be
+    # told is the run's error, never a status that stays old.
+    $installed = try { Get-InstalledAgent } catch { $null }
     $onDisk = @()
     $kept = Get-KeptMsis
     foreach ($v in $kept.Keys) {
@@ -1171,12 +1173,32 @@ function Write-UpdaterStatus {
 # ---------------------------------------------------------------------------
 # The installed agent and its service.
 
+# Whether Windows Installer knows $ProductCode as installed
+# (INSTALLSTATE_DEFAULT). $false only when it answers that it does not;
+# $true too when the question itself fails.
+function Test-ProductInstalled {
+    param([string]$ProductCode)
+
+    $installer = $null
+    try {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        return $installer.GetType().InvokeMember("ProductState", "GetProperty", $null, $installer, @($ProductCode)) -eq 5
+    } catch {
+        return $true
+    } finally {
+        if ($installer) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer) }
+    }
+}
+
 # The installed product as Apps & Features lists it: @{ ProductCode; Version }
-# (Version as X.Y.Z), or $null. Two products of that name throw: no update
+# (Version as X.Y.Z), or $null. One that Windows Installer does not know is
+# what a removal left there, alone too: an update that removed the agent and
+# then failed must not take it for another one. Two real ones throw: no update
 # decides between them.
 function Get-InstalledAgent {
     $entries = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -match $ProductName })
+    $entries = @($entries | Where-Object { Test-ProductInstalled ([string]$_.PSChildName) })
     if ($entries.Count -eq 0) { return $null }
     if ($entries.Count -gt 1) { throw "more than one $ProductName is installed" }
     $parsed = ConvertTo-UpdaterVersion ([string]$entries[0].DisplayVersion)
