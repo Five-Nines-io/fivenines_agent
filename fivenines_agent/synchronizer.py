@@ -6,6 +6,7 @@ import os
 import re
 import socket
 import ssl
+import sys
 import threading
 import time
 from contextlib import ExitStack
@@ -434,13 +435,16 @@ def _body_excerpt(body, complete=True, secret=None):
         text = _cut(text[:ERROR_PRE_REDACT_MAX_LEN], cut_inside)
     text, spans = _redacted(text)
     excerpt = " ".join(log_safe(text, ERROR_BODY_EXCERPT, spans).split())
+    # The same with nothing cut: a mark can be longer than what it hides.
+    uncut = " ".join(log_safe(text, sys.maxsize, spans).split())
     size = f"{len(body)} bytes" if complete else f"over {len(body)} bytes"
     if not excerpt:
         if complete and len(body) <= ERROR_BODY_SCAN and not body.strip():
             return "(empty body)"
         return f"(nothing to show in its first {ERROR_BODY_SCAN} bytes, {size})"
     if (
-        len(text.encode("ascii", "backslashreplace")) > ERROR_BODY_EXCERPT
+        excerpt != uncut
+        or len(text.encode("ascii", "backslashreplace")) > ERROR_BODY_EXCERPT
         or clipped
         or len(body) > ERROR_BODY_SCAN
         or not complete
