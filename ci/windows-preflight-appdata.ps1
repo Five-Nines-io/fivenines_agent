@@ -15,10 +15,11 @@
 #   3. both again with the helper as shipped: the updater's pre-flight
 #      passes (its --version, --check-imports and account plan included),
 #      the bootstrap's account check runs, and the folder is there.
-# Something else on the host may make the folder at any moment (#506). A failure
-# of 1 or 2 with the folder there starts again from 1, three tries at most; with
-# the folder missing it is a real one. In 3 nothing tells the helper's folder
-# from somebody else's: its owner is printed.
+# Another program of SYSTEM's makes the folder every few seconds (it opens its
+# certificate store, #506): during 1 and 2 SYSTEM may make no folder there, so
+# they show what a missing folder does while nothing can make it. In 3, where
+# the helper must, nothing tells its folder from somebody else's: its owner is
+# printed.
 param([string]$Repo, [string]$Msi, [string]$Out)
 
 $ErrorActionPreference = "Stop"
@@ -69,6 +70,15 @@ function Invoke-Again([scriptblock]$Action) {
         Start-Sleep -Milliseconds 500
     }
 }
+# Whether SYSTEM is refused a new folder in its Roaming one (nothing below it
+# inherits that).
+function Set-NewFolderRefused([bool]$Refused) {
+    $system = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($system, "CreateDirectories", "None", "None", "Deny")
+    $acl = [System.IO.Directory]::GetAccessControl($roaming, "Access")
+    if ($Refused) { $acl.AddAccessRule($rule) } else { [void]$acl.RemoveAccessRule($rule) }
+    [System.IO.Directory]::SetAccessControl($roaming, $acl)
+}
 $removeFolder = { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force } }
 # Who made the folder, as far as it tells. Never a failure of the run.
 function Show-Folder {
@@ -89,6 +99,7 @@ $folder = $null
 $hidden = $null
 $had = $false
 $moved = $false
+$refused = $false
 $verdict = "FAIL the run ended early"
 try {
     Say ("running as {0}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name)
@@ -118,7 +129,7 @@ try {
     $bootstrap = ([regex]::Matches((Get-Content -LiteralPath (Join-Path $Repo "fivenines_update.ps1") -Raw), "(?ms)^function \S+ \{.*?^\}") | ForEach-Object { $_.Value }) -join "`r`n"
 
     function Invoke-UpdaterPreflight([string]$Name, [switch]$WithoutHelper) {
-        $scratch = Join-Path $tried $Name
+        $scratch = Join-Path $work $Name
         New-Item -ItemType Directory -Path $scratch | Out-Null
         try {
             & {
@@ -132,7 +143,7 @@ try {
     }
     # The warnings it wrote (an exception is a failure of the run).
     function Invoke-BootstrapPreflight([string]$Name, [switch]$WithoutHelper) {
-        $dir = Join-Path $tried $Name
+        $dir = Join-Path $work $Name
         New-Item -ItemType Directory -Path $dir | Out-Null
         $output = & {
             Invoke-Expression $bootstrap
@@ -142,35 +153,32 @@ try {
         return @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
     }
 
-    for ($try = 1; ; $try++) {
-        $tried = Join-Path $work ("try{0}" -f $try)
-        New-Item -ItemType Directory -Path $tried | Out-Null
-        try {
-            # 1. msiexec /a as SYSTEM, the folder missing.
-            $log = Join-Path $tried "admin.log"
-            $p = Start-Process msiexec.exe -ArgumentList @("/a", "`"$Msi`"", "TARGETDIR=`"$tried\admin`"", "/qn", "/norestart", "/l*v", "`"$log`"") -Wait -PassThru
-            $error1805 = Select-String -LiteralPath $log -SimpleMatch "Error 1805." | Select-Object -First 1
-            if ($error1805) { Say ("  log: {0}" -f $error1805.Line.Trim()) }
-            Assert-That ($p.ExitCode -eq 1603 -and $error1805) ("without the folder, msiexec /a exits 1603 with Error 1805 (exit {0})" -f $p.ExitCode)
+    # From here to the end of 2, no program of SYSTEM's may make the folder: this
+    # one tries, as the others do.
+    $refused = $true
+    Set-NewFolderRefused $true
+    Invoke-Again $removeFolder
+    try { [void][System.IO.Directory]::CreateDirectory($folder) } catch { Say ("  making the folder: {0}" -f $_.Exception.GetBaseException().Message) }
+    Assert-That (-not (Test-Path -LiteralPath $folder)) "SYSTEM is refused the folder"
 
-            # 2. The pre-flights without the helper.
-            $failure = Invoke-UpdaterPreflight "updater-without" -WithoutHelper
-            Say ("  updater: {0}" -f $failure)
-            Assert-That $failure "without the helper, the updater's pre-flight fails"
-            Assert-That ($failure.Data["UpdaterResult"] -eq "failed" -and $failure.Data["UpdaterReason"] -eq "msiexec") ("without the helper, it fails as failed/msiexec ({0}/{1})" -f $failure.Data["UpdaterResult"], $failure.Data["UpdaterReason"])
-            $warnings = Invoke-BootstrapPreflight "bootstrap-without" -WithoutHelper
-            $warnings | ForEach-Object { Say ("  bootstrap warning: {0}" -f $_) }
-            Assert-That (@($warnings | Where-Object { $_ -like "Could not check the service account*exit 1603*" }).Count -eq 1) "without the helper, the bootstrap skips its account check (msiexec /a exit 1603)"
-            Assert-That (-not (Test-Path -LiteralPath $folder)) "nothing made the folder meanwhile"
-            break
-        } catch {
-            if (-not (Test-Path -LiteralPath $folder)) { throw }
-            Say ("  try {0} failed with the folder there: {1}" -f $try, $_)
-            Show-Folder
-            if ($try -eq 3) { throw "the folder came back in each of 3 tries" }
-            Invoke-Again $removeFolder
-        }
-    }
+    # 1. msiexec /a as SYSTEM, the folder missing.
+    $log = Join-Path $work "admin.log"
+    $p = Start-Process msiexec.exe -ArgumentList @("/a", "`"$Msi`"", "TARGETDIR=`"$work\admin`"", "/qn", "/norestart", "/l*v", "`"$log`"") -Wait -PassThru
+    $error1805 = Select-String -LiteralPath $log -SimpleMatch "Error 1805." | Select-Object -First 1
+    if ($error1805) { Say ("  log: {0}" -f $error1805.Line.Trim()) }
+    Assert-That ($p.ExitCode -eq 1603 -and $error1805) ("without the folder, msiexec /a exits 1603 with Error 1805 (exit {0})" -f $p.ExitCode)
+
+    # 2. The pre-flights without the helper.
+    $failure = Invoke-UpdaterPreflight "updater-without" -WithoutHelper
+    Say ("  updater: {0}" -f $failure)
+    Assert-That $failure "without the helper, the updater's pre-flight fails"
+    Assert-That ($failure.Data["UpdaterResult"] -eq "failed" -and $failure.Data["UpdaterReason"] -eq "msiexec") ("without the helper, it fails as failed/msiexec ({0}/{1})" -f $failure.Data["UpdaterResult"], $failure.Data["UpdaterReason"])
+    $warnings = Invoke-BootstrapPreflight "bootstrap-without" -WithoutHelper
+    $warnings | ForEach-Object { Say ("  bootstrap warning: {0}" -f $_) }
+    Assert-That (@($warnings | Where-Object { $_ -like "Could not check the service account*exit 1603*" }).Count -eq 1) "without the helper, the bootstrap skips its account check (msiexec /a exit 1603)"
+    Assert-That (-not (Test-Path -LiteralPath $folder)) "nothing made the folder meanwhile"
+    Set-NewFolderRefused $false
+    $refused = $false
 
     # 3. As shipped.
     $failure = Invoke-UpdaterPreflight "updater-with"
@@ -188,8 +196,10 @@ try {
 } catch {
     $verdict = "FAIL {0}" -f $_
     Say $_.ScriptStackTrace
+    if ($folder -and (Test-Path -LiteralPath $folder)) { Show-Folder }
 } finally {
     try {
+        if ($refused) { Invoke-Again { Set-NewFolderRefused $false } }
         if ($moved) {
             Invoke-Again {
                 & $removeFolder
