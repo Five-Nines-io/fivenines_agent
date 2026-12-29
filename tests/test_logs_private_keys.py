@@ -344,6 +344,15 @@ def test_programs_without_a_pid_are_told_by_their_name(monkeypatch):
     assert out[1:] == ["ready", "[REDACTED]"]
 
 
+@pytest.mark.parametrize("known", [{"_PID": "7"}, {"CONTAINER_ID": "c1"}])
+def test_a_known_program_is_followed_whatever_name_it_gives(known):
+    """One program, on some of its lines with a name and on others without."""
+    source = logs.journal_source(known)
+    assert logs.journal_source({**known, "SYSLOG_IDENTIFIER": "web"}) == source
+    named = [logs.journal_source({"SYSLOG_IDENTIFIER": n}) for n in ("a", "b")]
+    assert len({source, *named}) == 3
+
+
 def _tail(monkeypatch, entries):
     """The failure tail of a unit that wrote *entries*, as journalctl gives as
     many of the last ones as it is asked for."""

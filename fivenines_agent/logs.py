@@ -1043,10 +1043,12 @@ def _key_spans(text, key=None):
 
 
 def journal_source(entry):
-    """Which program wrote an entry of the journal, for KeyLines: a program
-    that gives its lines without a PID is told by its name."""
-    names = "_PID", "CONTAINER_ID", "SYSLOG_IDENTIFIER"
-    return tuple(str(entry.get(name)) for name in names)
+    """Which program wrote an entry of the journal, for KeyLines: its PID and
+    its container, or its name when the entry has neither."""
+    known = entry.get("_PID"), entry.get("CONTAINER_ID")
+    if known == (None, None):
+        return (str(entry.get("SYSLOG_IDENTIFIER")),)
+    return tuple(map(str, known))
 
 
 class KeyLines:
