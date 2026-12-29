@@ -1835,8 +1835,36 @@ def _url_prefixes(repo, cache_dir):
     return prefixes
 
 
+def _dnf5_drop_ins():
+    """dnf5's main configuration drop-ins in the order it loads them: by
+    name, one in the first directory hiding the same name in the other."""
+    paths = {}
+    for directory in reversed(DNF5_CONF_DIRS):
+        try:
+            names = os.listdir(_path(directory))
+        except OSError:
+            continue
+        paths.update((n, f"{directory}/{n}") for n in names if n.endswith(".conf"))
+    return [paths[name] for name in sorted(paths)]
+
+
+def _log_path(version):
+    """root's dnf log: in [main]'s logdir=, else in /var/log (#418). Read
+    from the files, dnf.conf last, as dnf5 does: its dump, run as the
+    agent's user, names that user's own directory. None for a relative
+    logdir= or one holding a variable: a directory the agent cannot name."""
+    default = DNF5_LOG if version == 5 else DNF4_LOG
+    logdir = os.path.dirname(default)
+    for path in (_dnf5_drop_ins() if version == 5 else []) + [DNF4_CONF]:
+        logdir = (_ini(path) or {}).get("main", {}).get("logdir", logdir)
+    if not logdir.startswith("/") or "$" in logdir:
+        return None
+    return os.path.join(logdir, os.path.basename(default))
+
+
 def _repo_errors(version, repos, keys, cache_dir, now, identities):
-    tail = _read_tail(_path(DNF5_LOG if version == 5 else DNF4_LOG), LOG_READ_BYTES)
+    path = _log_path(version)
+    tail = None if path is None else _read_tail(_path(path), LOG_READ_BYTES)
     if tail is None:
         return None, False
     text, _whole = tail

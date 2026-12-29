@@ -1998,6 +1998,71 @@ def test_repo_errors_reads_the_log(root):
     assert rows[0]["class"] == "connect"
 
 
+@pytest.mark.parametrize(
+    "version,files,path",
+    [
+        (4, {}, "/var/log/dnf.log"),
+        (4, {"/etc/dnf/dnf.conf": "/srv/log"}, "/srv/log/dnf.log"),
+        # dnf 4 reads no drop-in.
+        (4, {"/etc/dnf/libdnf5.conf.d/a.conf": "/srv/log"}, "/var/log/dnf.log"),
+        (4, {"/etc/dnf/dnf.conf": "log"}, None),
+        (4, {"/etc/dnf/dnf.conf": "/srv/$releasever"}, None),
+        (5, {}, "/var/log/dnf5.log"),
+        (5, {"/usr/share/dnf5/libdnf.conf.d/a.conf": "/a"}, "/a/dnf5.log"),
+        # By name whatever the directory, only *.conf, dnf.conf last.
+        (
+            5,
+            {
+                "/usr/share/dnf5/libdnf.conf.d/20.conf": "/b",
+                "/etc/dnf/libdnf5.conf.d/10.conf": "/a",
+                "/etc/dnf/libdnf5.conf.d/30.conf.old": "/c",
+            },
+            "/b/dnf5.log",
+        ),
+        (
+            5,
+            {
+                "/usr/share/dnf5/libdnf.conf.d/10.conf": "/b",
+                "/etc/dnf/libdnf5.conf.d/10.conf": "/a",
+            },
+            "/a/dnf5.log",
+        ),
+        (
+            5,
+            {
+                "/etc/dnf/libdnf5.conf.d/10.conf": "/a",
+                "/etc/dnf/dnf.conf": "/srv/log",
+            },
+            "/srv/log/dnf5.log",
+        ),
+    ],
+)
+def test_the_log_is_read_where_dnf_writes_it(root, version, files, path):
+    # #418: a stale log is left at the default place.
+    r = repo("dead", baseurls=["https://h/dead/"])
+    text = DNF5_LOG if version == 5 else DNF4_LOG
+    put(root, f"/var/log/dnf{5 if version == 5 else ''}.log", "")
+    for name, logdir in files.items():
+        put(root, name, f"[main]\nlogdir={logdir}\n")
+    if path is not None:
+        put(root, path, text)
+    rows, truncated = dnf_state._repo_errors(
+        version, [r], {"dead": "k"}, "/var/cache/dnf", 1797610000, {}
+    )
+    assert truncated is False
+    assert rows is None if path is None else rows[0]["key"] == "k"
+
+
+def test_a_log_that_cannot_be_read_gives_no_repo_errors(root):
+    # Never the default place's: /srv/log is no directory here.
+    put(root, "/etc/dnf/dnf.conf", "[main]\nlogdir=/srv/log\n")
+    put(root, "/srv/log")
+    put(root, "/var/log/dnf.log", DNF4_LOG)
+    assert dnf_state._repo_errors(
+        4, [repo("dead")], {"dead": "k"}, "/var/cache/dnf", 1797610000, {}
+    ) == (None, False)
+
+
 def test_url_prefixes(root):
     r = repo("r", metalink="https://ml/", baseurls=["https://b/"])
     name = os.path.basename(dnf_state._repo_cache_dir("/var/cache/dnf", r))
