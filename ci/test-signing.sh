@@ -5541,7 +5541,7 @@ check "a user-level tarball that unpacks replaces the agent, with the previous o
 #   fails_when=the restore writes by name into the account's directory again (cp over a link), leaves the directory the account's while it writes, the read-back reads as root, follows a link, or copies an oversized file;
 #   why_new=no test ran the boot script beyond its architecture case; seam=chown is a shell function recording its calls (not root), su and setsid are scripts on PATH recording the account and running the command as this test's user, the paths are rewritten to the scratch directory;
 #   no_claim=the boot script's start of the agent and its 40-round loop, or UNRAID's own boot sequence
-sed -n '/^chown 0:0 \/etc\/fivenines_agent$/,/^chmod 750 \/etc\/fivenines_agent$/p' "$ROOT/fivenines_script.sh" \
+sed -n '/^trap .chown fivenines:fivenines/,/^trap - EXIT/p' "$ROOT/fivenines_script.sh" \
   | sed "s|/etc/fivenines_agent|$ROOTDIRS/ub/etc|g" > "$ROOTDIRS/unraid_restore.sh"
 {
   sed -n '/^as_agent() {$/,/^}$/p' "$ROOT/fivenines_script.sh"
@@ -5562,6 +5562,8 @@ unraid_restore_run() {
   (
     # shellcheck disable=SC2317,SC2329
     chown() { printf '%s ' "chown $*" | sed "s|$ROOTDIRS/ub/||g" >> "$ROOTDIRS/ub/chown.log"; }
+    # shellcheck disable=SC2317,SC2329
+    logger() { printf '%s\n' "$*" >> "$ROOTDIRS/ub/syslog"; }
     rm -rf "$ROOTDIRS/ub"
     mkdir -p "$ROOTDIRS/ub/etc" "$ROOTDIRS/ub/flash"
     FLASH_DIR="$ROOTDIRS/ub/flash"
@@ -5578,10 +5580,13 @@ unraid_restore_run() {
       kept) rm -f "$FLASH_DIR/MACHINE_ID" "$ROOTDIRS/ub/etc/MACHINE_ID"
         printf 'kept-id' > "$ROOTDIRS/ub/etc/MACHINE_ID" ;;
       link) rm -f "$FLASH_DIR/MACHINE_ID" ;;
+      # A ramdisk that takes the first bytes of MACHINE_ID, then no more.
+      # shellcheck disable=SC2317,SC2329
+      full) cat() { case "$1" in */flash/MACHINE_ID) printf 'fla'; return 1 ;; *) command cat "$@" ;; esac; } ;;
     esac
     rc=0
     # shellcheck source=/dev/null
-    ( . "$ROOTDIRS/unraid_restore.sh" ) > /dev/null 2>&1 || rc=$?
+    ( . "$ROOTDIRS/unraid_restore.sh" ) > "$ROOTDIRS/ub/said" 2>&1 || rc=$?
     kind="file"
     [ -L "$ROOTDIRS/ub/etc/TOKEN" ] && kind="link"
     printf '%s|%s|%s|%s|%s|%s|%s|%s' "$rc" "$kind" "$(cat "$ROOTDIRS/ub/etc/TOKEN")" \
@@ -5598,6 +5603,13 @@ check "the UNRAID boot keeps the agent's own MACHINE_ID when flash has none yet"
 check "the UNRAID boot removes a MACHINE_ID link when flash has none, never following it" \
   "$(unraid_restore_run link)" \
   "0|file|flash-token|absent|untouched|untouched|750|chown 0:0 etc chown fivenines:fivenines etc/TOKEN chown fivenines:fivenines etc "
+# Value: protects=a boot that cannot write the identity says so and starts no agent, which would otherwise make another MACHINE_ID and have it copied over the one on flash;
+#   fails_when=a failed write goes unnoticed, a cut file is left in place, or the directory stays root's;
+#   why_new=every restore check above runs on a disk with room; seam=cat is a function that fails halfway through MACHINE_ID;
+#   no_claim=how a full ramdisk itself fails
+check "the UNRAID boot stops when MACHINE_ID cannot be written, leaves no part of it, and gives the directory back" \
+  "$(unraid_restore_run full)|$(grep -c 'MACHINE_ID could not be put in' "$ROOTDIRS/ub/said")|$(grep -c '^-t fivenines .*MACHINE_ID could not be put in' "$ROOTDIRS/ub/syslog")" \
+  "1|file|flash-token|absent|untouched|untouched|750|chown 0:0 etc chown fivenines:fivenines etc/TOKEN chown fivenines:fivenines etc |1|1"
 # Runs one round of the read-back with TOKEN a link to a secret and
 # MACHINE_ID the file $1 makes; prints flash's TOKEN and MACHINE_ID and the
 # accounts su ran as.
@@ -5628,6 +5640,60 @@ check "the UNRAID read-back copies a new MACHINE_ID to flash as the account, nev
   "$(unraid_readback_run small)" "flash-token|new-machine|su fivenines "
 check "the UNRAID read-back leaves flash alone for a file over 4096 bytes" \
   "$(unraid_readback_run big)" "flash-token|flash-machine|su fivenines "
+# Value: protects=the read-back opens sessions of the account (two lines in syslog each) when a file changed, not at each of its 40 rounds, and still brings every change to flash;
+#   fails_when=it reads again what has not changed, misses a replaced file, or gives up on a read that failed once;
+#   why_new=the checks above run one round; seam=sleep is a function that changes the files at given rounds, su a script on PATH that counts its calls;
+#   no_claim=the 15 seconds between two rounds
+sed -n '/^as_agent() {$/,/^}$/p;/^  i=0$/,/^  done$/p' "$ROOT/fivenines_script.sh" \
+  | sed "s|/etc/fivenines_agent|$ROOTDIRS/ub/etc|g" > "$ROOTDIRS/unraid_rounds.sh"
+cat > "$ROOTDIRS/ubbin/su-once" << EOS
+#!/bin/sh
+printf 'su %s\n' "\$1" >> "$ROOTDIRS/ub-su.log"
+if [ -e "$ROOTDIRS/ub/refuse" ]; then rm -f "$ROOTDIRS/ub/refuse"; exit 1; fi
+exec /bin/sh -c "\$5"
+EOS
+chmod +x "$ROOTDIRS/ubbin/su-once"
+# Prints the rounds run, the times su ran, and flash's TOKEN and MACHINE_ID.
+# shellcheck disable=SC2030,SC2031
+unraid_rounds_run() {
+  (
+    mkdir -p "$ROOTDIRS/ubonce"
+    cp "$ROOTDIRS/ubbin/su-once" "$ROOTDIRS/ubonce/su"
+    cp "$ROOTDIRS/ubbin/setsid" "$ROOTDIRS/ubonce/setsid"
+    PATH="$ROOTDIRS/ubonce:$PATH"
+    rm -rf "$ROOTDIRS/ub" "$ROOTDIRS/ub-su.log"
+    mkdir -p "$ROOTDIRS/ub/etc" "$ROOTDIRS/ub/flash"
+    FLASH_DIR="$ROOTDIRS/ub/flash"
+    printf 'token-1' > "$FLASH_DIR/TOKEN"
+    printf 'token-1' > "$ROOTDIRS/ub/etc/TOKEN"
+    rounds=0
+    # Round 3: the agent's new MACHINE_ID. Round 20: a new token of the same
+    # length, renamed into place, and the first read after it refused. Round 30:
+    # another, and its size that cannot be counted the first time.
+    # shellcheck disable=SC2317,SC2329
+    sleep() {
+      rounds=$((rounds + 1))
+      case "$rounds" in
+        3) printf 'machine-1' > "$ROOTDIRS/ub/etc/MACHINE_ID" ;;
+        20) printf 'token-2' > "$ROOTDIRS/ub/etc/.new" && mv "$ROOTDIRS/ub/etc/.new" "$ROOTDIRS/ub/etc/TOKEN"
+          : > "$ROOTDIRS/ub/refuse" ;;
+        30) printf 'token-3' > "$ROOTDIRS/ub/etc/.new" && mv "$ROOTDIRS/ub/etc/.new" "$ROOTDIRS/ub/etc/TOKEN"
+          : > "$ROOTDIRS/ub/no-size" ;;
+      esac
+    }
+    # shellcheck disable=SC2317,SC2329
+    wc() { if [ -e "$ROOTDIRS/ub/no-size" ]; then rm -f "$ROOTDIRS/ub/no-size"; return 1; fi; command wc "$@"; }
+    tmp=$(mktemp)
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/unraid_rounds.sh" > /dev/null 2>&1
+    rm -f "$tmp"
+    printf '%s|%s|%s|%s' "$rounds" "$(grep -c . "$ROOTDIRS/ub-su.log")" "$(cat "$FLASH_DIR/TOKEN")" "$(cat "$FLASH_DIR/MACHINE_ID")"
+  )
+}
+# TOKEN at round 1, both at 3, both at 20 (one refused), both at 21, both at
+# 30, both at 31.
+check "the UNRAID read-back reads the two files again only once one changed, and a refused read once more" \
+  "$(unraid_rounds_run)" "40|11|token-3|machine-1"
 
 # fivenines_setup.sh on UNRAID: the new tree is unpacked beside the installed
 # one on the flash drive, and takes its place once it is whole.
