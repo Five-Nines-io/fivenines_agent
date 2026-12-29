@@ -78,14 +78,18 @@ def test_without_a_pipe_it_waits_for_a_lock(monkeypatch, missing):
         raise PermissionError(1, "Operation not permitted")
 
     ends = []
-    if missing == "poll":  # Windows
-        monkeypatch.delattr(signal_flag.select, "poll", raising=False)
+    # Windows has no poll(), nor set_blocking() before Python 3.12: given here
+    # for the pipe to be asked for there too.
+    monkeypatch.setattr(signal_flag.select, "poll", None, raising=False)
+    if missing == "poll":
+        monkeypatch.delattr(signal_flag.select, "poll")
     elif missing == "descriptors":
         monkeypatch.setattr(signal_flag.os, "pipe", none_left)
     else:
-        monkeypatch.setattr(signal_flag.os, "set_blocking", refused)
+        monkeypatch.setattr(signal_flag.os, "set_blocking", refused, raising=False)
     flag = SignalFlag()
     assert flag._ends is None
+    assert bool(ends) is (missing == "non-blocking")
     for end in ends:  # not left open
         with pytest.raises(OSError):
             os.fstat(end)
