@@ -538,6 +538,19 @@ def _quoted(value):
     return "a {}".format(type(value).__name__)
 
 
+def _interval(target):
+    """A device's interval in seconds, read as the agent reads its own
+    (Agent._collection_interval): 60 for what is no number of seconds (a
+    string, null, NaN, Infinity, 0 or less), and a day at most. Compared as
+    sent, one that is no number failed every device of the round, and NaN or
+    Infinity left its device never polled again (#416)."""
+    interval = target.get("interval", 60)
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+        return 60
+    # inf and nan are neither.
+    return min(interval, 86400) if 0 < interval < float("inf") else 60
+
+
 def _int_setting(entry, name, default, low, high):
     """(value, None) with an integer clamped to [low, high], the default
     when absent or null; (None, problem) for anything but an integer."""
@@ -1665,8 +1678,7 @@ class SNMPCollector:
         last_poll = SNMPCollector._last_poll_times.get(target["device_id"])
         if last_poll is None:
             return True
-        interval = target.get("interval", 60)
-        return self._tick_time() - last_poll >= interval
+        return self._tick_time() - last_poll >= _interval(target)
 
     def _build_base_args(self, target):
         """Build CLI args for SNMP version and authentication.
