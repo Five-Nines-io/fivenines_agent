@@ -3125,12 +3125,15 @@ setup_unraid() {
     "/boot/config/custom/fivenines_agent/fivenines_boot" 755 \
     || exit_with_contact "Failed to install a verified fivenines_script.sh"
 
-  bash /boot/config/custom/fivenines_agent/fivenines_boot
+  bash /boot/config/custom/fivenines_agent/fivenines_boot \
+    || exit_with_contact "The boot script did not start the agent (see its message above)."
 
   sleep 3
 
-  if pgrep -f "fivenines_agent" > /dev/null; then
-    print_success "Fivenines agent is running (PID: $(pgrep -f "fivenines_agent"))"
+  # By its binary: the boot script's own path names fivenines_agent, and that
+  # script stays for ten minutes (its copy back to flash).
+  if pgrep -f "fivenines-agent-linux" > /dev/null; then
+    print_success "Fivenines agent is running (PID: $(pgrep -f "fivenines-agent-linux"))"
     if ! grep -q "fivenines_boot" /boot/config/go; then
       print_success "Adding fivenines agent to go startup"
       echo "# Start fivenines agent on boot" >> /boot/config/go

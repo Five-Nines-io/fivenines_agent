@@ -5706,6 +5706,45 @@ check "on UNRAID the new tree is unpacked before the token is written, and swapp
   "$(awk '/^  if ! stage_unraid_tree /{printf "stage "} /tee \/boot\/config\/custom\/fivenines_agent\/TOKEN/{printf "token "} /^  swap_unraid_tree /{printf "swap "}' "$ROOT/fivenines_setup.sh")" \
   "stage token swap "
 
+# Value: protects=an UNRAID install whose agent did not start says so, although the boot script's copy back to flash is still running;
+#   fails_when=setup_unraid takes the boot script itself, whose path names fivenines_agent, for the agent;
+#   why_new=no test ran setup_unraid with the boot script alone alive; seam=pgrep is a function matching a list of command lines, the boot script a stub;
+#   no_claim=UNRAID's own pgrep
+sed -n '/^setup_unraid() {$/,/^}$/p' "$ROOT/fivenines_setup.sh" \
+  | sed "s|/boot/config/go|$ROOTDIRS/go|g;s|bash /boot/config/custom/fivenines_agent/fivenines_boot|return_of_boot|" > "$ROOTDIRS/setup_unraid.sh"
+# $1: the command lines running, one a line. $2: the boot script's status.
+setup_unraid_run() {
+  (
+    running="$1"
+    boot_rc="${2:-0}"
+    # shellcheck disable=SC2317,SC2329
+    return_of_boot() { return "$boot_rc"; }
+    # shellcheck disable=SC2317,SC2329
+    pgrep() { printf '%s\n' "$running" | grep -n -e "$2" | cut -d: -f1; printf '%s\n' "$running" | grep -q -e "$2"; }
+    # shellcheck disable=SC2317,SC2329
+    sleep() { :; }
+    # shellcheck disable=SC2317,SC2329
+    install_verified_release_file() { :; }
+    # shellcheck disable=SC2317,SC2329
+    print_success() { printf '%s|' "$1"; }
+    # shellcheck disable=SC2317,SC2329
+    print_warning() { :; }
+    # shellcheck disable=SC2317,SC2329
+    exit_with_contact() { printf '%s' "$1" | cut -c1-33; exit 1; }
+    printf 'fivenines_boot\n' > "$ROOTDIRS/go"
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/setup_unraid.sh"
+    setup_unraid
+  )
+}
+check "an UNRAID install does not take the boot script for the agent" \
+  "$(setup_unraid_run "bash /boot/config/custom/fivenines_agent/fivenines_boot")" "Failed to start fivenines agent. "
+check "an UNRAID install finds the agent by its binary, not the boot script beside it" \
+  "$(setup_unraid_run "bash /boot/config/custom/fivenines_agent/fivenines_boot
+./fivenines-agent-linux-amd64")" "Fivenines agent is running (PID: 2)|Fivenines agent is already in go startup|"
+check "an UNRAID install whose boot script failed says so, also while the previous agent is ending" \
+  "$(setup_unraid_run "./fivenines-agent-linux-amd64" 1)" "The boot script did not start the"
+
 echo ""
 echo "=== install_updater_files: the local veto, the active updater kept, a single-binary launcher ==="
 # install_updater_files and its two restore helpers, every root path
