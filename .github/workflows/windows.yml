@@ -3688,38 +3688,39 @@ jobs:
 
             $since = Get-Date
             $tokenIdBefore = Get-TokenFileId
-            # One patch version above the branch's: see "Build MSI". From
-            # v1.22.1 by msiexec with a new token; from v1.24.7 through
-            # fivenines_update.ps1, which reads TOKEN back through handles
-            # and passes it on in a file, so the token must be the one
-            # installed and on no command line Windows recorded.
-            if ($old.Plain) {
-              $token = "ci-upgrade-$(Get-Random)"
-              Install-Msi fivenines-agent-next.msi "upgrade-$v.log" $token
-            } else {
-              $token = $oldToken
-              $next = (Resolve-Path fivenines-agent-next.msi).Path
-              # This build is in no signed SHA256SUMS: its digest is pinned.
-              $env:FIVENINES_AGENT_SHA256 = (Get-FileHash $next -Algorithm SHA256).Hash
-              . ./ci/windows-command-lines.ps1
-              $savedPreference = $ErrorActionPreference
-              $ErrorActionPreference = "Continue"
-              try {
-                # From a 32-bit PowerShell, which is shown another registry.
-                $out = & "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\fivenines_update.ps1 -MsiUrl ([System.Uri]$next).AbsoluteUri `
-                  -MsiPath (Join-Path $env:RUNNER_TEMP "update-next.msi") -LogFile (Join-Path (Get-Location).Path "upgrade-$v.log") 2>&1 | Out-String
-                $code = $LASTEXITCODE
-              } finally {
-                $ErrorActionPreference = $savedPreference
-                Remove-Item Env:FIVENINES_AGENT_SHA256
-              }
-              Write-Host $out
-              if ($code -ne 0) { throw "fivenines_update.ps1 from v$v failed (exit $code)" }
-              Assert-OnNoCommandLine "the update from v$v" $token
-              # The TOKEN the agent had by then, not the one the script read.
-              if (-not [System.IO.File]::ReadAllText((Resolve-Path "upgrade-$v.log")).Contains("Kept the TOKEN in")) { throw "the update from v$v handed its token to an MSI that keeps the installed one" }
-              if (Get-ChildItem -Path "$env:SystemRoot\Temp\fivenines-update-*\secrets") { throw "fivenines_update.ps1 left the file it handed msiexec" }
+            # One patch version above the branch's: see "Build MSI". Through
+            # fivenines_update.ps1, which leaves TOKEN to the MSI when it
+            # holds the token alone (from v1.24.7), and hands the token over
+            # in a file when it holds more, here a blank after it (from
+            # v1.22.1). Either way the token must be the one installed and on
+            # no command line Windows recorded.
+            $token = $oldToken
+            $tokenPath = Join-Path $cfg "TOKEN"
+            if ($old.Plain) { [System.IO.File]::WriteAllText($tokenPath, "$token `n") }
+            elseif ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "v$v's TOKEN does not hold its token alone" }
+            $next = (Resolve-Path fivenines-agent-next.msi).Path
+            # This build is in no signed SHA256SUMS: its digest is pinned.
+            $env:FIVENINES_AGENT_SHA256 = (Get-FileHash $next -Algorithm SHA256).Hash
+            # The second one from a 32-bit PowerShell, which is shown another
+            # registry.
+            $from = if ($old.Plain) { "System32" } else { "SysWOW64" }
+            . ./ci/windows-command-lines.ps1
+            $savedPreference = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+              $out = & "$env:SystemRoot\$from\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\fivenines_update.ps1 -MsiUrl ([System.Uri]$next).AbsoluteUri `
+                -MsiPath (Join-Path $env:RUNNER_TEMP "update-from-$v.msi") -LogFile (Join-Path (Get-Location).Path "upgrade-$v.log") 2>&1 | Out-String
+              $code = $LASTEXITCODE
+            } finally {
+              $ErrorActionPreference = $savedPreference
+              Remove-Item Env:FIVENINES_AGENT_SHA256
             }
+            Write-Host $out
+            if ($code -ne 0) { throw "fivenines_update.ps1 from v$v failed (exit $code)" }
+            Assert-OnNoCommandLine "the update from v$v" $token -Kept:(-not $old.Plain)
+            $done = if ($old.Plain) { "Wrote TOKEN in" } else { "Kept the TOKEN in" }
+            if (-not [System.IO.File]::ReadAllText((Resolve-Path "upgrade-$v.log")).Contains($done)) { throw "the log of the update from v$v does not say: $done" }
+            if (Get-ChildItem -Path "$env:SystemRoot\Temp\fivenines-update-*\secrets") { throw "fivenines_update.ps1 left the file it handed msiexec" }
             $products = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
                           Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
             if ($products.Count -ne 1 -or $products[0].DisplayVersion -eq $v) {
@@ -3741,7 +3742,6 @@ jobs:
                 throw "after the upgrade from v$v, $d is not protected, granted and owned by SYSTEM or Administrators"
               }
             }
-            $tokenPath = Join-Path $cfg "TOKEN"
             if ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "the upgrade from v$v did not keep or write the token it was given" }
             if (-not (Get-Acl -LiteralPath $tokenPath).AreAccessRulesProtected) { throw "TOKEN inherits after the upgrade from v$v" }
             # A new file renamed over TOKEN, not the one the earlier release
