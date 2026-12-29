@@ -2,9 +2,9 @@ import os
 import re
 import sys
 import traceback
-import requests
 
 from fivenines_agent.debug import debug, log
+from fivenines_agent.http_body import get_capped_body
 
 
 # This function is used to get the metrics from the NGINX status page.
@@ -31,14 +31,18 @@ _TOTALS = re.compile(r' ?\d+( \d+)* ?')
 _STATES = re.compile(r'Reading: (\d+) Writing: (\d+) Waiting: (\d+) ?')
 
 
+# A stub_status page is about 100 bytes.
+_MAX_BODY_BYTES = 64 * 1024
+
+
 @debug('nginx_metrics')
 def nginx_metrics(status_page_url='http://127.0.0.1:8080/nginx_status'):
     try:
-      response = requests.get(status_page_url, timeout=5)
-      if response.status_code != 200:
+      response, body = get_capped_body(status_page_url, _MAX_BODY_BYTES, 5)
+      if body is None:
         return None
 
-      text = response.text
+      text = body.decode('utf-8', 'replace')
       if not text:
         # An empty page is not a stub_status page: nothing was read.
         return None

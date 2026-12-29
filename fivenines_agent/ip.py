@@ -1,3 +1,4 @@
+import contextlib
 import http.client
 import ipaddress
 import socket
@@ -370,8 +371,11 @@ def get_ip(ipv6=False):
         _log_failure(cache, f"Unexpected error occurred: {e}", "unexpected")
         # The traceback is the expensive, noisy half: print it for the first
         # failure of an outage only, on the same rule as the log level above.
+        # Best effort, as log() is: a stderr that cannot be written (a full
+        # disk, a closed pipe) must not skip the backoff below (#439).
         if first:
-            traceback.print_exc(file=sys.stderr)
+            with contextlib.suppress(Exception):
+                traceback.print_exc(file=sys.stderr)
         _record_failure(cache)
         return None
     finally:

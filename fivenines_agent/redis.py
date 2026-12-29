@@ -246,6 +246,12 @@ def redis_metrics(port=6379, password=None):
                 if len(data) > _MAX_REPLY_BYTES:
                     log("Redis INFO reply exceeded size cap; discarded", "error")
                     return None
+                # Every command is answered: done. Some servers keep the
+                # connection open after QUIT, and waiting for its end spent
+                # the whole deadline, then discarded the reading (#448).
+                replies = _replies(data) or ()
+                if len(replies) >= len(commands) and replies[-1][0] != "$":
+                    break  # QUIT's answer is a line, never a text
         finally:
             s.close()
 
