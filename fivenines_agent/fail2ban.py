@@ -128,11 +128,26 @@ def _counter(text):
     return int(text) if _COUNTER_RE.fullmatch(text) else None
 
 
+def _jail_name_sent(jail_name):
+    """A jail's name as the payload carries it: a name from get_jail_list,
+    each byte that is not UTF-8 replaced."""
+    return jail_name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def _unread_jail(name):
+    """A jail none of whose figures is known: None, never 0 nor [], which
+    read as "nothing banned / nothing failed" (#235)."""
+    jail_info: dict = {"name": name}
+    jail_info.update((key, None) for _, key in _COUNTER_LABELS)
+    jail_info["banned_ips"] = None
+    return jail_info
+
+
 def get_jail_status(jail_name: str):
     """Get detailed status for a specific jail (a name from get_jail_list,
     which may carry surrogateescape'd bytes)."""
     raw_name = jail_name.encode("utf-8", "surrogateescape")
-    name = raw_name.decode("utf-8", "replace")
+    name = _jail_name_sent(jail_name)
     try:
         result = run_privileged(
             ["sudo", "-n", "fail2ban-client", "status", raw_name],
@@ -146,16 +161,8 @@ def get_jail_status(jail_name: str):
             return None
 
         # A counter or the IP list fail2ban-client did not print, or printed
-        # as something other than a whole number, is unknown: None, never 0,
-        # which reads as "nothing banned / nothing failed" (#235).
-        jail_info: dict = {
-            "name": name,
-            "currently_failed": None,
-            "total_failed": None,
-            "currently_banned": None,
-            "total_banned": None,
-            "banned_ips": None,
-        }
+        # as something other than a whole number, stays unknown (#235).
+        jail_info = _unread_jail(name)
 
         # Parse output like:
         # Status for the jail: sshd
@@ -210,9 +217,10 @@ def fail2ban_metrics():
     else:
         jail_data = []
         for jail in jails:
-            status = get_jail_status(jail)
-            if status:
-                jail_data.append(status)
+            # A jail that could not be read is still one fail2ban lists: left
+            # out, it would read as removed from its configuration (#438).
+            status = get_jail_status(jail) or _unread_jail(_jail_name_sent(jail))
+            jail_data.append(status)
 
         data = {
             "version": get_fail2ban_version(),

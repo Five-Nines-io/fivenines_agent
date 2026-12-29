@@ -143,7 +143,7 @@ def check_installation(machine: Machine) -> str:
     # It leaves with 1 as well when it could not look.
     if status != 1 or said.splitlines()[-1:] != ["none"]:
         raise Unusable(f"nothing says whether this is a container: {said or status}")
-    if why := unsupported(machine.os_release, machine.cgroup):
+    if why := unsupported(machine.os_release, machine.cgroup, machine.pveversion):
         raise Unusable(why)
     if not gives_a_number():
         raise Unusable(NO_NUMBER)

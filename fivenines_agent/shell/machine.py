@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from fivenines_agent.shell.files import Unusable, read_file, read_mark
-from fivenines_agent.shell.systems import CGROUP, OS_RELEASE
+from fivenines_agent.shell.systems import CGROUP, OS_RELEASE, PVEVERSION
 
 
 def log(text: str) -> None:
@@ -64,6 +64,7 @@ class Machine:
     booted: str = "/run/systemd/system"
     os_release: tuple[str, ...] = OS_RELEASE
     cgroup: str = CGROUP
+    pveversion: str = PVEVERSION
     selinux: str = "/sys/fs/selinux/context"  # it is asked whether a domain exists
     sudoers: str = "/etc/sudoers.d"
     crontabs: tuple[str, ...] = (

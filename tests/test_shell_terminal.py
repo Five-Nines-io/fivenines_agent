@@ -863,6 +863,21 @@ def test_who_goes_on_after_it_was_stopped(monkeypatch):
     assert processes.whom_to_wake([56]) == {56: {(56, 1)}}
 
 
+def test_one_is_stopped_when_it_is_that_one():
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        one = child.pid, processes.started_at(child.pid)
+        assert not processes.is_stopped(one)
+        child.send_signal(signal.SIGSTOP)
+        os.waitid(os.P_PID, child.pid, os.WSTOPPED)
+        assert processes.is_stopped(one)
+        assert not processes.is_stopped((child.pid, one[1] + 1))  # its number, later
+    finally:
+        child.kill()
+        child.wait()
+    assert not processes.is_stopped(one)
+
+
 def test_one_that_leaves_while_we_look_goes_on(monkeypatch):
     """systemd can move one that we have stopped: `qm start` waits for that."""
     one = processes.Seen(1, 7, 1, True, False)

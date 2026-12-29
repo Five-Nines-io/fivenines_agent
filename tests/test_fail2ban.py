@@ -160,11 +160,13 @@ def test_metrics_zero_jails_keeps_version_and_empty_list():
         assert fail2ban_metrics() == {"version": "0.11.2", "jails": []}
 
 
-def test_metrics_collects_each_jail_and_skips_failures():
+def test_metrics_lists_a_jail_whose_status_cannot_be_read_with_null_figures():
+    """fail2ban listed it, so it is there: its name ships as any other's (a
+    byte that is not UTF-8 replaced), its figures as unknown (#438)."""
     _reset_cache()
-    statuses = {"sshd": {"name": "sshd"}, "broken": None}
+    statuses = {"sshd": {"name": "sshd"}, "caf\udce9": None}
     with patch.object(
-        fail2ban_module, "get_jail_list", return_value=["sshd", "broken"]
+        fail2ban_module, "get_jail_list", return_value=["sshd", "caf\udce9"]
     ), patch.object(
         fail2ban_module, "get_jail_status", side_effect=lambda j: statuses[j]
     ), patch.object(
@@ -172,7 +174,17 @@ def test_metrics_collects_each_jail_and_skips_failures():
     ):
         assert fail2ban_metrics() == {
             "version": "0.11.2",
-            "jails": [{"name": "sshd"}],
+            "jails": [
+                {"name": "sshd"},
+                {
+                    "name": "caf\ufffd",
+                    "currently_failed": None,
+                    "total_failed": None,
+                    "currently_banned": None,
+                    "total_banned": None,
+                    "banned_ips": None,
+                },
+            ],
         }
 
 

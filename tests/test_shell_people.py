@@ -1508,7 +1508,7 @@ def test_a_session_that_opens_with_a_key_that_nobody_has(fake, systemd, shell):
 
 def test_a_remove_on_a_machine_that_was_upgraded(fake, systemd, shell):
     """The shell is not for it any more, and what is there can be taken away."""
-    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="13"\n')
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="14"\n')
     status, said = shell("remove", "ada", "--yes")
     assert status == 0 and "Done." in said, said
 
