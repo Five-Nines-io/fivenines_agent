@@ -2091,6 +2091,32 @@ jobs:
             echo "latest=${LATEST}"
           } >> "$GITHUB_OUTPUT"
 
+      # A higher tag keeps latest for itself. When it has no published release
+      # (a run abandoned, a tag pushed by mistake), this one and every later
+      # one would go out without ever becoming the latest: stop here, the
+      # release still a draft, which a re-run of this job takes up again.
+      # Asked without a token, so this step can change nothing: GitHub then
+      # shows published releases and pre-releases, and no draft.
+      - name: Refuse a higher tag without a published release
+        if: steps.highest.outputs.latest == 'false'
+        env:
+          HIGHEST: ${{ steps.highest.outputs.tag }}
+        run: |
+          ANSWER="${RUNNER_TEMP}/higher-release.json"
+          CODE=$(curl -q -sS --proto '=https' --retry 3 --retry-max-time 120 --max-time 30 -o "$ANSWER" -w '%{http_code}' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${HIGHEST}") || CODE="no answer"
+          if [ "$CODE" = 200 ] && python3 -I -c 'import json, sys
+          release = json.load(open(sys.argv[1], encoding="utf-8"))
+          sys.exit(not (release["tag_name"] == sys.argv[2] and release["draft"] is False and release["prerelease"] is False))' "$ANSWER" "$HIGHEST"; then
+            echo "${HIGHEST} is higher and published: it stays the latest release."
+            exit 0
+          fi
+          case "$CODE" in
+            200 | 404) echo "::error::${HIGHEST} is a higher tag, and its release is not published: ${GITHUB_REF_NAME} would never become the latest release. Finish the release of ${HIGHEST}, or delete the tag if it was pushed by mistake, then run this job again." ;;
+            *) echo "::error::GitHub did not say whether the release of ${HIGHEST}, a higher tag, is published (${CODE}). Run this job again." ;;
+          esac
+          exit 1
+
       # The last step: publish the draft only when it holds exactly this set
       # (every file, finished uploading, same size, same SHA-256 where GitHub
       # reports one, nothing else). latest is explicit, from the strict tag
