@@ -563,6 +563,7 @@ def _arrays_have_nodes(monkeypatch):
     monkeypatch.setattr(raid_storage, "_listed_arrays", set())
     monkeypatch.setattr(raid_storage, "_stalled", {})
     monkeypatch.setattr(raid_storage, "_waited", {})
+    monkeypatch.setattr(raid_storage, "_refusals", {})
     monkeypatch.setattr(raid_storage, "_refused_arrays", set())
 
 
@@ -1075,8 +1076,9 @@ def test_an_array_left_out_is_named_while_another_is_not_read(
     """Value: protects=right after a restart, while an array does not
     answer, one that would be left out (sudo refuses it, or it has no device
     node: the agent has forgotten it was read) is listed as not read, the
-    others with their data; it is left out again once every other one is
-    read; fails_when=the list does not name it, and the server deletes it,
+    others with their data, and still is once every other one is read, for
+    the server holds it; fails_when=the list does not name it, and the server
+    deletes it,
     its incident resolved, or the collection fails, and an array degrading
     meanwhile raises nothing; why_new=#421: before it the unreadable one
     failed the collection; seam=run_privileged, _has_node; no_claim=the
@@ -1107,8 +1109,12 @@ def test_an_array_left_out_is_named_while_another_is_not_read(
         assert (md2["device"], md2["active_devices"]) == ("md2", 1)
 
     answers = True
-    names = [info["device"] for info in raid_storage.raid_storage_health()]
-    assert names == ["md1", "md2"]
+    infos = raid_storage.raid_storage_health()
+    assert [(i["device"], i.get("read_error")) for i in infos] == [
+        ("md0", left_out),
+        ("md1", None),
+        ("md2", None),
+    ]
 
 
 @pytest.mark.parametrize("node", [True, False], ids=["refused", "and no node"])
@@ -1140,8 +1146,93 @@ def test_sudo_refusing_every_array_fails_the_collection(clock, monkeypatch, node
 
     refusing = False
     raid_storage._cache._entries.clear()
+    raid_storage._refusals.clear()  # a minute later
     assert len(raid_storage.raid_storage_health()) == (2 if node else 1)
     assert raid_storage._refused_arrays == set()
+
+
+@pytest.mark.parametrize(
+    "read_before", [True, False], ids=["read before", "never read"]
+)
+def test_a_refused_array_is_asked_again_a_minute_later(monkeypatch, read_before):
+    """Value: protects=sudo is asked once a minute for an array it refuses,
+    whatever the collection interval, also beside an array that has no device
+    node (the list is then not kept), and the answer is the same meanwhile;
+    fails_when=each collection asks again, and each refusal mails root on
+    Debian and Ubuntu; why_new=only a kept list held the question back;
+    seam=run_privileged, time.monotonic; no_claim=sudo's mail."""
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    monkeypatch.setattr(raid_storage, "_has_node", lambda d: d != "/dev/md1")
+    monkeypatch.setattr(
+        raid_storage, "list_raid_devices", lambda: ["/dev/md0", "/dev/md1"]
+    )
+    if read_before:
+        raid_storage._listed_arrays.update(["/dev/md0", "/dev/md1"])
+    clock = _FakeClock()
+    monkeypatch.setattr(raid_storage, "time", clock)
+    monkeypatch.setattr(cache_mod, "time", clock)
+    raid_storage._cache._entries.clear()
+    asked = []
+
+    def run(cmd, **_kwargs):
+        asked.append(cmd[-1])
+        raise subprocess.CalledProcessError(1, cmd, "", SUDO_REFUSED[0])
+
+    monkeypatch.setattr(raid_storage, "run_privileged", run)
+
+    def collect():
+        try:
+            infos = raid_storage.raid_storage_health()
+        except PermissionError:
+            return None
+        return [(info["device"], info["read_error"]) for info in infos]
+
+    expected = [("md0", "refused"), ("md1", "failed")] if read_before else None
+    for _tick in range(4):  # 0, 15, 30 and 45 s
+        assert collect() == expected
+        clock.t += 15
+    assert asked == ["/dev/md0"]
+    clock.t -= 1  # a round a little early
+    assert collect() == expected
+    assert asked == ["/dev/md0", "/dev/md0"]
+
+
+def test_a_refusal_not_asked_again_keeps_the_array_in_the_list(clock, monkeypatch):
+    """Value: protects=after a restart, an array sudo refused beside one that
+    did not answer stays in the next list, whose round comes before sudo is
+    asked again; fails_when=the list has the other array alone, and the server
+    deletes this one, its incident resolved; why_new=the refusal is remembered
+    beyond the list that named it; seam=run_privileged, time.monotonic;
+    no_claim=the server side."""
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+    monkeypatch.setattr(raid_storage, "_has_node", lambda d: True)
+    monkeypatch.setattr(
+        raid_storage, "list_raid_devices", lambda: ["/dev/md0", "/dev/md1"]
+    )
+    monkeypatch.setattr(raid_storage, "time", clock)
+    down = True
+
+    def run(cmd, timeout, **_kwargs):
+        if down and cmd[-1] == "/dev/md0":
+            raise subprocess.CalledProcessError(1, cmd, "", SUDO_REFUSED[0])
+        if down:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", run)
+
+    def collect():
+        infos = raid_storage.raid_storage_health()
+        return [(info["device"], info.get("read_error")) for info in infos]
+
+    assert collect() == [("md0", "refused"), ("md1", "timeout")]
+    down = False
+    clock.t += 50
+    assert collect() == [("md0", "refused"), ("md1", None)]
+    clock.t += 60
+    assert collect() == [("md0", None), ("md1", None)]
 
 
 MDSTAT_EMPTY = "Personalities : [raid1]\nunused devices: <none>\n"
