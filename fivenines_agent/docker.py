@@ -186,7 +186,7 @@ def get_docker_client(socket_url=None):
                 client = docker.DockerClient(base_url=rootless, timeout=CLIENT_TIMEOUT)
             else:
                 client = docker.from_env(timeout=CLIENT_TIMEOUT)
-    except docker.errors.DockerException as e:
+    except (docker.errors.DockerException, ValueError) as e:  # a port, an address
         # docker-py quotes an endpoint it refuses: one with an "@" can hold a
         # password, so then only the kind of error is said.
         endpoint = socket_url or os.environ.get("DOCKER_HOST") or ""

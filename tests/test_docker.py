@@ -1177,3 +1177,20 @@ def test_an_endpoint_with_an_at_sign_is_not_quoted(monkeypatch, given):
     invalidate_docker_client()
     assert get_docker_client(endpoint) is None
     assert lines == ["Error connecting to Docker daemon: DockerException"]
+
+
+@pytest.mark.parametrize(
+    "endpoint, said",
+    [
+        ("tcp://dock.example:port", "Port could not be cast"),
+        ("tcp://ops@dock.example:port", "ValueError"),
+    ],
+)
+def test_a_port_that_is_no_number_is_an_endpoint_refused(monkeypatch, endpoint, said):
+    """docker-py lets urllib's ValueError through for it."""
+    lines = []
+    monkeypatch.setattr(docker_mod, "log", lambda text, level: lines.append(text))
+    invalidate_docker_client()
+    assert get_docker_client(endpoint) is None
+    assert len(lines) == 1
+    assert lines[0].startswith("Error connecting to Docker daemon: " + said)
