@@ -1504,12 +1504,50 @@ Check "a rollback whose msiexec fails stays open, then is finished" {
     Request-Version "1.2.6"
     Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<,1.2.3<" "something new started under an open rollback"
     Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase after a second failure"
+    # The wait after a second failure is over.
+    $journal = Get-Journal
+    Assert-Equal $journal["rollback_failures"] "2" "failures counted"
+    $journal["rollback_after"] = [string](Get-Epoch)
+    Save-Journal $journal
     $script:InstallCodes.Remove("1.2.3")
     Request-Version "1.2.5" "n1"
     Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<,1.2.3<,1.2.3<" "installs once the rollback works"
     Assert-True ($null -eq (Get-Journal)) "the journal is still open"
     Assert-Equal $script:Installed.Version "1.2.3" "installed after the rollback"
     Assert-Equal (Get-FailedSet)["1.2.5"] "n1" "failed set"
+}
+# Value: protects=a host whose earlier package fails to install again: an installation every 5 minutes, for ever, becomes one an hour, and each of them is still tried; fails_when=the wait does not grow, passes an hour, counts a busy Windows Installer, holds an administrator's run, or survives a clock set back; why_new=the check above fails twice only; seam=the clock, msiexec's exit codes; no_claim=why a real msiexec fails
+Check "a rollback whose msiexec keeps failing is tried less and less often" {
+    Reset-Machine
+    function Get-Epoch { return $script:Now }
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:InstallCodes["1.2.3"] = 1603
+    Request-Version "1.2.5" "n1"
+    $began = $script:Now
+    $tries = @()
+    foreach ($run in 1..60) {
+        $script:Now += 300
+        $before = $script:Installs.Count
+        Invoke-UpdaterRun -Now $false -NowVersion ""
+        if ($script:Installs.Count -gt $before) { $tries += ($script:Now - $began) / 60 }
+    }
+    Assert-Equal ($tries -join ",") "5,15,35,75,135,195,255" "minutes at which the rollback was tried again"
+    Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase"
+    # The clock set back a day: no wait of a day.
+    $script:Now -= 86400
+    $before = $script:Installs.Count
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal $script:Installs.Count ($before + 1) "installs once the clock was set back"
+    # An administrator's run does not wait, and a busy Windows Installer is no failure.
+    $script:InstallCodes["1.2.3"] = 1618
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.6"
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.6"
+    Assert-Equal $script:Installs.Count ($before + 3) "installs of an administrator's runs"
+    Assert-Equal (Get-Journal)["rollback_failures"] "9" "failures counted"
+    $script:InstallCodes.Remove("1.2.3")
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.3"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+    Assert-Equal $script:Installed.Version "1.2.3" "installed after the rollback"
 }
 # Value: protects=a release no mirror serves backs off 5 min doubling to 6 h and is never held against the release; fails_when=the backoff does not double or cap, or the version enters the failed set; why_new=the no-mirror check asserts only the failure; seam=none; no_claim=real network timeouts (mirrors are local directories)
 Check "a download failure backs off, doubling, and is never held against the release" {

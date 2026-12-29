@@ -162,6 +162,10 @@ $SeenMargin = 15
 $StopWait = 120
 # A rollback waits this long for one tick of the version it restored.
 $RollbackWait = 300
+# A rollback whose msiexec fails is tried again by the next run, then after a
+# wait that doubles from 10 minutes, an hour at most: the host may have no
+# agent meanwhile.
+$RollbackRetryMax = 3600
 # The service must reach Running within this after msiexec.
 $ServiceWait = 120
 # Retries: a new retry nonce at most hourly; a refusal of the release (its
@@ -717,7 +721,7 @@ function Remove-StateFile {
 # ---------------------------------------------------------------------------
 # The transaction journal: one key=value file, written before each step.
 
-$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "window_boot", "window_restarts", "boot", "rollback_at", "pid_before", "reason", "nonce")
+$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "window_boot", "window_restarts", "boot", "rollback_at", "rollback_failures", "rollback_after", "pid_before", "reason", "nonce")
 
 function Get-Journal {
     $values = Get-StateValues "journal"
@@ -2444,8 +2448,17 @@ function Invoke-Rollback {
         return
     }
     if ($code -ne 0) {
-        # Left open: the next run tries again (nothing new starts meanwhile).
-        Write-UpdaterLog ("the rollback's msiexec failed ({0}); the next run tries again" -f $code)
+        # Left open: a later run tries again (nothing new starts meanwhile).
+        # A busy Windows Installer (1601/1618) tried nothing: not counted.
+        $wait = [long]0
+        if ($code -ne 1601 -and $code -ne 1618) {
+            $failures = [long](ConvertTo-Count $Journal["rollback_failures"]) + 1
+            if ($failures -gt 1) { $wait = [long][Math]::Min(300 * [Math]::Pow(2, $failures - 1), $RollbackRetryMax) }
+            $Journal["rollback_failures"] = [string]$failures
+            $Journal["rollback_after"] = [string]((Get-Epoch) + $wait)
+            Save-Journal $Journal
+        }
+        Write-UpdaterLog ("the rollback's msiexec failed ({0}); {1}" -f $code, $(if ($wait) { "tried again in $wait seconds" } else { "the next run tries again" }))
         Set-LastOutcome $target $from "failed" "msiexec"
         return
     }
@@ -2718,8 +2731,10 @@ function Resolve-FailedInstall {
 
 # An open journal, before anything else: a crash, a kill or a reboot in any
 # phase resumes or rolls back. Returns $false while it stays open (nothing
-# new starts).
+# new starts). -AtOnce: an administrator's run waits for no retry.
 function Resolve-Journal {
+    param([switch]$AtOnce)
+
     $journal = Get-Journal
     if (-not $journal) { return $true }
     if (-not (Test-ReleaseVersion $journal["target"]) -or -not (Test-ReleaseVersion $journal["from"]) -or
@@ -2749,6 +2764,12 @@ function Resolve-Journal {
                 return $false
             }
             if (Test-InstallInProgress) { return $false }
+            $wait = [long](ConvertTo-Count $journal["rollback_after"]) - (Get-Epoch)
+            # One further ahead than any wait: the clock was set back since.
+            if (-not $AtOnce -and $wait -gt 0 -and $wait -le $RollbackRetryMax) {
+                Write-UpdaterLog ("the rollback is tried again in {0} seconds" -f $wait)
+                return $false
+            }
             Invoke-Rollback $journal $journal["reason"]
         }
         default {
@@ -3185,7 +3206,7 @@ function Test-Elevated {
 function Invoke-UpdaterRun {
     param([bool]$Now, [string]$NowVersion)
 
-    if (-not (Resolve-Journal)) { return }
+    if (-not (Resolve-Journal -AtOnce:$Now)) { return }
     if ($Now) {
         $installed = Get-InstalledAgent
         $target = $NowVersion
