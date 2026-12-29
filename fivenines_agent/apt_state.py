@@ -71,6 +71,7 @@ from fivenines_agent.debug import log
 from fivenines_agent.env import config_dir
 from fivenines_agent.packages import _DPKG_STATUS_ABSENT
 from fivenines_agent.scrub import log_safe, scrub_str
+from fivenines_agent.signal_flag import SignalFlag
 from fivenines_agent.subprocess_utils import get_clean_env
 
 # --- Schedule -----------------------------------------------------------------
@@ -2288,7 +2289,7 @@ class AptStateWorker(Thread):
         self._config = {}
         self._journal_readable = False
         self._enabled = False
-        self._wake = Event()
+        self._wake = SignalFlag()
         self._stop_event = Event()
         self._next_run = 0.0
         # Counts the wakes that set _next_run to 0: one landing during a

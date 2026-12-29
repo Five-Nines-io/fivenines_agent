@@ -1,8 +1,7 @@
 from urllib.parse import parse_qs, urlsplit
 
-import requests
-
 from fivenines_agent.debug import debug, log
+from fivenines_agent.http_body import get_capped_body
 
 
 # Apache HTTP Server metrics via mod_status' machine-readable endpoint
@@ -43,6 +42,10 @@ SCOREBOARD_STATES = {
 }
 
 
+# A ?auto page is under 2 KB plus one character per worker slot.
+_MAX_BODY_BYTES = 1024 * 1024
+
+
 @debug("apache_metrics")
 def apache_metrics(status_page_url="http://127.0.0.1/server-status?auto"):
     try:
@@ -57,15 +60,15 @@ def apache_metrics(status_page_url="http://127.0.0.1/server-status?auto"):
             sep = "&" if query else "?"
             status_page_url = f"{status_page_url}{sep}auto"
 
-        response = requests.get(status_page_url, timeout=5)
-        if response.status_code != 200:
+        response, body = get_capped_body(status_page_url, _MAX_BODY_BYTES, 5)
+        if body is None:
             return None
 
         # Parse into a flat key/value map on the first ":" so a value that
         # itself contains a colon stays intact, and unknown MPM/version lines
         # are simply carried along unused.
         fields = {}
-        for line in response.text.splitlines():
+        for line in body.decode("utf-8", "replace").splitlines():
             if ":" not in line:
                 continue
             key, _, value = line.partition(":")

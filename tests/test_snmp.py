@@ -1379,6 +1379,24 @@ class TestIsDeviceDue:
         assert SNMPCollector([target], 1074.9)._is_device_due(target) is False
         assert SNMPCollector([target], 1075.0)._is_device_due(target) is True
 
+    @pytest.mark.parametrize(
+        "interval", ["75", None, [75], True, float("nan"), float("inf"), 0, -75]
+    )
+    def test_an_interval_that_is_no_number_of_seconds_reads_as_60(self, interval):
+        """Such an interval neither fails the round's other devices nor stops
+        its own device's polls (#416)."""
+        SNMPCollector._last_poll_times["dev-1"] = 1000.0
+        target = _make_target(interval=interval)
+        assert SNMPCollector([target], 1059.0)._is_device_due(target) is False
+        assert SNMPCollector([target], 1060.0)._is_device_due(target) is True
+
+    @pytest.mark.parametrize("interval", [86401, 10**400], ids=["a second more", "400 digits"])
+    def test_an_interval_is_a_day_at_most(self, interval):
+        SNMPCollector._last_poll_times["dev-1"] = 1000.0
+        target = _make_target(interval=interval)
+        assert SNMPCollector([target], 87399.0)._is_device_due(target) is False
+        assert SNMPCollector([target], 87400.0)._is_device_due(target) is True
+
     def test_never_polled_faster_than_its_interval(self):
         """A 90s device on a 60s agent waits for the second tick (120s), it
         is not polled every 60s."""

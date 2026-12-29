@@ -347,7 +347,8 @@ manages itself, or `SECRETSFILE`, which the two scripts use.
 - **GPO**: assign the MSI per-machine (Computer Configuration -> Software
   Installation). Per-user assignment will not work; the service is machine-scoped.
 - **SCCM / Intune**: use the `msiexec` line above as the install command and
-  `msiexec /x {ProductCode} /qn` as the uninstall command. Detect on the
+  `msiexec /x {ProductCode} /qn` as the uninstall command (it keeps the
+  agent's configuration, see [Windows Removal](#windows-removal)). Detect on the
   `fivenines-agent` service or on `%ProgramFiles%\fivenines-agent\`.
 - Unblock the MSI on the distribution point (or repackage it) so
   Mark-of-the-Web does not block the silent install on clients.
@@ -434,7 +435,7 @@ iwr https://releases.fivenines.io/latest/fivenines_update.ps1 -OutFile update.ps
 
 # Uninstall: removes the MSI, the service, the local service account,
 # its SeServiceLogonRight grant and WMI Storage access (a deny entry set
-# for it is kept), and the config + log directories.
+# for it is kept). The configuration stays (see "Windows Removal").
 # Pass -KeepAccount to leave a pre-staged account in place. On a domain
 # controller, an account shared with other DCs is kept.
 iwr https://releases.fivenines.io/latest/fivenines_uninstall.ps1 -OutFile uninstall.ps1
@@ -1494,6 +1495,16 @@ iwr https://releases.fivenines.io/latest/fivenines_uninstall.ps1 -OutFile uninst
 .\uninstall.ps1                 # add -KeepAccount to keep a pre-staged service account
 ```
 
+The agent's configuration and logs stay in `%ProgramData%\fivenines_agent`,
+with its token (`TOKEN`) and the machine's identity (`MACHINE_ID`): an agent
+installed again on this machine is the same host. `msiexec /x` and Programs
+and Features keep them too. To remove them, once the agent is uninstalled, run
+from an elevated session:
+
+```powershell
+cmd /c "cd /d %ProgramData% && rmdir /s /q fivenines_agent"
+```
+
 ## Debug
 
 If you need to debug the agent collected data, you can run the following command:
@@ -2048,7 +2059,8 @@ The agent works without sudo, but these features will be unavailable (this is al
   `repomd.xml`.
 
 **May Work Without Sudo/Root:**
-- Hardware temperatures (depends on `/sys/class/hwmon` permissions)
+- Hardware temperatures (depends on `/sys/class/hwmon` permissions, or
+  `/sys/class/thermal` on a machine whose hwmon has no temperature)
 - Fan speeds (depends on `/sys/class/hwmon` permissions)
 - NVIDIA GPU metrics (requires NVIDIA driver and pynvml library)
 

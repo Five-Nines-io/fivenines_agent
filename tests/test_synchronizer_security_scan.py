@@ -309,6 +309,17 @@ def test_error_body_excerpt_shapes(body, complete, shown):
     assert synchronizer_module._body_excerpt(body, complete, TOKEN) == shown
 
 
+@pytest.mark.parametrize("length", range(170, 206))
+def test_an_excerpt_the_marks_make_too_long_says_its_size(length):
+    """The body is under the limit, the mark in place of its short value is
+    longer than the value: what was cut is said (#569)."""
+    head, tail = "PGPASSWORD=Zq9x ", " the-end"
+    body = head + ("ab " * 70)[: length - len(head + tail)] + tail
+    excerpt = synchronizer_module._body_excerpt(body.encode(), True, TOKEN)
+    assert "Zq9x" not in excerpt
+    assert excerpt.endswith((" the-end", f"... ({len(body)} bytes)")), excerpt
+
+
 @pytest.mark.parametrize("cut", range(-12, 12))
 def test_a_credential_cut_by_the_redaction_bound_shows_none_of_it(cut):
     """The text is cut at ERROR_PRE_REDACT_MAX_LEN before it is redacted:

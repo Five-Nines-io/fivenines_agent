@@ -807,15 +807,15 @@ class _Config:
 def _dnf4_cache_dir(main):
     """The cache dnf 4 reads under -C: -C points cachedir at the system cache
     before dnf.conf is read, so dnf.conf's cachedir= wins (#408); its
-    system_cachedir= comes too late to matter. A relative cachedir=, or one
-    holding a variable, names no directory the agent can find: the
-    default."""
-    cache = main.get("cachedir", "")
-    if not cache.startswith("/") or "$" in cache:
-        # dnf substitutes its variables in a [main] value: a yum-era
-        # cachedir=/var/cache/yum/$basearch/$releasever names a directory the
-        # agent cannot spell. The default, as before #408.
+    system_cachedir= comes too late to matter. None, never the default, for
+    a relative cachedir= or one holding a variable, which dnf substitutes (a
+    yum-era /var/cache/yum/$basearch/$releasever): the listing names the
+    directory then (_listed_cache_dir, #425)."""
+    cache = main.get("cachedir")
+    if cache is None:
         return DNF4_CACHE
+    if not cache.startswith("/") or "$" in cache:
+        return None
     return cache
 
 
@@ -1052,7 +1052,20 @@ class _Repo:
         return self.metalink or self.mirrorlist or (self.baseurls or [None])[0]
 
 
+def _listed_cache_dir(text):
+    """The cache directory dnf 4 prints above the first repository of its
+    verbose listing, its variables substituted; None when it prints none."""
+    for line in text.splitlines():
+        if _DNF4_FIELD.match(line):
+            break
+        if line.startswith("cachedir: "):
+            return line.partition(" ")[2].strip()
+    return None
+
+
 def read_dnf4_listing(reader):
+    """(the repositories, an unknown stderr line seen, the cache directory
+    the listing names)."""
     rc, stdout, stderr = reader.run(_dnf(4, "repolist", "--all", "-v"))
     if rc != 0:
         raise DnfStateError("dnf_failed")
@@ -1092,7 +1105,7 @@ def read_dnf4_listing(reader):
         # dnf named a repository it skipped that the listing does not show:
         # a listing the agent cannot read, never a shorter inventory.
         raise DnfStateError("parse_failed")
-    return repos, unknown
+    return repos, unknown, _listed_cache_dir(stdout)
 
 
 # dnf5's help for the listing: it lists --json where `repo info` takes it
@@ -1355,9 +1368,9 @@ def _snapshot(cache_dir, config_dirs=(), locks=False):
                 return state
             path = os.path.join(directory, name)
             state.append((path, _file_identity(path)))
-    root = _path(cache_dir)
+    root = None if cache_dir is None else _path(cache_dir)
     try:
-        dirs = sorted(os.listdir(root))
+        dirs = [] if root is None else sorted(os.listdir(root))
     except OSError:
         dirs = []
     for directory in dirs:
@@ -1386,9 +1399,10 @@ def _repo_cache_dir(cache_dir, repo):
     """The cache directory of the repository's current source: dnf (4 and 5)
     names it `<id>-<the first 16 hex of the sha256 of the metalink, else the
     mirror list, else the first base URL>` (measured on every recording). A
-    changed URL leaves the old directory behind, never read for the new one."""
+    changed URL leaves the old directory behind, never read for the new one.
+    None too when the cache is not known."""
     source = repo.source
-    if not source:
+    if not source or cache_dir is None:
         return None
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
     return os.path.join(_path(cache_dir), f"{repo.id}-{digest}")
@@ -1821,8 +1835,36 @@ def _url_prefixes(repo, cache_dir):
     return prefixes
 
 
+def _dnf5_drop_ins():
+    """dnf5's main configuration drop-ins in the order it loads them: by
+    name, one in the first directory hiding the same name in the other."""
+    paths = {}
+    for directory in reversed(DNF5_CONF_DIRS):
+        try:
+            names = os.listdir(_path(directory))
+        except OSError:
+            continue
+        paths.update((n, f"{directory}/{n}") for n in names if n.endswith(".conf"))
+    return [paths[name] for name in sorted(paths)]
+
+
+def _log_path(version):
+    """root's dnf log: in [main]'s logdir=, else in /var/log (#418). Read
+    from the files, dnf.conf last, as dnf5 does: its dump, run as the
+    agent's user, names that user's own directory. None for a relative
+    logdir= or one holding a variable: a directory the agent cannot name."""
+    default = DNF5_LOG if version == 5 else DNF4_LOG
+    logdir = os.path.dirname(default)
+    for path in (_dnf5_drop_ins() if version == 5 else []) + [DNF4_CONF]:
+        logdir = (_ini(path) or {}).get("main", {}).get("logdir", logdir)
+    if not logdir.startswith("/") or "$" in logdir:
+        return None
+    return os.path.join(logdir, os.path.basename(default))
+
+
 def _repo_errors(version, repos, keys, cache_dir, now, identities):
-    tail = _read_tail(_path(DNF5_LOG if version == 5 else DNF4_LOG), LOG_READ_BYTES)
+    path = _log_path(version)
+    tail = None if path is None else _read_tail(_path(path), LOG_READ_BYTES)
     if tail is None:
         return None, False
     text, _whole = tail
@@ -3287,8 +3329,10 @@ def _read_once(reader, version, osr, config):
         )
         state.config = config
     else:
-        state.repos, state.unknown_stderr = read_dnf4_listing(reader)
+        state.repos, state.unknown_stderr, listed = read_dnf4_listing(reader)
         state.config = _config_dnf4({r.id: r.file for r in state.repos})
+        if listed and _dnf4_cache_dir(state.config.main) is None:
+            state.config.main["cachedir"] = listed
         state.unread_files = _unread_repo_files(state.config)
     state.locked = _versionlock(version)
     state.packages_at = _now()
@@ -3341,7 +3385,8 @@ def _consistent_read(reader, version, osr, pending=False):
     busy. The directories watched are the ones the configuration read
     between the snapshots names: dnf5's are known once its main dump
     answered (the defaults are watched first, a dump naming others costs one
-    dump and no retry). pending: step 2 runs after step 1 and before a third
+    dump and no retry), and so is a dnf 4 cache only the listing names (the
+    read is done once more, #425). pending: step 2 runs after step 1 and before a third
     snapshot; a move during step 2 retries, and when the retry fails the
     first attempt's step 1 ships with step 2's sections null (E38): step 1
     is never lost to step 2."""
@@ -3349,7 +3394,7 @@ def _consistent_read(reader, version, osr, pending=False):
         main = DNF5_DEFAULT_MAIN
     else:
         main = (_ini(DNF4_CONF) or {}).get("main", {})
-    guessed = version == 5
+    guessed = version == 5 or _dnf4_cache_dir(main) is None
     moves = 0
     fallback = None
     while True:
@@ -3363,7 +3408,6 @@ def _consistent_read(reader, version, osr, pending=False):
                     guessed = False
                     continue
                 config = _config_dnf5(reader, main)
-            guessed = False
             state = _read_once(reader, version, osr, config)
         except (DnfStateError, DnfUnavailable):
             # A retry a step 2 move caused that fails, the dnf5 main dump
@@ -3372,6 +3416,10 @@ def _consistent_read(reader, version, osr, pending=False):
                 return fallback
             raise
         main = state.config.main
+        if guessed and _watched(version, main) != watched:
+            guessed = False
+            continue
+        guessed = False
         middle = _snapshot(*watched, locks=True)
         if middle == before and _watched(version, main) == watched:
             if not pending:

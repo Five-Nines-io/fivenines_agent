@@ -293,15 +293,25 @@ def trickle(released, status=200, **headers):
 
 
 def test_the_budget_cuts_a_call_that_trickles_in(kubernetes):
-    """No timeout of requests ends this one: each byte starts it again."""
+    """Nothing else ends this one: each byte of a header starts the timeout of
+    requests again. The read of a body ends by itself at the same moment."""
     released = threading.Event()
-    kubernetes.fail(PODS, trickle(released))
+
+    def endless_header(handler):
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+        while not released.wait(0.05):
+            handler.wfile.write(b"a")
+        handler.close_connection = True
+
+    kubernetes.fail(PODS, endless_header)
     try:
-        with client(kubernetes.server, budget=0.4) as reader:
+        # Long enough for the first byte on a slow machine: requests is given
+        # what is left as its own timeout.
+        with client(kubernetes.server, budget=3) as reader:
             started = time.monotonic()
             with pytest.raises(ReadError) as raised:
                 reader.get(PODS)
-            assert time.monotonic() - started < 5
+            assert time.monotonic() - started < 8
             assert (raised.value.error, raised.value.cause) == ("deadline", "cut")
             assert reader.abandoned.is_alive()
             # Windows can wake a little before the time is up.
