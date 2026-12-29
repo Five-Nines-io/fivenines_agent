@@ -31,6 +31,7 @@ import docker
 import requests
 
 from fivenines_agent.debug import debug, log
+from fivenines_agent.scrub import log_safe
 
 # The rootful socket docker-py falls back to when DOCKER_HOST is unset.
 DEFAULT_SOCKET_PATH = "/var/run/docker.sock"
@@ -186,7 +187,11 @@ def get_docker_client(socket_url=None):
             else:
                 client = docker.from_env(timeout=CLIENT_TIMEOUT)
     except docker.errors.DockerException as e:
-        log(f"Error connecting to Docker daemon: {e}", "error")
+        # docker-py quotes an endpoint it refuses: one with an "@" can hold a
+        # password, so then only the kind of error is said.
+        endpoint = socket_url or os.environ.get("DOCKER_HOST") or ""
+        reason = type(e).__name__ if "@" in endpoint else log_safe(e)
+        log(f"Error connecting to Docker daemon: {reason}", "error")
         return None
     _local.client = client
     _local.client_key = key
@@ -234,7 +239,10 @@ def _image_tags_and_digests(client, image_id, cache):
         result["image_tags"] = image.tags or []
         result["image_repo_digests"] = image.attrs.get("RepoDigests", []) or []
     except Exception as e:
-        log(f"Error fetching Docker image metadata for {image_id}: {e}", "error")
+        log(
+            f"Error fetching Docker image metadata for {image_id}: {log_safe(e)}",
+            "error",
+        )
 
     cache[image_id] = result
     return result
@@ -404,7 +412,7 @@ def docker_containers(socket_url=None):
         # raising out of the whole list, at the same API cost.
         containers = client.containers.list(all=True, sparse=True)
     except Exception as e:
-        log(f"Error listing Docker containers: {e}", "error")
+        log(f"Error listing Docker containers: {log_safe(e)}", "error")
         # Rebuild the client next call: the daemon may have restarted or the
         # socket may have moved, and a fresh client re-runs endpoint resolution.
         invalidate_docker_client()
@@ -458,7 +466,7 @@ def docker_containers(socket_url=None):
             # fired (the call blocked into the watchdog instead); the tighter
             # CLIENT_TIMEOUT makes it reachable, so it must be honest.
             log(
-                f"Docker transport error on container {cid}: {e}; "
+                f"Docker transport error on container {cid}: {log_safe(e)}; "
                 "reporting collection failure",
                 "error",
             )
@@ -468,7 +476,7 @@ def docker_containers(socket_url=None):
             # Daemon answered but this one entry is unusable (malformed
             # payload, a daemon-side per-container error). Per-item isolation:
             # skip it, keep the rest.
-            log(f"Error collecting Docker container {cid}: {e}", "error")
+            log(f"Error collecting Docker container {cid}: {log_safe(e)}", "error")
             continue
         entries[cid] = entry
         seen_ids.add(cid)
