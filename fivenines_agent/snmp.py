@@ -807,6 +807,20 @@ def _varbinds(stdout):
     return varbinds, grouper.ambiguous
 
 
+def _poll_varbinds(stdout):
+    """The device poll's output, one line per varbind: a Hex-STRING net-snmp
+    broke is whole, and a string's lines after its first are no varbinds of
+    their own (#362). The poll keeps the DISPLAY-HINTs (the reads turn them
+    off with -Ih), so where a line inside a string reads as a varbind the
+    string may be a hinted one that opens a quote it never closes (an
+    ifAlias `"uplink`) and the varbinds after it real: the output is then
+    read line by line, which loses none of them."""
+    varbinds, ambiguous = _varbinds(stdout)
+    if ambiguous:
+        return stdout.splitlines()
+    return [varbind.splitlines()[0] for varbind in varbinds]
+
+
 def _index_key(index):
     """A row index in walk order: OIDs compare sub-id by sub-id."""
     return tuple(int(part) for part in index.split("."))
@@ -1858,7 +1872,7 @@ class SNMPCollector:
             for entry in polled:
                 entries_by_oid.setdefault(entry["oid"].lstrip("."), []).append(entry)
 
-            answers = [p for p in map(_parse_snmp_line, stdout.splitlines()) if p]
+            answers = [p for p in map(_parse_snmp_line, _poll_varbinds(stdout)) if p]
             answered = {}
             for oid, _ in answers:
                 answered[oid] = answered.get(oid, 0) + 1
@@ -1915,7 +1929,7 @@ class SNMPCollector:
 
         system = {}
         object_ids = []
-        for line in stdout.splitlines():
+        for line in _poll_varbinds(stdout):
             parsed = _parse_snmp_line(line)
             if parsed and parsed[0] == OID_SYS_OBJECT_ID:
                 object_ids.append(parsed[1])
@@ -2023,7 +2037,7 @@ class SNMPCollector:
             bool: True if HC counters are supported (no noSuch seen).
         """
         hc_supported = True
-        for line in stdout.splitlines():
+        for line in _poll_varbinds(stdout):
             parsed = _parse_snmp_line(line)
             if not parsed:
                 continue
