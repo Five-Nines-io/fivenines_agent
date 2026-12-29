@@ -231,6 +231,22 @@ def test_unsupported_endpoint_scheme_is_refused():
     assert "unsupported Docker endpoint" in p._current_reason
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    ["UNIX:///run/d.sock", " unix:///run/d.sock\n", "Http+Unix:///run/d.sock"],
+)
+def test_endpoint_scheme_is_read_as_docker_py_reads_it(endpoint):
+    """docker-py takes the scheme in any case and drops the blanks around the
+    value: an endpoint the collector can open is not kept off (#441)."""
+    p = _probe()
+    p._docker_socket_url = endpoint
+    with patch(
+        "fivenines_agent.permissions.os.path.exists",
+        side_effect=lambda path: path == "/run/d.sock",
+    ), patch("fivenines_agent.permissions.os.access", return_value=True):
+        assert p._can_access_docker() is True
+
+
 # Value: protects=a malformed server-pushed socket_url (or DOCKER_HOST)
 # probes False instead of raising out of the probe, where nothing catches it
 # and the agent exits on every re-probe; fails_when=the probe catches
