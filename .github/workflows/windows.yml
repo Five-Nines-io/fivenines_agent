@@ -3663,7 +3663,7 @@ jobs:
               @{ Version = "1.24.7"; Sha = "64a210e8c008b4ae43af9da60ca46ea82942264ee3dfcab5741bf92fc82a00ec"; Plain = $false })) {
             $v = $old.Version
             $msi = "old-$v.msi"
-            & curl.exe -fsSL --retry 3 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v$v/fivenines-agent-windows-amd64.msi"
+            & curl.exe -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v$v/fivenines-agent-windows-amd64.msi"
             if ($LASTEXITCODE -ne 0) { throw "downloading v$v's MSI failed: $LASTEXITCODE" }
             $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($hash -ne $old.Sha) { throw "$msi has SHA-256 $hash, expected $($old.Sha)" }
@@ -4752,7 +4752,7 @@ jobs:
           . ./ci/windows-agent-running.ps1
           $dir = Join-Path $env:ProgramData "fivenines_update_helper"
           $msi = "old-1.24.11.msi"
-          & curl.exe -fsSL --retry 3 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v1.24.11/fivenines-agent-windows-amd64.msi"
+          & curl.exe -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v1.24.11/fivenines-agent-windows-amd64.msi"
           if ($LASTEXITCODE -ne 0) { throw "downloading v1.24.11's MSI failed: $LASTEXITCODE" }
           $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($hash -ne "50b4230143ca7ac453740e91403c4f27b04355e66adade9ed9a1a43b2bd17092") { throw "$msi has SHA-256 $hash" }
@@ -4942,7 +4942,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $msi = "old-1.24.11.msi"
-          & curl.exe -fsSL --retry 3 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v1.24.11/fivenines-agent-windows-amd64.msi"
+          & curl.exe -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o $msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v1.24.11/fivenines-agent-windows-amd64.msi"
           if ($LASTEXITCODE -ne 0) { throw "downloading v1.24.11's MSI failed: $LASTEXITCODE" }
           $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($hash -ne "50b4230143ca7ac453740e91403c4f27b04355e66adade9ed9a1a43b2bd17092") { throw "$msi has SHA-256 $hash" }
@@ -5156,7 +5156,7 @@ jobs:
           ci/windows-dc/download-iso.sh \
             "https://go.microsoft.com/fwlink/p/?LinkID=2195167&clcid=${CLCID}&culture=${CULTURE}&country=${COUNTRY}" \
             "$ISO_SHA256" /mnt/fn/server.iso
-          curl -fsSL --retry 3 -o /mnt/fn/old.msi "$OLD_MSI_URL"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o /mnt/fn/old.msi "$OLD_MSI_URL"
           echo "${OLD_MSI_SHA256}  /mnt/fn/old.msi" | sha256sum -c -
 
       - name: Install, promote and test the domain controller

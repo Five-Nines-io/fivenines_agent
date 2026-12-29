@@ -1398,10 +1398,17 @@ def test_the_python_tests_on_linux_ask_for_full_coverage():
         for c in job.split("poetry run pytest ")[1:]
     ]
     # What the last process leaves out, the two others run, and nothing else.
-    assert beside == '"${scripts[@]}" -rs --no-cov'
-    assert servers == '"${databases[@]}" -rs --no-cov'
+    stacks = "-o faulthandler_timeout=300"
+    assert beside == f'"${{scripts[@]}}" -rs --no-cov {stacks}'
+    assert servers == f'"${{databases[@]}}" -rs --no-cov {stacks}'
     assert main.startswith(
-        'tests/ "${scripts[@]/#/--ignore=}" "${databases[@]/#/--ignore=}" -rs '
+        'tests/ "${scripts[@]/#/--ignore=}" "${databases[@]/#/--ignore=}" -rs ' + stacks
+    )
+    # Cut at the job's limit, the logs of the two others are shown all the same.
+    assert "    timeout-minutes: 30\n" in job
+    assert (
+        "        if: always()\n        run: tail -n +1 scripts.log databases.log || true\n"
+        in job
     )
     # Job control: a background command would else ignore INT and QUIT.
     assert (
