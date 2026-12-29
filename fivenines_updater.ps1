@@ -123,7 +123,8 @@ $VetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
 $BootKeyName = "fivenines-updater-boot"
 # The MSI logs kept in the state directory (msi-<version>.log), newest first.
 $KeepMsiLogs = 4
-# The installed agent's folder, the script's own (INSTALLFOLDER).
+# This script's own folder, MIN_VERSION beside it. The agent may be in another
+# one (INSTALLFOLDER): Get-AgentInstallDir.
 $AgentInstallDir = $PSScriptRoot
 $VetoValue = "AutoUpdate"
 $TaskFolder = "\Fivenines\"
@@ -144,6 +145,8 @@ $HealthGap = 60
 $HealthGapsMax = 3
 $AnswerFailuresMax = 3
 $CrashPidsMax = 3
+# How many restarts of the machine open the health window again.
+$WindowRestartsMax = 3
 # Two ends of the service's process this close together (the SCM starts it
 # again after 10, 30, then 60 seconds) are a crash loop's; a process that
 # waits for agent.lock (120 seconds) before it ends is slow, no crash.
@@ -711,7 +714,7 @@ function Remove-StateFile {
 # ---------------------------------------------------------------------------
 # The transaction journal: one key=value file, written before each step.
 
-$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "boot", "rollback_at", "pid_before", "reason", "nonce")
+$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "window_boot", "window_restarts", "boot", "rollback_at", "pid_before", "reason", "nonce")
 
 function Get-Journal {
     $values = Get-StateValues "journal"
@@ -1937,7 +1940,7 @@ function Get-VerifiedRelease {
 
 # Runs $Exe with $Arguments in a clean environment (the system's own
 # directories on PATH, CONFIG_DIR an empty directory: never the agent's
-# .env), at most $SmokeTimeout seconds. Returns @{ Code; Output }.
+# .env), at most $SmokeTimeout seconds. Returns @{ Code; Output; TimedOut }.
 function Invoke-CleanProcess {
     param([string]$Exe, [string[]]$Arguments, [string]$Scratch)
 
@@ -1975,10 +1978,10 @@ function Invoke-CleanProcess {
         $stderr = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit($SmokeTimeout * 1000)) {
             try { $process.Kill() } catch { }
-            return @{ Code = -1; Output = "timed out" }
+            return @{ Code = -1; Output = "timed out"; TimedOut = $true }
         }
         $process.WaitForExit()
-        return @{ Code = $process.ExitCode; Output = ($stdout.Result + $stderr.Result) }
+        return @{ Code = $process.ExitCode; Output = ($stdout.Result + $stderr.Result); TimedOut = $false }
     } finally {
         $process.Dispose()
     }
@@ -2010,7 +2013,8 @@ function Get-AgentServiceAccount {
 # Extracts $MsiPath into $Scratch\image, runs its agent's --version (must
 # print the target) and --check-imports (the module list the release
 # carries), then its account step's -PlanOnly for $Account. Throws an
-# updater failure.
+# updater failure: refused/check_timeout for a check of the agent that did
+# not end in time, a busy host's doing and not the release's.
 function Invoke-Preflight {
     param([string]$MsiPath, [string]$Version, [hashtable]$Account, [string]$Scratch)
 
@@ -2035,6 +2039,9 @@ function Invoke-Preflight {
     }
 
     $run = Invoke-CleanProcess -Exe $exe.FullName -Arguments @("--version") -Scratch (Join-Path $Scratch "version")
+    if ($run.TimedOut) {
+        throw (New-UpdaterFailure "refused" "check_timeout" ("the release's agent --version did not end within {0} seconds" -f $SmokeTimeout))
+    }
     $printed = [regex]::Match([string]$run.Output, '^fivenines-agent ([0-9.]+)\s*\z')
     if ($run.Code -ne 0 -or -not $printed.Success -or $printed.Groups[1].Value -cne $Version) {
         throw (New-UpdaterFailure "failed" "version_mismatch" ("the release's agent --version (exit {0}) did not print {1}" -f $run.Code, $Version))
@@ -2046,6 +2053,9 @@ function Invoke-Preflight {
         }
     }
     $run = Invoke-CleanProcess -Exe $exe.FullName -Arguments (@("--check-imports") + $modules) -Scratch (Join-Path $Scratch "imports")
+    if ($run.TimedOut) {
+        throw (New-UpdaterFailure "refused" "check_timeout" ("the release's agent --check-imports did not end within {0} seconds" -f $SmokeTimeout))
+    }
     if ($run.Code -ne 0) {
         throw (New-UpdaterFailure "failed" "check_imports" ("the release's agent --check-imports exit {0}" -f $run.Code))
     }
@@ -2485,9 +2495,22 @@ function Confirm-InstalledRelease {
         return
     }
     $opens = $Journal["phase"] -ne "installed"
+    # A boot that cannot be read opens nothing again: the window goes on.
+    $boot = try { Get-BootId } catch { "" }
+    $restarts = [long](ConvertTo-Count $Journal["window_restarts"])
+    if ($Journal["phase"] -eq "installed" -and $boot -and $Journal["window_boot"] -and $boot -cne $Journal["window_boot"] -and $restarts -lt $WindowRestartsMax) {
+        # The machine restarted during the window, and the agent starts late
+        # after a boot: it gets its whole length again, as on Linux, but
+        # $WindowRestartsMax times at most, so that a machine that restarts
+        # more often than the window lasts still judges the release.
+        Write-UpdaterLog ("the machine restarted while {0} was judged: its health window is opened again" -f $target)
+        $Journal["window_restarts"] = [string]($restarts + 1)
+        $opens = $true
+    }
     if ($opens) {
         # The window opens now (after a reboot the install asked for, too).
         $Journal["phase"] = "installed"
+        $Journal["window_boot"] = $boot
         $Journal["window_from"] = [string](Get-Epoch)
         Save-Journal $Journal
     }
@@ -2882,6 +2905,9 @@ function Invoke-Request {
                 Set-DoublingBackoff $Target $DownloadBackoffMin
             }
             "locked" { Set-Backoff $Target $DownloadBackoffMin }
+            # The host was too busy to run the release's agent in time: tried
+            # again, less and less often, never held against the release.
+            "check_timeout" { Set-DoublingBackoff $Target $RefusalBackoff }
             # Withdrawn, its agent stopped or automatic updates turned off,
             # before anything changed: no wait of its own once that is over
             # (one that an earlier failure left still counts).
@@ -3027,8 +3053,8 @@ function Get-UpdaterTaskXml {
 # The first of the script and the directories above it that an account other
 # than SYSTEM, Administrators or TrustedInstaller owns or may change (a right
 # not limited to what a directory's children inherit), else $null:
-# the default %ProgramFiles% passes, a custom INSTALLFOLDER under a
-# directory users may write does not.
+# %ProgramFiles% passes, a custom INSTALLFOLDER under a directory users may
+# write does not.
 function Get-UnsafeScriptPath {
     param([string]$ScriptPath)
 
@@ -3065,13 +3091,19 @@ function Get-UnsafeScriptPath {
 # Registers the task (as SYSTEM, from the MSI's custom action), unless one
 # that runs this very script already exists: a re-registration under a
 # running instance (the updater installing a release, whose MSI runs this)
-# changes nothing it relies on, but is not needed either.
+# changes nothing it relies on, but is not needed either. The agent's own
+# folder is checked too when INSTALLFOLDER put it elsewhere: below a folder
+# others can change, automatic updates stay off.
 function Register-UpdaterTask {
     param([string]$ScriptPath)
 
     $unsafe = Get-UnsafeScriptPath $ScriptPath
+    $agentDir = Get-AgentInstallDir
+    if (-not $unsafe -and $agentDir -ne $AgentInstallDir) {
+        $unsafe = Get-UnsafeScriptPath (Join-Path $agentDir $AgentExeName)
+    }
     if ($unsafe) {
-        Write-Warning ("The updater task is not registered: {0} can be changed by another account than SYSTEM and Administrators, and the task would run it as SYSTEM. Install the agent in a directory only administrators can change." -f $unsafe)
+        Write-Warning ("The updater task is not registered: {0} can be changed by another account than SYSTEM and Administrators. Install the agent in a directory only administrators can change." -f $unsafe)
         # Nor is one an earlier install registered left to run it.
         Unregister-UpdaterTask
         return

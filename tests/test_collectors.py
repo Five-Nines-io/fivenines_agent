@@ -19,6 +19,7 @@ def test_registry_has_expected_config_keys():
         "cpu",
         "memory",
         "network",
+        "network_interfaces",
         "partitions",
         "io",
         "io_topology",

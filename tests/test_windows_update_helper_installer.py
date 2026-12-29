@@ -298,6 +298,29 @@ def test_setup_offers_the_helper():
     assert "UPDATEHELPER" not in _read(UPDATE)
 
 
+# Value: protects=setup finds the installed UpdateHelper.ps1 wherever the installed release put it; fails_when=the default folder is not looked at first, or the folder of the service's executable, where earlier releases put it, no longer is; why_new=no job runs setup over an agent in a named folder; seam=none; no_claim=that Windows PowerShell reads both
+def test_setup_looks_for_the_script_in_both_folders():
+    script = _read(SETUP)
+    block = script[
+        script.index("$helperScript = $null") : script.index(
+            "if ($UpdateHelper -and -not $helperScript) {"
+        )
+    ]
+    default = (
+        '$helperPath = Join-Path ([Environment]::GetFolderPath("ProgramFiles"))'
+        ' "fivenines-agent\\UpdateHelper.ps1"'
+    )
+    assert block.count("Test-Path") == 2
+    assert (
+        block.index(default)
+        < block.index("Test-Path -LiteralPath $helperPath -PathType Leaf")
+        < block.index("$helperScript = $helperPath")
+        < block.index("-Name ImagePath")
+        < block.index("Test-Path -LiteralPath $earlier -PathType Leaf")
+        < block.index("$helperScript = $earlier")
+    )
+
+
 # Value: protects=a choice given to setup is never dropped when the installed release has no UpdateHelper.ps1; fails_when=the block goes on, or a Task Scheduler that cannot answer reads as no task; why_new=the E2E runs the block, not the lookup's failure; seam=none; no_claim=what the block prints, which the E2E reads
 def test_setup_without_the_script_says_so():
     script = _read(SETUP)
@@ -355,8 +378,14 @@ def test_uninstall_removes_what_the_helper_leaves():
 # Value: protects=the SYSTEM task never runs a binary or a library another account can change; fails_when=the install tree check is dropped, skips the _internal tree, follows a link, or lets an inherit-only or create-right grant through; why_new=the refusal itself runs only on a Windows runner (smoke-msi-helper); seam=none; no_claim=that the walk reads every ACL right, which the Windows run proves
 def test_install_tree_is_checked_before_the_task_is_registered():
     install = _function(HELPER, "Register-Helper")
-    assert install.index("Get-UnsafeScriptPath") < install.index(
-        "Get-UnsafeInstallTreePath $AgentInstallDir"
+    # On the agent's own folder, which may not be the script's.
+    assert install.splitlines()[1:3] == [
+        "    $agentDir = Get-AgentInstallDir",
+        "    $exe = Join-Path $agentDir $AgentExeName",
+    ]
+    assert "$AgentInstallDir" not in install
+    assert install.index("Get-UnsafeScriptPath $exe") < install.index(
+        "Get-UnsafeInstallTreePath $agentDir"
     )
     assert install.index("Get-UnsafeInstallTreePath") < install.index(
         "Register-ScheduledTask"
@@ -418,7 +447,7 @@ def test_install_stops_a_run_and_keeps_only_the_registered_task():
         '$action.Execute -ne $exe -or $action.Arguments -ne "--windows-update-snapshot"'
         in install
     )
-    assert "$action.WorkingDirectory -ne $AgentInstallDir" in install
+    assert "$action.WorkingDirectory -ne $agentDir" in install
     stop = _function(HELPER, "Stop-HelperTask")
     assert "$StopWaitSeconds" in stop and "*--windows-update-snapshot*" in stop
     assert _read(HELPER).count("$StopWaitSeconds = 30") == 1

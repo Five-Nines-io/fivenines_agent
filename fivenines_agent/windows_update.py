@@ -37,7 +37,6 @@ The contract is tests/fixtures/windows_update_contract_payload.json.
 
 import importlib
 import json
-import math
 import re
 import sys
 import time
@@ -373,7 +372,7 @@ def _record_identity(record):
 def _events(backend, now, identities, truncated):
     """The Operational log's searches and failures, per service id (W7):
     every client's, and apart from them what Windows' own automatic search
-    found (`automatic_success`), the event nearest to its date."""
+    found (`automatic_success`), the event at its date."""
     log_read = backend.operational(MAX_RECORDS)
     records = log_read["records"]
     truncated["scan_records"] = bool(log_read["truncated"])
@@ -386,7 +385,7 @@ def _events(backend, now, identities, truncated):
     ]
     # As _automatic read it just before; absent when it could not.
     searched = _windows_date(identities.get("au_last_search"))
-    gaps = {}
+    ranks = {}
     services = {}
     seen_success = set()
     oldest = None
@@ -412,9 +411,13 @@ def _events(backend, now, identities, truncated):
                 "found": _int(data.get(DATA_COUNT)),
             }
             if searched is not None:
+                # Another client may search in the same seconds, and nothing in
+                # the log tells the two apart: an unread count, then the
+                # highest, then the nearest, so a 0 means that both found none.
                 gap = abs(moment - searched)
-                if gap <= AUTOMATIC_WITHIN and gap < gaps.get(service_id, math.inf):
-                    gaps[service_id] = gap
+                rank = (success["found"] is None, success["found"] or 0, -gap)
+                if gap <= AUTOMATIC_WITHIN and rank > ranks.get(service_id, ()):
+                    ranks[service_id] = rank
                     entry["automatic_success"] = success
             if entry["last_success"] is None:
                 entry["last_success"] = success

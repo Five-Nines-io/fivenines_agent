@@ -1,0 +1,51 @@
+# What fivenines_setup.ps1 and fivenines_update.ps1 hand msiexec
+# (Get-SecretArguments), without running it: windows.yml plays this under Windows
+# PowerShell 5.1 and PowerShell 7, whose .NET creates such a file another way.
+$ErrorActionPreference = "Stop"
+$source = Get-Content (Join-Path $PSScriptRoot "..\fivenines_setup.ps1") -Raw
+foreach ($fn in "ConvertTo-MsiPasswordArgument", "Get-SecretArguments") {
+    $m = [regex]::Match($source, "(?ms)^function $fn \{.*?^\}")
+    if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
+    Invoke-Expression $m.Value
+}
+$reads = $null
+function Get-MsiProperty([string]$MsiPath, [string]$Name) {
+    if ($MsiPath -ceq "a.msi" -and $Name -ceq "SECRETSPROPERTY") { return $script:reads }
+}
+$path = Join-Path ([System.IO.Path]::GetTempPath()) ("secrets-" + [guid]::NewGuid())
+$plain = 'Fn9 -p$a;ss\w"rd' + [char]0xe9 + '\'
+$password = ConvertTo-SecureString $plain -AsPlainText -Force
+$given = @{ MsiPath = "a.msi"; Path = $path; Token = "ci-token" }
+
+# An MSI from before SECRETSFILE.
+$arguments = @(Get-SecretArguments @given)
+if (($arguments -join "|") -cne "TOKEN=ci-token") { throw "an earlier MSI is handed: $($arguments -join '|')" }
+$arguments = @(Get-SecretArguments @given -Password (ConvertTo-SecureString "pa ss" -AsPlainText -Force))
+if (($arguments -join "|") -cne 'TOKEN=ci-token|SERVICEACCOUNTPASSWORD="pa ss"') { throw "an earlier MSI is handed: $($arguments -join '|')" }
+if (Test-Path -LiteralPath $path) { throw "a file was written for an MSI that does not read it" }
+
+$reads = "SECRETSFILE"
+foreach ($case in @{ Extra = @{}; Password = "" }, @{ Extra = @{ Password = $password }; Password = $plain }) {
+    $extra = $case.Extra
+    try {
+        $arguments = @(Get-SecretArguments @given @extra)
+        if (($arguments -join "|") -cne "SECRETSFILE=`"$path`"") { throw "msiexec is handed: $($arguments -join '|')" }
+        # As the account step reads it.
+        $token, $read = [System.IO.File]::ReadAllText($path).Split([char[]]"`n", 2)
+        if ($token -cne "ci-token" -or $read -cne $case.Password) { throw "the file does not hold what was given" }
+        $acl = Get-Acl -LiteralPath $path
+        $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+        $sids = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique) -join ","
+        $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if (-not $acl.AreAccessRulesProtected -or $sids -ne "S-1-5-18,S-1-5-32-544" -or $owner -ne "S-1-5-32-544") {
+            throw "the file is open to $sids, owned by $owner"
+        }
+        # Never written over a file that is already there.
+        $refused = $false
+        try { Get-SecretArguments @given | Out-Null } catch { $refused = $true }
+        if (-not $refused) { throw "a file already there was written over" }
+    } finally {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
+}
+Write-Host "PowerShell $($PSVersionTable.PSVersion): the token and the password go in a file only SYSTEM and Administrators can read."

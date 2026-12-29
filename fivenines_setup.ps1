@@ -19,7 +19,7 @@
 #   2. Downloads fivenines-agent-windows-amd64.msi from the configured URL
 #      (defaults to https://releases.fivenines.io/latest/...).
 #   3. Strips Mark-of-the-Web so SmartScreen does not block the silent install.
-#   4. Runs msiexec with TOKEN and a verbose log file. The MSI itself handles
+#   4. Runs msiexec with the token and a verbose log file. The MSI itself handles
 #      service-account creation, password generation, group membership, the
 #      SeServiceLogonRight grant, WMI Storage namespace delegation, and
 #      writing TOKEN under a restrictive ACL.
@@ -74,6 +74,12 @@ param(
     [string]$Server = ""
 )
 
+# A block has its own: what this script was given.
+$givenParameters = $PSBoundParameters
+
+# The rest is one block, which PowerShell reads whole before it runs any of it:
+# a file cut short runs nothing. Its last line closes it.
+. {
 $ErrorActionPreference = "Stop"
 
 if ($UpdateHelper -and $NoUpdateHelper) {
@@ -393,7 +399,7 @@ if (-not (Test-IsAdmin)) {
     exit 1
 }
 
-# SERVICEACCOUNTPASSWORD as msiexec takes it. The MSI embeds the value in
+# SERVICEACCOUNTPASSWORD as msiexec takes it. An MSI given it embeds the value in
 # the custom action's command line between double quotes, so a '"' in it, or
 # a trailing '\' (which escapes the closing quote), would split the command
 # line, and powershell.exe -File reads a value starting with '-' as a
@@ -408,9 +414,43 @@ function ConvertTo-MsiPasswordArgument {
     # PowerShell takes an en, em or horizontal-bar dash (U+2013..U+2015) for
     # '-' too.
     if ($plain.Contains('"') -or $plain.EndsWith('\') -or ($plain[0] -in @([char]'-', [char]0x2013, [char]0x2014, [char]0x2015))) {
-        throw "-ServiceAccountPassword cannot contain a double quote, end with a backslash or start with a dash (the MSI passes it on a quoted powershell.exe -File command line, which reads a leading dash as a parameter name). Set a password without them on the account first."
+        throw "-ServiceAccountPassword cannot contain a double quote, end with a backslash or start with a dash (an MSI from before SECRETSFILE passes it on a quoted powershell.exe -File command line, which reads a leading dash as a parameter name). Set a password without them on the account first."
     }
     return "SERVICEACCOUNTPASSWORD=`"$plain`""
+}
+
+# How msiexec learns the token and the account's password: from a file only
+# SYSTEM and Administrators can read, which SECRETSFILE names (the token on its
+# first line, the password after it), so that neither is on a command line. Its
+# access control list is set in the call that creates it. An MSI from before
+# SECRETSFILE takes both as properties.
+function Get-SecretArguments {
+    param([string]$MsiPath, [string]$Path, [string]$Token, [System.Security.SecureString]$Password)
+
+    if ((Get-MsiProperty -MsiPath $MsiPath -Name "SECRETSPROPERTY") -cne "SECRETSFILE") {
+        "TOKEN=$Token"
+        if ($Password) { ConvertTo-MsiPasswordArgument $Password }
+        return
+    }
+    $plain = if ($Password) { (New-Object System.Management.Automation.PSCredential("x", $Password)).GetNetworkCredential().Password } else { "" }
+    $security = New-Object System.Security.AccessControl.FileSecurity
+    $security.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+    $new = [System.IO.FileMode]::CreateNew
+    $write = [System.Security.AccessControl.FileSystemRights]::Write
+    $alone = [System.IO.FileShare]::None
+    $none = [System.IO.FileOptions]::None
+    $stream = if ($PSVersionTable.PSEdition -eq "Core") {
+        [System.IO.FileSystemAclExtensions]::Create((New-Object System.IO.FileInfo($Path)), $new, $write, $alone, 4096, $none, $security)
+    } else {
+        New-Object System.IO.FileStream($Path, $new, $write, $alone, 4096, $none, $security)
+    }
+    try {
+        $data = (New-Object System.Text.UTF8Encoding($false)).GetBytes("$Token`n$plain")
+        $stream.Write($data, 0, $data.Length)
+    } finally {
+        $stream.Dispose()
+    }
+    "SECRETSFILE=`"$Path`""
 }
 
 
@@ -569,10 +609,10 @@ function Get-MsiProperty {
 }
 
 # A token as the server hands them out: a host's per-host token is a UUID,
-# an enrollment token 64 hex digits. It reaches msiexec as TOKEN=<value>,
-# and msiexec has no escape for a quote inside a property value, so anything
-# but one word of this alphabet is refused before msiexec runs (the agent
-# refuses to write such a token to the TOKEN file, too).
+# an enrollment token 64 hex digits. An MSI from before SECRETSFILE takes it as
+# TOKEN=<value>, and msiexec has no escape for a quote inside a property value,
+# so anything but one word of this alphabet is refused before msiexec runs (the
+# agent refuses to write such a token to the TOKEN file, too).
 function Test-AgentToken {
     param([string]$Token)
 
@@ -1339,10 +1379,9 @@ function Confirm-OwnServer {
     Write-Host "$ServerUrl answers."
 }
 
-$passwordArgument = $null
 if ($ServiceAccountPassword) {
     try {
-        $passwordArgument = ConvertTo-MsiPasswordArgument $ServiceAccountPassword
+        ConvertTo-MsiPasswordArgument $ServiceAccountPassword | Out-Null
     } catch {
         Write-Error $_
         exit 1
@@ -1375,7 +1414,7 @@ try {
 } catch {
     $recordRefusal = $_.Exception.GetBaseException().Message
 }
-if ($PSBoundParameters.ContainsKey("Server")) {
+if ($givenParameters.ContainsKey("Server")) {
     $ServerUrl = ConvertTo-ServerUrl $Server
     if (-not $ServerUrl) {
         Write-Error "-Server is not the address of a server: HOST or HOST:PORT is expected (an international name in its xn-- form). Nothing was changed." -ErrorAction Continue
@@ -1386,7 +1425,7 @@ if ($PSBoundParameters.ContainsKey("Server")) {
         exit 1
     }
     # Its releases come from it alone, whoever else has the file.
-    if ($PSBoundParameters.ContainsKey("MsiUrl")) {
+    if ($givenParameters.ContainsKey("MsiUrl")) {
         Write-Error ("-MsiUrl does not go with a server of your own: the agent is downloaded from {0}. Run this script again without -MsiUrl. Nothing was changed." -f $ServerUrl) -ErrorAction Continue
         exit 1
     }
@@ -1481,12 +1520,8 @@ if (-not $applied) {
     $agentWasRunning = @(Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue | Where-Object Status -eq "Running").Count -gt 0
     $msiArgs = @(
         "/i", "`"$MsiPath`"",
-        "TOKEN=$Token",
         "/l*v", "`"$LogFile`""
     )
-    if ($passwordArgument) {
-        $msiArgs += $passwordArgument
-    }
     if ($UpdateHelper) { $msiArgs += "UPDATEHELPER=1" }
     if ($NoUpdateHelper) { $msiArgs += "UPDATEHELPER=0" }
     # Parentheses for an IPv6 address's brackets, which Windows Installer
@@ -1500,7 +1535,13 @@ if (-not $applied) {
     if ($NoAutoUpdate) {
         $msiArgs += "AUTOUPDATE=0"
     }
-    $exitCode = Invoke-Msiexec -Arguments $msiArgs
+    $secretsFile = Join-Path $WorkDir "secrets"
+    try {
+        $msiArgs += Get-SecretArguments -MsiPath $MsiPath -Path $secretsFile -Token $Token -Password $ServiceAccountPassword
+        $exitCode = Invoke-Msiexec -Arguments $msiArgs
+    } finally {
+        Remove-Item -LiteralPath $secretsFile -Force -ErrorAction SilentlyContinue
+    }
     if ($exitCode -eq 3010) {
         $restartPending = $true
         Write-Warning "Installed; Windows needs a restart to finish replacing files in use (msiexec 3010). See $LogFile."
@@ -1562,6 +1603,12 @@ try {
 }
 if ($runFault) {
     Write-Warning "$runFault Its log, in C:\ProgramData\fivenines_agent\logs\, says why."
+    if ($restartPending) {
+        # Files in use are replaced at the restart: it may be the cure, and
+        # this exit code lets a deployment tool schedule it.
+        Write-Warning "Windows needs a restart to finish this install: restart it, then check the agent again."
+        exit 3010
+    }
     exit 1
 }
 
@@ -1569,14 +1616,19 @@ if ($runFault) {
 # the in-place account step) never runs the MSI's helper actions: the
 # installed UpdateHelper.ps1 applies the choice then, as it would.
 $helperScript = $null
-$helperPath = "UpdateHelper.ps1"
+$helperPath = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "fivenines-agent\UpdateHelper.ps1"
 try {
-    $image = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ImagePath -ErrorAction Stop).ImagePath
-    # The service's executable (WinSW), quoted or not: the install folder.
-    $match = [regex]::Match($image, '^\s*(?:"([^"]+)"|(\S+))')
-    $exe = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
-    $helperPath = Join-Path ([System.IO.Path]::GetDirectoryName([Environment]::ExpandEnvironmentVariables($exe))) "UpdateHelper.ps1"
-    if (Test-Path -LiteralPath $helperPath -PathType Leaf) { $helperScript = $helperPath }
+    if (Test-Path -LiteralPath $helperPath -PathType Leaf) {
+        $helperScript = $helperPath
+    } else {
+        # An earlier release put it in the agent's folder (INSTALLFOLDER), the
+        # one of the service's executable (WinSW), quoted or not.
+        $image = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent" -Name ImagePath -ErrorAction Stop).ImagePath
+        $match = [regex]::Match($image, '^\s*(?:"([^"]+)"|(\S+))')
+        $exe = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
+        $earlier = Join-Path ([System.IO.Path]::GetDirectoryName([Environment]::ExpandEnvironmentVariables($exe))) "UpdateHelper.ps1"
+        if (Test-Path -LiteralPath $earlier -PathType Leaf) { $helperScript = $earlier }
+    }
 } catch {
     $helperScript = $null
 }
@@ -1642,3 +1694,4 @@ Write-Host "Done. The agent will appear on $dashboard shortly."
 # msiexec asked for a restart (3010): the work is done, and this exit code
 # lets a deployment tool (Intune, ConfigMgr) schedule the restart.
 if ($restartPending) { exit 3010 }
+}

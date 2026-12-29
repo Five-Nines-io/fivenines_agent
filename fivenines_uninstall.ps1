@@ -39,6 +39,9 @@ param(
     [string]$LogFile = ""
 )
 
+# The rest is one block, which PowerShell reads whole before it runs any of it:
+# a file cut short runs nothing. Its last line closes it.
+. {
 $ErrorActionPreference = "Stop"
 
 # A new directory for the downloaded MSI, its extracted copy and the install
@@ -851,3 +854,4 @@ Write-Host "Uninstall complete."
 # msiexec asked for a restart (3010): the uninstall is done, and this exit
 # code lets a deployment tool (Intune, ConfigMgr) schedule the restart.
 if ($restartPending) { exit 3010 }
+}

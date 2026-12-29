@@ -513,21 +513,30 @@ def test_the_way_back_takes_the_place_of_a_link_only(tmp_path, held_by):
 
 
 def _resumed(
-    boot, deadline, reopened="", runs=True, stated=60, up=1000, start=0, main=""
+    boot,
+    deadline,
+    reopened="",
+    runs=True,
+    stated=60,
+    up=1000,
+    start=0,
+    main="",
+    length="",
 ):
     """reconcile() 1000 s after a boot, for a release whose window was opened on
     the boot BOOT ("now": this one). Its agent RUNS or not, and its record states
     a report every STATED s; the machine says it is UP for so long, and the
     agent's process began START clock ticks after its boot. MAIN: what the
-    service's main process looks like. Prints the boot and the end of the window it is
-    judged in, then the note that the window was opened again on one boot."""
+    service's main process looks like. LENGTH: the seconds the window was opened
+    for. Prints the boot and the end of the window it is judged in, then the note
+    that the window was opened again on one boot."""
     result = _sh(
         "\n".join(
             [
                 "MODE=run J_FROM_LINK=/r/old HEALTH_POLL=0 J_DIR=x J_TARGET=1.2.3",
                 "HEALTH_MIN=300 HEALTH_MAX=3600 REQUIRED_TICKS=2 TICK_MARGIN=120",
                 f"J_PHASE=restarted J_BOOT={boot} J_DEADLINE={deadline}",
-                f"J_REOPENED={reopened} P_INTERVAL=60",
+                f"J_REOPENED={reopened} P_INTERVAL=60 J_TIMEOUT={length}",
                 "recover_replaced() { :; }; journal_load() { :; }; log() { :; }",
                 "live_target() { echo /r/x; }; release_dir_of() { echo x; }",
                 f"boot_id() {{ echo now; }}; uptime_s() {{ echo {up}; }}",
@@ -572,6 +581,18 @@ def test_on_one_boot_the_window_is_opened_again_once(deadline):
     """Over or not: nobody watched the agent, or knows how long it ran."""
     assert _resumed("now", deadline) == "now 1300 1\n"
     assert _resumed("now", deadline, reopened="1") == f"now {deadline} 1\n"
+
+
+# No agent's record: read as one report a minute. Then the longest window, one
+# no updater opens, and one that is no number.
+@pytest.mark.parametrize(
+    "length, end", [(2700, 3700), (3600, 4600), (3601, 1300), ("2700s", 1300)]
+)
+def test_on_one_boot_a_window_opened_again_is_never_a_shorter_one(length, end):
+    """The one it had was sized by a report every 15 minutes; it ended at 2800,
+    or an hour from now for the longest."""
+    assert _resumed("now", 2800, length=length) == f"now {end} 1\n"
+    assert _resumed("before", 2800, length=length) == "now 1300 \n"
 
 
 @pytest.mark.parametrize("start", [100, 99_900, 10**9])
