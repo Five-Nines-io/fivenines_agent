@@ -644,6 +644,8 @@ def armed_agent(monkeypatch, reads):
     from fivenines_agent.signal_flag import SignalFlag
 
     ended = threading.Event()
+    # Before the pipes are counted: it has one of its own.
+    monkeypatch.setattr(agent_module, "exit_event", SignalFlag())
     pipes, make = [], os.pipe
 
     def pipe():
@@ -656,7 +658,6 @@ def armed_agent(monkeypatch, reads):
     monkeypatch.setattr(os, "_exit", lambda code: ended.set())
     _no_limit(monkeypatch)
     monkeypatch.setattr(shutdown, "log", MagicMock())
-    monkeypatch.setattr(agent_module, "exit_event", SignalFlag())
     with _handlers_put_back():
         agent_module.setup_signals()
         ((reader, writer),) = pipes

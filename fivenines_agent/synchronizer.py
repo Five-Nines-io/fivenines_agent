@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack
-from threading import Event, Lock, Thread, current_thread
+from threading import Lock, Thread, current_thread
 from typing import Callable, NamedTuple, Optional
 
 import certifi
@@ -36,6 +36,7 @@ from fivenines_agent.server_address import (
     known_addresses,
     parse_address,
 )
+from fivenines_agent.signal_flag import SignalFlag
 from fivenines_agent.state_file import replace_file
 
 # gzip level for every POST body. The library default (9) is the slowest
@@ -527,7 +528,7 @@ class Synchronizer(Thread):
             self.stopping = stopping
         if before_install is not None:
             self.before_install = before_install
-        self._stop_event = Event()
+        self._stop_event = SignalFlag()
         self.config_lock = Lock()
         # Single-flight guard: at most one get_config fetch in flight at a
         # time, across the startup fetch (run) and the main loop (get_config).
