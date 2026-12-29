@@ -359,6 +359,20 @@ def test_supported_remote_schemes_are_assumed_reachable(endpoint):
     assert p._current_reason is None
 
 
+@pytest.mark.parametrize("exists", [False, True])
+@pytest.mark.parametrize("scheme", ["unix", " UNIX"])
+def test_the_reason_does_not_quote_an_address_written_as_a_path(scheme, exists):
+    p = _probe()
+    p._docker_socket_url = f"{scheme}:///ops:Zq9xVb7Lm2@dock.example:2375"
+    with patch("fivenines_agent.permissions.log") as log, patch(
+        "os.path.exists", return_value=exists
+    ), patch("os.access", return_value=False):
+        assert p._can_access_docker() is False
+    said = [p._current_reason] + [call.args[0] for call in log.call_args_list]
+    assert p._current_reason.startswith("the socket ")
+    assert not any("Zq9x" in line or "dock.example" in line for line in said)
+
+
 def test_http_unix_scheme_is_treated_as_a_socket_path():
     """docker-py's own DEFAULT_UNIX_SOCKET is 'http+unix://...', so the probe
     must resolve it to a path rather than mistake it for a remote endpoint."""

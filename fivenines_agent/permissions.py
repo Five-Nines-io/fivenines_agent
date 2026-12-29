@@ -1048,10 +1048,12 @@ class PermissionProbe:
             )
             return True
 
-        log(f"_can_access_docker: checking {path} (from {source})", "debug")
+        # A path holding an @ is an address written after unix://: not quoted.
+        shown = "the socket" if "@" in path else path
+        log(f"_can_access_docker: checking {shown} (from {source})", "debug")
         if not os.path.exists(path):
-            log(f"_can_access_docker: {path} does not exist", "debug")
-            self._set_reason(f"{path} does not exist (from {source})")
+            log(f"_can_access_docker: {shown} does not exist", "debug")
+            self._set_reason(f"{shown} does not exist (from {source})")
             return False
 
         readable = os.access(path, os.R_OK)
@@ -1065,7 +1067,7 @@ class PermissionProbe:
         )
         if not accessible:
             self._set_reason(
-                f"{path} not accessible (readable={readable}, writable={writable})"
+                f"{shown} not accessible (readable={readable}, writable={writable})"
             )
         return accessible
 
