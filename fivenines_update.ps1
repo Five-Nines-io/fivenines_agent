@@ -181,6 +181,38 @@ function Remove-WorkDirectory {
     if ($left.Count -eq 0) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# The installed product as Apps & Features lists it (ProductCode, DisplayName,
+# DisplayVersion, InstallSource), or $null. Read in the 64-bit registry: the
+# MSI is a 64-bit one, and a 32-bit PowerShell is shown another list, without
+# it. Kept identical in the three bootstraps.
+function Get-InstalledProduct {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $list = $machine.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
+        if (-not $list) { return $null }
+        foreach ($name in $list.GetSubKeyNames()) {
+            try { $entry = $list.OpenSubKey($name) } catch { $script:productUnread = $true; continue }
+            if (-not $entry) { continue }
+            try {
+                $displayName = [string]$entry.GetValue("DisplayName")
+                if ($displayName -notmatch "Fivenines Monitoring Agent") { continue }
+                return [pscustomobject]@{
+                    ProductCode    = $name
+                    DisplayName    = $displayName
+                    DisplayVersion = [string]$entry.GetValue("DisplayVersion")
+                    InstallSource  = [string]$entry.GetValue("InstallSource")
+                }
+            } finally {
+                $entry.Dispose()
+            }
+        }
+        return $null
+    } finally {
+        $machine.Dispose()
+    }
+}
+
 # Removes the work directories earlier runs of these scripts left, so a
 # scheduled run does not leave one MSI copy per run: only those the key
 # records, never a directory found by its name. Any local user can create a
@@ -202,13 +234,10 @@ function Remove-WorkDirectory {
 # product's recorded install source, from which Windows Installer reads the
 # MSI to repair it (its cached copy keeps no embedded cabinet).
 function Remove-EarlierWorkDirectories {
-    param([string]$Keep, [int]$MinAgeMinutes = 60)
+    param([string]$Keep, [int]$MinAgeMinutes = 60, [string]$Key = (Get-WorkDirectoryKey))
 
-    $key = Get-WorkDirectoryKey
     $keepPaths = @($Keep.TrimEnd('\'))
-    $product = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-        Select-Object -First 1
+    $product = Get-InstalledProduct
     if ($product -and $product.InstallSource) { $keepPaths += ([string]$product.InstallSource).TrimEnd('\') }
     $cutoff = (Get-Date).ToUniversalTime().AddMinutes(-$MinAgeMinutes)
     $parent = Join-Path $env:SystemRoot "Temp"
@@ -1154,9 +1183,7 @@ function Invoke-AccountPreflight {
     $account = "fivenines-agent"
     $installed = "none"
     if ($plain) {
-        $agent = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-            Select-Object -First 1
+        $agent = Get-InstalledProduct
         if ($agent) {
             # Unread, this could be the installed version, which msiexec
             # would report done without applying the password.
@@ -1170,7 +1197,7 @@ function Invoke-AccountPreflight {
             if (-not $productCode) {
                 throw ("Nothing was changed: could not read the MSI's ProductCode ({0}), so whether it is the version already installed, to which msiexec would not apply -ServiceAccountPassword, is not known." -f $why)
             }
-            $installed = if ($agent.PSChildName -eq $productCode) { "same" } else { "other" }
+            $installed = if ($agent.ProductCode -eq $productCode) { "same" } else { "other" }
         }
     }
     # $WorkDir is already unique: a short name keeps the extracted payload's
@@ -1384,11 +1411,7 @@ if ($ServiceAccountPassword) {
 # Detect the currently-installed Fivenines product via the ARP registry.
 # We don't use Get-WmiObject Win32_Product because it triggers a costly
 # MSI consistency check on every installed product.
-$installed = Get-ItemProperty `
-    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" `
-    -ErrorAction SilentlyContinue |
-    Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-    Select-Object -First 1
+$installed = Get-InstalledProduct
 
 if (-not $installed) {
     Write-Error "Fivenines agent is not currently installed. Use fivenines_setup.ps1 -Token <token> for a fresh install."
@@ -1484,9 +1507,13 @@ try {
 # The local veto, written here too: a run over the version already installed
 # (or an MSI from before the updater) never reads AUTOUPDATE.
 if ($NoAutoUpdate) {
-    $vetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
-    if (-not (Test-Path -LiteralPath $vetoKey)) { New-Item -Path $vetoKey -Force | Out-Null }
-    New-ItemProperty -LiteralPath $vetoKey -Name "AutoUpdate" -Value 0 -PropertyType DWord -Force | Out-Null
+    # In the 64-bit registry, where the updater reads it.
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    $vetoKey = $machine.CreateSubKey("SOFTWARE\Five-Nines.io\fivenines-agent")
+    $vetoKey.SetValue("AutoUpdate", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+    $vetoKey.Dispose()
+    $machine.Dispose()
     Write-Host "Auto-update is off on this host (fivenines_updater.ps1 -Enable turns it on)."
 }
 
@@ -1569,11 +1596,7 @@ if ($runFault) {
 }
 
 # Re-read the installed version so the operator sees what they got.
-$updated = Get-ItemProperty `
-    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" `
-    -ErrorAction SilentlyContinue |
-    Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-    Select-Object -First 1
+$updated = Get-InstalledProduct
 if ($updated) {
     Write-Host ("Updated to: {0}" -f $updated.DisplayVersion)
 }

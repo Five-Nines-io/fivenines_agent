@@ -134,6 +134,9 @@ def _constant(path, name):
         ("Get-WorkDirectoryKey", SETUP, UNINSTALL),
         ("Remove-WorkDirectory", SETUP, UPDATE),
         ("Remove-WorkDirectory", SETUP, UNINSTALL),
+        ("Get-InstalledProduct", SETUP, UPDATE),
+        ("Get-InstalledProduct", SETUP, UNINSTALL),
+        ("Get-WindowsPowerShell", SETUP, UNINSTALL),
         ("Get-WinNTUser", CREATE_ACCOUNT, UNINSTALL),
         ("Initialize-AccountRightsType", CREATE_ACCOUNT, UNINSTALL),
         ("Get-WmiNamespaceSD", DELEGATE_WMI, UNINSTALL),
@@ -1361,6 +1364,43 @@ def test_bootstrap_downloads_into_a_private_directory(path):
     )
 
 
+# Value: protects=an install, an update or an uninstall started from a 32-bit PowerShell; fails_when=a script looks for the installed product, or keeps the choice of the automatic updates, in the registry of the PowerShell that runs it, where a 32-bit one is shown neither; why_new=the lookup is new; seam=none; no_claim=what a 32-bit PowerShell does, which windows.yml's installs, update and uninstall play
+@pytest.mark.parametrize("path", [SETUP, UPDATE, UNINSTALL])
+def test_bootstraps_read_the_64_bit_registry(path):
+    lookup = _function(path, "Get-InstalledProduct")
+    assert "[Microsoft.Win32.RegistryView]::Registry64" in lookup
+    code = _code(path)
+    assert code.count("CurrentVersion\\Uninstall") == 1
+    names = set(re.findall(r'"HKLM:\\SOFTWARE\\([^"]+)"', code))
+    names.discard("Five-Nines.io\\fivenines-bootstrap")
+    if path != UNINSTALL:
+        assert not names
+        return
+    # The uninstall reads the agent's own keys, and the records of a 32-bit
+    # setup: it runs in the 64-bit PowerShell, started before anything else.
+    assert names == {
+        "Five-Nines.io\\fivenines-agent",
+        "WOW6432Node\\Five-Nines.io\\fivenines-bootstrap",
+    }
+    # An entry it could not read may be the agent's: never "not installed"
+    # beside its service.
+    assert "catch { $script:productUnread = $true; continue }" in lookup
+    refusal = code.index(
+        "if (-not $installed -and $script:productUnread -and (Get-Service "
+    )
+    assert refusal < code.index("Nothing to uninstall.")
+    start = code[: code.index("$WorkDir = New-PrivateWorkDirectory")]
+    assert re.search(
+        r"(?s)\nif \(\[Environment\]::Is64BitOperatingSystem -and "
+        r"-not \[Environment\]::Is64BitProcess\) \{\n.*"
+        r'if \(\$KeepAccount\) \{ \$arguments \+= "-KeepAccount" \}\n'
+        r'    if \(\$LogFile\) \{ \$arguments \+= "-LogFile", \$LogFile \}\n.*'
+        r"    \$global:LASTEXITCODE = 1\n    & \$powershell [^\n]*"
+        r"-File \$PSCommandPath @arguments\n    exit \$LASTEXITCODE\n\}\n",
+        start,
+    )
+
+
 # Value: protects=the uninstall log; fails_when=fivenines_uninstall.ps1's -LogFile default goes back to a bare $env:TEMP name (C:\\Windows\\Temp under an RMM tool running as SYSTEM) or a successful uninstall stops removing its work directory; why_new=the Windows runs pass an explicit -LogFile; seam=none; no_claim=that the ACL is private, which windows.yml's work directory steps check
 def test_uninstall_logs_into_a_private_directory():
     code = _code(UNINSTALL)
@@ -2244,7 +2284,7 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
         "if (@(Get-Products).Count -gt 0) "
         '{ Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait | Out-Null }'
     ]
-    assert checked == 11
+    assert checked == 10
 
 
 def test_the_e2e_jobs_start_together_and_rename_the_groups_first():

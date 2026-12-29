@@ -289,9 +289,8 @@ def test_setup_offers_the_helper():
     assert '$mode = if ($UpdateHelper) { "-Enable" } else { "-Disable" }' in script
     # The command it prints runs the script under Windows PowerShell 5.1.
     assert (
-        "-NoProfile -ExecutionPolicy Bypass -File '{1}' -Enable\" -f (Join-Path "
-        '([Environment]::SystemDirectory) "WindowsPowerShell\\v1.0\\powershell.exe")'
-        in script
+        "-NoProfile -ExecutionPolicy Bypass -File '{1}' -Enable\" -f "
+        "(Get-WindowsPowerShell), $helperScript)" in script
     )
     # The update keeps the recorded choice (KeepUpdateHelper): it passes
     # nothing.
@@ -307,8 +306,11 @@ def test_setup_looks_for_the_script_in_both_folders():
         )
     ]
     default = (
-        '$helperPath = Join-Path ([Environment]::GetFolderPath("ProgramFiles"))'
-        ' "fivenines-agent\\UpdateHelper.ps1"'
+        "LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)\n"
+        "$programFiles = [string]$machine.OpenSubKey("
+        '"SOFTWARE\\Microsoft\\Windows\\CurrentVersion").GetValue("ProgramFilesDir")\n'
+        "$machine.Dispose()\n"
+        '$helperPath = Join-Path $programFiles "fivenines-agent\\UpdateHelper.ps1"\n'
     )
     assert block.count("Test-Path") == 2
     assert (

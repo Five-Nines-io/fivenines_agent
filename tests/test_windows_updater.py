@@ -500,8 +500,8 @@ def test_bootstraps_take_no_auto_update(path):
     text = _read(path)
     assert "[switch]$NoAutoUpdate" in text
     assert '$msiArgs += "AUTOUPDATE=0"' in text
-    assert '-Name "AutoUpdate" -Value 0 -PropertyType DWord' in text
-    assert text.index('-Name "AutoUpdate" -Value 0') < text.index(
+    assert '.SetValue("AutoUpdate", 0, ' in text
+    assert text.index('.SetValue("AutoUpdate", 0, ') < text.index(
         "if (-not $applied) {"
     )
 

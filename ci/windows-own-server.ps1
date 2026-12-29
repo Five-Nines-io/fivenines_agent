@@ -98,10 +98,10 @@ function Assert-Asked([string]$name, [string[]]$paths) {
 
 # A script as an administrator runs it, in a process of its own: its exit
 # code, and what it said in $script:Said.
-function Invoke-Script([string]$path, [string[]]$with = @()) {
+function Invoke-Script([string]$path, [string[]]$with = @(), [string]$from = "powershell.exe") {
     $ErrorActionPreference = "Continue"
     $script:Run++
-    $script:Said = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $path @with 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $script:Said = (& $from -NoProfile -ExecutionPolicy Bypass -File $path @with 2>&1 | ForEach-Object { "$_" }) -join "`n"
     $code = $LASTEXITCODE
     [System.IO.File]::WriteAllText((Join-Path $Logs ("{0:D2}.txt" -f $script:Run)), "$($script:Step)`r`nexit $code`r`n$($script:Said)")
     Write-Host ("  exit {0}: {1}" -f $code, (($script:Said -split "\r?\n" | Where-Object { $_ } | Select-Object -Last 6) -join "`n    "))
@@ -721,8 +721,8 @@ exit 0
     Assert "your server hears nothing" (@(Get-Asked | Where-Object { $_ -match "$([regex]::Escape($Own))|\[::1\]" }).Count -eq 0)
     Assert "uninstalled" ((Invoke-Script $Uninstall) -eq 0 -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
 
-    Start-Step "setup without -Server, over the .env an uninstall left"
-    Assert "installed" ((Invoke-Script $Setup @("-Token", $Token, "-MsiUrl", "$OwnUrl/agent/latest/$MsiName")) -eq 0 -and (Test-Installed $B))
+    Start-Step "setup without -Server, from a 32-bit PowerShell, over the .env an uninstall left"
+    Assert "installed" ((Invoke-Script $Setup @("-Token", $Token, "-MsiUrl", "$OwnUrl/agent/latest/$MsiName") "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0\powershell.exe") -eq 0 -and (Test-Installed $B))
     Assert "no record, and .env as it was" ($null -eq (Get-Record) -and (Get-DotEnv) -ceq "LOG_LEVEL=info`n")
     $unusable = @(Get-UnusableFiles)
     Assert "the agent's account can use every file ($($unusable -join ', '))" ($unusable.Count -eq 0)
