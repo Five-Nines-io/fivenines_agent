@@ -730,9 +730,9 @@ exit 0
 
     # Windows' own list of programs removes the package alone: the address
     # and the record stay, and the account goes with the next uninstall only.
-    Start-Step "removed by msiexec alone, then the MSI without SERVER"
+    Start-Step "installed from PowerShell 7, removed by msiexec alone, then the MSI without SERVER"
     Set-Latest $A
-    Assert "installed for your server" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own)) -eq 0 -and (Test-Installed $A))
+    Assert "installed for your server" ((Invoke-Script $Setup @("-Token", $Token, "-Server", $Own) "pwsh.exe") -eq 0 -and (Test-Installed $A))
     $settings = Get-DotEnv
     $code = (Start-Process msiexec -ArgumentList "/x `"$(Join-Path $Packages 'updater-a.msi')`" /qn /norestart /l*v `"$Logs\removed.log`"" -Wait -PassThru).ExitCode
     Assert "removed (exit $code)" ($code -eq 0 -and @(Get-Products).Count -eq 0)
