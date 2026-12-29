@@ -1310,6 +1310,7 @@ jobs:
           - {runner: ubuntu-24.04, processor: amd64, machine: ubuntu-26.04}
           - {runner: ubuntu-26.04-arm, processor: arm64}
           - {runner: ubuntu-24.04, processor: amd64, machine: debian-12}
+          - {runner: ubuntu-24.04, processor: amd64, machine: debian-13}
     env:
       TARBALL: artifacts/fivenines-agent-linux-${{ matrix.processor }}.tar.gz
     steps:
@@ -1378,6 +1379,7 @@ jobs:
         run: |
           case "$MACHINE" in
             debian-12) image=https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2 ;;
+            debian-13) image=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2 ;;
             ubuntu-24.04) image=https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img ;;
             ubuntu-26.04) image=https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-amd64.img ;;
           esac

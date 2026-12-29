@@ -31,6 +31,7 @@ from fivenines_agent.shell.processes import (
     hang_up,
     has_ended,
     is_left,
+    is_stopped,
     take_away_others,
     terminals_of,
     wake,
@@ -542,12 +543,14 @@ class Running:
     def _let_go_on(self, held: dict[Process, str]) -> None:
         """A page is often closed because nothing moves any more: after a Ctrl-S what
         writes waits, and after a Ctrl-Z it is stopped. Nobody is there to say that
-        it goes on, and it could never finish. Once for each."""
+        it goes on, and it could never finish. Once for each, and again when it is
+        stopped again: a sudo that was stopped before it read the Ctrl-Z hands it on once
+        it is awake."""
         if not (held and self._terminal):
             return
         if not self._shows:
             self._shows = self._terminal.write(SHOW_AGAIN) > 0
-        new = [one for one in held if one not in self._holds]
+        new = [one for one in held if one not in self._holds or is_stopped(one)]
         if new and (found := whom_to_wake([pid for pid, _ in new])):
             # Only theirs: a sudo between them and the session may have made it, and
             # goes on carrying what they say to the session's own.

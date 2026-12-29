@@ -999,8 +999,36 @@ def test_a_frozen_one_goes_on(fake, agent, lock, monkeypatch, above, key, over):
     nothing_is_left(fake)
 
 
-def test_only_the_new_one_goes_on(monkeypatch):
-    """The other one was woken when it was found: the person's next job is not its."""
+@pytest.mark.parametrize("over", ["the page", "an error"])
+def test_one_that_is_stopped_again_goes_on_again(fake, agent, lock, monkeypatch, over):
+    """A sudo can hand a Ctrl-Z on once it is awake: the page is closed by then."""
+    pid, woken = works(agent, lock), []
+
+    def wakes(found):
+        processes.wake(found)
+        woken.append(found)
+        if len(woken) < 4:
+            os.kill(pid, signal.SIGSTOP)
+        else:
+            open(lock + ".go", "w").close()
+
+    monkeypatch.setattr(running, "wake", wakes)
+    monkeypatch.setattr(running, "FINISH_EVERY", 0.05)
+    agent.type("typed", b"\x1a")
+    wait_for(lambda: processes._fields(pid)[0] == b"T")
+    if over == "the page":
+        agent.type("close")
+    else:
+        monkeypatch.setattr("threading.excepthook", lambda hook: None)
+        monkeypatch.setattr(relayed.Relayed, "tick", lambda *_: 1 / 0)
+        agent.type("typed", b"x")
+    agent.end()
+    assert os.path.exists(lock + ".done") and len(woken) == 4
+    nothing_is_left(fake)
+
+
+def test_only_the_new_one_and_one_that_is_stopped_go_on(monkeypatch):
+    """Another one was woken when it was found: the person's next job is not its."""
     calls = []
 
     def is_called(name, answer=None):
@@ -1011,9 +1039,13 @@ def test_only_the_new_one_goes_on(monkeypatch):
     is_called("leave_no_background")
     is_called("wake")
     one = running.Running.__new__(running.Running)
-    one._terminal, one._shows, one._holds = object(), True, {(5, 1): "lock"}
-    one._let_go_on({(5, 1): "lock", (6, 2): "lock"})
-    assert calls == [[6], [(6, 2)], 4, {-6: {(6, 2)}}]
+    one._terminal, one._shows, one._holds = object(), True, {(5, 1): "", (7, 3): ""}
+    monkeypatch.setattr(running, "is_stopped", lambda one: one == (7, 3))
+    one._let_go_on({(5, 1): "lock", (6, 2): "lock", (7, 3): "lock"})
+    assert calls == [[6, 7], [(6, 2), (7, 3)], 4, {-6: {(6, 2)}}]
+    del calls[:]
+    one._let_go_on({(5, 1): "lock"})
+    assert not calls
 
 
 def test_the_last_reads_stop_when_the_recording_is_full(monkeypatch):

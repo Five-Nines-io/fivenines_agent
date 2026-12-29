@@ -1983,6 +1983,12 @@ def is_away(where, how):
     check("which is a unit of its own", kind in where, where)
 
 
+def a_package_that_is_stopped_again():
+    """What a sudo can do with a Ctrl-Z that it reads once it is awake."""
+    print("=== after Ctrl-Z, and it is stopped again after the close", flush=True)
+    installation_goes_on("", key="Ctrl-Z", again=True)
+
+
 def _is_stopped(name):
     return said("ps", "-o", "stat=", "-C", name).startswith("T")
 
@@ -2011,7 +2017,7 @@ def an_rpm(tree):
     return f"dnf install -y --disablerepo=* {built}", f"rpm -i {built}"
 
 
-def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False):
+def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False, again=False):
     debian = shutil.which("dpkg") is not None
     tree = pathlib.Path("/root/fivenines-shell-test")
     shutil.rmtree(tree, ignore_errors=True)
@@ -2037,7 +2043,8 @@ def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False):
             agent.type("typed", FREEZES[key])
             if key == "Ctrl-Z":
                 wait_for(lambda: _is_stopped(name))
-            time.sleep(12)  # the script of the package is at its end meanwhile
+            if not again:
+                time.sleep(12)  # the script of the package is at its end meanwhile
             check("it cannot finish", said("pgrep", "-x", name), name)
         elif not pipe and not killed:
             # It dies with the sudo that holds its other side.
@@ -2050,6 +2057,9 @@ def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False):
             place_is_free("after a package")
         else:
             agent.type("close")
+            if again:
+                wait_for(lambda: not _is_stopped(name))
+                os.kill(int(said("pgrep", "-nx", name)), signal.SIGSTOP)
             agent.end()
             check("the page is told", agent.page.closed == 2, agent.page.closed)
             verdict, text = agent.store.verdict()[:2]
@@ -2382,6 +2392,7 @@ def main():
         a_package_under_a_terminal_of_sudo,
         a_frozen_package,
         a_frozen_package_that_says_much,
+        a_package_that_is_stopped_again,
         a_package_in_another_unit,
         a_package_in_a_tmux_outlives_the_program,
         a_package_on_btrfs,

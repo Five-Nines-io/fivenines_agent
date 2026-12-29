@@ -327,6 +327,15 @@ def take_away_others(shell: int = 0) -> bool:
     return True
 
 
+def is_stopped(one: One) -> bool:
+    """No for one that ended, or that cannot be read."""
+    try:
+        fields = _fields(one[0])
+    except OSError:
+        return False
+    return fields[0] == b"T" and int(fields[19]) == one[1]
+
+
 def whom_to_wake(pids: Collection[int]) -> dict[int, set[One]]:
     """Whom to wake (SIGCONT) when these were stopped (Ctrl-Z): their whole group, and
     whoever is above them: a sudo that gave them a terminal of its own stops too, and

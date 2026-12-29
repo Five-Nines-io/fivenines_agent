@@ -87,7 +87,8 @@ def list_all(machine: Machine, given: argparse.Namespace) -> int:
         )
         full = len(said["left"]) >= limits["max_sessions"]
     if said["state"] == "unsupported":
-        say(f"State:    unsupported: {unsupported(machine.os_release, machine.cgroup)}")
+        why = unsupported(machine.os_release, machine.cgroup, machine.pveversion)
+        say(f"State:    unsupported: {why}")
     elif ready and not listens:
         say(f"State:    off: {units.SOCKET} is not listening (`{LINK} on`)")
     elif full:
