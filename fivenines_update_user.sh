@@ -1823,7 +1823,24 @@ fallback_failed() {
     exit_with_error "$1"
 }
 
-# The previous tree moved aside back in place and started, when the new one
+# Is the agent just started up, as the check $1 sees it, within 10 seconds (a
+# slow disk), and still up 10 seconds later?
+stays_up() {
+    su_waited=0
+    until "$1" || [ "$su_waited" -ge 10 ]; do
+        sleep 1
+        su_waited=$((su_waited + 1))
+    done
+    "$1" && sleep 10 && "$1"
+}
+
+# Any agent of the installation: the previous one may be from before current.
+any_agent_runs() {
+    [ -n "$(installation_agents "$INSTALL_DIR")" ]
+}
+
+# The previous tree moved aside back in place, and the previous agent (what
+# current names, when no tree was moved) started, when the new one
 # cannot run (a tarball that does not unpack, holds no agent, or whose
 # binary cannot be made executable or does not stay up).
 put_back_previous() {
@@ -1843,12 +1860,16 @@ put_back_previous() {
         if [ -n "$pbp_aside" ]; then
             print_warning "The partial tree that could not be removed is in $pbp_aside: remove it."
         fi
-        if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ]; then
-            start_installation || true
-        fi
+    fi
+    if [ "${FIVENINES_TEST_MODE:-}" = "1" ]; then
+        exit_with_error "$1"
+    fi
+    start_installation || true
+    if stays_up any_agent_runs; then
         exit_with_error "$1: the previous agent was put back."
     fi
-    fallback_failed "$1"
+    exit_with_error "$1, and the previous agent does not run either: no agent runs. Its log is $INSTALL_DIR/agent.log; to start it, type:
+  '$INSTALL_DIR/start.sh'"
 }
 
 # From the stop until start.sh ran again, INT/TERM/HUP/PIPE are ignored and
@@ -1907,16 +1928,7 @@ write_start_script || fallback_failed "Could not rewrite $INSTALL_DIR/start.sh."
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   echo "Starting agent..."
   start_installation
-  # Up within 10 seconds (a slow disk), and still up 10 seconds later.
-  started_waited=0
-  until agent_started || [ "$started_waited" -ge 10 ]; do
-    sleep 1
-    started_waited=$((started_waited + 1))
-  done
-  if agent_started; then
-    sleep 10
-  fi
-  if ! agent_started; then
+  if ! stays_up agent_started; then
     stop_installation_agents
     # current named another place (a release the updater installed): the
     # rejected tree goes first, since on a full disk the link needs the room

@@ -5488,12 +5488,13 @@ check "a directory at the token's name fails the write, and the directory is giv
 #   fails_when=the extraction failure exits without moving .old back, leaves a partial new tree in its place, skips start.sh, or a tarball without the executable is taken as a success;
 #   why_new=test-distro's user update only runs a good tarball, and test mode skips the stop and the start; seam=start.sh is a script recording the agent it was run for, exit_with_error a function, agent_started one that takes $3 for the content of an agent that ends at once;
 #   no_claim=the real stop.sh, or that start.sh starts an agent
-sed -n '/^point_current() {$/,/^}$/p;/^start_installation() {$/,/^}$/p;/^fallback_failed() {$/,/^}$/p;/^put_back_previous() {$/,/^}$/p;/^# Backup old version$/,/^set -e$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
+sed -n '/^point_current() {$/,/^}$/p;/^start_installation() {$/,/^}$/p;/^fallback_failed() {$/,/^}$/p;/^stays_up() {$/,/^}$/p;/^any_agent_runs() {$/,/^}$/p;/^put_back_previous() {$/,/^}$/p;/^# Backup old version$/,/^set -e$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
 # Prints the block's status, the installed executable's content, whether a
 # .old tree is left, the agents start.sh ran, and the error it ended with. $2:
 # what current names before (none: the tree itself). $3: the first line of an
 # agent that does not stay up. $4 and $5: the seconds between which the new
-# agent runs (0 and 99). $6: no link can be made after the first.
+# agent runs (0 and 99). $6: no link can be made after the first. $7: the
+# previous agent does not run either.
 user_extract_run() {
   (
     unset FIVENINES_TEST_MODE
@@ -5513,8 +5514,13 @@ user_extract_run() {
     sleep() { clock=$((clock + $1)); }
     # shellcheck disable=SC2317,SC2329
     stop_installation_agents() { :; }
+    previous_dies="${7:-}"
     # shellcheck disable=SC2317,SC2329
-    installation_agents() { :; }
+    installation_agents() {
+      runs=$(head -n 1 "$ROOTDIRS/ux/inst/current")
+      # Once start.sh ran it, and not before.
+      if [ -z "$previous_dies" ] && [ "$runs" != "$dies" ] && grep -q "$runs" "$ROOTDIRS/ux/started"; then echo 4242; fi
+    }
     dies="${3:-}"
     up_from="${4:-0}"
     up_to="${5:-99}"
@@ -5565,9 +5571,13 @@ check "a user-level tarball that unpacks replaces the agent, current pointing at
 check "a user-level agent that does not stay up: the previous one put back and started, its release not recorded, the update failed" \
   "$(user_extract_run "$ROOTDIRS/agent.tar.gz" "" '#!/bin/sh')|$(ls "$ROOTDIRS/ux/recorded" 2>/dev/null)" \
   "1|previous||started #!/bin/sh previous|The new agent did not start (its log: $ROOTDIRS/ux/inst/agent.log): the previous agent was put back.|"
-check "a user-level agent that does not stay up: current pointed back at the release it named, that one started, the rejected tree gone" \
-  "$(user_extract_run "$ROOTDIRS/agent.tar.gz" release-one '#!/bin/sh' | cut -d'|' -f1,2,4)|$(readlink "$ROOTDIRS/ux/inst/current")" \
-  "1||started #!/bin/sh release-one|$ROOTDIRS/ux/inst/releases/r1/agent"
+check "a user-level agent that does not stay up: current pointed back at the release it named, that one started and said to run, the rejected tree gone" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz" release-one '#!/bin/sh')|$(readlink "$ROOTDIRS/ux/inst/current")" \
+  "1|||started #!/bin/sh release-one|The new agent did not start (its log: $ROOTDIRS/ux/inst/agent.log): the previous agent was put back.|$ROOTDIRS/ux/inst/releases/r1/agent"
+for previous in "" release-one; do
+  check "a user-level update whose previous agent (${previous:-the tree itself}) does not run again either: it says so, and what to type" \
+    "$(user_extract_run "$ROOTDIRS/agent.tar.gz" "$previous" '#!/bin/sh' 0 99 "" dies-too | grep -c "the previous agent does not run either: no agent runs\|^  '$ROOTDIRS/ux/inst/start.sh'\$")" "2"
+done
 check "a user-level agent that does not stay up, on a disk that takes no link: the update says what to type" \
   "$(user_extract_run "$ROOTDIRS/agent.tar.gz" release-one '#!/bin/sh' 0 99 full | grep -c "^  ln -sfn '$ROOTDIRS/ux/inst/releases/r1/agent' '$ROOTDIRS/ux/inst/current' && '$ROOTDIRS/ux/inst/start.sh'\$")" "1"
 check "a user-level agent that takes 4 seconds to appear is kept" \
