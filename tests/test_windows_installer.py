@@ -1391,12 +1391,24 @@ def test_bootstraps_read_the_64_bit_registry(path):
     assert refusal < code.index("Nothing to uninstall.")
     start = code[: code.index("$WorkDir = New-PrivateWorkDirectory")]
     assert re.search(
-        r"(?s)\nif \(\[Environment\]::Is64BitOperatingSystem -and "
-        r"-not \[Environment\]::Is64BitProcess\) \{\n.*"
+        r"(?s)\nif \([^\n]*\[Environment\]::Is64BitOperatingSystem -and "
+        r"-not \[Environment\]::Is64BitProcess\)+ \{\n.*"
         r'if \(\$KeepAccount\) \{ \$arguments \+= "-KeepAccount" \}\n'
         r'    if \(\$LogFile\) \{ \$arguments \+= "-LogFile", \$LogFile \}\n.*'
         r"    \$global:LASTEXITCODE = 1\n    & \$powershell [^\n]*"
         r"-File \$PSCommandPath @arguments\n    exit \$LASTEXITCODE\n\}\n",
+        start,
+    )
+
+
+# Value: protects=the removal of the account's read access to WMI by an uninstall started from PowerShell 7; fails_when=the uninstall goes on in a PowerShell that has no Get-WmiObject; why_new=the script never said which one it needs; seam=none; no_claim=that the access is gone, which windows.yml reads after such an uninstall
+def test_the_uninstall_leaves_powershell_7_for_windows_powershell():
+    code = _code(UNINSTALL)
+    assert "Get-WmiObject" in code
+    start = code[: code.index("$WorkDir = New-PrivateWorkDirectory")]
+    assert re.search(
+        r'\nif \(\$PSVersionTable\.PSEdition -eq "Core" -or [^\n]+\) \{\n'
+        r"    \$powershell = Get-WindowsPowerShell\n",
         start,
     )
 
@@ -2284,7 +2296,7 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
         "if (@(Get-Products).Count -gt 0) "
         '{ Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait | Out-Null }'
     ]
-    assert checked == 10
+    assert checked == 9
 
 
 def test_the_e2e_jobs_start_together_and_rename_the_groups_first():

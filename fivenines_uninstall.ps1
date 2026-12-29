@@ -53,8 +53,10 @@ function Get-WindowsPowerShell {
 }
 
 # A 32-bit PowerShell is shown neither the installed product nor the agent's
-# registry keys: the whole uninstall runs in the 64-bit one instead.
-if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+# registry keys, and PowerShell 7 has no Get-WmiObject, which takes back the
+# account's read access to WMI: the whole uninstall runs in the 64-bit Windows
+# PowerShell 5.1 instead.
+if ($PSVersionTable.PSEdition -eq "Core" -or ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess)) {
     $powershell = Get-WindowsPowerShell
     if (-not $PSCommandPath -or -not (Test-Path -LiteralPath $powershell -PathType Leaf)) {
         Write-Error "Run this script, saved as a file, from the 64-bit Windows PowerShell. Nothing was changed." -ErrorAction Continue

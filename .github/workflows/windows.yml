@@ -3324,12 +3324,12 @@ jobs:
           if ([System.IO.File]::ReadAllText((Join-Path $env:ProgramData "fivenines_agent\TOKEN")) -cne $token) { throw "TOKEN is not the one of the file" }
           if (-not [System.IO.File]::ReadAllText((Resolve-Path "secrets-file.log")).Contains("already exists; using provided password")) { throw "the account step did not take the file's password" }
           Assert-OnNoCommandLine "the install" $token, $password
-          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall3.log" -Wait -PassThru
-          Write-Host "msiexec /x (uninstall3.log) exit code: $($p.ExitCode)"
-          if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall3.log) failed: $($p.ExitCode)" }
 
-          # 4. The uninstall script.
-          & .\fivenines_uninstall.ps1 -LogFile uninstall-script.log
+          # 4. The uninstall script, from PowerShell 7.
+          if ((Get-StorageAceSids) -notcontains $sid) { throw "expected a WMI grant for $sid before the uninstall" }
+          & pwsh.exe -NoProfile -File .\fivenines_uninstall.ps1 -LogFile uninstall3.log
+          if ($LASTEXITCODE -notin 0, 3010) { throw "fivenines_uninstall.ps1 from PowerShell 7 exited $LASTEXITCODE" }
+          if (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "fivenines_uninstall.ps1 left the agent installed" }
           if (Get-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "fivenines_uninstall.ps1 kept the account" }
           if ((Get-StorageAceSids) -contains $sid) { throw "fivenines_uninstall.ps1 left the WMI grant for $sid" }
           Write-Host "fivenines_uninstall.ps1 deleted the account and its WMI grant."
