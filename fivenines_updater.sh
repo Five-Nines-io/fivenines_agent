@@ -126,6 +126,9 @@ CRASH_LIFE_MAX=60
 # RestartSec before it. A health window ends that much later at most when
 # systemd was still starting the agent in it.
 START_MAX=305
+# The status of a run whose own release is installed, the last steps of its
+# update alone unfinished (the installers say so).
+INSTALLED_UNFINISHED=4
 # A whole transaction's download budget (TimeoutStartSec=30min).
 TXN_DEADLINE=1500
 TARBALL_CAP=524288000
@@ -2994,11 +2997,11 @@ await_health() {
             if [ -n "$ah_gone" ]; then
                 ah_gone=$((ah_gone + ah_gap))
             fi
-            if [ -n "$ah_watch" ]; then
-                journal_save || true
-            fi
             if [ -n "$ah_starting" ]; then
                 ah_starting=$((ah_starting + ah_gap))
+            fi
+            if [ -n "$ah_watch" ]; then
+                journal_save || true
             fi
         fi
         ah_look=$ah_up
@@ -3473,6 +3476,15 @@ commit_target() {
 }
 
 finish_commit() {
+    FC_STEP="the updater's records"
+    if ! finish_commit_steps; then
+        log "${J_TARGET} is installed, but the end of its update did not finish (${FC_STEP}): the next run goes on with it"
+        return "$INSTALLED_UNFINISHED"
+    fi
+}
+
+# FC_STEP: the step under way, for the line above.
+finish_commit_steps() {
     mark_committed "$J_DIR" || return 1
     raise_high_water "$J_TARGET" || return 1
     clear_failed "$J_TARGET" || return 1
@@ -3482,6 +3494,7 @@ finish_commit() {
     drop_way_back
     fc_rel="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater"
     if [ -f "${fc_rel}/fivenines_updater.sh" ] && ! older_than_updater "$J_TARGET"; then
+        FC_STEP="the updater's own files"
         place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755 || return 1
         if [ "$USER_MODE" != "1" ] && [ -f "${fc_rel}/MIN_VERSION" ]; then
             place_file "${fc_rel}/MIN_VERSION" "${ACTIVE_DIR}/MIN_VERSION" 644 || return 1
@@ -3489,7 +3502,9 @@ finish_commit() {
         state_write updater_version 600 "version=${J_TARGET}
 " || return 1
         refresh_shell_units "$J_DIR"
+        FC_STEP="the updater's units"
         install_updater_units "$fc_rel" || return 1
+        FC_STEP="the updater's records"
     fi
     # A tarball an installer handed over: no manifest was read here.
     seed_min_version || return 1
@@ -3598,6 +3613,7 @@ install_updater_units() {
             done
             # Every time, not only after a change: a reload that failed once
             # is retried when the next run finishes the commit.
+            FC_STEP="systemctl daemon-reload"
             systemctl daemon-reload > /dev/null 2>&1 || return 1
             ;;
         openrc)

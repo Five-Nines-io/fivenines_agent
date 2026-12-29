@@ -2957,9 +2957,12 @@ if [ "$UPDATER_RC" = "0" ]; then
   # updater's units and the agent are started here, never a definition put
   # back under it.
   trap 'updater_interrupted' INT TERM HUP
-  UPDATER_OK=1
-  (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || UPDATER_OK=0
-  if [ "$UPDATER_OK" = "0" ]; then
+  UPDATER_END=0
+  (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || UPDATER_END=$?
+  if [ "$UPDATER_END" = "4" ]; then
+    print_warning "The new version is installed. The last steps of its update did not finish (see the updater's lines above): its next run, within the hour, goes on with them. To do it at once, when this script has ended, type as root:
+  sh /usr/local/libexec/fivenines/fivenines_updater.sh --once"
+  elif [ "$UPDATER_END" != "0" ]; then
     trap '' INT TERM HUP
     rm -f "$TARBALL_PATH"
     # The release was not installed: the active updater and its units as they

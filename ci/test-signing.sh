@@ -1028,11 +1028,11 @@ check "--from-user ignores SIGPIPE for the whole move, and as_user and the OpenR
 #   no_claim=a delivered signal or a real updater (ci/test-distro.sh, ci/test-updater-real.sh)
 # shellcheck disable=SC2016
 check "the update runs the updater after putting the previous definition back, with SIGPIPE at its default and the tarball's version" \
-  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' 'install_updater_files "$TARBALL_PATH"' '  undo_updater_handoff "Could not install the updater' '    put_back_previous_definition' '  if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then' '    set -- "$@" --version "$AGENT_RELEASE_VERSION"' "  trap 'updater_interrupted' INT TERM HUP" '  (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || UPDATER_OK=0' '    restart_agent_and_exit "The new version was not installed' '  PREVIOUS_DEFINITION=""' "  trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" "  trap - INT TERM HUP" '  exit 0')|$(grep -c 'fivenines_updater.sh "$@"' "$ROOT/fivenines_update.sh")|$(grep -c -- '--version "$RELEASE_VERSION"' "$ROOT/fivenines_update.sh" "$ROOT/fivenines_setup.sh" | cut -d: -f2 | tr '\n' ' ')" \
+  "$(in_order "$ROOT/fivenines_update.sh" 'Stopping fivenines-agent service' 'claim_install_dir "$INSTALL_DIR" || restart_agent_and_exit' 'install_updater_files "$TARBALL_PATH"' '  undo_updater_handoff "Could not install the updater' '    put_back_previous_definition' '  if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then' '    set -- "$@" --version "$AGENT_RELEASE_VERSION"' "  trap 'updater_interrupted' INT TERM HUP" '  (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || UPDATER_END=$?' '    restart_agent_and_exit "The new version was not installed' '  PREVIOUS_DEFINITION=""' "  trap 'restart_agent_and_exit \"The update was interrupted: the new agent is in place.\"' INT TERM HUP" "  trap - INT TERM HUP" '  exit 0')|$(grep -c 'fivenines_updater.sh "$@"' "$ROOT/fivenines_update.sh")|$(grep -c -- '--version "$RELEASE_VERSION"' "$ROOT/fivenines_update.sh" "$ROOT/fivenines_setup.sh" | cut -d: -f2 | tr '\n' ' ')" \
   "yes|1|0 0 "
 # shellcheck disable=SC2016
 check "the setup runs the updater with SIGPIPE at its default and the tarball's version" \
-  "$(in_order "$ROOT/fivenines_setup.sh" '      if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then' '        set -- "$@" --version "$AGENT_RELEASE_VERSION"' '      if ! (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@"); then')|$(grep -c 'fivenines_updater.sh "$@"' "$ROOT/fivenines_setup.sh")" "yes|1"
+  "$(in_order "$ROOT/fivenines_setup.sh" '      if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then' '        set -- "$@" --version "$AGENT_RELEASE_VERSION"' '      (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || updater_end=$?' '        restore_updater_files')|$(grep -c 'fivenines_updater.sh "$@"' "$ROOT/fivenines_setup.sh")" "yes|1"
 # Value: protects=an update interrupted while the updater runs starts the updater's units and the agent again, puts no definition back (the updater's to put back) and says how to follow the transaction;
 #   fails_when=the handler puts the previous definition back under an open transaction, starts nothing, or prints before starting;
 #   why_new=the interrupt trap #398 arms would put the definition back under the updater; seam=systemctl/rc-service stubs as above;
@@ -6216,6 +6216,40 @@ check "a systemd that never answers holds no update" \
   "$(SU_HANGS=1 units_refresh | cut -d'|' -f1,2)|$(units_are)|$([ $(($(date +%s) - _since)) -lt 15 ] && echo "in time")" \
   "${_all_written}daemon-reload;${_restart}|0|new new new |in time"
 echo ""
+
+echo ""
+echo "=== a release installed, the last steps of its update alone unfinished ==="
+# Value: protects=a script that says what became of the release: installed though the updater's last steps failed, or not installed and the agent started again;
+#   fails_when=status 4 reads as a failure, or another status, whatever the journal holds, as an installed release;
+#   why_new=only 0 meant installed; seam=the scripts' own lines around the updater's run, its path rewritten, what follows a failure replaced;
+#   no_claim=when the updater returns 4 (tests/test_updater_state.py)
+sed -n "/^  UPDATER_END=0\$/,/^  # The new agent runs: an interrupt/p" "$ROOT/fivenines_update.sh" > "$WORK/end_update.sh"
+sed -n "/^      updater_end=0\$/,/^      UPDATER_INSTALLED=1/p" "$ROOT/fivenines_setup.sh" > "$WORK/end_setup.sh"
+sed -i "s|/usr/local/libexec/fivenines/fivenines_updater.sh \"|$WORK/end_updater.sh \"|" "$WORK/end_update.sh" "$WORK/end_setup.sh"
+# $1 the script, $2 the updater's exit status.
+update_end() {
+  printf 'exit %s\n' "$2" > "$WORK/end_updater.sh"
+  # shellcheck disable=SC2317,SC2329
+  (
+    TARBALL_PATH="$WORK/no-tarball"
+    IUF_LEGACY=""
+    print_warning() { case "$1" in *"is installed"*"--once") printf 'said ' ;; *) printf 'other ' ;; esac; }
+    print_error() { :; }
+    restore_updater_files() { printf 'put back '; }
+    restore_legacy_launcher() { :; }
+    start_updater_units() { :; }
+    restart_agent_and_exit() { echo "agent started"; exit 1; }
+    exit_with_contact() { echo "ended"; exit 1; }
+    # shellcheck source=/dev/null
+    . "$WORK/end_$1.sh"
+    echo "went on"
+  )
+}
+check "the update: installed, installed but unfinished, not installed" \
+  "$(update_end update 0)|$(update_end update 4)|$(update_end update 1)|$(update_end update 143)" \
+  "went on|said went on|put back agent started|put back agent started"
+check "the setup: installed, installed but unfinished, not installed" \
+  "$(update_end setup 0)|$(update_end setup 4)|$(update_end setup 1)" "went on|said went on|put back ended"
 
 echo ""
 echo "=== fivenines_uninstall.sh: the setup lock --from-system already holds ==="

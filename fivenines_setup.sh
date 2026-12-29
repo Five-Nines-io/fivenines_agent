@@ -4623,7 +4623,12 @@ else
       if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
         set -- "$@" --version "$AGENT_RELEASE_VERSION"
       fi
-      if ! (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@"); then
+      updater_end=0
+      (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || updater_end=$?
+      if [ "$updater_end" = "4" ]; then
+        print_warning "The new version is installed. The last steps of the updater did not finish (see its lines above): its next run, within the hour, goes on with them. To do it at once, when this script has ended, type as root:
+  sh /usr/local/libexec/fivenines/fivenines_updater.sh --once"
+      elif [ "$updater_end" != "0" ]; then
         rm -f "$TARBALL_PATH"
         restore_updater_files
         restore_legacy_launcher || print_error "Could not put ${INSTALL_DIR}/fivenines_agent back from ${INSTALL_DIR}/fivenines_agent.legacy."

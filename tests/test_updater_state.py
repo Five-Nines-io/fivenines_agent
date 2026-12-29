@@ -172,7 +172,7 @@ def _counted_switches(tmp_path, before, script):
     names = "valid_uint field_of kv replace_line state_write disk_tries refuse_for_disk"
     names += " clear_disk_tries counted_switch count_switch forget_switch run_switch"
     names += " journal_load journal_save last_record finish_rolled_back reconcile"
-    names += " finish_commit"
+    names += " finish_commit finish_commit_steps"
     done = "recover_replaced drop_way_back discard_staged write_status end_switch_hold"
     done += " load_release_policy switch_back_off mark_committed raise_high_water"
     done += " clear_failed clear_backoff seed_min_version write_release_record"
@@ -778,13 +778,13 @@ def test_a_slow_start_after_a_reboot_is_judged_once_it_reported(tmp_path):
     assert _judged(tmp_path, [(995, 1245, None)], 1000) == "healthy 1305 0"
 
 
-def test_a_slow_start_met_by_a_later_run_is_judged_once_it_reported(tmp_path):
 def test_a_slow_start_before_the_machine_was_suspended_is_waited_for(tmp_path):
     """Ready at 290 of a window of 300, asleep from 300 to 700."""
     processes = [(0, 290, None)]
     assert _judged(tmp_path, processes, 0, asleep=(300, 700)) == "healthy 750 0"
 
 
+def test_a_slow_start_met_by_a_later_run_is_judged_once_it_reported(tmp_path):
     """The window ended long before that run, which does not open it again."""
     assert _judged(tmp_path, [(1900, 2100, None)], 2000, 500) == "healthy 2160 0"
 
@@ -1240,6 +1240,63 @@ def test_a_record_not_written_is_said_once_a_run(tmp_path):
     assert [
         line.split(":")[0].rsplit("/", 1)[1] for line in result.stdout.splitlines()
     ] == ["last", "status"]
+
+
+# Value: protects=a person who reads why an installed release's update did not end; fails_when=the updater ends there without a line; why_new=systemd that answers too late was met on a slow machine; seam=systemctl and the records' writers are stubs; no_claim=what the next run does (ci/test-updater.sh)
+@pytest.mark.parametrize(
+    "fails, step",
+    [
+        ("systemctl", "systemctl daemon-reload"),
+        ("place_file", "the updater's own files"),
+        ("raise_high_water", "the updater's records"),
+        ("seed_min_version", "the updater's records"),
+    ],
+)
+def test_an_update_whose_end_fails_names_the_step(tmp_path, fails, step):
+    updater = tmp_path / "x" / "agent" / "updater"
+    updater.mkdir(parents=True)
+    (updater / "fivenines_updater.sh").touch()
+    done = "mark_committed raise_high_water clear_failed clear_backoff forget_switch"
+    done += " drop_way_back place_file state_write refresh_shell_units systemctl"
+    done += " seed_min_version write_release_record prune_releases last_record"
+    result = _sh(
+        "\n".join(
+            [
+                f"RELEASES_DIR={tmp_path} BINARY_NAME=agent J_DIR=x J_TARGET=1.2.3",
+                f"INIT=systemd SYSTEMD_DIR={tmp_path}/none USER_MODE=0 J_MODE=run",
+                *(f"{name}() {{ :; }}" for name in done.split()),
+                "journal_save() { :; }; older_than_updater() { false; }",
+                'log() { echo "$1"; }',
+                f"{fails}() {{ return 1; }}",
+                _function("install_updater_units"),
+                _function("finish_commit_steps"),
+                "INSTALLED_UNFINISHED=4",
+                _function("finish_commit"),
+                "finish_commit",
+            ]
+        )
+    )
+    assert (result.returncode, result.stderr) == (4, "")
+    assert result.stdout == (
+        "1.2.3 is installed, but the end of its update did not finish "
+        f"({step}): the next run goes on with it\n"
+    )
+
+
+# Value: protects=an agent stopped for an update that never began: its script must read a failure and start it again; fails_when=the status of an earlier update's unfinished end is the one of a release this run installed; why_new=one status told both; seam=the last steps fail, all else is a stub; no_claim=what the scripts do of it (ci/test-signing.sh)
+@pytest.mark.parametrize("call, code", [("judge_target", 4), ("reconcile", 1)])
+def test_only_a_release_this_run_installed_reads_as_unfinished(call, code):
+    names = "judge_target commit_target finish_commit reconcile"
+    script = [
+        "INSTALLED_UNFINISHED=4 J_MODE=no-service J_PHASE=committed J_FINISHED=0",
+        "recover_replaced() { :; }; journal_load() { :; }; journal_save() { :; }",
+        "log() { :; }; finish_commit_steps() { return 1; }; hold_lock_or_end() { :; }",
+        "forget_switch() { :; }; valid_uint() { false; }",
+        *(_function(name) for name in names.split()),
+        call,
+    ]
+    result = _sh("\n".join(script))
+    assert (result.returncode, result.stderr) == (code, "")
 
 
 @pytest.mark.parametrize("shell", ["sh", "bash"])
