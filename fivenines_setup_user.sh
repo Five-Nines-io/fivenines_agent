@@ -167,7 +167,9 @@ download_file() {
     if [ "$DOWNLOADER" = "wget" ]; then
         wget -q -T 10 "$url" -O "$output"
     else
-        curl -sL --connect-timeout 10 "$url" -o "$output"
+        # -f: an error page (404, 503) is a failure, never the file, so the other
+        # mirror is asked. A transfer that stalls for 30 seconds ends too.
+        curl -fsSL --connect-timeout 10 --speed-limit 1 --speed-time 30 "$url" -o "$output"
     fi
 }
 
@@ -1587,7 +1589,7 @@ EOF
 )
 
     cat > "$INSTALL_DIR/stop.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Stop the Fivenines agent: every process running this installation's agent.
 $control_find
 rm -f $control_dir/agent.pid
@@ -1601,7 +1603,7 @@ EOF
     print_success "Created stop.sh"
 
     cat > "$INSTALL_DIR/status.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Check Fivenines agent status
 $control_find
 if [ -n "\$PIDS" ]; then
@@ -1618,7 +1620,7 @@ EOF
     print_success "Created status.sh"
 
     cat > "$INSTALL_DIR/logs.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # View Fivenines agent logs
 tail -f $control_log
 EOF
@@ -1626,7 +1628,7 @@ EOF
     print_success "Created logs.sh"
 
     cat > "$INSTALL_DIR/refresh.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Refresh agent capabilities (after permission changes)
 $control_find
 if [ -n "\$PIDS" ] && kill -HUP \$PIDS 2>/dev/null; then
@@ -1893,7 +1895,7 @@ write_start_script() {
     wss_tmp="$INSTALL_DIR/start.sh.fivenines-new"
     rm -f "$wss_tmp"
     cat > "$wss_tmp" << WSS_EOF
-#!/bin/bash
+#!/bin/sh
 # Start the Fivenines agent: the release $INSTALL_DIR/current points at.
 export CONFIG_DIR="$CONFIG_DIR"
 cd "$INSTALL_DIR"

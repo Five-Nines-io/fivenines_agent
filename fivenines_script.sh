@@ -69,7 +69,12 @@ as_agent() {
 # alone: root writes there by name, and a link the fivenines account left at
 # one of those names would be followed (by the write, and by the chown that
 # hands the file over). Each file is removed and created anew (noclobber:
-# O_EXCL), then given to the account, and the directory given back last.
+# O_EXCL), then given to the account, and the directory given back last,
+# however this script ends meanwhile. A file that could not be put there (a full
+# ramdisk) ends it: an agent without its MACHINE_ID would make another one, which
+# the read-back below would then write over the one on flash.
+trap 'chown fivenines:fivenines /etc/fivenines_agent; chmod 750 /etc/fivenines_agent' EXIT
+trap 'exit 1' INT TERM HUP
 chown 0:0 /etc/fivenines_agent
 chmod 700 /etc/fivenines_agent
 for f in TOKEN MACHINE_ID; do
@@ -78,9 +83,16 @@ for f in TOKEN MACHINE_ID; do
   # enrollment-token installs).
   if [ -f "$FLASH_DIR/$f" ]; then
     rm -f "/etc/fivenines_agent/$f"
-    (set -C && umask 077 && cat "$FLASH_DIR/$f" > "/etc/fivenines_agent/$f") \
-      && chown fivenines:fivenines "/etc/fivenines_agent/$f" \
-      && chmod 600 "/etc/fivenines_agent/$f"
+    if ! (set -C && umask 077 && cat "$FLASH_DIR/$f" > "/etc/fivenines_agent/$f") \
+      || ! chown fivenines:fivenines "/etc/fivenines_agent/$f" \
+      || ! chmod 600 "/etc/fivenines_agent/$f"; then
+      rm -f "/etc/fivenines_agent/$f"
+      said="Error: $FLASH_DIR/$f could not be put in /etc/fivenines_agent (is its file system full?): the agent was not started"
+      echo "$said"
+      # At boot nobody reads this script's output.
+      logger -t fivenines "$said" 2> /dev/null
+      exit 1
+    fi
   elif [ -L "/etc/fivenines_agent/$f" ] \
     || { [ -e "/etc/fivenines_agent/$f" ] && [ ! -f "/etc/fivenines_agent/$f" ]; }; then
     # Nothing on flash yet (a re-run before the read-back below copied it):
@@ -108,6 +120,7 @@ if grep -q '^server=' "$FLASH_DIR/updater.conf" 2> /dev/null; then
 fi
 chown fivenines:fivenines /etc/fivenines_agent
 chmod 750 /etc/fivenines_agent
+trap - EXIT INT TERM HUP
 
 # Run the agent from its directory (so it can find its bundled libraries)
 cd "$AGENT_DIR" || exit 1
@@ -124,23 +137,41 @@ as_agent "./${BINARY_NAME}" > $LOG_FILE 2>&1 &
 # is the account's, so a name in it can be a link to any file root can read,
 # which root would copy to flash and, at the next boot, hand to the account.
 # Only a regular file, at most 4096 bytes (a token or a machine id is far
-# smaller), is copied.
+# smaller), is copied. Each read is a session of the account (su), which the
+# system logs, so the two are read again only once one of them has changed:
+# root's stat, which follows no link, tells.
 (
   tmp=$(mktemp) || exit 0
   i=0
+  seen=""
   while [ "$i" -lt 40 ]; do
     sleep 15
     i=$((i + 1))
+    now=$(stat -c '%n %i %s %Y %Z' /etc/fivenines_agent/MACHINE_ID /etc/fivenines_agent/TOKEN 2>/dev/null)
+    if [ "$now" = "$seen" ]; then
+      continue
+    fi
+    seen="$now"
     for f in MACHINE_ID TOKEN; do
       src="/etc/fivenines_agent/$f"
       dst="$FLASH_DIR/$f"
-      : > "$tmp"
-      # $src is one of two fixed paths, written into the command as is.
-      if as_agent "[ -f $src ] && [ ! -L $src ] && head -c 4097 -- $src" > "$tmp" 2>/dev/null \
-        && [ -s "$tmp" ] && [ "$(wc -c < "$tmp")" -le 4096 ] \
-        && ! cmp -s "$tmp" "$dst" 2>/dev/null; then
-        cp "$tmp" "${dst}.tmp" && mv "${dst}.tmp" "$dst"
+      if [ -L "$src" ] || [ ! -f "$src" ]; then
+        continue
       fi
+      # $src is one of two fixed paths, written into the command as is. One
+      # that could not be read, or copied, is tried again at the next round.
+      size=""
+      if as_agent "[ -f $src ] && [ ! -L $src ] && head -c 4097 -- $src" > "$tmp" 2>/dev/null; then
+        size=$(wc -c < "$tmp")
+      fi
+      case "$size" in
+        "" | *[!0-9]*) seen="" ;;
+        *)
+          if [ "$size" -gt 0 ] && [ "$size" -le 4096 ] && ! cmp -s "$tmp" "$dst" 2>/dev/null; then
+            cp "$tmp" "${dst}.tmp" && mv "${dst}.tmp" "$dst" || seen=""
+          fi
+          ;;
+      esac
     done
   done
   rm -f "$tmp"
