@@ -1813,21 +1813,25 @@ release_user_signals() {
     USER_SIGNALS_HELD=""
 }
 
-# User mode, --lock-held: the installer holding the installation's lock for
-# this run may die meanwhile (an interrupt, a closed terminal), and its exit
-# releases the lock, which the agent's next updater would take beside this
-# run. 0 while the caller still holds it, or once this run took it itself;
+# --lock-held: the installer holding the lock for this run (LOCK_CALLER, at
+# CALLER_LOCK) may die meanwhile (an interrupt, a closed terminal), and its
+# exit releases the lock, which the next updater would take beside this run. 0 while the caller still holds it, or once this run took it itself;
 # 1 when another run holds it (this one must then end).
 keep_lock() {
-    if [ "$USER_MODE" != "1" ] || [ "${LOCK_HELD:-0}" != "1" ]; then
+    if [ "${LOCK_HELD:-0}" != "1" ]; then
         return 0
     fi
-    if [ "$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)" = "$LOCK_CALLER" ] \
-        && [ "${LOCK_CALLER%%:*}:$(proc_start "${LOCK_CALLER%%:*}")" = "$LOCK_CALLER" ]; then
+    if [ "$(readlink "$CALLER_LOCK" 2> /dev/null)" = "$LOCK_CALLER" ] && kill -0 "${LOCK_CALLER%%:*}" 2> /dev/null \
+        && { [ "$USER_MODE" != "1" ] || [ "${LOCK_CALLER%%:*}:$(proc_start "${LOCK_CALLER%%:*}")" = "$LOCK_CALLER" ]; }; then
         return 0
     fi
-    LOCK_ME="$$:$(proc_start "$$")"
-    kl_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || return 1
+    if [ "$USER_MODE" = "1" ]; then
+        LOCK_ME="$$:$(proc_start "$$")"
+        kl_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || return 1
+    else
+        LOCK_ME=$$
+        kl_out=$(sh -c "$(setup_lock_script)" sh "$$") || return 1
+    fi
     SETUP_LOCK="$kl_out"
     LOCK_HELD=0
     # Free, the lock may have been another run's meanwhile (it took over the
@@ -3345,6 +3349,8 @@ switch_to_target() {
         # Every process from here on is the new release's (await_health).
         SW_RESTARTED=1
     fi
+    # The start may have taken minutes.
+    hold_lock_or_end
     start_health_window
     J_PHASE=restarted
     journal_save
@@ -3824,6 +3830,8 @@ judge_target() {
         return $?
     fi
     await_health "$J_DIR"
+    # Its last reading of the agent's records can take seconds.
+    hold_lock_or_end
     case "$H_VERDICT" in
         healthy)
             J_RESULT=installed
@@ -4852,7 +4860,8 @@ take_lock() {
     if [ "$USER_MODE" = "1" ]; then
         if [ "${LOCK_HELD:-0}" = "1" ]; then
             LOCK_CALLER="${PPID}:$(proc_start "$PPID")"
-            if [ "$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)" = "$LOCK_CALLER" ]; then
+            CALLER_LOCK="${INSTALL_DIR}/updater.lock"
+            if [ "$(readlink "$CALLER_LOCK" 2> /dev/null)" = "$LOCK_CALLER" ]; then
                 SETUP_LOCK=""
                 return 0
             fi
@@ -4871,6 +4880,8 @@ take_lock() {
     if [ "${LOCK_HELD:-0}" = "1" ]; then
         for tl_path in /run/fivenines_setup.lock /etc/fivenines_setup.lock; do
             if [ "$(readlink "$tl_path" 2> /dev/null)" = "$PPID" ]; then
+                LOCK_CALLER=$PPID
+                CALLER_LOCK=$tl_path
                 SETUP_LOCK=""
                 return 0
             fi
@@ -5272,6 +5283,7 @@ updater_main() {
     detect_user_mode
     LOCK_ME=""
     LOCK_CALLER=""
+    CALLER_LOCK=""
     LAST_LAUNCHER=""
     USER_SIGNALS_HELD=""
     MODE=auto

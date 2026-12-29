@@ -1299,6 +1299,36 @@ def test_only_a_release_this_run_installed_reads_as_unfinished(call, code):
     assert (result.returncode, result.stderr) == (code, "")
 
 
+# Value: protects=an update that two runs would judge or roll back at once; fails_when=the lock is not looked at after the last reading of the agent's records, or after a start that took minutes; why_new=both waits got longer than the looks around them; seam=await_health and the restart are stubs; no_claim=who takes the lock (the next test)
+@pytest.mark.parametrize("verdict", ["healthy", "timeout"])
+def test_a_verdict_is_never_acted_on_without_the_lock(verdict):
+    script = [
+        f"await_health() {{ H_VERDICT={verdict} AH_NO_ROOM=; }}",
+        "keep_lock() { return 1; }; log() { :; }",
+        "commit_target() { echo committed; }; roll_back() { echo back; }",
+        _function("hold_lock_or_end"),
+        _function("judge_target"),
+        "J_MODE=run; judge_target",
+    ]
+    result = _sh("\n".join(script))
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", "")
+
+
+def test_a_switch_whose_start_outlived_its_installer_asks_for_the_lock():
+    script = [
+        "INIT=systemd J_MODE=install AGENT_UNIT= RELEASES_DIR=/x BINARY_NAME=a J_DIR=d",
+        "for f in read_progress live_target prepare_way_back swap_launcher; do",
+        '  eval "$f() { :; }"; done; legacy_launcher() { false; }; log() { :; }',
+        "journal_save() { echo $J_PHASE; }; restart_agent() { echo started; }",
+        "start_health_window() { :; }; keep_lock() { return 1; }",
+        _function("hold_lock_or_end"),
+        _function("switch_to_target"),
+        "switch_to_target",
+    ]
+    result = _sh("\n".join(script))
+    assert (result.returncode, result.stdout) == (1, "switching\nstarted\n")
+
+
 @pytest.mark.parametrize("shell", ["sh", "bash"])
 def test_a_long_list_of_committed_releases_is_read_without_a_word(tmp_path, shell):
     """The name is the first of a list longer than a pipe holds."""
@@ -1316,6 +1346,55 @@ def test_a_long_list_of_committed_releases_is_read_without_a_word(tmp_path, shel
         [shell, "-c", "\n".join(script)], capture_output=True, text=True, timeout=30
     )
     assert (result.stdout, result.stderr) == ("0\n1\n", "")
+
+
+# Value: protects=a host whose installer ends while the system updater still judges a release; fails_when=the run goes on without the lock, beside the next automatic one; why_new=only the user updater was asked; seam=the lock's path is rewritten, the caller is a sleep; no_claim=a whole update (ci/test-updater-user.sh plays the user one)
+@pytest.mark.parametrize(
+    "caller, code, holder",
+    [
+        ("alive", 0, "caller"),
+        ("released", 0, "run"),
+        ("killed", 0, "run"),
+        ("replaced", 1, "other"),
+        ("resumed", 1, ""),
+    ],
+)
+def test_a_system_run_never_goes_on_without_its_installers_lock(
+    tmp_path, caller, code, holder
+):
+    lock = tmp_path / "fivenines_setup.lock"
+    (tmp_path / "journal").write_text(
+        "phase=restarted\ntarget=1.2.3\ndir=x\nfinished=0\n"
+    )
+    others = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
+    try:
+        names = {str(others[0].pid): "caller", str(others[1].pid): "other"}
+        lock.symlink_to(str(others[1 if caller == "replaced" else 0].pid))
+        if caller != "alive":
+            others[0].kill()
+            others[0].wait()
+        if caller in ("released", "resumed"):
+            lock.unlink()
+        phase = "committed" if caller == "resumed" else "restarted"
+        result = _sh(
+            f"USER_MODE=0 LOCK_HELD=1 LOCK_CALLER={others[0].pid} CALLER_LOCK={lock}\n"
+            f"STATE_DIR={tmp_path} LAST_LAUNCHER='' SETUP_LOCK=''\n"
+            f"J_PHASE={phase} J_TARGET=1.2.3 J_DIR=x J_FINISHED=0\n"
+            "log() { :; }\n"
+            + _function("kv")
+            + _function("setup_lock_script").replace(
+                "/run/fivenines_setup.lock", str(lock)
+            )
+            + _function("keep_lock")
+            + f'keep_lock; echo "$? $$ $(readlink {lock})"'
+        )
+        returned, run, held = (result.stdout.strip() + " ").split(" ")[:3]
+        names[run] = "run"
+        assert (int(returned), names.get(held, held)) == (code, holder), result.stderr
+    finally:
+        for process in others:
+            process.kill()
+            process.wait()
 
 
 @pytest.mark.parametrize("old", ["mine", "shared"])
