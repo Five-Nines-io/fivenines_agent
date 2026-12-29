@@ -166,6 +166,9 @@ $RollbackWait = 300
 # wait that doubles from 10 minutes, an hour at most: the host may have no
 # agent meanwhile.
 $RollbackRetryMax = 3600
+# How many runs start the service of the release a rollback restored before
+# the rollback is closed without it.
+$RollbackStartsMax = 3
 # The service must reach Running within this after msiexec.
 $ServiceWait = 120
 # Retries: a new retry nonce at most hourly; a refusal of the release (its
@@ -721,7 +724,7 @@ function Remove-StateFile {
 # ---------------------------------------------------------------------------
 # The transaction journal: one key=value file, written before each step.
 
-$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "window_boot", "window_restarts", "boot", "rollback_at", "rollback_failures", "rollback_after", "pid_before", "reason", "nonce")
+$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "window_boot", "window_restarts", "boot", "rollback_at", "rollback_failures", "rollback_after", "rollback_starts", "pid_before", "reason", "nonce")
 
 function Get-Journal {
     $values = Get-StateValues "journal"
@@ -2403,10 +2406,11 @@ function Invoke-Rollback {
         Finish-Rollback $Journal
         return
     }
-    if ($installed -and $installed.Version -ne $target) {
-        # Someone installed another release meanwhile: not this
+    if ($installed -and ($installed.Version -ne $target -or $Journal["rollback_starts"])) {
+        # Someone installed another release meanwhile, or the target again
+        # after this rollback had put the earlier one back: not this
         # transaction's to undo.
-        Write-UpdaterLog ("release {0} is installed, neither {1} nor {2}: the transaction is closed without a rollback" -f $installed.Version, $target, $from)
+        Write-UpdaterLog ("release {0} was installed meanwhile, by hand: the transaction to {1} is closed without a rollback to {2}" -f $installed.Version, $target, $from)
         if ($hostFailure) {
             Remove-FailedKeptMsi $target
             Set-DoublingBackoff $target $DownloadBackoffMin
@@ -2472,11 +2476,24 @@ function Finish-Rollback {
     $from = $Journal["from"]
     $since = ConvertTo-Count $Journal["rollback_at"]
     if ($null -eq $since) { $since = (Get-Epoch) - $ServiceWait }
+    if ($Journal["rollback_after"]) {
+        # The earlier release is back: that wait was between two installs.
+        $Journal.Remove("rollback_after")
+        Save-Journal $Journal
+    }
     $sid = Get-AgentServiceSid
     if (-not $sid -or $sid -ne $Journal["account"]) {
         # Not started: the service is not on the account it ran as before.
         Write-UpdaterLog ("after the rollback the service does not run as the account it ran as before; {0} is installed" -f $from)
     } elseif (-not (Wait-AgentService)) {
+        $starts = [long](ConvertTo-Count $Journal["rollback_starts"]) + 1
+        if ($starts -lt $RollbackStartsMax) {
+            # Left open: nothing else would start the agent again.
+            $Journal["rollback_starts"] = [string]$starts
+            Save-Journal $Journal
+            Write-UpdaterLog ("after the rollback the service does not run yet; {0} is installed, the next run starts it again" -f $from)
+            return
+        }
         Write-UpdaterLog ("after the rollback the service does not run; {0} is installed" -f $from)
     } else {
         $verdict = Wait-AgentHealth -Journal $Journal -Want $from -Since $since -Local

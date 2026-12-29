@@ -1105,13 +1105,15 @@ function Invoke-AgentInstall {
     elseif ($script:RemovedOnFailure) { $script:Installed = $null }
     return $code
 }
+# Whether a new release's service runs; the one of the release a rollback
+# restores does.
 $script:ServiceRuns = $true
 $script:ServiceWaitSince = 0
 function Wait-AgentService {
     param([int]$Seconds, [long]$CrashesSince = 0)
 
     if ($CrashesSince) { $script:ServiceWaitSince = $CrashesSince }
-    return $script:ServiceRuns
+    return $script:ServiceRuns -or $script:Installed.Version -eq "1.2.3"
 }
 $script:ServiceCrashes = 0
 function Get-ServiceCrashCount { param([long]$Since) return $script:ServiceCrashes }
@@ -1548,6 +1550,71 @@ Check "a rollback whose msiexec keeps failing is tried less and less often" {
     Invoke-UpdaterRun -Now $true -NowVersion "1.2.3"
     Assert-True ($null -eq (Get-Journal)) "the journal is still open"
     Assert-Equal $script:Installed.Version "1.2.3" "installed after the rollback"
+}
+# Value: protects=a host whose restored agent does not start at once after a rollback: the next runs start it again, three in all; fails_when=the rollback is closed at the first start that fails, or is never closed (no update would start any more); why_new=the service always ran after a rollback; seam=the service scripted; no_claim=why a real service does not start
+Check "a restored service that does not start is started again by the next runs" {
+    foreach ($case in @(
+            @{ Starts = "nyy"; Looks = 2; Open = 1 },
+            @{ Starts = "nnnnn"; Looks = 3; Open = 2 })) {
+        Reset-Machine
+        $script:Verdicts["1.2.5"] = "answer"
+        $script:Looks = 0
+        function Wait-AgentService {
+            param([int]$Seconds, [long]$CrashesSince = 0)
+
+            if ($script:Installed.Version -ne "1.2.3") { return $true }
+            return $case.Starts[$script:Looks++] -eq "y"
+        }
+        Request-Version "1.2.5" "n1"
+        for ($run = 1; $run -le 4; $run++) {
+            Assert-Equal ($null -ne (Get-Journal)) ($run -le $case.Open) "the journal is open after run $run ($($case.Starts))"
+            if ($run -le $case.Open) { Assert-True (-not (Get-FailedSet).ContainsKey("1.2.5")) "closed in the failed set only" }
+            Request-Version "1.2.5" "n1"
+        }
+        Assert-Equal $script:Looks $case.Looks "starts ($($case.Starts))"
+        Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "installs ($($case.Starts))"
+        Assert-Last "1.2.5" "rolled_back" "api_error"
+        Assert-Equal (Get-FailedSet)["1.2.5"] "n1" "failed set ($($case.Starts))"
+    }
+}
+# Value: protects=a restored service that did not start, right after an administrator ended the wait of a rollback whose msiexec had failed: the next run starts it again; fails_when=that run still waits for the next install; why_new=the two waits never met in one play; seam=the service and msiexec scripted; no_claim=why a real service does not start
+Check "the wait between two installs of a rollback does not delay a start" {
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:InstallCodes["1.2.3"] = 1603
+    $script:Starts = 0
+    function Wait-AgentService {
+        param([int]$Seconds, [long]$CrashesSince = 0)
+
+        return $script:Installed.Version -ne "1.2.3" -or ++$script:Starts -gt 1
+    }
+    Request-Version "1.2.5" "n1"
+    # The second failure is the first one with a wait.
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-True ([long](Get-Journal)["rollback_after"] -gt (Get-Epoch)) "no wait before the next install"
+    $script:InstallCodes.Remove("1.2.3")
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.3"
+    Assert-Equal "$($script:Installed.Version)|$($script:Starts)" "1.2.3|1" "installed, starts after the administrator's run"
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal $script:Starts 2 "starts after the next run"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+}
+# Value: protects=the release an administrator installs again while a rollback waits for the restored service: it stays; fails_when=the next run takes it for a rollback still to do; why_new=the rollback was closed at the first start; seam=the service and msiexec scripted; no_claim=an install by hand, scripted as the installed version
+Check "a release installed by hand after a rollback is not undone" {
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    function Wait-AgentService {
+        param([int]$Seconds, [long]$CrashesSince = 0)
+
+        return $script:Installed.Version -ne "1.2.3"
+    }
+    Request-Version "1.2.5" "n1"
+    Assert-Equal "$($script:Installed.Version)|$((Get-Journal)["rollback_starts"])" "1.2.3|1" "installed, starts after the rollback"
+    $script:Installed = @{ ProductCode = (Get-TestCode "1.2.5"); Version = "1.2.5" }
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal $script:Installed.Version "1.2.5" "installed after the next run"
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "installs"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
 }
 # Value: protects=a release no mirror serves backs off 5 min doubling to 6 h and is never held against the release; fails_when=the backoff does not double or cap, or the version enters the failed set; why_new=the no-mirror check asserts only the failure; seam=none; no_claim=real network timeouts (mirrors are local directories)
 Check "a download failure backs off, doubling, and is never held against the release" {
