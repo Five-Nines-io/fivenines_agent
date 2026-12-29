@@ -764,6 +764,14 @@ def test_addresses_that_are_not(host):
     assert target(entry(9100, host=host), ()) is not None
 
 
+def test_both_lists_of_the_contract():
+    lists = CONTRACT["config_contract"]
+    refused, taken = lists["addresses_refused"], lists["addresses_taken"]
+    assert refused and taken
+    assert [one for one in refused if reading.refusal(one) is None] == []
+    assert [one for one in taken if reading.refusal(one) is not None] == []
+
+
 LOGIN = {"username": "a", "password": "b"}
 
 

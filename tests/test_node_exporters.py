@@ -3,7 +3,7 @@ replayed, whose turn it is, and what leaves.
 
 tests/fixtures/node_exporter_contract_payload.json is the server's
 spec/fixtures/node_exporter_contract_payload.json, byte for byte, from
-fivenines_server 46c30ed524: a change goes there first, then is copied here."""
+fivenines_server c515447f5e: a change goes there first, then is copied here."""
 
 import copy
 import gzip
