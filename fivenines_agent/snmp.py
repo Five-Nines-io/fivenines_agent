@@ -237,6 +237,8 @@ _QUOTED_VALUE = re.compile(r'(?:[A-Za-z][A-Za-z0-9-]*: )?"(.*)', re.DOTALL)
 _NUMERIC_VARBIND = re.compile(r"\.[0-9]+(?:\.[0-9]+)* = ")
 # A quote no backslash escapes.
 _UNESCAPED_QUOTE = re.compile(r'(?:^|[^\\])(?:\\\\)*"')
+# What net-snmp escapes in a quoted string.
+_ESCAPED = re.compile(r'\\(["\\])')
 # The error of a read past READS_MAX_BYTES.
 _OVER_BUDGET = "Output over the {} MB a device's reads may print per poll".format(
     READS_MAX_BYTES // 2**20
@@ -338,8 +340,31 @@ def _read_summary(read):
     )
 
 
-def _parse_snmp_line(line):
-    """Parse one line of SNMP CLI output.
+def _bare_quotes(text):
+    """A string value as the template reads send it: without the quotes at
+    its ends, net-snmp's escapes kept."""
+    return text.strip('"')
+
+
+def _device_text(text):
+    """A string value as the device holds it, for the poll: net-snmp's one
+    pair of quotes off, its \\" and \\\\ undone (#363). A string printed with
+    a DISPLAY-HINT carries neither: its quotes and backslashes are its own,
+    unless it is quoted from end to end, which reads as net-snmp's pair."""
+    if not text.startswith('"'):
+        return text
+    text = text[1:]
+    closing = _UNESCAPED_QUOTE.search(text)
+    if closing:
+        if closing.end() < len(text):
+            return '"' + text
+        text = text[:-1]
+    # No closing quote: the first line of a string with a newline.
+    return _ESCAPED.sub(r"\1", text)
+
+
+def _parse_snmp_line(line, clean=_bare_quotes):
+    """Parse one line of SNMP CLI output, `clean` applied to a string value.
 
     Handles formats like:
       .1.3.6.1.2.1.1.5.0 = STRING: "EPSONCD1062"
@@ -391,7 +416,7 @@ def _parse_snmp_line(line):
     type_str, sep, val = value_part.partition(": ")
     if not sep:
         if not value_part.endswith(":"):
-            return (oid_str, value_part.strip('"'))
+            return (oid_str, clean(value_part))
         type_str, val = value_part[:-1], ""
 
     # Opaque-wrapped numbers: "Opaque: Float: 0.080000" (UCD-SNMP-MIB's
@@ -419,7 +444,7 @@ def _parse_snmp_line(line):
                 val = val[val.index("(") + 1 : val.index(")")]
         return (oid_str, val)
 
-    return (oid_str, val.strip().strip('"'))
+    return (oid_str, clean(val.strip()))
 
 
 def _is_ipv6(value):
@@ -807,18 +832,22 @@ def _varbinds(stdout):
     return varbinds, grouper.ambiguous
 
 
-def _poll_varbinds(stdout):
-    """The device poll's output, one line per varbind: a Hex-STRING net-snmp
-    broke is whole, and a string's lines after its first are no varbinds of
-    their own (#362). The poll keeps the DISPLAY-HINTs (the reads turn them
-    off with -Ih), so where a line inside a string reads as a varbind the
-    string may be a hinted one that opens a quote it never closes (an
-    ifAlias `"uplink`) and the varbinds after it real: the output is then
-    read line by line, which loses none of them."""
+def _poll_answers(stdout):
+    """The device poll's output, parsed varbind by varbind (_parse_snmp_line,
+    a string as the device holds it): a Hex-STRING net-snmp broke is whole,
+    and a string's lines after its first are no varbinds of their own
+    (#362). The poll keeps the DISPLAY-HINTs (the reads turn them off with
+    -Ih), so where a line inside a string reads as a varbind the string may
+    be a hinted one that opens a quote it never closes (an ifAlias
+    `"uplink`) and the varbinds after it real: the output is then read line
+    by line, which loses none of them."""
     varbinds, ambiguous = _varbinds(stdout)
     if ambiguous:
-        return stdout.splitlines()
-    return [varbind.splitlines()[0] for varbind in varbinds]
+        lines = stdout.splitlines()
+    else:
+        lines = [varbind.splitlines()[0] for varbind in varbinds]
+    parsed = (_parse_snmp_line(line, _device_text) for line in lines)
+    return [answer for answer in parsed if answer]
 
 
 def _index_key(index):
@@ -1872,7 +1901,7 @@ class SNMPCollector:
             for entry in polled:
                 entries_by_oid.setdefault(entry["oid"].lstrip("."), []).append(entry)
 
-            answers = [p for p in map(_parse_snmp_line, _poll_varbinds(stdout)) if p]
+            answers = _poll_answers(stdout)
             answered = {}
             for oid, _ in answers:
                 answered[oid] = answered.get(oid, 0) + 1
@@ -1929,13 +1958,11 @@ class SNMPCollector:
 
         system = {}
         object_ids = []
-        for line in _poll_varbinds(stdout):
-            parsed = _parse_snmp_line(line)
-            if parsed and parsed[0] == OID_SYS_OBJECT_ID:
-                object_ids.append(parsed[1])
-            if not parsed or parsed[1] is None:
+        for oid, val in _poll_answers(stdout):
+            if oid == OID_SYS_OBJECT_ID:
+                object_ids.append(val)
+            if val is None:
                 continue
-            oid, val = parsed
             if oid == OID_SYS_NAME:
                 system["sys_name"] = val
             elif oid == OID_SYS_DESCR:
@@ -2037,11 +2064,7 @@ class SNMPCollector:
             bool: True if HC counters are supported (no noSuch seen).
         """
         hc_supported = True
-        for line in _poll_varbinds(stdout):
-            parsed = _parse_snmp_line(line)
-            if not parsed:
-                continue
-            oid, val = parsed
+        for oid, val in _poll_answers(stdout):
             if val is None:
                 hc_supported = False
                 continue

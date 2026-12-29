@@ -975,7 +975,8 @@ class TestPollSystem:
 
 # ================================================================
 # net-snmp 5.9.3's own answers to the poll's commands (-On -Oe -OU), read
-# from an snmpd given these values, on a host without MIBs
+# from an snmpd given these values: on a host without MIBs, then on one that
+# loads a MIB giving sysName, sysDescr and ifAlias their DISPLAY-HINT
 # ================================================================
 
 RECORDED_SYSTEM = """\
@@ -986,6 +987,34 @@ RECORDED_SYSTEM = """\
 31 20 64 75 20 33 20 6D 61 72 73 2C 20 73 C3 A9 
 72 69 65 20 41 
 .1.3.6.1.2.1.1.5.0 = STRING: "say \\"hi\\""
+"""
+RECORDED_ALIASES = """\
+.1.3.6.1.2.1.31.1.1.1.18.1 = STRING: "\\"DMZ\\" uplink"
+.1.3.6.1.2.1.31.1.1.1.18.2 = STRING: "uplink to \\"core\\""
+.1.3.6.1.2.1.31.1.1.1.18.3 = STRING: "C:\\\\lab\\\\"
+.1.3.6.1.2.1.31.1.1.1.18.4 = ""
+.1.3.6.1.2.1.31.1.1.1.18.5 = STRING: "plain"
+.1.3.6.1.2.1.31.1.1.1.18.6 = STRING: "first
+x = 1
+last"
+.1.3.6.1.2.1.31.1.1.1.18.7 = STRING: "\\"quoted\\""
+.1.3.6.1.2.1.31.1.1.1.18.8 = STRING: "\\"open"
+"""
+RECORDED_HINTED_SYSTEM = """\
+.1.3.6.1.2.1.1.1.0 = STRING: Switch \u00e9tage 2, armoire du fond, port de service, version 12.4.1 du 3 mars, s\u00e9rie A
+.1.3.6.1.2.1.1.5.0 = STRING: say "hi"
+"""
+RECORDED_HINTED_ALIASES = """\
+.1.3.6.1.2.1.31.1.1.1.18.1 = STRING: "DMZ" uplink
+.1.3.6.1.2.1.31.1.1.1.18.2 = STRING: uplink to "core"
+.1.3.6.1.2.1.31.1.1.1.18.3 = STRING: C:\\lab\\
+.1.3.6.1.2.1.31.1.1.1.18.4 = STRING: 
+.1.3.6.1.2.1.31.1.1.1.18.5 = STRING: plain
+.1.3.6.1.2.1.31.1.1.1.18.6 = STRING: first
+x = 1
+last
+.1.3.6.1.2.1.31.1.1.1.18.7 = STRING: "quoted"
+.1.3.6.1.2.1.31.1.1.1.18.8 = STRING: "open
 """
 
 
@@ -1031,6 +1060,32 @@ class TestWholeVarbinds:
             ".1.3.6.1.2.1.31.1.1.1.18.3 = STRING: edge\n"
         )
         assert _aliases_of(output) == {1: "uplink", 2: "core", 3: "edge"}
+
+    def test_a_string_is_sent_as_the_device_holds_it(self):
+        """One pair of quotes is net-snmp's, the others are the string's,
+        and its escapes are undone (#363)."""
+        assert _system_of(RECORDED_SYSTEM)["sys_name"] == 'say "hi"'
+        assert _aliases_of(RECORDED_ALIASES) == {
+            1: '"DMZ" uplink',
+            2: 'uplink to "core"',
+            3: "C:\\lab\\",
+            4: "",
+            5: "plain",
+            6: "first",
+            7: '"quoted"',
+            8: '"open',
+        }
+
+    def test_a_hinted_string_reads_the_same(self):
+        """Printed without quotes nor escapes of net-snmp's. Two cannot be
+        told from a quoted one, and lose the quotes at their ends."""
+        system = _system_of(RECORDED_HINTED_SYSTEM)
+        assert system["sys_name"] == 'say "hi"'
+        assert system["sys_descr"].endswith("s\u00e9rie A")
+        plain = _aliases_of(RECORDED_ALIASES)
+        assert _aliases_of(RECORDED_HINTED_ALIASES) == {
+            **plain, 7: "quoted", 8: "open",
+        }
 
     def test_a_custom_string_is_whole(self):
         output = (
