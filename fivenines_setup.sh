@@ -3040,6 +3040,82 @@ setup_systemd() {
   print_success "Systemd service installed and started successfully"
 }
 
+# UNRAID keeps the agent on its flash drive, a vfat with no owners. The new
+# tree is unpacked beside the installed one, in $2/.fivenines-new, and checked
+# there: a tarball ($1) that does not unpack, or that the drive has no room for
+# beside it, leaves the installed agent ($2/$3) as it is. Sets
+# UNRAID_STAGE_ERROR when it fails.
+stage_unraid_tree() {
+  sut_new="${2:?}/.fivenines-new"
+  # Left by a run that was cut; between swap_unraid_tree's two renames,
+  # .fivenines-old holds the only tree, which goes back first.
+  rm -rf -- "$sut_new"
+  if [ -e "$2/$3" ]; then
+    rm -rf -- "$2/.fivenines-old"
+  elif [ -e "$2/.fivenines-old" ] && ! mv -- "$2/.fivenines-old" "$2/$3"; then
+    UNRAID_STAGE_ERROR="Could not rename $2/.fivenines-old, the agent an interrupted install left, to $2/$3."
+    return 1
+  fi
+  # In KB: what the tarball holds, and a cluster of the drive for each entry
+  # (32 KB when stat does not say). A size that cannot be read stops nothing:
+  # unpacking says it then.
+  sut_cluster=$(stat -f -c %S "$2" 2> /dev/null)
+  case "$sut_cluster" in
+    "" | *[!0-9]*) sut_cluster=32768 ;;
+  esac
+  sut_need=$((($(gzip -dc "$1" 2> /dev/null | wc -c) + $(tar -tzf "$1" 2> /dev/null | wc -l) * sut_cluster) / 1024))
+  sut_free=$(df -Pk "$2" 2> /dev/null | awk 'NR == 2 { print $4 }')
+  case "$sut_free" in
+    "" | *[!0-9]*) ;;
+    *)
+      if [ "$sut_free" -lt "$sut_need" ]; then
+        UNRAID_STAGE_ERROR="Not enough room on the flash drive: the new agent needs $((sut_need / 1024 + 1)) MB in $2 beside the installed one, and $((sut_free / 1024)) MB are free."
+        return 1
+      fi
+      ;;
+  esac
+  if ! mkdir -- "$sut_new" || ! tar -xzf "$1" -C "$sut_new"; then
+    rm -rf -- "$sut_new"
+    UNRAID_STAGE_ERROR="Failed to extract agent."
+    return 1
+  fi
+  if [ ! -f "$sut_new/$3/$3" ]; then
+    rm -rf -- "$sut_new"
+    UNRAID_STAGE_ERROR="Agent executable not found in the tarball."
+    return 1
+  fi
+}
+
+# The tree stage_unraid_tree unpacked in $1/.fivenines-new takes the place of
+# $1/$2. No signal cuts it between the two renames. When it fails (1), the
+# installed tree is back in its place, or still in $1/.fivenines-old when that
+# rename failed too: UNRAID_STAGE_ERROR says which.
+swap_unraid_tree() {
+  sut_old="${1:?}/.fivenines-old"
+  UNRAID_STAGE_ERROR="Could not put the new agent in place in $1: any installed one was left there."
+  rm -rf -- "$sut_old"
+  if [ -e "$sut_old" ]; then
+    return 1
+  fi
+  trap '' INT TERM HUP
+  sut_rc=0
+  if [ -e "$1/$2" ] && ! mv -- "$1/$2" "$sut_old"; then
+    sut_rc=1
+  elif ! mv -- "$1/.fivenines-new/$2" "$1/$2"; then
+    sut_rc=1
+    if [ -e "$sut_old" ] && ! mv -- "$sut_old" "$1/$2"; then
+      UNRAID_STAGE_ERROR="Could not put the new agent in place in $1, nor the installed one back: it is in $sut_old. Run the install again."
+    fi
+  fi
+  trap - INT TERM HUP
+  rm -rf -- "$1/.fivenines-new"
+  if [ "$sut_rc" = "0" ]; then
+    rm -rf -- "$sut_old"
+    UNRAID_STAGE_ERROR=""
+  fi
+  return "$sut_rc"
+}
+
 setup_unraid() {
   print_warning "Starting fivenines agent..."
 
@@ -3049,12 +3125,15 @@ setup_unraid() {
     "/boot/config/custom/fivenines_agent/fivenines_boot" 755 \
     || exit_with_contact "Failed to install a verified fivenines_script.sh"
 
-  bash /boot/config/custom/fivenines_agent/fivenines_boot
+  bash /boot/config/custom/fivenines_agent/fivenines_boot \
+    || exit_with_contact "The boot script did not start the agent (see its message above)."
 
   sleep 3
 
-  if pgrep -f "fivenines_agent" > /dev/null; then
-    print_success "Fivenines agent is running (PID: $(pgrep -f "fivenines_agent"))"
+  # By its binary: the boot script's own path names fivenines_agent, and that
+  # script stays for ten minutes (its copy back to flash).
+  if pgrep -f "fivenines-agent-linux" > /dev/null; then
+    print_success "Fivenines agent is running (PID: $(pgrep -f "fivenines-agent-linux"))"
     if ! grep -q "fivenines_boot" /boot/config/go; then
       print_success "Adding fivenines agent to go startup"
       echo "# Start fivenines agent on boot" >> /boot/config/go
@@ -3132,7 +3211,7 @@ STATE_FILE_MAX=16777216
 # every other file. The agent directories (fivenines-agent-*, the update's
 # .old backup among them, and the user updater's releases/ and updater/:
 # its state belongs to the installation and never moves) and the agent's
-# temporary files (sudo_refusals.*, and .update_request, .progress, .acked,
+# temporary files (sudo_refusals. and 8 hexadecimal digits, and .update_request, .progress, .acked,
 # .TOKEN, .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and
 # mkstemp's 8 characters) are found by name. ci/build-scripts.sh keeps both lines equal to
 # fivenines_uninstall_user.sh's, which also removes .env and .env.system: a
@@ -4040,7 +4119,7 @@ remove_user_installation() {
     for name in $4; do
       rm -f -- "${2:?}/${name:?}" || rc=1
     done
-    for name in "$2"/sudo_refusals.* "$2"/.update_request.fivenines-tmp.???????? \
+    for name in "$2"/sudo_refusals.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] "$2"/.update_request.fivenines-tmp.???????? \
       "$2"/.progress.fivenines-tmp.???????? "$2"/.acked.fivenines-tmp.???????? \
       "$2"/.TOKEN.fivenines-tmp.???????? "$2"/.MACHINE_ID.fivenines-tmp.???????? \
       "$2"/.last_capture_id.fivenines-tmp.????????; do
@@ -4449,6 +4528,16 @@ if [ "$FROM_USER" = "1" ] && [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
   fi
 fi
 
+# UNRAID: the new tree unpacked and checked before anything of the installed
+# agent changes, its token and its server included.
+if [ "$SYSTEM_TYPE" = "unraid" ]; then
+  print_warning "Extracting agent to $INSTALL_DIR..."
+  UNRAID_STAGE_ERROR=""
+  if ! stage_unraid_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME"; then
+    exit_with_contact "$UNRAID_STAGE_ERROR Any installed agent was left as it is."
+  fi
+fi
+
 # Before the token: an agent that restarted between the two would send it to
 # the server it reported to until now.
 if [ -n "$SERVER_URL" ]; then
@@ -4473,21 +4562,10 @@ else
 fi
 
 if [ "$SYSTEM_TYPE" = "unraid" ]; then
-  # Remove old installation if it exists
-  if [ -d "$AGENT_DIR" ]; then
-    print_warning "Removing previous installation..."
-    rm -rf "$AGENT_DIR"
-  fi
-
-  # Extract the tarball
-  print_warning "Extracting agent to $INSTALL_DIR..."
-  tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || exit_with_contact "Failed to extract agent"
+  # The tree unpacked above (stage_unraid_tree) replaces the installed one.
+  swap_unraid_tree "$INSTALL_DIR" "$BINARY_NAME" \
+    || exit_with_contact "$UNRAID_STAGE_ERROR"
   rm -f "$TARBALL_PATH"
-
-  # Verify extraction was successful
-  if [ ! -f "$AGENT_EXECUTABLE" ]; then
-    exit_with_contact "Agent executable not found after extraction at $AGENT_EXECUTABLE"
-  fi
 
   # For UNRAID, create a symlink in /usr/local/bin for easy access
   chmod -R 755 "$AGENT_DIR"

@@ -114,7 +114,9 @@ download_file() {
     if command -v wget > /dev/null 2>&1; then
         wget -q -T 10 "$url" -O "$output"
     elif command -v curl > /dev/null 2>&1; then
-        curl -sL --connect-timeout 10 "$url" -o "$output"
+        # -f: an error page (404, 503) is a failure, never the file, so the other
+        # mirror is asked. A transfer that stalls for 30 seconds ends too.
+        curl -fsSL --connect-timeout 10 --speed-limit 1 --speed-time 30 "$url" -o "$output"
     else
         return 1
     fi
@@ -1161,7 +1163,7 @@ EOF
 )
 
     cat > "$INSTALL_DIR/stop.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Stop the Fivenines agent: every process running this installation's agent.
 $control_find
 rm -f $control_dir/agent.pid
@@ -1175,7 +1177,7 @@ EOF
     print_success "Created stop.sh"
 
     cat > "$INSTALL_DIR/status.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Check Fivenines agent status
 $control_find
 if [ -n "\$PIDS" ]; then
@@ -1192,7 +1194,7 @@ EOF
     print_success "Created status.sh"
 
     cat > "$INSTALL_DIR/logs.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # View Fivenines agent logs
 tail -f $control_log
 EOF
@@ -1200,7 +1202,7 @@ EOF
     print_success "Created logs.sh"
 
     cat > "$INSTALL_DIR/refresh.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Refresh agent capabilities (after permission changes)
 $control_find
 if [ -n "\$PIDS" ] && kill -HUP \$PIDS 2>/dev/null; then
@@ -1418,7 +1420,7 @@ write_start_script() {
     wss_tmp="$INSTALL_DIR/start.sh.fivenines-new"
     rm -f "$wss_tmp"
     cat > "$wss_tmp" << WSS_EOF
-#!/bin/bash
+#!/bin/sh
 # Start the Fivenines agent: the release $INSTALL_DIR/current points at.
 export CONFIG_DIR="$CONFIG_DIR"
 cd "$INSTALL_DIR"
@@ -1788,6 +1790,11 @@ else
 if [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
     exit_with_error "$INSTALL_DIR/current is not a link: remove it and re-run. Nothing was changed and the agent is still running."
 fi
+# What current runs now, for a new agent that does not start.
+PREVIOUS_CURRENT=""
+if [ -x "$INSTALL_DIR/current" ]; then
+    PREVIOUS_CURRENT=$(readlink "$INSTALL_DIR/current") || PREVIOUS_CURRENT=""
+fi
 
 # start.sh, with the signals this window ignores put back (the agent never
 # inherits them ignored), in a session of its own where setsid exists: a
@@ -1816,9 +1823,26 @@ fallback_failed() {
     exit_with_error "$1"
 }
 
-# The previous tree moved aside back in place and started, when the new one
+# Is the agent just started up, as the check $1 sees it, within 10 seconds (a
+# slow disk), and still up 10 seconds later?
+stays_up() {
+    su_waited=0
+    until "$1" || [ "$su_waited" -ge 10 ]; do
+        sleep 1
+        su_waited=$((su_waited + 1))
+    done
+    "$1" && sleep 10 && "$1"
+}
+
+# Any agent of the installation: the previous one may be from before current.
+any_agent_runs() {
+    [ -n "$(installation_agents "$INSTALL_DIR")" ]
+}
+
+# The previous tree moved aside back in place, and the previous agent (what
+# current names, when no tree was moved) started, when the new one
 # cannot run (a tarball that does not unpack, holds no agent, or whose
-# binary cannot be made executable).
+# binary cannot be made executable or does not stay up).
 put_back_previous() {
     if [ -d "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
         rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
@@ -1836,12 +1860,16 @@ put_back_previous() {
         if [ -n "$pbp_aside" ]; then
             print_warning "The partial tree that could not be removed is in $pbp_aside: remove it."
         fi
-        if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ -f "$INSTALL_DIR/start.sh" ]; then
-            start_installation || true
-        fi
+    fi
+    if [ "${FIVENINES_TEST_MODE:-}" = "1" ]; then
+        exit_with_error "$1"
+    fi
+    start_installation || true
+    if stays_up any_agent_runs; then
         exit_with_error "$1: the previous agent was put back."
     fi
-    fallback_failed "$1"
+    exit_with_error "$1, and the previous agent does not run either: no agent runs. Its log is $INSTALL_DIR/agent.log; to start it, type:
+  '$INSTALL_DIR/start.sh'"
 }
 
 # From the stop until start.sh ran again, INT/TERM/HUP/PIPE are ignored and
@@ -1894,27 +1922,45 @@ chmod +x "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
 point_current "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
     || fallback_failed "Could not point $INSTALL_DIR/current at the new agent."
 write_start_script || fallback_failed "Could not rewrite $INSTALL_DIR/start.sh."
-record_release_version "$INSTALL_DIR/release_version" \
-    || print_warning "Could not record the installed release in $INSTALL_DIR/release_version."
-print_success "Updated agent binary"
 
-# Remove backup
-rm -rf "$INSTALL_DIR/${BINARY_NAME}.old" 2>/dev/null || true
-
-# Start the agent (skip in test mode)
+# Start the agent (skip in test mode). When it does not run, the previous one
+# goes back, with what current ran, and the update fails.
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   echo "Starting agent..."
   start_installation
+  if ! stays_up agent_started; then
+    stop_installation_agents
+    # current named another place (a release the updater installed): the
+    # rejected tree goes first, since on a full disk the link needs the room
+    # it frees.
+    if [ -n "$PREVIOUS_CURRENT" ] && [ "$PREVIOUS_CURRENT" != "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" ]; then
+      rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
+      point_current "$PREVIOUS_CURRENT" \
+        || exit_with_error "The new agent did not start (its log: $INSTALL_DIR/agent.log), and $INSTALL_DIR/current could not be pointed back at the previous one: no agent runs. Make room on the disk, then type:
+  ln -sfn '$PREVIOUS_CURRENT' '$INSTALL_DIR/current' && '$INSTALL_DIR/start.sh'"
+    fi
+    put_back_previous "The new agent did not start (its log: $INSTALL_DIR/agent.log)"
+  fi
 else
   print_warning "Skipping agent start (test mode)"
 fi
+record_release_version "$INSTALL_DIR/release_version" \
+    || print_warning "Could not record the installed release in $INSTALL_DIR/release_version."
+print_success "Updated agent binary"
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  print_success "Agent is running"
+fi
+
+# Remove backup
+rm -rf "$INSTALL_DIR/${BINARY_NAME}.old" 2>/dev/null || true
 set -e
 trap - INT TERM HUP PIPE
 fi
 
-# By the PID start.sh recorded, and the binary it runs: a pgrep of the
+# The agent the updater started (one installed here was looked at above). By
+# the PID start.sh recorded, and the binary it runs: a pgrep of the
 # installation's path also counted any user's process started under it.
-if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ "$UPDATER_RC" -eq 0 ]; then
   sleep 2
   if agent_started; then
       print_success "Agent is running"

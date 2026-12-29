@@ -16,7 +16,7 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # $HOME/.config), which rm -rf took with them (#313). The agent directories
 # (fivenines-agent-*, the update's .old backup among them, and the user
 # updater's releases/ and updater/) and the agent's temporary files
-# (sudo_refusals.*, and .update_request, .progress, .acked, .TOKEN,
+# (sudo_refusals. and 8 hexadecimal digits, and .update_request, .progress, .acked, .TOKEN,
 # .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and mkstemp's 8
 # characters) are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
@@ -357,7 +357,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     kia_round=$((kia_round + 1))
   done
 fi
-for name in "$CONFIG_DIR"/sudo_refusals.* "$CONFIG_DIR"/.update_request.fivenines-tmp.???????? \
+for name in "$CONFIG_DIR"/sudo_refusals.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] "$CONFIG_DIR"/.update_request.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.progress.fivenines-tmp.???????? "$CONFIG_DIR"/.acked.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.TOKEN.fivenines-tmp.???????? "$CONFIG_DIR"/.MACHINE_ID.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.last_capture_id.fivenines-tmp.????????; do

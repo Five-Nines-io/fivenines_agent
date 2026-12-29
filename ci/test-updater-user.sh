@@ -655,9 +655,19 @@ check "stop.sh stopped the agent, not the updater" "[ -z \"\$(agent_pids)\" ] &&
 wait "$BG"
 cp "$SBX/bg.log" "$SBX/last.log"
 check "the agent gone: rolled back as a crash loop, one agent on 1.44.5" "live_is 1.44.5 && [ \"\$(status_of last_version)\" = 1.45.5 ] && [ \"\$(status_of last_reason)\" = crash_loop ]"
-sh "$INST/stop.sh" > /dev/null 2>&1
-sh "$INST/start.sh" > /dev/null 2>&1
-check "stop.sh and start.sh still drive the agent" "live_is 1.44.5"
+# Run directly, as cron's @reboot line and the user do: no bash on Alpine.
+before=$(agent_pids)
+"$INST/stop.sh" > /dev/null 2>&1
+direct_rc=$?
+bg_i=0
+while [ "$bg_i" -lt 20 ] && [ -n "$(agent_pids)" ]; do
+    sleep 0.5
+    bg_i=$((bg_i + 1))
+done
+check "stop.sh, run by its own first line, stopped the agent" "[ -n '$before' ] && [ $direct_rc -eq 0 ] && [ -z \"\$(agent_pids)\" ]"
+"$INST/start.sh" > /dev/null 2>&1
+direct_rc=$?
+check "start.sh, run by its own first line, started another" "[ $direct_rc -eq 0 ] && live_is 1.44.5 && [ \"\$(agent_pids)\" != '$before' ]"
 
 echo "=== a user who restarts the agent while a release is judged (#517) ==="
 # Three processes of the release, each restarted once the updater saw its
