@@ -15,6 +15,7 @@ needs:
   hours to fire -- on the watchdog-bounded collection loop that is a
   fleet-restart DoS, not a slow read.
 
+``get_capped_body`` makes the request too, for the local status pages.
 ``iter_capped_body`` is the same read for a caller that parses the body as it
 comes (``exposition.iter_samples``) instead of holding it.
 
@@ -25,6 +26,8 @@ contract. ``read_capped_body`` closes the response on every path; the caller of
 """
 
 import time
+
+import requests
 
 # Matches the chunk size the pre-existing readers use (_RECV_CHUNK_BYTES in
 # inference_metrics.py / haproxy.py).
@@ -51,6 +54,14 @@ def iter_capped_body(response, max_bytes, timeout_s):
     handling. The caller closes the response: a generator nobody started, or
     one left half-way, would not.
     """
+    if isinstance(response, requests.Response):
+        # iter_content waits for a whole chunk, or for the end of the body,
+        # however slowly it comes: read1 gives what has arrived. A gzip body
+        # still gives nothing before its first text (some 50 bytes in).
+        raw = response.raw
+        raw.stream = lambda amt, decode_content: iter(
+            lambda: raw.read1(amt, decode_content) or b"", b""
+        )
     deadline = time.monotonic() + timeout_s
     size = 0
     for chunk in response.iter_content(chunk_size=_RECV_CHUNK_BYTES):
@@ -80,3 +91,18 @@ def read_capped_body(response, max_bytes, timeout_s):
     finally:
         response.close()
     return bytes(body)
+
+
+def get_capped_body(url, max_bytes, timeout_s):
+    """GET *url*: (response, body bytes), or (response, None) when the status
+    is not 200, whose body is not read. The response is closed.
+
+    For a status page read without a session (nginx, Apache, Caddy). Redirects
+    are followed, as these pages always were: requests reads a redirect's own
+    body itself, outside both bounds.
+    """
+    response = requests.get(url, timeout=timeout_s, stream=True)
+    if response.status_code != 200:
+        response.close()
+        return response, None
+    return response, read_capped_body(response, max_bytes, timeout_s)

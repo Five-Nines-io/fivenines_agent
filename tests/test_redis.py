@@ -482,3 +482,31 @@ def test_each_recv_waits_only_what_is_left_of_the_deadline():
     mock_log.assert_called_once_with(
         "Redis INFO read exceeded deadline; discarded", "error"
     )
+
+
+@pytest.mark.parametrize("password", [None, "s3cr3t"], ids=["no password", "password"])
+def test_a_connection_left_open_after_quit_is_read_without_waiting(password):
+    """Once every command sent is answered the read is over: a server that
+    does not close after QUIT (#448) costs no wait and loses no figure. A
+    reply that comes in pieces is still read to its last byte."""
+    prefix = b"+OK\r\n" if password else b""
+    reply = _info_reply(b"# Clients\r\nconnected_clients:7\r\n", prefix=prefix)
+    sock = MagicMock()
+    # The recv after the last piece would wait for the deadline.
+    sock.recv.side_effect = [reply[:-3], reply[-3:], TimeoutError("timed out")]
+    with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
+        out = redis.redis_metrics(port=6379, password=password)
+    assert out == {"connected_clients": 7.0}
+    assert sock.recv.call_count == 2
+    sock.close.assert_called_once()
+
+
+def test_a_text_in_place_of_the_answer_to_quit_is_no_end():
+    """One reply more than the commands sent is no Redis, also when the last
+    one comes by itself."""
+    info = b"$13\r\nrole:master\r\n\r\n"
+    clients = b"$21\r\nconnected_clients:7\r\n\r\n"
+    sock = MagicMock()
+    sock.recv.side_effect = [info + clients, b"+OK\r\n", b""]
+    with patch("fivenines_agent.redis.socket.create_connection", return_value=sock):
+        assert redis.redis_metrics(port=6379) is None

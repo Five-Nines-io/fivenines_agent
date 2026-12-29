@@ -322,9 +322,50 @@ Check "the state directory is removed without following a link in it, and only w
     Assert-True (Test-Path -LiteralPath (Join-Path $outside "keep.txt")) "what the junction named"
 }
 
+# --- The installed product. -------------------------------------------------
+
+# Value: protects=a host where a removal left its line in Apps & Features beside the agent's: it is still updated, and its status still written; fails_when=a line that Windows Installer does not know counts, or one is dropped although it cannot answer, or a lookup that fails stops the status; why_new=two lines of that name ended every run; seam=the registry's lines, Windows Installer's answer in the last three cases; no_claim=how such a line comes to stay
+Check "a product Windows Installer does not know is no second agent" {
+    $list = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    $codes = "{11111111-2222-3333-4444-555555555551}", "{11111111-2222-3333-4444-555555555552}"
+    Assert-True (-not (Test-ProductInstalled $codes[0])) "Windows Installer knows a product nobody installed"
+    try {
+        foreach ($i in 0, 1) {
+            New-Item -Path "$list\$($codes[$i])" -Force | Out-Null
+            New-ItemProperty -LiteralPath "$list\$($codes[$i])" -Name DisplayName -Value "Fivenines Monitoring Agent" | Out-Null
+            New-ItemProperty -LiteralPath "$list\$($codes[$i])" -Name DisplayVersion -Value "1.2.$i" | Out-Null
+        }
+        Assert-True ($null -eq (Get-InstalledAgent)) "a line nobody installed read as the agent"
+        function Test-ProductInstalled { param([string]$ProductCode) return $ProductCode -eq $codes[1] }
+        Assert-Equal (Get-InstalledAgent).Version "1.2.1" "the agent beside what a removal left"
+        Remove-Item -LiteralPath "$list\$($codes[1])" -Recurse -Force
+        Assert-True ($null -eq (Get-InstalledAgent)) "what a removal left, alone, read as the agent"
+        New-Item -Path "$list\$($codes[1])" -Force | Out-Null
+        New-ItemProperty -LiteralPath "$list\$($codes[1])" -Name DisplayName -Value "Fivenines Monitoring Agent" | Out-Null
+        New-ItemProperty -LiteralPath "$list\$($codes[1])" -Name DisplayVersion -Value "1.2.1" | Out-Null
+        function Test-ProductInstalled { param([string]$ProductCode) return $true }
+        $message = ""
+        try { Get-InstalledAgent | Out-Null } catch { $message = "$_" }
+        Assert-True ($message -like "more than one*") "two agents did not end in an error: '$message'"
+        # A question that fails says nothing against the only line.
+        Remove-Item -LiteralPath "$list\$($codes[1])" -Recurse -Force
+        Assert-Equal (Get-InstalledAgent).Version "1.2.0" "the only line, Windows Installer not answering"
+        New-Item -Path "$list\$($codes[1])" -Force | Out-Null
+        New-ItemProperty -LiteralPath "$list\$($codes[1])" -Name DisplayName -Value "Fivenines Monitoring Agent" | Out-Null
+        New-ItemProperty -LiteralPath "$list\$($codes[1])" -Name DisplayVersion -Value "1.2.1" | Out-Null
+        Remove-StateFile "status"
+        Write-UpdaterStatus
+        $status = ConvertFrom-KeyValue (Read-StateText "status")
+        Assert-Equal "$($status["updater"])|$($status["updater_version"])" "windows|" "the status without a version"
+    } finally {
+        foreach ($code in $codes) { Remove-Item -LiteralPath "$list\$code" -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 # --- The veto and the status file. ------------------------------------------
 
 $script:Installed = @{ ProductCode = "{11111111-1111-1111-1111-111111111123}"; Version = "1.2.3" }
+$script:RealInstalledAgent = ${function:Get-InstalledAgent}
 function Get-InstalledAgent {
     if (-not $script:Installed) { return $null }
     return @{ ProductCode = $script:Installed.ProductCode; Version = $script:Installed.Version }
@@ -1105,13 +1146,15 @@ function Invoke-AgentInstall {
     elseif ($script:RemovedOnFailure) { $script:Installed = $null }
     return $code
 }
+# Whether a new release's service runs; the one of the release a rollback
+# restores does.
 $script:ServiceRuns = $true
 $script:ServiceWaitSince = 0
 function Wait-AgentService {
     param([int]$Seconds, [long]$CrashesSince = 0)
 
     if ($CrashesSince) { $script:ServiceWaitSince = $CrashesSince }
-    return $script:ServiceRuns
+    return $script:ServiceRuns -or $script:Installed.Version -eq "1.2.3"
 }
 $script:ServiceCrashes = 0
 function Get-ServiceCrashCount { param([long]$Since) return $script:ServiceCrashes }
@@ -1325,7 +1368,7 @@ Check "a restart of the machine opens the health window again" {
     Assert-Equal ($script:Looks -join ",") "0 0 boot-1,1000 1000 boot-1,0 0 boot-2,1000 1000 boot-2,2000 2000 boot-2,0 0 boot-3" "seconds since the window opened, there and in the journal, and its boot"
     Assert-Equal ($script:Installs -join ",") "1.2.4" "installs"
 }
-# Value: protects=a release is judged on a machine that restarts again and again before its health window ends: three restarts open the window again, the next ones let it run out; fails_when=every restart opens it again (a release that never reports stays for as long as the machine keeps restarting); why_new=the check above restarts twice only; seam=clock, boot, service, health
+# Value: protects=a sound release on a machine that restarts more than three times while it is judged: from the fourth restart on, its agent still gets the time to report; fails_when=the window that ran out while the machine was off is judged at the first look (the release is rolled back and held), or a restart leaves so much that a release that never reports is not judged on a machine that stays up; why_new=the fourth restart left what remained, often nothing; seam=clock, boot, service, health
 Check "three restarts at most open the health window again" {
     Reset-Machine
     function Get-Epoch { return $script:Now }
@@ -1344,8 +1387,75 @@ Check "three restarts at most open the health window again" {
         $script:Boot = "boot-$run"
         try { Invoke-UpdaterRun -Now $false -NowVersion "" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
     }
-    Assert-Equal ($script:Looks -join ",") "0,0,0,0,1000,2000" "seconds since the window opened, at each boot"
+    # The window is 300 seconds: from the fourth restart on, 200 are left.
+    Assert-Equal ($script:Looks -join ",") "0,0,0,0,100,100" "seconds since the window opened, at each boot"
+    $script:Looks.Clear()
+    # On the same boot nothing is given back, and what was left stays left.
+    foreach ($run in "boot-6", "boot-7") {
+        $script:Now += 50
+        $script:Boot = $run
+        try { Invoke-UpdaterRun -Now $false -NowVersion "" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
+    }
+    Assert-Equal ($script:Looks -join ",") "150,100" "seconds since the window opened, on the same boot, then on another"
+    # An hour, the longest window: two thirds may not hold two long intervals.
+    $script:Looks.Clear()
+    $journal = Get-Journal
+    $journal["window"] = "3600"
+    Save-Journal $journal
+    $script:Now += 5000
+    $script:Boot = "boot-8"
+    try { Invoke-UpdaterRun -Now $false -NowVersion "" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
+    Assert-Equal ($script:Looks -join ",") "0" "seconds since an hour's window opened"
     Assert-Equal ($script:Installs -join ",") "1.2.4" "installs"
+}
+# Value: protects=the end of a transaction on a machine that restarts again and again, sooner than the time each restart gives back: a release that never reports is rolled back; fails_when=every restart gives time again, so that no later release is ever installed there; why_new=the restarts were counted up to three; seam=clock, boot, service, health
+Check "a machine that never stays up judges the release in the end" {
+    Reset-Machine
+    function Get-Epoch { return $script:Now }
+    function Get-BootId { return $script:Boot }
+    $script:Looks = New-Object System.Collections.ArrayList
+    function Wait-AgentHealth {
+        param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local, [switch]$CountCrashes)
+
+        if ($Local) { return "healthy" }
+        # The machine stays up for 100 seconds, and the agent says nothing.
+        $over = $script:Now + 100 - [long]$Journal["window_from"]
+        [void]$script:Looks.Add([string]$over)
+        if ($over -ge [long]$Journal["window"]) { return "timeout" }
+        throw "cut"
+    }
+    try { Request-Version "1.2.4" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
+    foreach ($run in 2..20) {
+        if (-not (Get-Journal)) { break }
+        $script:Now += 120
+        $script:Boot = "boot-$run"
+        try { Invoke-UpdaterRun -Now $false -NowVersion "" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
+    }
+    # The window is 300 seconds. Three restarts open it whole, five leave 200.
+    Assert-Equal ($script:Looks -join ",") "100,100,100,100,200,200,200,200,200,320" "seconds of the window over at the end of each boot"
+    Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.3<" "installs"
+    Assert-Last "1.2.4" "rolled_back" "health_timeout"
+}
+# Value: protects=a host where an earlier removal left its line in Apps & Features, when an update removes the agent and then fails: the earlier release is put back; fails_when=the line left alone reads as another release somebody installed, and the rollback closes with no agent; why_new=two such lines stopped every update; seam=the registry's lines, Windows Installer's answer, msiexec scripted; no_claim=the real registry, which "a product Windows Installer does not know" reads
+Check "what a removal left does not stop a rollback" {
+    Reset-Machine
+    $left = Get-TestCode "1.2.2"
+    function Get-ItemProperty {
+        param($Path, $LiteralPath, $Name, $ErrorAction)
+
+        if ("$Path" -notlike "*\Uninstall\*") { return Microsoft.PowerShell.Management\Get-ItemProperty @PSBoundParameters }
+        $lines = @([pscustomobject]@{ PSChildName = $left; DisplayName = "Fivenines Monitoring Agent"; DisplayVersion = "1.2.2" })
+        if ($script:Installed) { $lines += [pscustomobject]@{ PSChildName = $script:Installed.ProductCode; DisplayName = "Fivenines Monitoring Agent"; DisplayVersion = $script:Installed.Version } }
+        return $lines
+    }
+    function Test-ProductInstalled { param([string]$ProductCode) return $ProductCode -ne $left }
+    function Get-InstalledAgent { return & $script:RealInstalledAgent }
+    $script:InstallCodes["1.2.4"] = 1603
+    $script:RemovedOnFailure = $true
+    Request-Version "1.2.4"
+    Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.3<" "installs"
+    Assert-Equal (Get-InstalledAgent).Version "1.2.3" "installed after the rollback"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
 }
 Check "a release the API refuses is rolled back to the kept MSI, then held" {
     Reset-Machine
@@ -1458,12 +1568,115 @@ Check "a rollback whose msiexec fails stays open, then is finished" {
     Request-Version "1.2.6"
     Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<,1.2.3<" "something new started under an open rollback"
     Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase after a second failure"
+    # The wait after a second failure is over.
+    $journal = Get-Journal
+    Assert-Equal $journal["rollback_failures"] "2" "failures counted"
+    $journal["rollback_after"] = [string](Get-Epoch)
+    Save-Journal $journal
     $script:InstallCodes.Remove("1.2.3")
     Request-Version "1.2.5" "n1"
     Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<,1.2.3<,1.2.3<" "installs once the rollback works"
     Assert-True ($null -eq (Get-Journal)) "the journal is still open"
     Assert-Equal $script:Installed.Version "1.2.3" "installed after the rollback"
     Assert-Equal (Get-FailedSet)["1.2.5"] "n1" "failed set"
+}
+# Value: protects=a host whose earlier package fails to install again: an installation every 5 minutes, for ever, becomes one an hour, and each of them is still tried; fails_when=the wait does not grow, passes an hour, counts a busy Windows Installer, holds an administrator's run, or survives a clock set back; why_new=the check above fails twice only; seam=the clock, msiexec's exit codes; no_claim=why a real msiexec fails
+Check "a rollback whose msiexec keeps failing is tried less and less often" {
+    Reset-Machine
+    function Get-Epoch { return $script:Now }
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:InstallCodes["1.2.3"] = 1603
+    Request-Version "1.2.5" "n1"
+    $began = $script:Now
+    $tries = @()
+    foreach ($run in 1..60) {
+        $script:Now += 300
+        $before = $script:Installs.Count
+        Invoke-UpdaterRun -Now $false -NowVersion ""
+        if ($script:Installs.Count -gt $before) { $tries += ($script:Now - $began) / 60 }
+    }
+    Assert-Equal ($tries -join ",") "5,15,35,75,135,195,255" "minutes at which the rollback was tried again"
+    Assert-Equal (Get-Journal)["phase"] "rolling_back" "journal phase"
+    # The clock set back a day: no wait of a day.
+    $script:Now -= 86400
+    $before = $script:Installs.Count
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal $script:Installs.Count ($before + 1) "installs once the clock was set back"
+    # An administrator's run does not wait, and a busy Windows Installer is no failure.
+    $script:InstallCodes["1.2.3"] = 1618
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.6"
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.6"
+    Assert-Equal $script:Installs.Count ($before + 3) "installs of an administrator's runs"
+    Assert-Equal (Get-Journal)["rollback_failures"] "9" "failures counted"
+    $script:InstallCodes.Remove("1.2.3")
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.3"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+    Assert-Equal $script:Installed.Version "1.2.3" "installed after the rollback"
+}
+# Value: protects=a host whose restored agent does not start at once after a rollback: the next runs start it again, three in all; fails_when=the rollback is closed at the first start that fails, or is never closed (no update would start any more); why_new=the service always ran after a rollback; seam=the service scripted; no_claim=why a real service does not start
+Check "a restored service that does not start is started again by the next runs" {
+    foreach ($case in @(
+            @{ Starts = "nyy"; Looks = 2; Open = 1 },
+            @{ Starts = "nnnnn"; Looks = 3; Open = 2 })) {
+        Reset-Machine
+        $script:Verdicts["1.2.5"] = "answer"
+        $script:Looks = 0
+        function Wait-AgentService {
+            param([int]$Seconds, [long]$CrashesSince = 0)
+
+            if ($script:Installed.Version -ne "1.2.3") { return $true }
+            return $case.Starts[$script:Looks++] -eq "y"
+        }
+        Request-Version "1.2.5" "n1"
+        for ($run = 1; $run -le 4; $run++) {
+            Assert-Equal ($null -ne (Get-Journal)) ($run -le $case.Open) "the journal is open after run $run ($($case.Starts))"
+            if ($run -le $case.Open) { Assert-True (-not (Get-FailedSet).ContainsKey("1.2.5")) "closed in the failed set only" }
+            Request-Version "1.2.5" "n1"
+        }
+        Assert-Equal $script:Looks $case.Looks "starts ($($case.Starts))"
+        Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "installs ($($case.Starts))"
+        Assert-Last "1.2.5" "rolled_back" "api_error"
+        Assert-Equal (Get-FailedSet)["1.2.5"] "n1" "failed set ($($case.Starts))"
+    }
+}
+# Value: protects=a restored service that did not start, right after an administrator ended the wait of a rollback whose msiexec had failed: the next run starts it again; fails_when=that run still waits for the next install; why_new=the two waits never met in one play; seam=the service and msiexec scripted; no_claim=why a real service does not start
+Check "the wait between two installs of a rollback does not delay a start" {
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    $script:InstallCodes["1.2.3"] = 1603
+    $script:Starts = 0
+    function Wait-AgentService {
+        param([int]$Seconds, [long]$CrashesSince = 0)
+
+        return $script:Installed.Version -ne "1.2.3" -or ++$script:Starts -gt 1
+    }
+    Request-Version "1.2.5" "n1"
+    # The second failure is the first one with a wait.
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-True ([long](Get-Journal)["rollback_after"] -gt (Get-Epoch)) "no wait before the next install"
+    $script:InstallCodes.Remove("1.2.3")
+    Invoke-UpdaterRun -Now $true -NowVersion "1.2.3"
+    Assert-Equal "$($script:Installed.Version)|$($script:Starts)" "1.2.3|1" "installed, starts after the administrator's run"
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal $script:Starts 2 "starts after the next run"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
+}
+# Value: protects=the release an administrator installs again while a rollback waits for the restored service: it stays; fails_when=the next run takes it for a rollback still to do; why_new=the rollback was closed at the first start; seam=the service and msiexec scripted; no_claim=an install by hand, scripted as the installed version
+Check "a release installed by hand after a rollback is not undone" {
+    Reset-Machine
+    $script:Verdicts["1.2.5"] = "answer"
+    function Wait-AgentService {
+        param([int]$Seconds, [long]$CrashesSince = 0)
+
+        return $script:Installed.Version -ne "1.2.3"
+    }
+    Request-Version "1.2.5" "n1"
+    Assert-Equal "$($script:Installed.Version)|$((Get-Journal)["rollback_starts"])" "1.2.3|1" "installed, starts after the rollback"
+    $script:Installed = @{ ProductCode = (Get-TestCode "1.2.5"); Version = "1.2.5" }
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal $script:Installed.Version "1.2.5" "installed after the next run"
+    Assert-Equal ($script:Installs -join ",") "1.2.5,1.2.3<" "installs"
+    Assert-True ($null -eq (Get-Journal)) "the journal is still open"
 }
 # Value: protects=a release no mirror serves backs off 5 min doubling to 6 h and is never held against the release; fails_when=the backoff does not double or cap, or the version enters the failed set; why_new=the no-mirror check asserts only the failure; seam=none; no_claim=real network timeouts (mirrors are local directories)
 Check "a download failure backs off, doubling, and is never held against the release" {

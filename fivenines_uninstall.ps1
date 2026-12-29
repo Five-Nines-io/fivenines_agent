@@ -1,8 +1,10 @@
 # Fivenines Monitoring Agent - Windows uninstall bootstrap
 #
-# Removes the agent cleanly: uninstalls the MSI, deletes the local
-# fivenines-agent service account, and cleans up the config + logs dir.
-# Parallels fivenines_uninstall.sh for Linux.
+# Removes the agent: uninstalls the MSI and deletes the local fivenines-agent
+# service account. The configuration directory stays, with its logs
+# (%ProgramData%\fivenines_agent: the agent's TOKEN and MACHINE_ID): to remove
+# it too, run
+#   cmd /c "cd /d %ProgramData% && rmdir /s /q fivenines_agent"
 #
 # Usage (run as Administrator):
 #   .\fivenines_uninstall.ps1                 # full cleanup
@@ -14,7 +16,7 @@
 #   1. Verifies it's running elevated.
 #   2. Finds the installed product via the ARP registry.
 #   3. Runs msiexec /x to uninstall (which also unregisters the service and
-#      removes %ProgramFiles%\fivenines-agent + the config + log dirs).
+#      removes %ProgramFiles%\fivenines-agent).
 #   4. Unless -KeepAccount, removes the local fivenines-agent user.
 #   5. Removes the SeServiceLogonRight grant for that SID (it lingers in the
 #      LSA after the user is deleted - removed by SID through the LSA policy API)
@@ -43,6 +45,35 @@ param(
 # a file cut short runs nothing. Its last line closes it.
 . {
 $ErrorActionPreference = "Stop"
+
+# The 64-bit Windows PowerShell 5.1, reached from a 32-bit process too, whose
+# System32 is SysWOW64. Kept identical in fivenines_setup.ps1 and
+# fivenines_uninstall.ps1.
+function Get-WindowsPowerShell {
+    $system = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { "Sysnative" } else { "System32" }
+    return "$env:SystemRoot\$system\WindowsPowerShell\v1.0\powershell.exe"
+}
+
+# A 32-bit PowerShell is shown neither the installed product nor the agent's
+# registry keys, and PowerShell 7 has no Get-WmiObject, which takes back the
+# account's read access to WMI: the whole uninstall runs in the 64-bit Windows
+# PowerShell 5.1 instead.
+if ($PSVersionTable.PSEdition -eq "Core" -or ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess)) {
+    $powershell = Get-WindowsPowerShell
+    if (-not $PSCommandPath -or -not (Test-Path -LiteralPath $powershell -PathType Leaf)) {
+        Write-Error "Run this script, saved as a file, from the 64-bit Windows PowerShell. Nothing was changed." -ErrorAction Continue
+        exit 1
+    }
+    $arguments = @()
+    if ($KeepAccount) { $arguments += "-KeepAccount" }
+    if ($LogFile) { $arguments += "-LogFile", $LogFile }
+    # Continue: under "Stop" a line on its error output could end this script.
+    $ErrorActionPreference = "Continue"
+    # 1 stays when that PowerShell cannot be started.
+    $global:LASTEXITCODE = 1
+    & $powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @arguments
+    exit $LASTEXITCODE
+}
 
 # A new directory for the downloaded MSI, its extracted copy and the install
 # log, always under %SystemRoot%\Temp, whatever the session. No user may
@@ -166,6 +197,38 @@ function Remove-WorkDirectory {
     if ($left.Count -eq 0) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# The installed product as Apps & Features lists it (ProductCode, DisplayName,
+# DisplayVersion, InstallSource), or $null. Read in the 64-bit registry: the
+# MSI is a 64-bit one, and a 32-bit PowerShell is shown another list, without
+# it. Kept identical in the three bootstraps.
+function Get-InstalledProduct {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $list = $machine.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
+        if (-not $list) { return $null }
+        foreach ($name in $list.GetSubKeyNames()) {
+            try { $entry = $list.OpenSubKey($name) } catch { $script:productUnread = $true; continue }
+            if (-not $entry) { continue }
+            try {
+                $displayName = [string]$entry.GetValue("DisplayName")
+                if ($displayName -notmatch "Fivenines Monitoring Agent") { continue }
+                return [pscustomobject]@{
+                    ProductCode    = $name
+                    DisplayName    = $displayName
+                    DisplayVersion = [string]$entry.GetValue("DisplayVersion")
+                    InstallSource  = [string]$entry.GetValue("InstallSource")
+                }
+            } finally {
+                $entry.Dispose()
+            }
+        }
+        return $null
+    } finally {
+        $machine.Dispose()
+    }
+}
+
 # Removes the work directories earlier runs of these scripts left, so a
 # scheduled run does not leave one MSI copy per run: only those the key
 # records, never a directory found by its name. Any local user can create a
@@ -187,13 +250,10 @@ function Remove-WorkDirectory {
 # product's recorded install source, from which Windows Installer reads the
 # MSI to repair it (its cached copy keeps no embedded cabinet).
 function Remove-EarlierWorkDirectories {
-    param([string]$Keep, [int]$MinAgeMinutes = 60)
+    param([string]$Keep, [int]$MinAgeMinutes = 60, [string]$Key = (Get-WorkDirectoryKey))
 
-    $key = Get-WorkDirectoryKey
     $keepPaths = @($Keep.TrimEnd('\'))
-    $product = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-        Select-Object -First 1
+    $product = Get-InstalledProduct
     if ($product -and $product.InstallSource) { $keepPaths += ([string]$product.InstallSource).TrimEnd('\') }
     $cutoff = (Get-Date).ToUniversalTime().AddMinutes(-$MinAgeMinutes)
     $parent = Join-Path $env:SystemRoot "Temp"
@@ -236,17 +296,21 @@ function Remove-EarlierWorkDirectories {
 # the key once it records none. A failed run exits before and keeps its own,
 # for the log.
 function Remove-AllWorkDirectories {
-    Remove-EarlierWorkDirectories -Keep $WorkDir -MinAgeMinutes 0
     Remove-WorkDirectory $WorkDir
-    $key = Get-WorkDirectoryKey
-    if (-not (Test-Path -LiteralPath $WorkDir)) {
-        Remove-ItemProperty -LiteralPath $key -Name (Split-Path -Leaf $WorkDir) -ErrorAction SilentlyContinue
-    }
-    if ((Get-Item -LiteralPath $key).ValueCount -eq 0) {
-        Remove-Item -LiteralPath $key -ErrorAction SilentlyContinue
-        $vendor = Get-Item -LiteralPath (Split-Path -Parent $key) -ErrorAction SilentlyContinue
-        if ($vendor -and $vendor.SubKeyCount -eq 0 -and $vendor.ValueCount -eq 0) {
-            Remove-Item -LiteralPath $vendor.PSPath -ErrorAction SilentlyContinue
+    # The second one is where a setup or an update run from a 32-bit
+    # PowerShell recorded its own.
+    foreach ($key in (Get-WorkDirectoryKey), "HKLM:\SOFTWARE\WOW6432Node\Five-Nines.io\fivenines-bootstrap") {
+        if (-not (Test-Path -LiteralPath $key)) { continue }
+        Remove-EarlierWorkDirectories -Keep $WorkDir -MinAgeMinutes 0 -Key $key
+        if (-not (Test-Path -LiteralPath $WorkDir)) {
+            Remove-ItemProperty -LiteralPath $key -Name (Split-Path -Leaf $WorkDir) -ErrorAction SilentlyContinue
+        }
+        if ((Get-Item -LiteralPath $key).ValueCount -eq 0) {
+            Remove-Item -LiteralPath $key -ErrorAction SilentlyContinue
+            $vendor = Get-Item -LiteralPath (Split-Path -Parent $key) -ErrorAction SilentlyContinue
+            if ($vendor -and $vendor.SubKeyCount -eq 0 -and $vendor.ValueCount -eq 0) {
+                Remove-Item -LiteralPath $vendor.PSPath -ErrorAction SilentlyContinue
+            }
         }
     }
 }
@@ -300,18 +364,17 @@ if (-not (Test-IsAdmin)) {
     exit 1
 }
 
-# Find the installed product. Same lookup as fivenines_update.ps1.
-$installed = Get-ItemProperty `
-    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" `
-    -ErrorAction SilentlyContinue |
-    Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-    Select-Object -First 1
+$installed = Get-InstalledProduct
+if (-not $installed -and $script:productUnread -and (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue)) {
+    Write-Error "The fivenines-agent service is there, but not every installed program could be read in the registry. Nothing was changed." -ErrorAction Continue
+    exit 1
+}
 
 $restartPending = $false
 if (-not $installed) {
     Write-Host "Fivenines agent is not installed. Nothing to uninstall."
 } else {
-    $productCode = $installed.PSChildName
+    $productCode = $installed.ProductCode
     Write-Host ("Uninstalling {0} ({1})..." -f $installed.DisplayName, $productCode)
     $exitCode = Invoke-Msiexec -Arguments @("/x", $productCode, "/l*v", "`"$LogFile`"")
     if ($exitCode -eq 3010) {

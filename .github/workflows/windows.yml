@@ -973,11 +973,11 @@ jobs:
           $raised = $null
           try { Read-AgentTokenFile -Directory $junction -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
           if ($raised -notmatch "is a junction or a symbolic link") { throw "TOKEN was read through a junction: $raised" }
-          # Value: protects=the TOKEN value the update hands to msiexec; fails_when=the size cap, the BOM strip or the directory check is removed; why_new=the cases above cover links only; seam=none; no_claim=a TOKEN whose final path is not its own (a race)
+          # Value: protects=the TOKEN value the update hands to msiexec; fails_when=the size cap or the directory check is removed, or a byte order mark is not seen (the MSI cannot read that file); why_new=the cases above cover links only; seam=none; no_claim=a TOKEN whose final path is not its own (a race)
           $readToken = Join-Path $readDir "TOKEN"
           Remove-Item -LiteralPath $readToken -Force
           [System.IO.File]::WriteAllText($readToken, "with-a-bom", (New-Object System.Text.UTF8Encoding($true)))
-          if ((Read-AgentTokenFile -Directory $readDir -WorkDir $work) -cne "with-a-bom") { throw "a TOKEN written with a BOM was not read without it" }
+          if ((Read-AgentTokenFile -Directory $readDir -WorkDir $work) -cne ([char]0xFEFF + "with-a-bom")) { throw "the BOM of a TOKEN was not read" }
           [System.IO.File]::WriteAllText($readToken, ("x" * 5000))
           $raised = $null
           try { Read-AgentTokenFile -Directory $readDir -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
@@ -988,6 +988,30 @@ jobs:
           try { Read-AgentTokenFile -Directory $readDir -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
           if ($raised -notmatch "is not a file") { throw "a directory named TOKEN was read: $raised" }
           Write-Host "The update bootstrap reads TOKEN only from a plain file with one name."
+
+          # Value: protects=what stands beside the folder the README tells an administrator to delete after an uninstall, and what a link in that folder names; fails_when=the command is cut at the blank of a folder's name, or does not run, in cmd, Windows PowerShell or PowerShell 7; why_new=nothing ran it; seam=ProgramData names a folder of the job's; no_claim=what an uninstall leaves
+          $line = @(Get-Content README.md | Where-Object { $_ -match '^cmd .*%ProgramData%.*rmdir' })
+          if ($line.Count -ne 1) { throw "$($line.Count) such commands in README.md" }
+          $programData = $env:ProgramData
+          $env:ProgramData = Join-Path $env:RUNNER_TEMP "Acme Data"
+          $beside = Join-Path $env:RUNNER_TEMP "Acme"
+          $agent = Join-Path $env:ProgramData "fivenines_agent"
+          $kept = Join-Path $env:ProgramData "other\kept.txt"
+          $file = Join-Path $env:RUNNER_TEMP "readme-removal"
+          Set-Content -LiteralPath "$file.ps1", "$file.cmd" -Encoding ASCII -Value $line[0]
+          try {
+            New-Item -ItemType Directory -Force -Path $beside, (Split-Path -Parent $kept) | Out-Null
+            Set-Content -LiteralPath $kept -Value "kept"
+            foreach ($shell in "powershell.exe", "pwsh.exe", "cmd.exe") {
+              New-Item -ItemType Directory -Path (Join-Path $agent "logs") | Out-Null
+              New-Link "/J" (Join-Path $agent "link") (Split-Path -Parent $kept)
+              if ($shell -eq "cmd.exe") { & cmd.exe /d /c "$file.cmd" } else { & $shell -NoProfile -ExecutionPolicy Bypass -File "$file.ps1" }
+              if (Test-Path -LiteralPath $agent) { throw "$shell did not remove the folder" }
+              if (-not (Test-Path -LiteralPath $beside) -or -not (Test-Path -LiteralPath $kept)) { throw "$shell removed something else" }
+            }
+          } finally {
+            $env:ProgramData = $programData
+          }
 
       # The bootstraps' work directory: under %SystemRoot%\Temp, owned by
       # Administrators, protected from inheritance, writable by SYSTEM and
@@ -1103,7 +1127,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $src = Get-Content fivenines_setup.ps1 -Raw
-          foreach ($fn in 'Get-WorkDirectoryKey', 'New-PrivateWorkDirectory', 'Remove-WorkDirectory', 'Remove-EarlierWorkDirectories') {
+          foreach ($fn in 'Get-WorkDirectoryKey', 'Get-InstalledProduct', 'New-PrivateWorkDirectory', 'Remove-WorkDirectory', 'Remove-EarlierWorkDirectories') {
             $m = [regex]::Match($src, "(?ms)^function $fn \{.*?^\}")
             if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
             Invoke-Expression $m.Value
@@ -1197,7 +1221,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $src = Get-Content fivenines_setup.ps1 -Raw
-          foreach ($fn in 'Get-WorkDirectoryKey', 'New-PrivateWorkDirectory', 'Remove-WorkDirectory', 'Remove-EarlierWorkDirectories') {
+          foreach ($fn in 'Get-WorkDirectoryKey', 'Get-InstalledProduct', 'New-PrivateWorkDirectory', 'Remove-WorkDirectory', 'Remove-EarlierWorkDirectories') {
             $m = [regex]::Match($src, "(?ms)^function $fn \{.*?^\}")
             if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
             Invoke-Expression $m.Value
@@ -1216,6 +1240,13 @@ jobs:
             New-ItemProperty -LiteralPath $entry -Name InstallSource -Value ($source.ToUpper() + "\") -PropertyType String | Out-Null
             Remove-EarlierWorkDirectories -Keep $current -MinAgeMinutes 0
             if (-not (Test-Path -LiteralPath $source)) { throw "the installed product's install source was removed" }
+            # The same product from a 32-bit PowerShell and from PowerShell 7.
+            $body = [regex]::Match($src, "(?ms)^function Get-InstalledProduct \{.*?^\}").Value + "`n(Get-InstalledProduct).ProductCode"
+            $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($body))
+            foreach ($shell in "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0\powershell.exe", "pwsh.exe") {
+              $seen = (& $shell -NoProfile -EncodedCommand $encoded | Out-String).Trim()
+              if ($seen -ne (Split-Path -Leaf $entry)) { throw "$shell finds the product '$seen'" }
+            }
             if ($null -eq (Get-Item -LiteralPath $key).GetValue((Split-Path -Leaf $source))) { throw "the install source's record was removed" }
 
             # Open the key to BUILTIN\Users, then let Get-WorkDirectoryKey repair it.
@@ -1254,7 +1285,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $src = Get-Content fivenines_setup.ps1 -Raw
-          foreach ($fn in 'Get-WorkDirectoryKey', 'New-PrivateWorkDirectory', 'Remove-WorkDirectory', 'Remove-EarlierWorkDirectories') {
+          foreach ($fn in 'Get-WorkDirectoryKey', 'Get-InstalledProduct', 'New-PrivateWorkDirectory', 'Remove-WorkDirectory', 'Remove-EarlierWorkDirectories') {
             $m = [regex]::Match($src, "(?ms)^function $fn \{.*?^\}")
             if (-not $m.Success) { throw "$fn not found in fivenines_setup.ps1" }
             Invoke-Expression $m.Value
@@ -1264,6 +1295,7 @@ jobs:
           Invoke-Expression $m.Value
           $vendor = "HKLM:\SOFTWARE\Five-Nines.io"
           $bootstrap = "$vendor\fivenines-bootstrap"
+          $bootstrap32 = "HKLM:\SOFTWARE\WOW6432Node\Five-Nines.io\fivenines-bootstrap"
           $sibling = "$vendor\fn-ci-sibling"
           # Content in the vendor key this step did not create (other than the
           # bootstrap key earlier steps use) means scenario (b) cannot expect it gone.
@@ -1289,6 +1321,12 @@ jobs:
             $young = New-PrivateWorkDirectory "fivenines-setup"
             $dirs += $young
             Set-Content -LiteralPath (Join-Path $young "fivenines-agent-windows-amd64.msi") -Value "x"
+            # One a setup run from a 32-bit PowerShell recorded.
+            $narrow = New-PrivateWorkDirectory "fivenines-setup"
+            $dirs += $narrow
+            New-Item -Path $bootstrap32 -Force | Out-Null
+            New-ItemProperty -LiteralPath $bootstrap32 -Name (Split-Path -Leaf $narrow) -Value ((Get-Item -LiteralPath $bootstrap).GetValue((Split-Path -Leaf $narrow))) | Out-Null
+            Remove-ItemProperty -LiteralPath $bootstrap -Name (Split-Path -Leaf $narrow)
             $busy = New-PrivateWorkDirectory "fivenines-update"
             $dirs += $busy
             $busyFile = Join-Path $busy "fivenines-update.log"
@@ -1305,6 +1343,7 @@ jobs:
             if (Test-Path -LiteralPath $WorkDir) { throw "the uninstall's work directory was kept" }
             if (Test-Recorded $WorkDir) { throw "the uninstall's record was kept" }
             if ((Test-Path -LiteralPath $young) -or (Test-Recorded $young)) { throw "a recent setup's directory or its record was kept" }
+            if ((Test-Path -LiteralPath $narrow) -or (Test-Path -LiteralPath $bootstrap32)) { throw "what a setup run from a 32-bit PowerShell recorded was kept" }
             if (-not (Test-Path -LiteralPath $busy) -or -not (Test-Recorded $busy)) { throw "a directory a file in use kept lost its record, or the bootstrap key went" }
             if (-not (Test-Path -LiteralPath $vendor)) { throw "$vendor was removed though it holds another subkey" }
             if (-not (Test-Path -LiteralPath $sibling)) { throw "$sibling was removed" }
@@ -1439,6 +1478,7 @@ jobs:
             @('Resolve-ServiceAccountSid', 'windows/installer/CreateServiceAccount.ps1', 'fivenines_update.ps1'),
             @('ConvertTo-MsiPasswordArgument', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-SecretArguments', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Remove-SecretsFile', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProductCode', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Get-MsiProperty', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Test-ServiceRunsAsAgentAccount', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
@@ -1467,6 +1507,9 @@ jobs:
             @('Get-WorkDirectoryKey', 'fivenines_setup.ps1', 'fivenines_uninstall.ps1'),
             @('Remove-WorkDirectory', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
             @('Remove-WorkDirectory', 'fivenines_setup.ps1', 'fivenines_uninstall.ps1'),
+            @('Get-InstalledProduct', 'fivenines_setup.ps1', 'fivenines_update.ps1'),
+            @('Get-InstalledProduct', 'fivenines_setup.ps1', 'fivenines_uninstall.ps1'),
+            @('Get-WindowsPowerShell', 'fivenines_setup.ps1', 'fivenines_uninstall.ps1'),
             @('Get-WinNTUser', 'windows/installer/CreateServiceAccount.ps1', 'fivenines_uninstall.ps1'),
             @('Get-WmiNamespaceSD', 'windows/installer/DelegateWmiStorageNamespace.ps1', 'fivenines_uninstall.ps1'),
             @('Set-WmiNamespaceSD', 'windows/installer/DelegateWmiStorageNamespace.ps1', 'fivenines_uninstall.ps1'),
@@ -3270,9 +3313,12 @@ jobs:
           if ($after.Description -ne $kept.Description) { throw "the reinstall retagged a member server's account: '$($after.Description)'" }
           if (-not $after.PasswordLastSet -or $after.PasswordLastSet -le $kept.PasswordLastSet) { throw "the password was not rotated" }
           Write-Host "Reinstalled over the kept account: rotated, same SID and tag, the agent runs."
-          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall-rotate.log" -Wait -PassThru
-          Write-Host "msiexec /x (uninstall-rotate.log) exit code: $($p.ExitCode)"
-          if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall-rotate.log) failed: $($p.ExitCode)" }
+          # From a 32-bit PowerShell, which is shown another registry.
+          & "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\fivenines_uninstall.ps1 -KeepAccount -LogFile uninstall-rotate.log
+          if ($LASTEXITCODE -notin 0, 3010) { throw "fivenines_uninstall.ps1 from a 32-bit PowerShell exited $LASTEXITCODE" }
+          if (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "fivenines_uninstall.ps1 from a 32-bit PowerShell left the agent installed" }
+          if (-not (Test-Path -LiteralPath uninstall-rotate.log)) { throw "its -LogFile was not passed on" }
+          if (-not (Get-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue)) { throw "its -KeepAccount was not passed on" }
 
           # 2. Orphaned grant, operator password.
           $orphan = $after.SID.Value
@@ -3303,12 +3349,12 @@ jobs:
           if ([System.IO.File]::ReadAllText((Join-Path $env:ProgramData "fivenines_agent\TOKEN")) -cne $token) { throw "TOKEN is not the one of the file" }
           if (-not [System.IO.File]::ReadAllText((Resolve-Path "secrets-file.log")).Contains("already exists; using provided password")) { throw "the account step did not take the file's password" }
           Assert-OnNoCommandLine "the install" $token, $password
-          $p = Start-Process msiexec -ArgumentList "/x fivenines-agent.msi /qn /norestart /l*v uninstall3.log" -Wait -PassThru
-          Write-Host "msiexec /x (uninstall3.log) exit code: $($p.ExitCode)"
-          if ($p.ExitCode -notin 0, 3010) { throw "msiexec /x (uninstall3.log) failed: $($p.ExitCode)" }
 
-          # 4. The uninstall script.
-          & .\fivenines_uninstall.ps1 -LogFile uninstall-script.log
+          # 4. The uninstall script, from PowerShell 7.
+          if ((Get-StorageAceSids) -notcontains $sid) { throw "expected a WMI grant for $sid before the uninstall" }
+          & pwsh.exe -NoProfile -File .\fivenines_uninstall.ps1 -LogFile uninstall3.log
+          if ($LASTEXITCODE -notin 0, 3010) { throw "fivenines_uninstall.ps1 from PowerShell 7 exited $LASTEXITCODE" }
+          if (Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "fivenines_uninstall.ps1 left the agent installed" }
           if (Get-LocalUser -Name "fivenines-agent" -ErrorAction SilentlyContinue) { throw "fivenines_uninstall.ps1 kept the account" }
           if ((Get-StorageAceSids) -contains $sid) { throw "fivenines_uninstall.ps1 left the WMI grant for $sid" }
           Write-Host "fivenines_uninstall.ps1 deleted the account and its WMI grant."
@@ -3642,35 +3688,39 @@ jobs:
 
             $since = Get-Date
             $tokenIdBefore = Get-TokenFileId
-            # One patch version above the branch's: see "Build MSI". From
-            # v1.22.1 by msiexec with a new token; from v1.24.7 through
-            # fivenines_update.ps1, which reads TOKEN back through handles
-            # and passes it on in a file, so the token must be the one
-            # installed and on no command line Windows recorded.
-            if ($old.Plain) {
-              $token = "ci-upgrade-$(Get-Random)"
-              Install-Msi fivenines-agent-next.msi "upgrade-$v.log" $token
-            } else {
-              $token = $oldToken
-              $next = (Resolve-Path fivenines-agent-next.msi).Path
-              # This build is in no signed SHA256SUMS: its digest is pinned.
-              $env:FIVENINES_AGENT_SHA256 = (Get-FileHash $next -Algorithm SHA256).Hash
-              . ./ci/windows-command-lines.ps1
-              $savedPreference = $ErrorActionPreference
-              $ErrorActionPreference = "Continue"
-              try {
-                $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\fivenines_update.ps1 -MsiUrl ([System.Uri]$next).AbsoluteUri `
-                  -MsiPath (Join-Path $env:RUNNER_TEMP "update-next.msi") -LogFile (Join-Path (Get-Location).Path "upgrade-$v.log") 2>&1 | Out-String
-                $code = $LASTEXITCODE
-              } finally {
-                $ErrorActionPreference = $savedPreference
-                Remove-Item Env:FIVENINES_AGENT_SHA256
-              }
-              Write-Host $out
-              if ($code -ne 0) { throw "fivenines_update.ps1 from v$v failed (exit $code)" }
-              Assert-OnNoCommandLine "the update from v$v" $token
-              if (Get-ChildItem -Path "$env:SystemRoot\Temp\fivenines-update-*\secrets") { throw "fivenines_update.ps1 left the file it handed msiexec" }
+            # One patch version above the branch's: see "Build MSI". Through
+            # fivenines_update.ps1, which leaves TOKEN to the MSI when it
+            # holds the token alone (from v1.24.7), and hands the token over
+            # in a file when it holds more, here a blank after it (from
+            # v1.22.1). Either way the token must be the one installed and on
+            # no command line Windows recorded.
+            $token = $oldToken
+            $tokenPath = Join-Path $cfg "TOKEN"
+            if ($old.Plain) { [System.IO.File]::WriteAllText($tokenPath, "$token `n") }
+            elseif ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "v$v's TOKEN does not hold its token alone" }
+            $next = (Resolve-Path fivenines-agent-next.msi).Path
+            # This build is in no signed SHA256SUMS: its digest is pinned.
+            $env:FIVENINES_AGENT_SHA256 = (Get-FileHash $next -Algorithm SHA256).Hash
+            # The second one from a 32-bit PowerShell, which is shown another
+            # registry.
+            $from = if ($old.Plain) { "System32" } else { "SysWOW64" }
+            . ./ci/windows-command-lines.ps1
+            $savedPreference = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+              $out = & "$env:SystemRoot\$from\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\fivenines_update.ps1 -MsiUrl ([System.Uri]$next).AbsoluteUri `
+                -MsiPath (Join-Path $env:RUNNER_TEMP "update-from-$v.msi") -LogFile (Join-Path (Get-Location).Path "upgrade-$v.log") 2>&1 | Out-String
+              $code = $LASTEXITCODE
+            } finally {
+              $ErrorActionPreference = $savedPreference
+              Remove-Item Env:FIVENINES_AGENT_SHA256
             }
+            Write-Host $out
+            if ($code -ne 0) { throw "fivenines_update.ps1 from v$v failed (exit $code)" }
+            Assert-OnNoCommandLine "the update from v$v" $token -Kept:(-not $old.Plain)
+            $done = if ($old.Plain) { "Wrote TOKEN in" } else { "Kept the TOKEN in" }
+            if (-not [System.IO.File]::ReadAllText((Resolve-Path "upgrade-$v.log")).Contains($done)) { throw "the log of the update from v$v does not say: $done" }
+            if (Get-ChildItem -Path "$env:SystemRoot\Temp\fivenines-update-*\secrets") { throw "fivenines_update.ps1 left the file it handed msiexec" }
             $products = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
                           Where-Object { $_.DisplayName -eq "Fivenines Monitoring Agent" })
             if ($products.Count -ne 1 -or $products[0].DisplayVersion -eq $v) {
@@ -3692,7 +3742,6 @@ jobs:
                 throw "after the upgrade from v$v, $d is not protected, granted and owned by SYSTEM or Administrators"
               }
             }
-            $tokenPath = Join-Path $cfg "TOKEN"
             if ([System.IO.File]::ReadAllText($tokenPath) -cne $token) { throw "the upgrade from v$v did not keep or write the token it was given" }
             if (-not (Get-Acl -LiteralPath $tokenPath).AreAccessRulesProtected) { throw "TOKEN inherits after the upgrade from v$v" }
             # A new file renamed over TOKEN, not the one the earlier release
@@ -4506,10 +4555,10 @@ jobs:
           $script = Join-Path $env:ProgramFiles "fivenines-agent\UpdateHelper.ps1"
           # Beside itself, so its owner and permissions stay the installer's.
           $aside = Join-Path $env:ProgramFiles "fivenines-agent\UpdateHelper.aside.ps1"
-          function Invoke-Block([string]$Option, [int]$Code, [string]$Expected) {
+          function Invoke-Block([string]$Option, [int]$Code, [string]$Expected, [string]$From = "System32") {
             # Its errors come on stderr, which 5.1 turns into error records.
             $ErrorActionPreference = "Continue"
-            $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $block $Option 2>&1
+            $output = & "$env:SystemRoot\$From\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $block $Option 2>&1
             $exit = $LASTEXITCODE
             $ErrorActionPreference = "Stop"
             $output | ForEach-Object { Write-Host $_ }
@@ -4520,6 +4569,8 @@ jobs:
           Move-Item -LiteralPath $script -Destination $aside
           try {
             Invoke-Block "-UpdateHelper" 1 "$script was not found"
+            # A 32-bit PowerShell looks at the same place.
+            Invoke-Block "-UpdateHelper" 1 "$script was not found" "SysWOW64"
             Invoke-Block "-NoUpdateHelper" 1 "\Fivenines\fivenines-agent-update-helper is still registered"
             Unregister-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -Confirm:$false
             Invoke-Block "-NoUpdateHelper" 0 "nothing to turn off"

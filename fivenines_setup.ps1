@@ -209,6 +209,38 @@ function Remove-WorkDirectory {
     if ($left.Count -eq 0) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# The installed product as Apps & Features lists it (ProductCode, DisplayName,
+# DisplayVersion, InstallSource), or $null. Read in the 64-bit registry: the
+# MSI is a 64-bit one, and a 32-bit PowerShell is shown another list, without
+# it. Kept identical in the three bootstraps.
+function Get-InstalledProduct {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $list = $machine.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
+        if (-not $list) { return $null }
+        foreach ($name in $list.GetSubKeyNames()) {
+            try { $entry = $list.OpenSubKey($name) } catch { $script:productUnread = $true; continue }
+            if (-not $entry) { continue }
+            try {
+                $displayName = [string]$entry.GetValue("DisplayName")
+                if ($displayName -notmatch "Fivenines Monitoring Agent") { continue }
+                return [pscustomobject]@{
+                    ProductCode    = $name
+                    DisplayName    = $displayName
+                    DisplayVersion = [string]$entry.GetValue("DisplayVersion")
+                    InstallSource  = [string]$entry.GetValue("InstallSource")
+                }
+            } finally {
+                $entry.Dispose()
+            }
+        }
+        return $null
+    } finally {
+        $machine.Dispose()
+    }
+}
+
 # Removes the work directories earlier runs of these scripts left, so a
 # scheduled run does not leave one MSI copy per run: only those the key
 # records, never a directory found by its name. Any local user can create a
@@ -230,13 +262,10 @@ function Remove-WorkDirectory {
 # product's recorded install source, from which Windows Installer reads the
 # MSI to repair it (its cached copy keeps no embedded cabinet).
 function Remove-EarlierWorkDirectories {
-    param([string]$Keep, [int]$MinAgeMinutes = 60)
+    param([string]$Keep, [int]$MinAgeMinutes = 60, [string]$Key = (Get-WorkDirectoryKey))
 
-    $key = Get-WorkDirectoryKey
     $keepPaths = @($Keep.TrimEnd('\'))
-    $product = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-        Select-Object -First 1
+    $product = Get-InstalledProduct
     if ($product -and $product.InstallSource) { $keepPaths += ([string]$product.InstallSource).TrimEnd('\') }
     $cutoff = (Get-Date).ToUniversalTime().AddMinutes(-$MinAgeMinutes)
     $parent = Join-Path $env:SystemRoot "Temp"
@@ -285,6 +314,14 @@ if (-not $LogFile) { $LogFile = Join-Path $WorkDir "fivenines-setup.log" }
 # directory instead, usually System32, where it found no MSI (or another
 # one), so the password went unapplied.
 $MsiPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MsiPath)
+
+# The 64-bit Windows PowerShell 5.1, reached from a 32-bit process too, whose
+# System32 is SysWOW64. Kept identical in fivenines_setup.ps1 and
+# fivenines_uninstall.ps1.
+function Get-WindowsPowerShell {
+    $system = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { "Sysnative" } else { "System32" }
+    return "$env:SystemRoot\$system\WindowsPowerShell\v1.0\powershell.exe"
+}
 
 function Test-IsAdmin {
     $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -423,15 +460,17 @@ function ConvertTo-MsiPasswordArgument {
 # SYSTEM and Administrators can read, which SECRETSFILE names (the token on its
 # first line, the password after it), so that neither is on a command line. Its
 # access control list is set in the call that creates it. An MSI from before
-# SECRETSFILE takes both as properties.
+# SECRETSFILE takes both as properties. One that is not given is not handed
+# over: an empty first line, or no property.
 function Get-SecretArguments {
     param([string]$MsiPath, [string]$Path, [string]$Token, [System.Security.SecureString]$Password)
 
     if ((Get-MsiProperty -MsiPath $MsiPath -Name "SECRETSPROPERTY") -cne "SECRETSFILE") {
-        "TOKEN=$Token"
+        if ($Token) { "TOKEN=$Token" }
         if ($Password) { ConvertTo-MsiPasswordArgument $Password }
         return
     }
+    if (-not $Token -and -not $Password) { return }
     $plain = if ($Password) { (New-Object System.Management.Automation.PSCredential("x", $Password)).GetNetworkCredential().Password } else { "" }
     $security = New-Object System.Security.AccessControl.FileSecurity
     $security.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
@@ -451,6 +490,26 @@ function Get-SecretArguments {
         $stream.Dispose()
     }
     "SECRETSFILE=`"$Path`""
+}
+
+# The file Get-SecretArguments wrote goes once msiexec has ended. Another
+# program (an antivirus) can hold it open for a moment: tried for some
+# seconds, then said, never left without a word.
+function Remove-SecretsFile {
+    param([string]$Path)
+
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        if ($attempt -gt 1) { Start-Sleep -Milliseconds 500 }
+        # Nothing here ends the script: what follows may have to start the
+        # agent again.
+        try {
+            Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $Path -ErrorAction Stop)) { return }
+        } catch {
+            continue
+        }
+    }
+    Write-Warning -WarningAction Continue ("{0}, which only SYSTEM and administrators can read, still holds what msiexec was handed (the token, the account's password): another program has it open. Delete it once that program is done." -f $Path)
 }
 
 
@@ -1040,9 +1099,7 @@ function Invoke-AccountPreflight {
     $account = "fivenines-agent"
     $installed = "none"
     if ($plain) {
-        $agent = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-            Select-Object -First 1
+        $agent = Get-InstalledProduct
         if ($agent) {
             # Unread, this could be the installed version, which msiexec
             # would report done without applying the password.
@@ -1056,7 +1113,7 @@ function Invoke-AccountPreflight {
             if (-not $productCode) {
                 throw ("Nothing was changed: could not read the MSI's ProductCode ({0}), so whether it is the version already installed, to which msiexec would not apply -ServiceAccountPassword, is not known." -f $why)
             }
-            $installed = if ($agent.PSChildName -eq $productCode) { "same" } else { "other" }
+            $installed = if ($agent.ProductCode -eq $productCode) { "same" } else { "other" }
         }
     }
     # $WorkDir is already unique: a short name keeps the extracted payload's
@@ -1396,9 +1453,7 @@ if (-not (Test-AgentToken $Token)) {
 }
 
 # An agent already installed: the MSI must not be older (Confirm-ReleaseMsi).
-$installedAgent = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-    Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-    Select-Object -First 1
+$installedAgent = Get-InstalledProduct
 $installedVersion = if ($installedAgent) { [string]$installedAgent.DisplayVersion } else { "" }
 
 # A server of your own. An installation keeps the server it was made for:
@@ -1480,7 +1535,7 @@ if ($ServerUrl -and (Get-MsiProperty -MsiPath $MsiPath -Name "SERVERPROPERTY") -
 }
 # Over the version already installed the MSI writes nothing: .env must name
 # the server already.
-if ($ServerUrl -and $installedAgent -and $installedAgent.PSChildName -eq (Get-MsiProductCode $MsiPath)) {
+if ($ServerUrl -and $installedAgent -and $installedAgent.ProductCode -eq (Get-MsiProductCode $MsiPath)) {
     $addressRefusal = Get-AddressRefusal $ServerUrl
     if ($addressRefusal) {
         Write-Error "$addressRefusal Nothing was changed." -ErrorAction Continue
@@ -1507,9 +1562,13 @@ try {
 # The local veto, written here too: a run over the version already installed
 # (or an MSI from before the updater) never reads AUTOUPDATE.
 if ($NoAutoUpdate) {
-    $vetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
-    if (-not (Test-Path -LiteralPath $vetoKey)) { New-Item -Path $vetoKey -Force | Out-Null }
-    New-ItemProperty -LiteralPath $vetoKey -Name "AutoUpdate" -Value 0 -PropertyType DWord -Force | Out-Null
+    # In the 64-bit registry, where the updater reads it.
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    $vetoKey = $machine.CreateSubKey("SOFTWARE\Five-Nines.io\fivenines-agent")
+    $vetoKey.SetValue("AutoUpdate", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+    $vetoKey.Dispose()
+    $machine.Dispose()
     Write-Host "Auto-update is off on this host (fivenines_updater.ps1 -Enable turns it on)."
 }
 
@@ -1540,7 +1599,7 @@ if (-not $applied) {
         $msiArgs += Get-SecretArguments -MsiPath $MsiPath -Path $secretsFile -Token $Token -Password $ServiceAccountPassword
         $exitCode = Invoke-Msiexec -Arguments $msiArgs
     } finally {
-        Remove-Item -LiteralPath $secretsFile -Force -ErrorAction SilentlyContinue
+        Remove-SecretsFile $secretsFile
     }
     if ($exitCode -eq 3010) {
         $restartPending = $true
@@ -1616,7 +1675,12 @@ if ($runFault) {
 # the in-place account step) never runs the MSI's helper actions: the
 # installed UpdateHelper.ps1 applies the choice then, as it would.
 $helperScript = $null
-$helperPath = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "fivenines-agent\UpdateHelper.ps1"
+# The 64-bit Program Files, where the MSI puts it, in a 32-bit PowerShell too.
+$machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+    [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+$programFiles = [string]$machine.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion").GetValue("ProgramFilesDir")
+$machine.Dispose()
+$helperPath = Join-Path $programFiles "fivenines-agent\UpdateHelper.ps1"
 try {
     if (Test-Path -LiteralPath $helperPath -PathType Leaf) {
         $helperScript = $helperPath
@@ -1660,14 +1724,18 @@ if ($NoUpdateHelper -and -not $helperScript) {
 }
 if (($UpdateHelper -or $NoUpdateHelper) -and $helperScript) {
     $mode = if ($UpdateHelper) { "-Enable" } else { "-Disable" }
-    $powershell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
-    & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $helperScript $mode
+    & (Get-WindowsPowerShell) -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $helperScript $mode
     if ($LASTEXITCODE -ne 0) {
         Write-Error "The Windows Update helper was not installed (see above)." -ErrorAction Continue
         exit 1
     }
 }
-$helperOn = "$((Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent" -Name UpdateHelper -ErrorAction SilentlyContinue).UpdateHelper)" -eq "1"
+$machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+    [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+$choices = $machine.OpenSubKey("SOFTWARE\Five-Nines.io\fivenines-agent")
+$helperOn = $choices -and "$($choices.GetValue('UpdateHelper'))" -eq "1"
+if ($choices) { $choices.Dispose() }
+$machine.Dispose()
 if (-not $helperOn -and $helperScript) {
     Write-Host ""
     Write-Host "Recommended: the Windows Update helper."
@@ -1678,7 +1746,7 @@ if (-not $helperOn -and $helperScript) {
     Write-Host "  the update service the host already uses), and writes what it finds to"
     Write-Host "  $env:ProgramData\fivenines_update_helper, which the agent reads."
     Write-Host "  It is not installed. To install it:"
-    Write-Host ("    & '{0}' -NoProfile -ExecutionPolicy Bypass -File '{1}' -Enable" -f (Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"), $helperScript)
+    Write-Host ("    & '{0}' -NoProfile -ExecutionPolicy Bypass -File '{1}' -Enable" -f (Get-WindowsPowerShell), $helperScript)
     Write-Host "  (or run this script again with -UpdateHelper). -Disable, or -NoUpdateHelper"
     Write-Host "  here, removes it."
 }
