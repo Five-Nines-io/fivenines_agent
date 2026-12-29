@@ -791,8 +791,8 @@ def test_lock_held_then_busy_for_another_process(tmp_path):
     while state == "busy" and time.monotonic() < deadline:
         time.sleep(0.1)
         state, fd = acquire_agent_lock(str(tmp_path))
+    assert state == "held"
     try:
-        assert state == "held"
         if sys.platform != "win32":
             assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o600
         # Not inherited by the agent's children.
