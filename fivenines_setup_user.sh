@@ -167,7 +167,9 @@ download_file() {
     if [ "$DOWNLOADER" = "wget" ]; then
         wget -q -T 10 "$url" -O "$output"
     else
-        curl -sL --connect-timeout 10 "$url" -o "$output"
+        # -f: an error page (404, 503) is a failure, never the file, so the other
+        # mirror is asked. A transfer that stalls for 30 seconds ends too.
+        curl -fsSL --connect-timeout 10 --speed-limit 1 --speed-time 30 "$url" -o "$output"
     fi
 }
 

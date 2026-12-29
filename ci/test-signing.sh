@@ -4566,6 +4566,56 @@ for _script in fivenines_setup.sh fivenines_update.sh fivenines_setup_user.sh fi
   check "$_script: before any manifest, R2 then GitHub" \
     "$(WGET_RC=1 fallback_after_manifest "$_script" "")" "1||https://r2.example/latest/fivenines-agent.service https://gh.example/download/fivenines-agent.service "
 done
+# The user scripts on a host with curl and no wget: curl as it behaves, an
+# error page written to the output with exit 0, unless -f is given.
+# Value: protects=a mirror that answers with an error page is passed over for the other one, on a host with curl alone;
+#   fails_when=download_file calls curl without -f (the page is then taken as the file, and the other mirror never asked);
+#   why_new=every other check downloads through wget or a function that ignores its options; seam=curl is a shell function, command hides wget;
+#   no_claim=the real curl, or a transfer that stalls
+curl_error_page() {
+  (
+    # shellcheck disable=SC2317,SC2329
+    command() { [ "$*" != "-v wget" ]; }
+    # shellcheck disable=SC2317,SC2329
+    curl() {
+      _fail="" _url="" _out=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -o) _out="$2"; shift ;;
+          --*) shift ;;
+          -*f*) _fail=1 ;;
+          https://*) _url="$1" ;;
+        esac
+        shift
+      done
+      case "$_url" in
+        https://r2.*)
+          [ -z "$_fail" ] || return 22
+          echo "404 page not found" > "$_out"
+          ;;
+        *) echo "the file" > "$_out" ;;
+      esac
+    }
+    # shellcheck disable=SC2317,SC2329
+    print_success() { :; }
+    # shellcheck disable=SC2317,SC2329
+    print_warning() { :; }
+    R2_BASE_URL="https://r2.example/latest"
+    GITHUB_RELEASES_URL="https://gh.example/download"
+    DOWNLOADER=curl
+    MANIFEST_SOURCE=""
+    sed -n '/^download_file()/,/^}/p;/^download_with_fallback()/,/^}/p' "$ROOT/$1" > "$WORK/dwf.sh"
+    # shellcheck source=/dev/null
+    . "$WORK/dwf.sh"
+    rc=0
+    download_with_fallback "agent.tar.gz" "$WORK/dl.out" || rc=$?
+    printf '%s|%s|%s' "$rc" "$DOWNLOAD_SOURCE" "$(cat "$WORK/dl.out")"
+  )
+}
+for _script in fivenines_setup_user.sh fivenines_update_user.sh; do
+  check "$_script: with curl alone, a mirror's error page is not the file, and GitHub is asked" \
+    "$(curl_error_page "$_script")" "0|github|the file"
+done
 # The run's manifest and versions are never taken from the environment.
 for _script in fivenines_setup.sh fivenines_update.sh fivenines_setup_user.sh fivenines_update_user.sh; do
   for _var in RELEASE_MANIFEST RELEASE_VERSION MANIFEST_SOURCE AGENT_RELEASE_VERSION; do
