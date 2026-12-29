@@ -460,15 +460,17 @@ function ConvertTo-MsiPasswordArgument {
 # SYSTEM and Administrators can read, which SECRETSFILE names (the token on its
 # first line, the password after it), so that neither is on a command line. Its
 # access control list is set in the call that creates it. An MSI from before
-# SECRETSFILE takes both as properties.
+# SECRETSFILE takes both as properties. One that is not given is not handed
+# over: an empty first line, or no property.
 function Get-SecretArguments {
     param([string]$MsiPath, [string]$Path, [string]$Token, [System.Security.SecureString]$Password)
 
     if ((Get-MsiProperty -MsiPath $MsiPath -Name "SECRETSPROPERTY") -cne "SECRETSFILE") {
-        "TOKEN=$Token"
+        if ($Token) { "TOKEN=$Token" }
         if ($Password) { ConvertTo-MsiPasswordArgument $Password }
         return
     }
+    if (-not $Token -and -not $Password) { return }
     $plain = if ($Password) { (New-Object System.Management.Automation.PSCredential("x", $Password)).GetNetworkCredential().Password } else { "" }
     $security = New-Object System.Security.AccessControl.FileSecurity
     $security.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")

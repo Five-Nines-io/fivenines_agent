@@ -973,11 +973,11 @@ jobs:
           $raised = $null
           try { Read-AgentTokenFile -Directory $junction -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
           if ($raised -notmatch "is a junction or a symbolic link") { throw "TOKEN was read through a junction: $raised" }
-          # Value: protects=the TOKEN value the update hands to msiexec; fails_when=the size cap, the BOM strip or the directory check is removed; why_new=the cases above cover links only; seam=none; no_claim=a TOKEN whose final path is not its own (a race)
+          # Value: protects=the TOKEN value the update hands to msiexec; fails_when=the size cap or the directory check is removed, or a byte order mark is not seen (the MSI cannot read that file); why_new=the cases above cover links only; seam=none; no_claim=a TOKEN whose final path is not its own (a race)
           $readToken = Join-Path $readDir "TOKEN"
           Remove-Item -LiteralPath $readToken -Force
           [System.IO.File]::WriteAllText($readToken, "with-a-bom", (New-Object System.Text.UTF8Encoding($true)))
-          if ((Read-AgentTokenFile -Directory $readDir -WorkDir $work) -cne "with-a-bom") { throw "a TOKEN written with a BOM was not read without it" }
+          if ((Read-AgentTokenFile -Directory $readDir -WorkDir $work) -cne ([char]0xFEFF + "with-a-bom")) { throw "the BOM of a TOKEN was not read" }
           [System.IO.File]::WriteAllText($readToken, ("x" * 5000))
           $raised = $null
           try { Read-AgentTokenFile -Directory $readDir -WorkDir $work | Out-Null } catch { $raised = $_.Exception.GetBaseException().Message }
@@ -3691,6 +3691,8 @@ jobs:
               Write-Host $out
               if ($code -ne 0) { throw "fivenines_update.ps1 from v$v failed (exit $code)" }
               Assert-OnNoCommandLine "the update from v$v" $token
+              # The TOKEN the agent had by then, not the one the script read.
+              if (-not [System.IO.File]::ReadAllText((Resolve-Path "upgrade-$v.log")).Contains("Kept the TOKEN in")) { throw "the update from v$v handed its token to an MSI that keeps the installed one" }
               if (Get-ChildItem -Path "$env:SystemRoot\Temp\fivenines-update-*\secrets") { throw "fivenines_update.ps1 left the file it handed msiexec" }
             }
             $products = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |

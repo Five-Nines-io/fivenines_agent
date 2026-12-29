@@ -17,6 +17,29 @@ $plain = 'Fn9 -p$a;ss\w"rd' + [char]0xe9 + '\'
 $password = ConvertTo-SecureString $plain -AsPlainText -Force
 $given = @{ MsiPath = "a.msi"; Path = $path; Token = "ci-token" }
 
+# An update that leaves the installed TOKEN to the MSI: only a password, if any.
+function Get-Handed($Extra) {
+    $handed = @("/i")
+    $handed += Get-SecretArguments -MsiPath "a.msi" -Path $path -Token "" @Extra
+    return ($handed -join "|")
+}
+$operator = @{ Password = (ConvertTo-SecureString "pa ss" -AsPlainText -Force) }
+foreach ($reads in $null, "SECRETSFILE") {
+    $said = Get-Handed @{}
+    if ($said -cne "/i" -or (Test-Path -LiteralPath $path)) { throw "without a token and a password, an MSI is handed: $said" }
+}
+$reads = $null
+$said = Get-Handed $operator
+if ($said -cne '/i|SERVICEACCOUNTPASSWORD="pa ss"') { throw "without a token, an earlier MSI is handed: $said" }
+$reads = "SECRETSFILE"
+try {
+    $said = Get-Handed $operator
+    if ($said -cne "/i|SECRETSFILE=`"$path`"" -or [System.IO.File]::ReadAllText($path) -cne "`npa ss") { throw "without a token, an MSI is handed: $said" }
+} finally {
+    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+}
+$reads = $null
+
 # An MSI from before SECRETSFILE.
 $arguments = @(Get-SecretArguments @given)
 if (($arguments -join "|") -cne "TOKEN=ci-token") { throw "an earlier MSI is handed: $($arguments -join '|')" }

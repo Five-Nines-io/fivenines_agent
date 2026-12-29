@@ -4,9 +4,7 @@
 # machinery handles the rest: the old service is stopped + removed, files
 # are replaced, the new service is registered, and CreateServiceAccount.ps1
 # detects the existing MSI-managed account and rotates its password
-# automatically (no operator credentials needed). The TOKEN file is
-# recreated by the post-install CA using the value the agent already
-# negotiated with the API (per-host token swap on first contact).
+# automatically (no operator credentials needed). The agent keeps its TOKEN.
 #
 # Usage (run as Administrator):
 #   .\fivenines_update.ps1
@@ -424,15 +422,17 @@ function ConvertTo-MsiPasswordArgument {
 # SYSTEM and Administrators can read, which SECRETSFILE names (the token on its
 # first line, the password after it), so that neither is on a command line. Its
 # access control list is set in the call that creates it. An MSI from before
-# SECRETSFILE takes both as properties.
+# SECRETSFILE takes both as properties. One that is not given is not handed
+# over: an empty first line, or no property.
 function Get-SecretArguments {
     param([string]$MsiPath, [string]$Path, [string]$Token, [System.Security.SecureString]$Password)
 
     if ((Get-MsiProperty -MsiPath $MsiPath -Name "SECRETSPROPERTY") -cne "SECRETSFILE") {
-        "TOKEN=$Token"
+        if ($Token) { "TOKEN=$Token" }
         if ($Password) { ConvertTo-MsiPasswordArgument $Password }
         return
     }
+    if (-not $Token -and -not $Password) { return }
     $plain = if ($Password) { (New-Object System.Management.Automation.PSCredential("x", $Password)).GetNetworkCredential().Password } else { "" }
     $security = New-Object System.Security.AccessControl.FileSecurity
     $security.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
@@ -747,7 +747,7 @@ function Read-AgentTokenFile {
                                 total += (int)read;
                             }
                             if (total > MAX_BYTES) { throw new InvalidOperationException(path + " is larger than " + MAX_BYTES + " bytes"); }
-                            return new UTF8Encoding(false).GetString(buffer, 0, total).TrimStart('\uFEFF');
+                            return new UTF8Encoding(false).GetString(buffer, 0, total);
                         }
                     }
                 }
@@ -1442,11 +1442,9 @@ if ($ServerUrl) {
     $MsiUrl = "$ServerUrl/agent/latest/fivenines-agent-windows-amd64.msi"
 }
 
-# Make sure the existing TOKEN file is still in place before we kick off
-# the upgrade. The MSI's RemoveFolder cleans it up during the uninstall
-# half of the major upgrade, but our post-install CA recreates it from
-# the TOKEN MSI property - which we don't have here. So we read the
-# existing TOKEN and feed it back into msiexec.
+# The TOKEN the MSI is to keep: read and checked now, since inside the MSI a
+# refusal comes after the running agent was removed. An MSI from before
+# 1.24.9 does not keep it, and is given this one.
 $tokenPath = Join-Path $env:ProgramData "fivenines_agent\TOKEN"
 try {
     $token = Read-AgentTokenFile -Directory (Join-Path $env:ProgramData "fivenines_agent") -WorkDir $WorkDir
@@ -1458,7 +1456,10 @@ if ($null -eq $token) {
     Write-Error ("Expected TOKEN file at {0} is missing. Did a previous uninstall leave the config dir behind? Run fivenines_setup.ps1 -Token <token> to install cleanly." -f $tokenPath)
     exit 1
 }
-$token = $token.Trim()
+# The token and its line end, nothing else (a byte order mark): the MSI reads
+# the same in it.
+$plainToken = $token -cmatch '^[A-Za-z0-9._-]{1,256}(\r?\n)?\z'
+$token = $token.TrimStart([char]0xFEFF).Trim()
 if ([string]::IsNullOrWhiteSpace($token)) {
     Write-Error "TOKEN file is empty."
     exit 1
@@ -1522,6 +1523,9 @@ if (-not $applied) {
     # Read before msiexec: whether an agent ran that an upgrade's stop could
     # leave stopped if msiexec then fails (see the failure branch below).
     $agentWasRunning = @(Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue | Where-Object Status -eq "Running").Count -gt 0
+    # An MSI that keeps the installed TOKEN is given none: the agent may have
+    # received another one since this script read it.
+    if ($plainToken -and (Get-MsiProperty -MsiPath $MsiPath -Name "UNATTENDEDUPGRADE") -ceq "1") { $token = "" }
     $msiArgs = @(
         "/i", "`"$MsiPath`"",
         "/l*v", "`"$LogFile`""

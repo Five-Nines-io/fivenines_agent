@@ -79,7 +79,8 @@ This directory builds the Windows MSI installer for the fivenines agent.
   every log for the values.
 - **Nor on a command line.** The bootstrap scripts write the token and the
   password in a file only SYSTEM and Administrators can read, in their work
-  directory, name it in `SECRETSFILE`, and delete it once msiexec has ended;
+  directory, name it in `SECRETSFILE`, and delete it once msiexec has ended
+  (an update hands over no token to an MSI that keeps the installed one);
   the account step reads it, and sets the service's account through the SCM's
   own call (`Set-ServiceAccount`), so no `sc.exe` carries the password either.
   An MSI says it reads the file in its `SECRETSPROPERTY` property; one that

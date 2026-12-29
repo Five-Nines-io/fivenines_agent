@@ -1219,9 +1219,33 @@ def test_bootstrap_checks_the_password_first_and_hands_both_over_in_a_file(path,
         assert value not in code
     helper = _function(path, "Get-SecretArguments")
     properties = helper.split('-cne "SECRETSFILE") {\n')[1].split("return")[0]
-    assert '"TOKEN=$Token"' in properties
+    assert 'if ($Token) { "TOKEN=$Token" }' in properties
     assert "ConvertTo-MsiPasswordArgument $Password" in properties
     assert helper.count("TOKEN=") == 1
+
+
+# Value: protects=the token an agent received from its server while the update ran; fails_when=the update hands an MSI that keeps the installed TOKEN the one it read before it downloaded that MSI; why_new=the update gave its own in every case; seam=none; no_claim=that the MSI keeps TOKEN, which smoke-msi-upgrade reads after an update
+def test_update_leaves_the_token_to_an_msi_that_keeps_it():
+    code = _main(UPDATE)
+    given_none = code.index(
+        "    if ($plainToken -and (Get-MsiProperty -MsiPath $MsiPath -Name "
+        '"UNATTENDEDUPGRADE") -ceq "1") { $token = "" }\n'
+    )
+    # A file the MSI would read otherwise (a byte order mark): it is given the
+    # token as this script read it.
+    plain = re.search(r"\n\$plainToken = \$token -cmatch '([^']+)\\z'\n", code)
+    for text in ("abc-123", "abc-123\n", "abc-123\r\n"):
+        assert re.fullmatch(plain.group(1), text), text
+    for text in ("\ufeffabc-123", "abc-123\u00a0", " abc-123", "abc-123\n\n", ""):
+        assert not re.fullmatch(plain.group(1), text), text
+    assert plain.end() <= code.index("$token = $token.TrimStart([char]0xFEFF).Trim()\n")
+    assert "TrimStart" not in _function(UPDATE, "Read-AgentTokenFile")
+    assert "ASCII.GetString(data)" in _read(CREATE_ACCOUNT)
+    # Read and checked first all the same.
+    assert code.index("if (-not (Test-AgentToken $token)) {") < given_none
+    assert given_none < code.index("$msiArgs += Get-SecretArguments ")
+    assert '<Property Id="UNATTENDEDUPGRADE" Value="1" />' in _read(PRODUCT_WXS)
+    assert "UNATTENDEDUPGRADE" not in _read(SETUP)
 
 
 # Value: protects=the account's password and the token from the command lines of what the MSI runs; fails_when=the MSI stops saying it reads the file or stops passing it on, its launch condition refuses a first install given one, the account step reads it after it decides what it was given, or sc.exe sets the service's account again; why_new=the file is new; seam=none; no_claim=that the SCM takes them, which every Windows install plays
