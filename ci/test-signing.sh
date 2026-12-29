@@ -3823,20 +3823,29 @@ else
   # Value: protects=as_user's watcher never kills a process group once its run is gone;
   #   fails_when=the watcher stops checking that the main shell still runs;
   #   why_new=new; seam=AS_USER_TIMEOUT lowered; no_claim=PID reuse itself (the command is left running instead)
-  # The $ are for the child shell. gstack-timing-ok: the check at 5s needs only to come after the 2s bound.
+  # The run is killed a second after the command is seen (the watcher starts
+  # right after it): a loaded machine has 7 of the bound's 8 seconds for it.
+  # The $ are for the child shell. gstack-timing-ok: the check 9s later needs only to come after the 8s bound.
   mkdir -p "$MOVE/gone-work"
   _own_sleep=$(printf '3021.%07d' $$)
   # shellcheck disable=SC2016
-  setsid sh -c '. "$1"; FROM_USER_NAME=bob; AS_USER_TIMEOUT=2; WORK_DIR=$2
+  setsid sh -c '. "$1"; FROM_USER_NAME=bob; AS_USER_TIMEOUT=8; WORK_DIR=$2
     as_user "sleep \"\$1\"" "$3" > /dev/null 2>&1' sh "$MOVE/stop_user.sh" "$MOVE/gone-work" "$_own_sleep" &
   _gone=$!
+  _tries=0
+  _seen=no
+  while [ "$_seen" = no ] && [ "$_tries" -lt 35 ]; do
+    # shellcheck disable=SC2009
+    if ps -eo args | grep -qx "sleep $_own_sleep"; then _seen=yes; else sleep 0.2; fi
+    _tries=$((_tries + 1))
+  done
   sleep 1
   kill -KILL "$_gone" 2> /dev/null
   wait "$_gone" 2> /dev/null
-  sleep 4
+  sleep 9
   # shellcheck disable=SC2009
   _left=$(ps -eo pid,args | awk -v own="$_own_sleep" '$2 == "sleep" && $3 == own { print $1 }')
-  check "as_user's watcher signals nothing once its run is gone" "$([ -n "$_left" ] && echo running)" "running"
+  check "as_user's watcher signals nothing once its run is gone" "seen=$_seen|$([ -n "$_left" ] && echo running)" "seen=yes|running"
   # shellcheck disable=SC2086
   [ -n "$_left" ] && kill $_left 2> /dev/null
   # A signal while a call waits: its trap's exit ends that call (its group)
