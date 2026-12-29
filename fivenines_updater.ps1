@@ -145,8 +145,11 @@ $HealthGap = 60
 $HealthGapsMax = 3
 $AnswerFailuresMax = 3
 $CrashPidsMax = 3
-# How many restarts of the machine open the health window again.
+# How many restarts of the machine open the health window again, whole. The
+# next ones, up to the eighth, leave its last two thirds at least: two of the
+# agent's intervals. None gives time after that.
 $WindowRestartsMax = 3
+$WindowRestartsAll = 8
 # Two ends of the service's process this close together (the SCM starts it
 # again after 10, 30, then 60 seconds) are a crash loop's; a process that
 # waits for agent.lock (120 seconds) before it ends is slow, no crash.
@@ -2482,6 +2485,17 @@ function Finish-Rollback {
     Clear-Journal
 }
 
+# The health window starts now, or, with $Over, where it stood, but never so
+# long ago that more than $Over seconds of it are over.
+function Open-HealthWindow {
+    param([hashtable]$Journal, [long]$Over)
+
+    $from = (Get-Epoch) - $Over
+    if ($Over -gt 0) { $from = [Math]::Max($from, [long](ConvertTo-Count $Journal["window_from"])) }
+    $Journal["window_from"] = [string]$from
+    Save-Journal $Journal
+}
+
 # The new release is installed: its service must run as its own account
 # (the same SID as before the install), then the release proves itself.
 # -Fresh: this run installed it (never one that resumes a transaction).
@@ -2498,21 +2512,31 @@ function Confirm-InstalledRelease {
     # A boot that cannot be read opens nothing again: the window goes on.
     $boot = try { Get-BootId } catch { "" }
     $restarts = [long](ConvertTo-Count $Journal["window_restarts"])
-    if ($Journal["phase"] -eq "installed" -and $boot -and $Journal["window_boot"] -and $boot -cne $Journal["window_boot"] -and $restarts -lt $WindowRestartsMax) {
+    # How much of the window may count as over once the agent's service runs.
+    $over = [long]0
+    if ($Journal["phase"] -eq "installed" -and $boot -and $Journal["window_boot"] -and $boot -cne $Journal["window_boot"]) {
         # The machine restarted during the window, and the agent starts late
-        # after a boot: it gets its whole length again, as on Linux, but
-        # $WindowRestartsMax times at most, so that a machine that restarts
-        # more often than the window lasts still judges the release.
-        Write-UpdaterLog ("the machine restarted while {0} was judged: its health window is opened again" -f $target)
-        $Journal["window_restarts"] = [string]($restarts + 1)
-        $opens = $true
+        # after a boot: it gets its whole length again, as on Linux,
+        # $WindowRestartsMax times at most. After that each restart leaves two
+        # thirds of it at least, the time to report, which a machine that was
+        # off for longer than the window would not have. After the
+        # $WindowRestartsAll-th the window goes on where it stood, so that a
+        # machine that never stays up long enough judges the release too.
+        $opens = $restarts -lt $WindowRestartsAll
+        if ($opens) { $Journal["window_restarts"] = [string]($restarts + 1) }
+        if ($restarts -lt $WindowRestartsMax) {
+            Write-UpdaterLog ("the machine restarted while {0} was judged: its health window is opened again" -f $target)
+        } elseif ([long](ConvertTo-Count $Journal["window"]) -lt $HealthMax) {
+            # A window cut at $HealthMax can hold less than three intervals:
+            # it is left whole.
+            $over = [long][Math]::Floor([long](ConvertTo-Count $Journal["window"]) / 3)
+        }
     }
     if ($opens) {
         # The window opens now (after a reboot the install asked for, too).
         $Journal["phase"] = "installed"
         $Journal["window_boot"] = $boot
-        $Journal["window_from"] = [string](Get-Epoch)
-        Save-Journal $Journal
+        Open-HealthWindow $Journal $over
     }
     $sid = Get-AgentServiceSid
     $started = ConvertTo-Count $Journal["started"]
@@ -2530,8 +2554,7 @@ function Confirm-InstalledRelease {
     if ($opens) {
         # Its whole length from here: the machine can be suspended during the
         # wait for the service.
-        $Journal["window_from"] = [string](Get-Epoch)
-        Save-Journal $Journal
+        Open-HealthWindow $Journal $over
     }
     # The new agent starts during msiexec (the MSI's StartAgentService).
     $verdict = Wait-AgentHealth -Journal $Journal -Want $target -Since $started -CountCrashes:$Fresh

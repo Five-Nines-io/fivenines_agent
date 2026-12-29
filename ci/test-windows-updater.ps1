@@ -1325,7 +1325,7 @@ Check "a restart of the machine opens the health window again" {
     Assert-Equal ($script:Looks -join ",") "0 0 boot-1,1000 1000 boot-1,0 0 boot-2,1000 1000 boot-2,2000 2000 boot-2,0 0 boot-3" "seconds since the window opened, there and in the journal, and its boot"
     Assert-Equal ($script:Installs -join ",") "1.2.4" "installs"
 }
-# Value: protects=a release is judged on a machine that restarts again and again before its health window ends: three restarts open the window again, the next ones let it run out; fails_when=every restart opens it again (a release that never reports stays for as long as the machine keeps restarting); why_new=the check above restarts twice only; seam=clock, boot, service, health
+# Value: protects=a sound release on a machine that restarts more than three times while it is judged: from the fourth restart on, its agent still gets the time to report; fails_when=the window that ran out while the machine was off is judged at the first look (the release is rolled back and held), or a restart leaves so much that a release that never reports is not judged on a machine that stays up; why_new=the fourth restart left what remained, often nothing; seam=clock, boot, service, health
 Check "three restarts at most open the health window again" {
     Reset-Machine
     function Get-Epoch { return $script:Now }
@@ -1344,8 +1344,54 @@ Check "three restarts at most open the health window again" {
         $script:Boot = "boot-$run"
         try { Invoke-UpdaterRun -Now $false -NowVersion "" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
     }
-    Assert-Equal ($script:Looks -join ",") "0,0,0,0,1000,2000" "seconds since the window opened, at each boot"
+    # The window is 300 seconds: from the fourth restart on, 200 are left.
+    Assert-Equal ($script:Looks -join ",") "0,0,0,0,100,100" "seconds since the window opened, at each boot"
+    $script:Looks.Clear()
+    # On the same boot nothing is given back, and what was left stays left.
+    foreach ($run in "boot-6", "boot-7") {
+        $script:Now += 50
+        $script:Boot = $run
+        try { Invoke-UpdaterRun -Now $false -NowVersion "" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
+    }
+    Assert-Equal ($script:Looks -join ",") "150,100" "seconds since the window opened, on the same boot, then on another"
+    # An hour, the longest window: two thirds may not hold two long intervals.
+    $script:Looks.Clear()
+    $journal = Get-Journal
+    $journal["window"] = "3600"
+    Save-Journal $journal
+    $script:Now += 5000
+    $script:Boot = "boot-8"
+    try { Invoke-UpdaterRun -Now $false -NowVersion "" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
+    Assert-Equal ($script:Looks -join ",") "0" "seconds since an hour's window opened"
     Assert-Equal ($script:Installs -join ",") "1.2.4" "installs"
+}
+# Value: protects=the end of a transaction on a machine that restarts again and again, sooner than the time each restart gives back: a release that never reports is rolled back; fails_when=every restart gives time again, so that no later release is ever installed there; why_new=the restarts were counted up to three; seam=clock, boot, service, health
+Check "a machine that never stays up judges the release in the end" {
+    Reset-Machine
+    function Get-Epoch { return $script:Now }
+    function Get-BootId { return $script:Boot }
+    $script:Looks = New-Object System.Collections.ArrayList
+    function Wait-AgentHealth {
+        param([hashtable]$Journal, [string]$Want, [long]$Since, [switch]$Local, [switch]$CountCrashes)
+
+        if ($Local) { return "healthy" }
+        # The machine stays up for 100 seconds, and the agent says nothing.
+        $over = $script:Now + 100 - [long]$Journal["window_from"]
+        [void]$script:Looks.Add([string]$over)
+        if ($over -ge [long]$Journal["window"]) { return "timeout" }
+        throw "cut"
+    }
+    try { Request-Version "1.2.4" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
+    foreach ($run in 2..20) {
+        if (-not (Get-Journal)) { break }
+        $script:Now += 120
+        $script:Boot = "boot-$run"
+        try { Invoke-UpdaterRun -Now $false -NowVersion "" } catch { Assert-Equal $_.Exception.Message "cut" "the end of the run" }
+    }
+    # The window is 300 seconds. Three restarts open it whole, five leave 200.
+    Assert-Equal ($script:Looks -join ",") "100,100,100,100,200,200,200,200,200,320" "seconds of the window over at the end of each boot"
+    Assert-Equal ($script:Installs -join ",") "1.2.4,1.2.3<" "installs"
+    Assert-Last "1.2.4" "rolled_back" "health_timeout"
 }
 Check "a release the API refuses is rolled back to the kept MSI, then held" {
     Reset-Machine
