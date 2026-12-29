@@ -989,6 +989,30 @@ jobs:
           if ($raised -notmatch "is not a file") { throw "a directory named TOKEN was read: $raised" }
           Write-Host "The update bootstrap reads TOKEN only from a plain file with one name."
 
+          # Value: protects=what stands beside the folder the README tells an administrator to delete after an uninstall, and what a link in that folder names; fails_when=the command is cut at the blank of a folder's name, or does not run, in cmd, Windows PowerShell or PowerShell 7; why_new=nothing ran it; seam=ProgramData names a folder of the job's; no_claim=what an uninstall leaves
+          $line = @(Get-Content README.md | Where-Object { $_ -match '^cmd .*%ProgramData%.*rmdir' })
+          if ($line.Count -ne 1) { throw "$($line.Count) such commands in README.md" }
+          $programData = $env:ProgramData
+          $env:ProgramData = Join-Path $env:RUNNER_TEMP "Acme Data"
+          $beside = Join-Path $env:RUNNER_TEMP "Acme"
+          $agent = Join-Path $env:ProgramData "fivenines_agent"
+          $kept = Join-Path $env:ProgramData "other\kept.txt"
+          $file = Join-Path $env:RUNNER_TEMP "readme-removal"
+          Set-Content -LiteralPath "$file.ps1", "$file.cmd" -Encoding ASCII -Value $line[0]
+          try {
+            New-Item -ItemType Directory -Force -Path $beside, (Split-Path -Parent $kept) | Out-Null
+            Set-Content -LiteralPath $kept -Value "kept"
+            foreach ($shell in "powershell.exe", "pwsh.exe", "cmd.exe") {
+              New-Item -ItemType Directory -Path (Join-Path $agent "logs") | Out-Null
+              New-Link "/J" (Join-Path $agent "link") (Split-Path -Parent $kept)
+              if ($shell -eq "cmd.exe") { & cmd.exe /d /c "$file.cmd" } else { & $shell -NoProfile -ExecutionPolicy Bypass -File "$file.ps1" }
+              if (Test-Path -LiteralPath $agent) { throw "$shell did not remove the folder" }
+              if (-not (Test-Path -LiteralPath $beside) -or -not (Test-Path -LiteralPath $kept)) { throw "$shell removed something else" }
+            }
+          } finally {
+            $env:ProgramData = $programData
+          }
+
       # The bootstraps' work directory: under %SystemRoot%\Temp, owned by
       # Administrators, protected from inheritance, writable by SYSTEM and
       # Administrators only, so no other local user can create or rewrite the

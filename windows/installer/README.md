@@ -394,11 +394,16 @@ msiexec /x {ProductCode} /qn
 ```
 
 Or via Programs and Features. Uninstall stops + deregisters the service,
-removes the install dir, the config dir, and the logs, and the Windows Update
-helper's task, directory, event source and recorded choice. A folder named in
-`INSTALLFOLDER` stays, empty; the scripts' folder goes. A recorded `SERVER`
-stays, with whatever `.env` and `TOKEN` the config directory still holds:
-`fivenines_uninstall.ps1` removes the record and the address.
+removes the install dir, and the Windows Update helper's task, directory, event
+source and recorded choice. A folder named in `INSTALLFOLDER` stays, empty; the
+scripts' folder goes. The config directory stays with all that it holds (`TOKEN`,
+`MACHINE_ID`, `.env`, the logs), and so do the service account and a recorded
+`SERVER`: `fivenines_uninstall.ps1` removes the account, the record and the
+address, never the config directory, which this removes, from cmd or PowerShell:
+
+```cmd
+cmd /c "cd /d %ProgramData% && rmdir /s /q fivenines_agent"
+```
 
 ## What's verified vs what needs Windows-side polish
 

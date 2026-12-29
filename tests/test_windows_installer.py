@@ -1450,6 +1450,23 @@ def test_the_uninstall_leaves_powershell_7_for_windows_powershell():
     )
 
 
+# Value: protects=what an administrator is told that an uninstall leaves: the configuration directory, with the agent's token and the machine's identity, and how to remove it; fails_when=a document says again that it goes, or stops giving the command, or the script or the package begins to remove it; why_new=the documents said it went; seam=none; no_claim=what Windows Installer leaves, which smoke-msi's reinstall over a kept TOKEN plays
+def test_the_documents_say_that_an_uninstall_keeps_the_configuration():
+    # The same from cmd, Windows PowerShell and PowerShell 7: no quotes inside
+    # to lose, and cd takes a folder whose name holds a blank.
+    command = 'cmd /c "cd /d %ProgramData% && rmdir /s /q fivenines_agent"'
+    removal = _read("README.md").split("### Windows Removal\n")[1].split("\n## ")[0]
+    assert command in removal and "`TOKEN`" in removal and "`MACHINE_ID`" in removal
+    assert command in _read(UNINSTALL)
+    package = _read("windows/installer/README.md").split("\n## Uninstall\n")[1]
+    assert command in package.split("\n## ")[0]
+    for path in ("README.md", "windows/installer/README.md", UNINSTALL, PRODUCT_WXS):
+        text = " ".join(_read(path).replace("\n#", "\n").split())
+        assert "config + log" not in text, path
+        assert not re.search("(?i)removes [^.]*config dir, and", text), path
+    assert "<RemoveFile" not in _read(PRODUCT_WXS)
+
+
 # Value: protects=the uninstall log; fails_when=fivenines_uninstall.ps1's -LogFile default goes back to a bare $env:TEMP name (C:\\Windows\\Temp under an RMM tool running as SYSTEM) or a successful uninstall stops removing its work directory; why_new=the Windows runs pass an explicit -LogFile; seam=none; no_claim=that the ACL is private, which windows.yml's work directory steps check
 def test_uninstall_logs_into_a_private_directory():
     code = _code(UNINSTALL)

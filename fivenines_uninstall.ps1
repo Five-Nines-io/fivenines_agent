@@ -1,8 +1,10 @@
 # Fivenines Monitoring Agent - Windows uninstall bootstrap
 #
-# Removes the agent cleanly: uninstalls the MSI, deletes the local
-# fivenines-agent service account, and cleans up the config + logs dir.
-# Parallels fivenines_uninstall.sh for Linux.
+# Removes the agent: uninstalls the MSI and deletes the local fivenines-agent
+# service account. The configuration directory stays, with its logs
+# (%ProgramData%\fivenines_agent: the agent's TOKEN and MACHINE_ID): to remove
+# it too, run
+#   cmd /c "cd /d %ProgramData% && rmdir /s /q fivenines_agent"
 #
 # Usage (run as Administrator):
 #   .\fivenines_uninstall.ps1                 # full cleanup
@@ -14,7 +16,7 @@
 #   1. Verifies it's running elevated.
 #   2. Finds the installed product via the ARP registry.
 #   3. Runs msiexec /x to uninstall (which also unregisters the service and
-#      removes %ProgramFiles%\fivenines-agent + the config + log dirs).
+#      removes %ProgramFiles%\fivenines-agent).
 #   4. Unless -KeepAccount, removes the local fivenines-agent user.
 #   5. Removes the SeServiceLogonRight grant for that SID (it lingers in the
 #      LSA after the user is deleted - removed by SID through the LSA policy API)
