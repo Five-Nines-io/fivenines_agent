@@ -230,6 +230,7 @@ make_updater() {
         -e "s|^CRASH_LIFE_MAX=.*|CRASH_LIFE_MAX=${2:-4}|" \
         -e "s|^TICK_MARGIN=.*|TICK_MARGIN=2|" \
         -e "s|^HEALTH_POLL=.*|HEALTH_POLL=1|" \
+        -e "s|^START_MAX=.*|START_MAX=6|" \
         -e "s|^SMOKE_TIMEOUT=.*|SMOKE_TIMEOUT=20|" \
         -e "s|/run/systemd/system|$SBX/run/systemd/system|" \
         -e "s|^journal_save() {|journal_save_real() {|" \
@@ -383,7 +384,9 @@ case "\$*" in
         (
             while :; do
                 echo running > "$SBX/main_state"
+                echo "\$(cut -d' ' -f1 /proc/uptime | tr -d .)0000" > "$SBX/main_start"
                 su -s /bin/sh -c 'echo "\$\$" > "\$3"; CONFIG_DIR="\$1" exec "\$2" > /dev/null 2>&1' fivenines sh "$CFG" "$INSTALL/fivenines_agent" "$SBX/main_pid" < /dev/null > /dev/null 2>&1
+                echo "\$(cut -d' ' -f1 /proc/uptime | tr -d .)0000" > "$SBX/main_exit"
                 echo auto-restart > "$SBX/main_state"
                 sleep "\$(cat "$SBX/restart_delay" 2> /dev/null || echo 0.5)"
             done
@@ -394,8 +397,9 @@ case "\$*" in
         if [ -f "$SUP" ]; then sc_state=active; else sc_state=inactive; fi
         printf 'Restart=always\nResult=success\nLoadState=loaded\nActiveState=%s\n' "\$sc_state"
         ;;
-    "show -p ExecMainPID -p SubState fivenines-agent.service")
+    "show -p ExecMainPID -p SubState -p ExecMainStartTimestampMonotonic -p ExecMainExitTimestampMonotonic fivenines-agent.service")
         printf 'ExecMainPID=%s\nSubState=%s\n' "\$(cat "$SBX/main_pid")" "\$(cat "$SBX/main_state")"
+        printf 'ExecMain%sTimestampMonotonic=%s\n' Start "\$(cat "$SBX/main_start")" Exit "\$(cat "$SBX/main_exit")"
         ;;
     "try-restart fivenines-shell.socket")
         [ ! -f "$SBX/shell_restart_fails" ] || exit 1

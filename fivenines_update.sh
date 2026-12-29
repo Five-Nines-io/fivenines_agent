@@ -2486,15 +2486,17 @@ echo ""
 # the lock's path (exit 0), or its holder and path (exit 1). Identical in the
 # three scripts (ci/build-scripts.sh).
 setup_lock_script() {
-    cat << 'SETUP_LOCK_EOF'
-lock_path=/etc/fivenines_setup.lock
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path=/etc/fivenines_setup.lock
 if [ -d /run ]; then
     lock_path=/run/fivenines_setup.lock
 fi
 # A directory there would take the link inside it (ln -s DIR), and every run
 # would believe it held the lock.
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -2520,7 +2522,7 @@ while ! ln -s "$1" "$lock_path" 2> /dev/null; do
             fi
             ;;
     esac
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 # Made by this run, not inside a directory that appeared meanwhile.
@@ -2528,11 +2530,10 @@ if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
     if [ -L "$lock_path/$1" ]; then
         rm -f "$lock_path/$1"
     fi
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-SETUP_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 # One run at a time with fivenines_setup.sh and fivenines_setup_user.sh
@@ -2956,9 +2957,12 @@ if [ "$UPDATER_RC" = "0" ]; then
   # updater's units and the agent are started here, never a definition put
   # back under it.
   trap 'updater_interrupted' INT TERM HUP
-  UPDATER_OK=1
-  (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || UPDATER_OK=0
-  if [ "$UPDATER_OK" = "0" ]; then
+  UPDATER_END=0
+  (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || UPDATER_END=$?
+  if [ "$UPDATER_END" = "4" ]; then
+    print_warning "The new version is installed. The last steps of its update did not finish (see the updater's lines above): its next run, within the hour, goes on with them. To do it at once, when this script has ended, type as root:
+  sh /usr/local/libexec/fivenines/fivenines_updater.sh --once"
+  elif [ "$UPDATER_END" != "0" ]; then
     trap '' INT TERM HUP
     rm -f "$TARBALL_PATH"
     # The release was not installed: the active updater and its units as they
@@ -3081,7 +3085,11 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   fi
 
   # Restart the agent
-  print_warning "Restarting fivenines-agent service..."
+  if [ "$SYSTEM_TYPE" = "openrc" ]; then
+    print_warning "Restarting fivenines-agent service..."
+  else
+    print_warning "Restarting fivenines-agent service (systemd waits until the agent is ready, 5 minutes at most)..."
+  fi
   if [ "$SYSTEM_TYPE" = "openrc" ]; then
     # With SIGPIPE at its default for what the service starts.
     (trap - PIPE; exec rc-service fivenines-agent restart)

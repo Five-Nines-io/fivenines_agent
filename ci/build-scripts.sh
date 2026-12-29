@@ -195,15 +195,15 @@ check_function_pair agent_started \
 # installers that install it and hand it their verified tarball: how each
 # finds the installation's agents (installation_agents, by the binary each
 # process runs) and takes the installation's lock (user_lock_script, whose
-# heredoc holds a function of its own, so it is compared up to its end
-# marker), and the installers' shared steps.
+# text holds a function of its own, so it is compared up to its last
+# line), and the installers' shared steps.
 for script in fivenines_setup_user.sh fivenines_update_user.sh; do
     check_function_pair installation_agents \
         "$SCRIPT_DIR/fivenines_updater.sh" "$SCRIPT_DIR/$script"
     check_function_pair is_installation_exe \
         "$SCRIPT_DIR/fivenines_updater.sh" "$SCRIPT_DIR/$script"
-    A_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/fivenines_updater.sh")
-    B_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/$script")
+    A_COPY=$(sed -n '/^user_lock_script()/,/^printf .*lock_path".$/p' "$SCRIPT_DIR/fivenines_updater.sh")
+    B_COPY=$(sed -n '/^user_lock_script()/,/^printf .*lock_path".$/p' "$SCRIPT_DIR/$script")
     if [ -z "$A_COPY" ] || [ -z "$B_COPY" ]; then
         echo "MISSING: user_lock_script() in fivenines_updater.sh or $script"
         ERRORS=$((ERRORS + 1))
@@ -215,8 +215,8 @@ for script in fivenines_setup_user.sh fivenines_update_user.sh; do
     fi
 done
 # The user uninstaller takes the same lock before it removes anything.
-A_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/fivenines_updater.sh")
-B_COPY=$(sed -n '/^user_lock_script()/,/^USER_LOCK_EOF$/p' "$SCRIPT_DIR/fivenines_uninstall_user.sh")
+A_COPY=$(sed -n '/^user_lock_script()/,/^printf .*lock_path".$/p' "$SCRIPT_DIR/fivenines_updater.sh")
+B_COPY=$(sed -n '/^user_lock_script()/,/^printf .*lock_path".$/p' "$SCRIPT_DIR/fivenines_uninstall_user.sh")
 if [ -z "$A_COPY" ] || [ -z "$B_COPY" ]; then
     echo "MISSING: user_lock_script() in fivenines_updater.sh or fivenines_uninstall_user.sh"
     ERRORS=$((ERRORS + 1))
