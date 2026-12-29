@@ -1207,6 +1207,17 @@ committed_dirs() {
     fi
 }
 
+# Was release dir $1 committed here? The list is read whole: a grep -q would
+# end at the name, and the shell then write that its output failed.
+is_committed() {
+    for ic_dir in $(committed_dirs); do
+        if [ "$ic_dir" = "$1" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 mark_committed() {
     mc_list=$(committed_dirs | grep -vxF -- "$1")
     state_write committed 600 "$(printf '%s\n%s\n' "$mc_list" "$1" | sed '/^$/d')
@@ -2808,7 +2819,7 @@ compute_sha256_stdin() {
 discard_staged() {
     if [ -z "${STAGED_DIR:-}" ] || ! valid_release_dir "$STAGED_DIR" \
         || [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ] \
-        || committed_dirs | grep -qxF -- "$STAGED_DIR"; then
+        || is_committed "$STAGED_DIR"; then
         return 0
     fi
     rm -rf "${RELEASES_DIR:?}/${STAGED_DIR:?}"
@@ -3867,7 +3878,7 @@ reconcile() {
         staged)
             # Nothing live changed: the staged tree goes unless committed.
             if [ -n "$J_DIR" ] && valid_release_dir "$J_DIR" \
-                && ! committed_dirs | grep -qxF -- "$J_DIR" \
+                && ! is_committed "$J_DIR" \
                 && [ "$(release_dir_of "$(live_target)")" != "$J_DIR" ]; then
                 remove_tree "${RELEASES_DIR}/${J_DIR}"
             fi

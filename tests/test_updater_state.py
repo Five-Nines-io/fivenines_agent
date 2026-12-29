@@ -1242,6 +1242,25 @@ def test_a_record_not_written_is_said_once_a_run(tmp_path):
     ] == ["last", "status"]
 
 
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_a_long_list_of_committed_releases_is_read_without_a_word(tmp_path, shell):
+    """The name is the first of a list longer than a pipe holds."""
+    if not shutil.which(shell):
+        pytest.skip(f"no {shell}")
+    names = [f"1.2.{n}-0123456789ab" for n in range(9999)]
+    (tmp_path / "committed").write_text("\n".join(names) + "\n")
+    script = [
+        f"trap '' PIPE; STATE_DIR={tmp_path}; valid_release_dir() {{ :; }}",
+        _function("committed_dirs"),
+        _function("is_committed"),
+        f"is_committed {names[0]}; echo $?; is_committed 9.9.9-x; echo $?",
+    ]
+    result = subprocess.run(
+        [shell, "-c", "\n".join(script)], capture_output=True, text=True, timeout=30
+    )
+    assert (result.stdout, result.stderr) == ("0\n1\n", "")
+
+
 @pytest.mark.parametrize("old", ["mine", "shared"])
 def test_an_old_work_directory_is_removed_once_the_state_directory_was_checked(
     tmp_path, old
