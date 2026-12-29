@@ -2604,8 +2604,10 @@ done
 # The updater's own, beside current: a link (a switch cut short left it).
 ln -s /nowhere "$MOVE_UI/current.fivenines-back"
 printf 'the operator keeps notes here\n' > "$MOVE_UI/notes.txt"
+# A copy the operator made: no temporary file of the agent's.
+printf 'mine\n' > "$MOVE_UC/sudo_refusals.backup01"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
-  image_inventory_done.tmp sudo_refusals sudo_refusals.Xy12Zw dpkg_log_cursor \
+  image_inventory_done.tmp sudo_refusals sudo_refusals.0a1b2c3d dpkg_log_cursor \
   dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp apk_events_state apk_events_state.tmp update_request \
   .update_request.fivenines-tmp.qw12er34 progress \
   .progress.fivenines-tmp.ty34ui56 acked .acked.fivenines-tmp.op56as78 agent.lock .env .env.system \
@@ -2637,7 +2639,7 @@ from_user_remove() {
 from_user_remove
 check "--from-user removes the installer's and the agent's files only, and keeps .env and .env.system" \
   "$(move_names "$MOVE_UI")|$(move_names "$MOVE_UC")|$(grep -c '^Kept ' "$MOVE/out")" \
-  "notes.txt |.env .env.system |2"
+  "notes.txt |.env .env.system sudo_refusals.backup01 |2"
 if [ -n "$MOVE_RESTARTED" ]; then
   GROUP=stand-in
   check "--from-user stops the user-level agent a crontab entry started again, before its files go" \
@@ -2821,7 +2823,7 @@ printf '#!/bin/sh\n' > "$MOVE_DAVE/bin/stop.sh"
 chmod 755 "$MOVE_DAVE/bin/start.sh" "$MOVE_DAVE/bin/stop.sh"
 printf 'mine\n' > "$MOVE_DAVE/bin/my-tool"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
-  image_inventory_done.tmp sudo_refusals sudo_refusals.Ab12Cd dpkg_log_cursor \
+  image_inventory_done.tmp sudo_refusals sudo_refusals.4e5f6a7b dpkg_log_cursor \
   dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp apk_events_state apk_events_state.tmp update_request \
   .update_request.fivenines-tmp.qw12er34 progress \
   .progress.fivenines-tmp.ty34ui56 acked .acked.fivenines-tmp.op56as78 agent.lock .env .env.system \
@@ -2831,6 +2833,7 @@ done
 mkdir -p "$MOVE_DAVE/.config/some-app"
 # Another program's files that merely start like the agent's state files.
 printf 'mine\n' > "$MOVE_DAVE/.config/progress.json"
+printf 'mine\n' > "$MOVE_DAVE/.config/sudo_refusals.backup01"
 printf 'mine\n' > "$MOVE_DAVE/.config/progress.tmp.20261218"
 printf 'mine\n' > "$MOVE_DAVE/.config/acked.tmp.notmine"
 printf 'mine\n' > "$MOVE_DAVE/.config/.TOKEN.fivenines-tmp.long-name"
@@ -2844,7 +2847,7 @@ cp "$ROOT/fivenines_uninstall_user.sh" "$MOVE/run/fivenines_uninstall_user.sh"
 )
 check "fivenines_uninstall_user.sh removes only its own files from shared directories, and keeps them" \
   "$?|$(move_names "$MOVE_DAVE/bin")|$(move_names "$MOVE_DAVE/.config")|$(grep -c 'Kept ' "$MOVE/out")" \
-  "0|my-tool |.TOKEN.fivenines-tmp.long-name acked.tmp.notmine progress.json progress.tmp.20261218 some-app |2"
+  "0|my-tool |.TOKEN.fivenines-tmp.long-name acked.tmp.notmine progress.json progress.tmp.20261218 some-app sudo_refusals.backup01 |2"
 
 # Value: protects=a user-level installation has no remote shell, so its scripts neither install, update nor remove one;
 #   fails_when=one of them names a unit, a setting or an account of the shell (fivenines_setup_user.sh only where it looks for an open session, for --from-system);
