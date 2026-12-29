@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import docker as docker_lib
 import pytest
+import requests
 
 import fivenines_agent.docker as docker_mod
 from fivenines_agent.docker import (
@@ -1121,3 +1122,75 @@ class TestTransportErrorHonesty:
         ) as invalidate:
             assert docker_containers() is None
         invalidate.assert_called_once()
+
+
+def test_error_lines_are_one_line_with_no_password(monkeypatch):
+    """What the Docker SDK raised can hold several lines, characters stdout
+    cannot encode, and the endpoint with its password (#450)."""
+    lines = []
+    monkeypatch.setattr(docker_mod, "log", lambda text, level: lines.append(text))
+    text = "no answer\nfrom tcp://ops:Zq9xVb7Lm2@dock.example:2375 \u63a5"
+
+    def fail(error):
+        def raise_it(*_args, **_kwargs):
+            raise error(text)
+
+        return raise_it
+
+    def client(**over):
+        container = SimpleNamespace(id="c" * 64, reload=lambda: None)
+        for name, value in over.items():
+            setattr(container, name, value)
+        return SimpleNamespace(
+            containers=SimpleNamespace(list=lambda **_kwargs: [container]),
+            images=SimpleNamespace(get=fail(RuntimeError)),
+        )
+
+    invalidate_docker_client()
+    monkeypatch.setattr(
+        docker_mod.docker, "DockerClient", fail(docker_lib.errors.DockerException)
+    )
+    assert get_docker_client("tcp://dock.example:2375") is None
+    docker_mod._image_tags_and_digests(client(), "sha256:img", {})
+    for one in (
+        SimpleNamespace(containers=SimpleNamespace(list=fail(RuntimeError))),
+        client(reload=fail(requests.exceptions.ConnectionError)),
+        client(reload=fail(RuntimeError)),
+    ):
+        monkeypatch.setattr(docker_mod, "get_docker_client", lambda _url, c=one: c)
+        docker_containers()
+    assert len(lines) == 5
+    for line in lines:
+        assert "no answer from tcp://" in line and "dock.example" in line
+        assert line.isascii() and line.isprintable() and "Zq9xVb7Lm2" not in line
+
+
+@pytest.mark.parametrize("given", ["config", "environment"])
+def test_an_endpoint_with_an_at_sign_is_not_quoted(monkeypatch, given):
+    """docker-py's own refusal quotes the endpoint whole."""
+    lines = []
+    monkeypatch.setattr(docker_mod, "log", lambda text, level: lines.append(text))
+    endpoint = "tcp:/ops:" + "SAMPLE_123" + "@dock.example:2375"
+    if given == "environment":
+        monkeypatch.setenv("DOCKER_HOST", endpoint)
+        endpoint = None
+    invalidate_docker_client()
+    assert get_docker_client(endpoint) is None
+    assert lines == ["Error connecting to Docker daemon: DockerException"]
+
+
+@pytest.mark.parametrize(
+    "endpoint, said",
+    [
+        ("tcp://dock.example:port", "Port could not be cast"),
+        ("tcp://ops@dock.example:port", "ValueError"),
+    ],
+)
+def test_a_port_that_is_no_number_is_an_endpoint_refused(monkeypatch, endpoint, said):
+    """docker-py lets urllib's ValueError through for it."""
+    lines = []
+    monkeypatch.setattr(docker_mod, "log", lambda text, level: lines.append(text))
+    invalidate_docker_client()
+    assert get_docker_client(endpoint) is None
+    assert len(lines) == 1
+    assert lines[0].startswith("Error connecting to Docker daemon: " + said)

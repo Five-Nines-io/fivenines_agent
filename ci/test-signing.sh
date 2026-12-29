@@ -6257,6 +6257,20 @@ check "a live installer's lock, with no holder named: refused" \
 check "no lock and no holder named: the uninstaller takes it" \
   "$(ulk_run none "" | cut -d'|' -f1,3)" "0|yes"
 
+echo ""
+echo "=== Synology: the token file ==="
+# Value: protects=the token given at the package's installation; fails_when=its file is made with the caller's umask;
+#   why_new=nothing ran this script; seam=the package's path is rewritten, chmod does nothing; no_claim=a NAS
+mkdir -p "$WORK/syno/stub"
+sed "s|/var/packages/fivenines-agent/etc|$WORK/syno/etc|" "$ROOT/synology/scripts/postinst" > "$WORK/syno/postinst"
+printf '#!/bin/sh\n' > "$WORK/syno/stub/chmod"
+cp "$WORK/syno/stub/chmod" "$WORK/syno/stub/chown"
+chmod 755 "$WORK/syno/stub/chmod" "$WORK/syno/stub/chown"
+# shellcheck disable=SC2031
+check "the token file is created readable by its owner alone" \
+  "$(umask 000; PATH="$WORK/syno/stub:$PATH" SYNOPKG_WZF_wizard_token=a-token bash "$WORK/syno/postinst"; echo "$? $(stat -c %a "$WORK/syno/etc/TOKEN") $(cat "$WORK/syno/etc/TOKEN")")" \
+  "0 600 a-token"
+
 
 # ---------------------------------------------------------------------------
 # The user updater, installer side: install_user_updater_files (identical in

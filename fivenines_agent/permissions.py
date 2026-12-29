@@ -1003,7 +1003,10 @@ class PermissionProbe:
             endpoint, source = self._docker_socket_url, "configured socket_url"
         else:
             endpoint, source = os.environ.get("DOCKER_HOST"), "DOCKER_HOST"
-        if endpoint and not str(endpoint).startswith(SUPPORTED_DOCKER_SCHEMES):
+        # The scheme in any case, blanks around the value ignored, as docker-py
+        # reads both (#441).
+        scheme = str(endpoint).strip().lower()
+        if endpoint and not scheme.startswith(SUPPORTED_DOCKER_SCHEMES):
             # The value is never quoted, here or in the log: a typo can carry
             # user:password in a shape no redaction recognises
             # ("tcp:/user:secret@host"), and the reason is shipped.
@@ -1045,10 +1048,12 @@ class PermissionProbe:
             )
             return True
 
-        log(f"_can_access_docker: checking {path} (from {source})", "debug")
+        # A path holding an @ is an address written after unix://: not quoted.
+        shown = "the socket" if "@" in path else path
+        log(f"_can_access_docker: checking {shown} (from {source})", "debug")
         if not os.path.exists(path):
-            log(f"_can_access_docker: {path} does not exist", "debug")
-            self._set_reason(f"{path} does not exist (from {source})")
+            log(f"_can_access_docker: {shown} does not exist", "debug")
+            self._set_reason(f"{shown} does not exist (from {source})")
             return False
 
         readable = os.access(path, os.R_OK)
@@ -1062,7 +1067,7 @@ class PermissionProbe:
         )
         if not accessible:
             self._set_reason(
-                f"{path} not accessible (readable={readable}, writable={writable})"
+                f"{shown} not accessible (readable={readable}, writable={writable})"
             )
         return accessible
 

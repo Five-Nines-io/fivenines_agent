@@ -231,6 +231,22 @@ def test_unsupported_endpoint_scheme_is_refused():
     assert "unsupported Docker endpoint" in p._current_reason
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    ["UNIX:///run/d.sock", " unix:///run/d.sock\n", "Http+Unix:///run/d.sock"],
+)
+def test_endpoint_scheme_is_read_as_docker_py_reads_it(endpoint):
+    """docker-py takes the scheme in any case and drops the blanks around the
+    value: an endpoint the collector can open is not kept off (#441)."""
+    p = _probe()
+    p._docker_socket_url = endpoint
+    with patch(
+        "fivenines_agent.permissions.os.path.exists",
+        side_effect=lambda path: path == "/run/d.sock",
+    ), patch("fivenines_agent.permissions.os.access", return_value=True):
+        assert p._can_access_docker() is True
+
+
 # Value: protects=a malformed server-pushed socket_url (or DOCKER_HOST)
 # probes False instead of raising out of the probe, where nothing catches it
 # and the agent exits on every re-probe; fails_when=the probe catches
@@ -341,6 +357,20 @@ def test_supported_remote_schemes_are_assumed_reachable(endpoint):
     p._docker_socket_url = endpoint
     assert p._can_access_docker() is True
     assert p._current_reason is None
+
+
+@pytest.mark.parametrize("exists", [False, True])
+@pytest.mark.parametrize("scheme", ["unix", " UNIX"])
+def test_the_reason_does_not_quote_an_address_written_as_a_path(scheme, exists):
+    p = _probe()
+    p._docker_socket_url = f"{scheme}:///ops:Zq9xVb7Lm2@dock.example:2375"
+    with patch("fivenines_agent.permissions.log") as log, patch(
+        "os.path.exists", return_value=exists
+    ), patch("os.access", return_value=False):
+        assert p._can_access_docker() is False
+    said = [p._current_reason] + [call.args[0] for call in log.call_args_list]
+    assert p._current_reason.startswith("the socket ")
+    assert not any("Zq9x" in line or "dock.example" in line for line in said)
 
 
 def test_http_unix_scheme_is_treated_as_a_socket_path():

@@ -974,6 +974,180 @@ class TestPollSystem:
 
 
 # ================================================================
+# net-snmp 5.9.3's own answers to the poll's commands (-On -Oe -OU), read
+# from an snmpd given these values: on a host without MIBs, then on one that
+# loads a MIB giving sysName, sysDescr and ifAlias their DISPLAY-HINT
+# ================================================================
+
+RECORDED_SYSTEM = """\
+.1.3.6.1.2.1.1.1.0 = Hex-STRING: 53 77 69 74 63 68 20 C3 A9 74 61 67 65 20 32 2C 
+20 61 72 6D 6F 69 72 65 20 64 75 20 66 6F 6E 64 
+2C 20 70 6F 72 74 20 64 65 20 73 65 72 76 69 63 
+65 2C 20 76 65 72 73 69 6F 6E 20 31 32 2E 34 2E 
+31 20 64 75 20 33 20 6D 61 72 73 2C 20 73 C3 A9 
+72 69 65 20 41 
+.1.3.6.1.2.1.1.5.0 = STRING: "say \\"hi\\""
+"""
+RECORDED_ALIASES = """\
+.1.3.6.1.2.1.31.1.1.1.18.1 = STRING: "\\"DMZ\\" uplink"
+.1.3.6.1.2.1.31.1.1.1.18.2 = STRING: "uplink to \\"core\\""
+.1.3.6.1.2.1.31.1.1.1.18.3 = STRING: "C:\\\\lab\\\\"
+.1.3.6.1.2.1.31.1.1.1.18.4 = ""
+.1.3.6.1.2.1.31.1.1.1.18.5 = STRING: "plain"
+.1.3.6.1.2.1.31.1.1.1.18.6 = STRING: "first
+x = 1
+last"
+.1.3.6.1.2.1.31.1.1.1.18.7 = STRING: "\\"quoted\\""
+.1.3.6.1.2.1.31.1.1.1.18.8 = STRING: "\\"open"
+"""
+RECORDED_HINTED_SYSTEM = """\
+.1.3.6.1.2.1.1.1.0 = STRING: Switch \u00e9tage 2, armoire du fond, port de service, version 12.4.1 du 3 mars, s\u00e9rie A
+.1.3.6.1.2.1.1.5.0 = STRING: say "hi"
+"""
+RECORDED_HINTED_ALIASES = """\
+.1.3.6.1.2.1.31.1.1.1.18.1 = STRING: "DMZ" uplink
+.1.3.6.1.2.1.31.1.1.1.18.2 = STRING: uplink to "core"
+.1.3.6.1.2.1.31.1.1.1.18.3 = STRING: C:\\lab\\
+.1.3.6.1.2.1.31.1.1.1.18.4 = STRING: 
+.1.3.6.1.2.1.31.1.1.1.18.5 = STRING: plain
+.1.3.6.1.2.1.31.1.1.1.18.6 = STRING: first
+x = 1
+last
+.1.3.6.1.2.1.31.1.1.1.18.7 = STRING: "quoted"
+.1.3.6.1.2.1.31.1.1.1.18.8 = STRING: "open
+"""
+
+
+def _system_of(output):
+    with patch("fivenines_agent.snmp._run_snmp_cmd", return_value=(output, None)):
+        system, error = SNMPCollector([_make_target()])._poll_system([])
+    assert error is None
+    return system
+
+
+def _aliases_of(output, field="if_alias"):
+    interfaces = {}
+    SNMPCollector([_make_target()])._parse_table(
+        output, IF_XTABLE_PREFIX, IFXTABLE_COLUMNS, interfaces, {}, {}
+    )
+    return {index: row[field] for index, row in interfaces.items()}
+
+
+def _names_of(output):
+    return _aliases_of(output, "if_name")
+
+
+class TestWholeVarbinds:
+    def test_a_hex_string_net_snmp_broke_is_whole(self):
+        """Its first 16 bytes only used to be sent (#362)."""
+        descr = _system_of(RECORDED_SYSTEM)["sys_descr"]
+        assert bytes.fromhex(descr).decode() == (
+            "Switch \u00e9tage 2, armoire du fond, port de service, "
+            "version 12.4.1 du 3 mars, s\u00e9rie A"
+        )
+
+    def test_a_line_inside_a_string_is_no_varbind(self):
+        """A string's own line that looks like an answer is a part of it."""
+        output = (
+            '.1.3.6.1.2.1.31.1.1.1.18.1 = STRING: "first\n'
+            '1.3.6.1.2.1.31.1.1.1.18.2 = STRING: "\n'
+            '.1.3.6.1.2.1.31.1.1.1.18.3 = STRING: "third"\n'
+        )
+        assert _aliases_of(output) == {1: "first", 3: "third"}
+
+    def test_a_hinted_string_that_opens_a_quote_hides_no_varbind(self):
+        """Printed as it is, `"uplink` reads as a string still open: the
+        varbinds after it are answers all the same."""
+        output = (
+            '.1.3.6.1.2.1.31.1.1.1.18.1 = STRING: "uplink\n'
+            ".1.3.6.1.2.1.31.1.1.1.18.2 = STRING: core\n"
+            ".1.3.6.1.2.1.31.1.1.1.18.3 = STRING: edge\n"
+        )
+        assert _aliases_of(output) == {1: "uplink", 2: "core", 3: "edge"}
+
+    def test_a_string_is_sent_as_the_device_holds_it(self):
+        """One pair of quotes is net-snmp's, the others are the string's,
+        and its escapes are undone (#363)."""
+        assert _system_of(RECORDED_SYSTEM)["sys_name"] == 'say "hi"'
+        assert _aliases_of(RECORDED_ALIASES) == {
+            1: '"DMZ" uplink',
+            2: 'uplink to "core"',
+            3: "C:\\lab\\",
+            4: "",
+            5: "plain",
+            6: "first",
+            7: '"quoted"',
+            8: '"open',
+        }
+
+    def test_a_hinted_string_reads_the_same(self):
+        """Printed without quotes nor escapes of net-snmp's. Two cannot be
+        told from a quoted one, and lose the quotes at their ends."""
+        system = _system_of(RECORDED_HINTED_SYSTEM)
+        assert system["sys_name"] == 'say "hi"'
+        assert system["sys_descr"].endswith("s\u00e9rie A")
+        plain = _aliases_of(RECORDED_ALIASES)
+        assert _aliases_of(RECORDED_HINTED_ALIASES) == {
+            **plain, 7: "quoted", 8: "open",
+        }
+
+    @pytest.mark.parametrize(
+        "recorded, names",
+        [
+            (
+                RECORDED_ALIASES,
+                {
+                    1: '\\"DMZ\\" uplink',
+                    2: 'uplink to \\"core\\',
+                    3: "C:\\\\lab\\\\",
+                    4: "",
+                    5: "plain",
+                    6: "first",
+                    7: '\\"quoted\\',
+                    8: '\\"open',
+                },
+            ),
+            (
+                RECORDED_HINTED_ALIASES,
+                {
+                    1: 'DMZ" uplink',
+                    2: 'uplink to "core',
+                    3: "C:\\lab\\",
+                    4: "",
+                    5: "plain",
+                    6: "first",
+                    7: "quoted",
+                    8: "open",
+                },
+            ),
+            (
+                RECORDED_SYSTEM.replace(".2.1.1.1.0 =", ".2.1.31.1.1.1.18.1 ="),
+                {1: "53 77 69 74 63 68 20 C3 A9 74 61 67 65 20 32 2C"},
+            ),
+        ],
+        ids=["quoted", "hinted", "hexadecimal"],
+    )
+    def test_the_name_of_a_port_is_sent_as_it_always_was(self, recorded, names):
+        """The server follows a port by its name. The recorded answers, given
+        as ifName's: net-snmp prints a string the same in every column."""
+        output = recorded.replace("31.1.1.1.18.", "31.1.1.1.1.")
+        assert _names_of(output) == names
+
+    def test_a_custom_string_is_whole(self):
+        output = (
+            ".1.3.6.1.4.1.9.1.0 = Hex-STRING: 01 02 03 04 05 06 07 08 09 0A 0B "
+            "0C 0D 0E 0F 10 \n11 12 \n"
+        )
+        custom = [{"name": "raw", "oid": "1.3.6.1.4.1.9.1.0", "type": "string"}]
+        with patch("fivenines_agent.snmp._run_snmp_cmd", return_value=(output, None)):
+            metrics, error = SNMPCollector([_make_target()])._poll_custom_oids(
+                [], custom
+            )
+        assert error is None
+        assert metrics[0]["value"] == bytes(range(1, 19)).hex(" ").upper()
+
+
+# ================================================================
 # Tests for SNMPCollector._poll_interfaces()
 # ================================================================
 
@@ -2503,8 +2677,8 @@ class TestEdgeCases:
         assert result["error"]["type"] == "timeout"
 
     def test_parse_table_invalid_if_index(self):
-        """Non-numeric ifIndex should be skipped."""
-        output = ".1.3.6.1.2.1.2.2.1.1.abc = INTEGER: 1\n"
+        """An index that is no single number should be skipped."""
+        output = ".1.3.6.1.2.1.2.2.1.1.1.7 = INTEGER: 1\n"
         collector = SNMPCollector([_make_target()])
         interfaces = {}
         counters = {}
