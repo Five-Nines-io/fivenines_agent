@@ -1,6 +1,9 @@
+import json
+
 import requests
 
 from fivenines_agent.debug import debug, log
+from fivenines_agent.http_body import get_capped_body
 from fivenines_agent.scrub import log_safe
 
 # Caddy Admin API metrics collector
@@ -28,6 +31,9 @@ _UPSTREAM_KEYS = (
 # Keys of the /pki/ca/local read, all null when it failed.
 _PKI_KEYS = ("pki_enabled", "pki_root_cn", "pki_intermediate_cn")
 
+# /config/ is the whole configuration: large with thousands of sites.
+_MAX_BODY_BYTES = 8 * 1024 * 1024
+
 
 class _Unknown(Exception):
     """A part of the Caddy config whose shape the agent does not know."""
@@ -35,10 +41,10 @@ class _Unknown(Exception):
 
 def _get_json(url):
     """GET *url* and return its decoded JSON body; raise on a non-200."""
-    response = requests.get(url, timeout=5)
-    if response.status_code != 200:
+    response, body = get_capped_body(url, _MAX_BODY_BYTES, 5)
+    if body is None:
         raise ValueError(f"status {response.status_code}")
-    return response.json()
+    return json.loads(body)
 
 
 def _count(value):
@@ -179,14 +185,16 @@ def caddy_metrics(admin_api_url="http://localhost:2019"):
         # /config/ decides reachability: Caddy always answers it with a JSON
         # object, or null when no config is loaded, so an empty or non-JSON
         # body, or JSON of another shape, is not a Caddy admin API.
-        config_response = requests.get(f"{admin_api_url}/config/", timeout=5)
-        if config_response.status_code != 200:
+        config_response, body = get_capped_body(
+            f"{admin_api_url}/config/", _MAX_BODY_BYTES, 5
+        )
+        if body is None:
             log(
                 f"Caddy admin API returned status {config_response.status_code}",
                 "debug",
             )
             return None
-        config = config_response.json()
+        config = json.loads(body)
         if config is not None and not isinstance(config, dict):
             log("Caddy admin API answered /config/ with no config object", "debug")
             return None

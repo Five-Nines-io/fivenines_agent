@@ -5,6 +5,7 @@ Only requests.get is mocked: each case routes the three admin API endpoints
 the real collector builds the payload from them.
 """
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -55,15 +56,13 @@ PKI = {
 }
 
 
-def _response(body=None, status=200, raises=None):
-    """A stand-in requests.Response whose .json() returns *body* (or raises
-    *raises*, as a body that is not JSON does)."""
+def _response(body=None, status=200, raw=None):
+    """A stand-in requests.Response whose body is *body* as JSON, or the bytes
+    *raw*."""
     resp = MagicMock()
     resp.status_code = status
-    if raises is not None:
-        resp.json.side_effect = raises
-    else:
-        resp.json.return_value = body
+    data = json.dumps(body).encode() if raw is None else raw
+    resp.iter_content.side_effect = lambda chunk_size: iter([data])
     return resp
 
 
@@ -76,8 +75,8 @@ def _route(config=None, upstreams=None, pki=None):
         f"{ADMIN}/pki/ca/local": pki,
     }
 
-    def fake_get(url, timeout):
-        assert timeout == 5
+    def fake_get(url, timeout, stream):
+        assert (timeout, stream) == (5, True)
         outcome = routes[url]
         if isinstance(outcome, Exception):
             raise outcome
@@ -200,7 +199,7 @@ def test_custom_admin_url_is_used_for_every_endpoint():
     base = "http://127.0.0.1:2020"
     seen = []
 
-    def fake_get(url, timeout):
+    def fake_get(url, timeout, stream):
         seen.append(url)
         return _response({}, status=404)
 
@@ -224,7 +223,7 @@ def test_non_200_config_returns_none():
         requests.exceptions.Timeout("slow"),
         _response(None, status=404),
         _response(None, status=500),
-        _response(raises=ValueError("Expecting value")),
+        _response(raw=b"<html>"),
         _response(None),
         _response({"address": "a:1"}),
         _response([{"address": "a:1"}, "b:1"]),
@@ -261,7 +260,7 @@ def test_failed_upstreams_read_is_null_in_one_shape(upstreams):
     [
         requests.exceptions.Timeout("slow"),
         _response(None, status=404),
-        _response(raises=ValueError("Expecting value")),
+        _response(raw=b"<html>"),
         _response(None),
         _response(["local"]),
         _response({"error": "unavailable"}),
@@ -385,13 +384,15 @@ def test_connection_refused_returns_none_logged_at_debug():
 def test_unparseable_config_returns_none_logged_at_error():
     """Caddy always answers /config/ with JSON (null with no config loaded):
     an HTML page, or an empty body, is not Caddy's admin API."""
-    for body in ("Expecting value", "Expecting value: line 1 column 1 (char 0)"):
-        config = _response(raises=ValueError(body))
+    for body in (b"<html>", b""):
+        config = _response(raw=body)
         fake_get = _route(config=config)
         with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get), patch(
             "fivenines_agent.caddy.log"
         ) as mock_log:
             assert caddy_metrics() is None
         mock_log.assert_called_once_with(
-            f"Error collecting Caddy metrics: {body}", "error"
+            "Error collecting Caddy metrics: "
+            "Expecting value: line 1 column 1 (char 0)",
+            "error",
         )
