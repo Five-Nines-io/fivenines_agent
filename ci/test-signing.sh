@@ -5486,11 +5486,14 @@ check "a directory at the token's name fails the write, and the directory is giv
 # holds no agent, puts the previous version back and starts it again.
 # Value: protects=a user-level update whose tarball fails to unpack leaves the previous agent installed and running, never a stopped host with no agent;
 #   fails_when=the extraction failure exits without moving .old back, leaves a partial new tree in its place, skips start.sh, or a tarball without the executable is taken as a success;
-#   why_new=test-distro's user update only runs a good tarball, and test mode skips the stop and the start; seam=start.sh is a script recording that it ran, exit_with_error a function;
+#   why_new=test-distro's user update only runs a good tarball, and test mode skips the stop and the start; seam=start.sh is a script recording the agent it was run for, exit_with_error a function, agent_started one that takes $3 for the content of an agent that ends at once;
 #   no_claim=the real stop.sh, or that start.sh starts an agent
-sed -n '/^point_current() {$/,/^}$/p;/^start_installation() {$/,/^}$/p;/^fallback_failed() {$/,/^}$/p;/^put_back_previous() {$/,/^}$/p;/^# Backup old version$/,/^print_success "Updated agent binary"$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
+sed -n '/^point_current() {$/,/^}$/p;/^start_installation() {$/,/^}$/p;/^fallback_failed() {$/,/^}$/p;/^put_back_previous() {$/,/^}$/p;/^# Backup old version$/,/^set -e$/p' "$ROOT/fivenines_update_user.sh" > "$ROOTDIRS/user_extract.sh"
 # Prints the block's status, the installed executable's content, whether a
-# .old tree is left, whether start.sh ran, and the error it ended with.
+# .old tree is left, the agents start.sh ran, and the error it ended with. $2:
+# what current names before (none: the tree itself). $3: the first line of an
+# agent that does not stay up. $4 and $5: the seconds between which the new
+# agent runs (0 and 99). $6: no link can be made after the first.
 user_extract_run() {
   (
     unset FIVENINES_TEST_MODE
@@ -5501,16 +5504,41 @@ user_extract_run() {
     # shellcheck disable=SC2317,SC2329
     print_warning() { :; }
     # shellcheck disable=SC2317,SC2329
-    record_release_version() { :; }
+    record_release_version() { : > "$ROOTDIRS/ux/recorded"; }
     # start.sh is rewritten to run current (point_current, run for real).
     # shellcheck disable=SC2317,SC2329
     write_start_script() { :; }
+    clock=0
+    # shellcheck disable=SC2317,SC2329
+    sleep() { clock=$((clock + $1)); }
+    # shellcheck disable=SC2317,SC2329
+    stop_installation_agents() { :; }
+    # shellcheck disable=SC2317,SC2329
+    installation_agents() { :; }
+    dies="${3:-}"
+    up_from="${4:-0}"
+    up_to="${5:-99}"
+    no_link="${6:-}"
+    # shellcheck disable=SC2317,SC2329
+    ln() { if [ -n "$no_link" ] && [ "$clock" -gt 0 ]; then return 1; fi; command ln "$@"; }
+    # shellcheck disable=SC2317,SC2329
+    agent_started() {
+      [ "$(head -n 1 "$INSTALL_DIR/current")" != "$dies" ] && [ "$clock" -ge "$up_from" ] && [ "$clock" -lt "$up_to" ]
+    }
     rm -rf "$ROOTDIRS/ux"
     INSTALL_DIR="$ROOTDIRS/ux/inst"
     BINARY_NAME=fivenines-agent-linux-amd64
     mkdir -p "$INSTALL_DIR/$BINARY_NAME"
     printf 'previous' > "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME"
-    printf '#!/bin/sh\n: > "%s"\n' "$ROOTDIRS/ux/started" > "$INSTALL_DIR/start.sh"
+    PREVIOUS_CURRENT="$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME"
+    if [ -n "${2:-}" ]; then
+      rm -rf "${INSTALL_DIR:?}/$BINARY_NAME"
+      mkdir -p "$INSTALL_DIR/releases/r1"
+      printf '%s' "$2" > "$INSTALL_DIR/releases/r1/agent"
+      PREVIOUS_CURRENT="$INSTALL_DIR/releases/r1/agent"
+    fi
+    ln -s "$PREVIOUS_CURRENT" "$INSTALL_DIR/current"
+    printf '#!/bin/sh\nhead -n 1 "%s" | tr "\\n" " " >> "%s"\n' "$INSTALL_DIR/current" "$ROOTDIRS/ux/started" > "$INSTALL_DIR/start.sh"
     chmod +x "$INSTALL_DIR/start.sh"
     cp "$1" "$ROOTDIRS/ux/agent.tar.gz"
     TARBALL_PATH="$ROOTDIRS/ux/agent.tar.gz"
@@ -5520,19 +5548,32 @@ user_extract_run() {
     old=""
     [ -e "$INSTALL_DIR/$BINARY_NAME.old" ] && old="old-left"
     started=""
-    [ -e "$ROOTDIRS/ux/started" ] && started="started"
+    [ -e "$ROOTDIRS/ux/started" ] && started="started $(cat "$ROOTDIRS/ux/started")"
     printf '%s|%s|%s|%s|%s' "$rc" "$(head -c 20 "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" 2>/dev/null)" \
       "$old" "$started" "$(cat "$ROOTDIRS/ux/error" 2>/dev/null)"
   )
 }
 check "a user-level tarball that does not unpack puts the previous agent back and starts it" \
   "$(user_extract_run "$ROOTDIRS/bad.tar.gz")" \
-  "1|previous||started|Extraction failed: the previous agent was put back."
+  "1|previous||started previous|Extraction failed: the previous agent was put back."
 check "a user-level tarball without the agent puts the previous agent back and starts it" \
   "$(user_extract_run "$ROOTDIRS/noexec.tar.gz")" \
-  "1|previous||started|Extraction failed: the previous agent was put back."
-check "a user-level tarball that unpacks replaces the agent, with the previous one kept aside until the end, current pointing at it" \
-  "$(user_extract_run "$ROOTDIRS/agent.tar.gz")|$(readlink "$ROOTDIRS/ux/inst/current")" "0|#!/bin/sh|old-left|||$ROOTDIRS/ux/inst/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+  "1|previous||started previous|Extraction failed: the previous agent was put back."
+check "a user-level tarball that unpacks replaces the agent, current pointing at it, started, then the previous one removed" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz")|$(readlink "$ROOTDIRS/ux/inst/current")|$(ls "$ROOTDIRS/ux/recorded")" \
+  "0|#!/bin/sh||started #!/bin/sh ||$ROOTDIRS/ux/inst/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64|$ROOTDIRS/ux/recorded"
+check "a user-level agent that does not stay up: the previous one put back and started, its release not recorded, the update failed" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz" "" '#!/bin/sh')|$(ls "$ROOTDIRS/ux/recorded" 2>/dev/null)" \
+  "1|previous||started #!/bin/sh previous|The new agent did not start (its log: $ROOTDIRS/ux/inst/agent.log): the previous agent was put back.|"
+check "a user-level agent that does not stay up: current pointed back at the release it named, that one started, the rejected tree gone" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz" release-one '#!/bin/sh' | cut -d'|' -f1,2,4)|$(readlink "$ROOTDIRS/ux/inst/current")" \
+  "1||started #!/bin/sh release-one|$ROOTDIRS/ux/inst/releases/r1/agent"
+check "a user-level agent that does not stay up, on a disk that takes no link: the update says what to type" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz" release-one '#!/bin/sh' 0 99 full | grep -c "^  ln -sfn '$ROOTDIRS/ux/inst/releases/r1/agent' '$ROOTDIRS/ux/inst/current' && '$ROOTDIRS/ux/inst/start.sh'\$")" "1"
+check "a user-level agent that takes 4 seconds to appear is kept" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz" "" "" 4 | cut -d'|' -f1-4)" "0|#!/bin/sh||started #!/bin/sh "
+check "a user-level agent that ends after 3 seconds: the previous one is put back" \
+  "$(user_extract_run "$ROOTDIRS/agent.tar.gz" "" "" 0 3 | cut -d'|' -f1-4)" "1|previous||started #!/bin/sh previous"
 
 # The UNRAID boot script (fivenines_script.sh): root writes TOKEN and
 # MACHINE_ID from flash into /etc/fivenines_agent, which the fivenines

@@ -1790,6 +1790,11 @@ else
 if [ -e "$INSTALL_DIR/current" ] && [ ! -L "$INSTALL_DIR/current" ]; then
     exit_with_error "$INSTALL_DIR/current is not a link: remove it and re-run. Nothing was changed and the agent is still running."
 fi
+# What current runs now, for a new agent that does not start.
+PREVIOUS_CURRENT=""
+if [ -x "$INSTALL_DIR/current" ]; then
+    PREVIOUS_CURRENT=$(readlink "$INSTALL_DIR/current") || PREVIOUS_CURRENT=""
+fi
 
 # start.sh, with the signals this window ignores put back (the agent never
 # inherits them ignored), in a session of its own where setsid exists: a
@@ -1820,7 +1825,7 @@ fallback_failed() {
 
 # The previous tree moved aside back in place and started, when the new one
 # cannot run (a tarball that does not unpack, holds no agent, or whose
-# binary cannot be made executable).
+# binary cannot be made executable or does not stay up).
 put_back_previous() {
     if [ -d "$INSTALL_DIR/${BINARY_NAME}.old" ]; then
         rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
@@ -1896,27 +1901,54 @@ chmod +x "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
 point_current "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" \
     || fallback_failed "Could not point $INSTALL_DIR/current at the new agent."
 write_start_script || fallback_failed "Could not rewrite $INSTALL_DIR/start.sh."
-record_release_version "$INSTALL_DIR/release_version" \
-    || print_warning "Could not record the installed release in $INSTALL_DIR/release_version."
-print_success "Updated agent binary"
 
-# Remove backup
-rm -rf "$INSTALL_DIR/${BINARY_NAME}.old" 2>/dev/null || true
-
-# Start the agent (skip in test mode)
+# Start the agent (skip in test mode). When it does not run, the previous one
+# goes back, with what current ran, and the update fails.
 if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   echo "Starting agent..."
   start_installation
+  # Up within 10 seconds (a slow disk), and still up 10 seconds later.
+  started_waited=0
+  until agent_started || [ "$started_waited" -ge 10 ]; do
+    sleep 1
+    started_waited=$((started_waited + 1))
+  done
+  if agent_started; then
+    sleep 10
+  fi
+  if ! agent_started; then
+    stop_installation_agents
+    # current named another place (a release the updater installed): the
+    # rejected tree goes first, since on a full disk the link needs the room
+    # it frees.
+    if [ -n "$PREVIOUS_CURRENT" ] && [ "$PREVIOUS_CURRENT" != "$INSTALL_DIR/$BINARY_NAME/$BINARY_NAME" ]; then
+      rm -rf "${INSTALL_DIR:?}/$BINARY_NAME" 2>/dev/null || true
+      point_current "$PREVIOUS_CURRENT" \
+        || exit_with_error "The new agent did not start (its log: $INSTALL_DIR/agent.log), and $INSTALL_DIR/current could not be pointed back at the previous one: no agent runs. Make room on the disk, then type:
+  ln -sfn '$PREVIOUS_CURRENT' '$INSTALL_DIR/current' && '$INSTALL_DIR/start.sh'"
+    fi
+    put_back_previous "The new agent did not start (its log: $INSTALL_DIR/agent.log)"
+  fi
 else
   print_warning "Skipping agent start (test mode)"
 fi
+record_release_version "$INSTALL_DIR/release_version" \
+    || print_warning "Could not record the installed release in $INSTALL_DIR/release_version."
+print_success "Updated agent binary"
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+  print_success "Agent is running"
+fi
+
+# Remove backup
+rm -rf "$INSTALL_DIR/${BINARY_NAME}.old" 2>/dev/null || true
 set -e
 trap - INT TERM HUP PIPE
 fi
 
-# By the PID start.sh recorded, and the binary it runs: a pgrep of the
+# The agent the updater started (one installed here was looked at above). By
+# the PID start.sh recorded, and the binary it runs: a pgrep of the
 # installation's path also counted any user's process started under it.
-if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+if [ "${FIVENINES_TEST_MODE:-}" != "1" ] && [ "$UPDATER_RC" -eq 0 ]; then
   sleep 2
   if agent_started; then
       print_success "Agent is running"
