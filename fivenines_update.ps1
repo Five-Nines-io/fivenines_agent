@@ -4,9 +4,7 @@
 # machinery handles the rest: the old service is stopped + removed, files
 # are replaced, the new service is registered, and CreateServiceAccount.ps1
 # detects the existing MSI-managed account and rotates its password
-# automatically (no operator credentials needed). The TOKEN file is
-# recreated by the post-install CA using the value the agent already
-# negotiated with the API (per-host token swap on first contact).
+# automatically (no operator credentials needed). The agent keeps its TOKEN.
 #
 # Usage (run as Administrator):
 #   .\fivenines_update.ps1
@@ -181,6 +179,38 @@ function Remove-WorkDirectory {
     if ($left.Count -eq 0) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# The installed product as Apps & Features lists it (ProductCode, DisplayName,
+# DisplayVersion, InstallSource), or $null. Read in the 64-bit registry: the
+# MSI is a 64-bit one, and a 32-bit PowerShell is shown another list, without
+# it. Kept identical in the three bootstraps.
+function Get-InstalledProduct {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $list = $machine.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
+        if (-not $list) { return $null }
+        foreach ($name in $list.GetSubKeyNames()) {
+            try { $entry = $list.OpenSubKey($name) } catch { $script:productUnread = $true; continue }
+            if (-not $entry) { continue }
+            try {
+                $displayName = [string]$entry.GetValue("DisplayName")
+                if ($displayName -notmatch "Fivenines Monitoring Agent") { continue }
+                return [pscustomobject]@{
+                    ProductCode    = $name
+                    DisplayName    = $displayName
+                    DisplayVersion = [string]$entry.GetValue("DisplayVersion")
+                    InstallSource  = [string]$entry.GetValue("InstallSource")
+                }
+            } finally {
+                $entry.Dispose()
+            }
+        }
+        return $null
+    } finally {
+        $machine.Dispose()
+    }
+}
+
 # Removes the work directories earlier runs of these scripts left, so a
 # scheduled run does not leave one MSI copy per run: only those the key
 # records, never a directory found by its name. Any local user can create a
@@ -202,13 +232,10 @@ function Remove-WorkDirectory {
 # product's recorded install source, from which Windows Installer reads the
 # MSI to repair it (its cached copy keeps no embedded cabinet).
 function Remove-EarlierWorkDirectories {
-    param([string]$Keep, [int]$MinAgeMinutes = 60)
+    param([string]$Keep, [int]$MinAgeMinutes = 60, [string]$Key = (Get-WorkDirectoryKey))
 
-    $key = Get-WorkDirectoryKey
     $keepPaths = @($Keep.TrimEnd('\'))
-    $product = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-        Select-Object -First 1
+    $product = Get-InstalledProduct
     if ($product -and $product.InstallSource) { $keepPaths += ([string]$product.InstallSource).TrimEnd('\') }
     $cutoff = (Get-Date).ToUniversalTime().AddMinutes(-$MinAgeMinutes)
     $parent = Join-Path $env:SystemRoot "Temp"
@@ -395,15 +422,17 @@ function ConvertTo-MsiPasswordArgument {
 # SYSTEM and Administrators can read, which SECRETSFILE names (the token on its
 # first line, the password after it), so that neither is on a command line. Its
 # access control list is set in the call that creates it. An MSI from before
-# SECRETSFILE takes both as properties.
+# SECRETSFILE takes both as properties. One that is not given is not handed
+# over: an empty first line, or no property.
 function Get-SecretArguments {
     param([string]$MsiPath, [string]$Path, [string]$Token, [System.Security.SecureString]$Password)
 
     if ((Get-MsiProperty -MsiPath $MsiPath -Name "SECRETSPROPERTY") -cne "SECRETSFILE") {
-        "TOKEN=$Token"
+        if ($Token) { "TOKEN=$Token" }
         if ($Password) { ConvertTo-MsiPasswordArgument $Password }
         return
     }
+    if (-not $Token -and -not $Password) { return }
     $plain = if ($Password) { (New-Object System.Management.Automation.PSCredential("x", $Password)).GetNetworkCredential().Password } else { "" }
     $security = New-Object System.Security.AccessControl.FileSecurity
     $security.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
@@ -423,6 +452,26 @@ function Get-SecretArguments {
         $stream.Dispose()
     }
     "SECRETSFILE=`"$Path`""
+}
+
+# The file Get-SecretArguments wrote goes once msiexec has ended. Another
+# program (an antivirus) can hold it open for a moment: tried for some
+# seconds, then said, never left without a word.
+function Remove-SecretsFile {
+    param([string]$Path)
+
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        if ($attempt -gt 1) { Start-Sleep -Milliseconds 500 }
+        # Nothing here ends the script: what follows may have to start the
+        # agent again.
+        try {
+            Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $Path -ErrorAction Stop)) { return }
+        } catch {
+            continue
+        }
+    }
+    Write-Warning -WarningAction Continue ("{0}, which only SYSTEM and administrators can read, still holds what msiexec was handed (the token, the account's password): another program has it open. Delete it once that program is done." -f $Path)
 }
 
 
@@ -718,7 +767,7 @@ function Read-AgentTokenFile {
                                 total += (int)read;
                             }
                             if (total > MAX_BYTES) { throw new InvalidOperationException(path + " is larger than " + MAX_BYTES + " bytes"); }
-                            return new UTF8Encoding(false).GetString(buffer, 0, total).TrimStart('\uFEFF');
+                            return new UTF8Encoding(false).GetString(buffer, 0, total);
                         }
                     }
                 }
@@ -1154,9 +1203,7 @@ function Invoke-AccountPreflight {
     $account = "fivenines-agent"
     $installed = "none"
     if ($plain) {
-        $agent = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-            Select-Object -First 1
+        $agent = Get-InstalledProduct
         if ($agent) {
             # Unread, this could be the installed version, which msiexec
             # would report done without applying the password.
@@ -1170,7 +1217,7 @@ function Invoke-AccountPreflight {
             if (-not $productCode) {
                 throw ("Nothing was changed: could not read the MSI's ProductCode ({0}), so whether it is the version already installed, to which msiexec would not apply -ServiceAccountPassword, is not known." -f $why)
             }
-            $installed = if ($agent.PSChildName -eq $productCode) { "same" } else { "other" }
+            $installed = if ($agent.ProductCode -eq $productCode) { "same" } else { "other" }
         }
     }
     # $WorkDir is already unique: a short name keeps the extracted payload's
@@ -1384,11 +1431,7 @@ if ($ServiceAccountPassword) {
 # Detect the currently-installed Fivenines product via the ARP registry.
 # We don't use Get-WmiObject Win32_Product because it triggers a costly
 # MSI consistency check on every installed product.
-$installed = Get-ItemProperty `
-    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" `
-    -ErrorAction SilentlyContinue |
-    Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-    Select-Object -First 1
+$installed = Get-InstalledProduct
 
 if (-not $installed) {
     Write-Error "Fivenines agent is not currently installed. Use fivenines_setup.ps1 -Token <token> for a fresh install."
@@ -1419,11 +1462,9 @@ if ($ServerUrl) {
     $MsiUrl = "$ServerUrl/agent/latest/fivenines-agent-windows-amd64.msi"
 }
 
-# Make sure the existing TOKEN file is still in place before we kick off
-# the upgrade. The MSI's RemoveFolder cleans it up during the uninstall
-# half of the major upgrade, but our post-install CA recreates it from
-# the TOKEN MSI property - which we don't have here. So we read the
-# existing TOKEN and feed it back into msiexec.
+# The TOKEN the MSI is to keep: read and checked now, since inside the MSI a
+# refusal comes after the running agent was removed. An MSI from before
+# 1.24.9 does not keep it, and is given this one.
 $tokenPath = Join-Path $env:ProgramData "fivenines_agent\TOKEN"
 try {
     $token = Read-AgentTokenFile -Directory (Join-Path $env:ProgramData "fivenines_agent") -WorkDir $WorkDir
@@ -1435,7 +1476,10 @@ if ($null -eq $token) {
     Write-Error ("Expected TOKEN file at {0} is missing. Did a previous uninstall leave the config dir behind? Run fivenines_setup.ps1 -Token <token> to install cleanly." -f $tokenPath)
     exit 1
 }
-$token = $token.Trim()
+# The token and its line end, nothing else (a byte order mark): the MSI reads
+# the same in it.
+$plainToken = $token -cmatch '^[A-Za-z0-9._-]{1,256}(\r?\n)?\z'
+$token = $token.TrimStart([char]0xFEFF).Trim()
 if ([string]::IsNullOrWhiteSpace($token)) {
     Write-Error "TOKEN file is empty."
     exit 1
@@ -1484,9 +1528,13 @@ try {
 # The local veto, written here too: a run over the version already installed
 # (or an MSI from before the updater) never reads AUTOUPDATE.
 if ($NoAutoUpdate) {
-    $vetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
-    if (-not (Test-Path -LiteralPath $vetoKey)) { New-Item -Path $vetoKey -Force | Out-Null }
-    New-ItemProperty -LiteralPath $vetoKey -Name "AutoUpdate" -Value 0 -PropertyType DWord -Force | Out-Null
+    # In the 64-bit registry, where the updater reads it.
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    $vetoKey = $machine.CreateSubKey("SOFTWARE\Five-Nines.io\fivenines-agent")
+    $vetoKey.SetValue("AutoUpdate", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+    $vetoKey.Dispose()
+    $machine.Dispose()
     Write-Host "Auto-update is off on this host (fivenines_updater.ps1 -Enable turns it on)."
 }
 
@@ -1495,6 +1543,9 @@ if (-not $applied) {
     # Read before msiexec: whether an agent ran that an upgrade's stop could
     # leave stopped if msiexec then fails (see the failure branch below).
     $agentWasRunning = @(Get-Service -Name "fivenines-agent" -ErrorAction SilentlyContinue | Where-Object Status -eq "Running").Count -gt 0
+    # An MSI that keeps the installed TOKEN is given none: the agent may have
+    # received another one since this script read it.
+    if ($plainToken -and (Get-MsiProperty -MsiPath $MsiPath -Name "UNATTENDEDUPGRADE") -ceq "1") { $token = "" }
     $msiArgs = @(
         "/i", "`"$MsiPath`"",
         "/l*v", "`"$LogFile`""
@@ -1512,7 +1563,7 @@ if (-not $applied) {
         $msiArgs += Get-SecretArguments -MsiPath $MsiPath -Path $secretsFile -Token $token -Password $ServiceAccountPassword
         $exitCode = Invoke-Msiexec -Arguments $msiArgs
     } finally {
-        Remove-Item -LiteralPath $secretsFile -Force -ErrorAction SilentlyContinue
+        Remove-SecretsFile $secretsFile
     }
     if ($exitCode -eq 3010) {
         $restartPending = $true
@@ -1569,11 +1620,7 @@ if ($runFault) {
 }
 
 # Re-read the installed version so the operator sees what they got.
-$updated = Get-ItemProperty `
-    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" `
-    -ErrorAction SilentlyContinue |
-    Where-Object { $_.DisplayName -match "Fivenines Monitoring Agent" } |
-    Select-Object -First 1
+$updated = Get-InstalledProduct
 if ($updated) {
     Write-Host ("Updated to: {0}" -f $updated.DisplayVersion)
 }

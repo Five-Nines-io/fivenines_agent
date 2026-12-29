@@ -21,7 +21,7 @@
       domain controller the account is a domain account (see
       CreateServiceAccount.ps1).
     - Major upgrades are clean (UpgradeCode kept stable); uninstall removes
-      the service, config dir, and logs.
+      the service and the install dir, and leaves the config dir and its logs.
     - No repair (launch condition on REINSTALL, ARPNOREPAIR): a repair would
       register the service again without its account.
 
