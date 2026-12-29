@@ -644,15 +644,17 @@ release_is_roots() {
 }
 
 setup_lock_script() {
-    cat << 'SETUP_LOCK_EOF'
-lock_path=/etc/fivenines_setup.lock
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path=/etc/fivenines_setup.lock
 if [ -d /run ]; then
     lock_path=/run/fivenines_setup.lock
 fi
 # A directory there would take the link inside it (ln -s DIR), and every run
 # would believe it held the lock.
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -678,7 +680,7 @@ while ! ln -s "$1" "$lock_path" 2> /dev/null; do
             fi
             ;;
     esac
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 # Made by this run, not inside a directory that appeared meanwhile.
@@ -686,11 +688,10 @@ if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
     if [ -L "$lock_path/$1" ]; then
         rm -f "$lock_path/$1"
     fi
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-SETUP_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 # Ceph on Proxmox VE (fivenines_server#3011): the copy of the cluster's
@@ -4528,25 +4529,27 @@ proc_start() {
 # lock's path (exit 0), or its holder's PID and the path (exit 1). Identical
 # in the updater and the user installers (ci/build-scripts.sh).
 user_lock_script() {
-    cat << 'USER_LOCK_EOF'
-lock_path="$1/updater.lock"
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path="$1/updater.lock"
 lock_start() {
-    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    lock_stat=$(sed "s/.*) //" "/proc/${1}/stat" 2> /dev/null) || return 0
     # A zombie (a holder killed, not reaped yet) holds nothing.
     case "$lock_stat" in
         Z*) return 0 ;;
     esac
-    printf '%s\n' "$lock_stat" | cut -d' ' -f20
+    printf "%s\n" "$lock_stat" | cut -d" " -f20
 }
 lock_me="$2:$(lock_start "$2")"
 case "$lock_me" in
     *:)
-        printf 'unknown %s\n' "$lock_path"
+        printf "unknown %s\n" "$lock_path"
         exit 1
         ;;
 esac
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -4582,15 +4585,14 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
             ;;
     esac
     lock_pid=${lock_holder%%:*}
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-USER_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 # User mode: releases/ and updater/ hold a marker file (USER_DIR_MARKER)

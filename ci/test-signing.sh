@@ -6256,6 +6256,28 @@ check "a live installer's lock, with no holder named: refused" \
   "$(ulk_run "$ULK_HOLDER" "" | cut -d'|' -f1)" "1"
 check "no lock and no holder named: the uninstaller takes it" \
   "$(ulk_run none "" | cut -d'|' -f1,3)" "0|yes"
+# Value: protects=on a full disk the installers and the updater still take the lock they share;
+#   fails_when=a lock's script is printed from a here-document, which bash before 5.1 writes to a file first (nothing is printed then, and an empty script reads as the lock taken);
+#   why_new=the lock checks above run with room; seam=ulimit -f 0 refuses every write to a file, and BASH_COMPAT=5.0 writes here-documents as the older bash does (plain sh where there is no bash);
+#   no_claim=a real full disk
+lock_text() {
+  awk -v fn="$2() {" '$0 == fn { on = 1 } on { print } on && /lock_path".$/ && !/^    / { getline; print; exit }
+    on && /_LOCK_EOF$/ && !/cat <</ { getline; print; exit }' "$ROOT/$1" > "$ULK/text.sh"
+  lt_sh=$(command -v bash || echo sh)
+  (
+    trap '' XFSZ 2> /dev/null
+    ulimit -f 0
+    # shellcheck disable=SC2016
+    BASH_COMPAT=5.0 "$lt_sh" -c '. "$1"; "$2"' sh "$ULK/text.sh" "$2" 2> /dev/null
+  ) | sh -c 'text=$(cat); sh -n -c "$text" && printf "%s" "$text" | tail -n 1'
+}
+for ulk_of in "fivenines_setup.sh setup" "fivenines_update.sh setup" "fivenines_setup_user.sh setup" \
+  "fivenines_uninstall.sh setup" "fivenines_updater.sh setup" "fivenines_setup_user.sh user" \
+  "fivenines_update_user.sh user" "fivenines_uninstall_user.sh user" "fivenines_updater.sh user"; do
+  # shellcheck disable=SC2016
+  check "${ulk_of% *}: the ${ulk_of#* } lock's script is whole where no file can be written" \
+    "$(lock_text "${ulk_of% *}" "${ulk_of#* }_lock_script")" 'printf "%s\n" "$lock_path"'
+done
 
 
 # ---------------------------------------------------------------------------
