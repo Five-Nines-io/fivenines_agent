@@ -2048,7 +2048,8 @@ The agent works without sudo, but these features will be unavailable (this is al
   `repomd.xml`.
 
 **May Work Without Sudo/Root:**
-- Hardware temperatures (depends on `/sys/class/hwmon` permissions)
+- Hardware temperatures (depends on `/sys/class/hwmon` permissions, or
+  `/sys/class/thermal` on a machine whose hwmon has no temperature)
 - Fan speeds (depends on `/sys/class/hwmon` permissions)
 - NVIDIA GPU metrics (requires NVIDIA driver and pynvml library)
 
