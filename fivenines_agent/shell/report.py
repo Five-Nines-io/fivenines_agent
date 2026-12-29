@@ -56,7 +56,7 @@ def old_units(machine: Machine) -> list[str]:
 def report(machine: Machine, say: Callable[[str], None]) -> dict[str, Any]:
     """Whether a session would open now. Root's mistake in a file is said in the
     system log: the page is not told more than that nothing listens."""
-    if unsupported(machine.os_release, machine.cgroup):
+    if unsupported(machine.os_release, machine.cgroup, machine.pveversion):
         return {"state": "unsupported", "reason": "system"}  # as the agent says
     try:
         if machine.is_off():

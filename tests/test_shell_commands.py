@@ -363,8 +363,8 @@ REFUSED = {
     "whether this is a container: 1": lambda f, s: s.tool(
         "systemd-detect-virt", "#!/bin/sh\nexit 1\n"
     ),
-    "and this is debian 13": lambda f, s: f.write(
-        "etc/os-release", 'ID=debian\nVERSION_ID="13"\n'
+    "and this is debian 14": lambda f, s: f.write(
+        "etc/os-release", 'ID=debian\nVERSION_ID="14"\n'
     ),
     "needs cgroup version 2": lambda f, s: os.unlink(f.path("sys/cgroup")),
     "no number of its own": lambda f, s: s.patch.setattr(
@@ -793,15 +793,16 @@ def test_list_says_why_nothing_opens(fake, systemd, shell):
 
 
 def test_a_machine_that_was_upgraded_can_close_all(fake, systemd, shell):
-    """Debian 12 with the shell, that became 13: nothing opens, and all can end."""
+    """Debian 13 with the shell, that became 14: nothing opens, and all can end."""
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="13"\n')
     assert shell("on")[0] == 0
     systemd.runs("0-1-0", "SIGTERM")
     killed = Places(fake.machine.run, fake.top, os.getuid()).take(2, 1, "a key")
     killed.add(audit=2**32 - 5)  # nobody has it
     killed.leave(clean=False)
-    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="13"\n')
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="14"\n')
     status, said = shell("list")
-    [line] = [line for line in said.splitlines() if "debian 13" in line]
+    [line] = [line for line in said.splitlines() if "debian 14" in line]
     assert status == 3 and line.startswith("State:    unsupported: the shell is for")
     assert asks(fake)[0] == {"state": "unsupported", "reason": "system"}
     line = write_key_line(reference.point(reference.PASSKEY), "seb")
@@ -811,6 +812,21 @@ def test_a_machine_that_was_upgraded_can_close_all(fake, systemd, shell):
     assert cleaner.reap(fake.machine, lambda text: None) == 0
     status, said = shell("off")
     assert status == 0 and "Sessions ended: 1." in said
+
+
+def test_a_proxmox_ve(fake, systemd, shell, monkeypatch):
+    kernel = SimpleNamespace(machine="x86_64", release="6.8.12-18-pve")
+    monkeypatch.setattr(os, "uname", lambda: kernel)
+    refused = "and this is a Proxmox system that is not Proxmox VE"
+    status, said = shell("on")
+    assert status == 1 and refused in said
+    assert refused in shell("list")[1]
+    assert asks(fake)[0] == {"state": "unsupported", "reason": "system"}
+    fake.write("etc/pveversion", "")
+    assert shell("on")[0] == 0
+    assert asks(fake)[0]["state"] == "ready"
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="14"\n')
+    assert "and this is Proxmox VE\n" in shell("list")[1]
 
 
 # --- all of them ------------------------------------------------------------------------

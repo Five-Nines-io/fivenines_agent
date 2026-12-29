@@ -67,6 +67,7 @@ def machine(tmp_path, monkeypatch):
     cgroup.touch()
     monkeypatch.setattr(systems, "OS_RELEASE", (str(os_release),))
     monkeypatch.setattr(systems, "CGROUP", str(cgroup))
+    monkeypatch.setattr(systems, "PVEVERSION", str(root / "pveversion"))
     # Windows, where these tests run too, has no os.uname.
     kernel = Kernel("Linux", "host", "6.1.0-13-amd64", "#1 SMP", "x86_64")
     monkeypatch.setattr(systems.os, "uname", lambda: kernel, raising=False)
@@ -381,7 +382,7 @@ def test_a_refusal_never_quotes_what_it_refuses(read):
         (lambda m: m.container.write_text("lxc"), "container"),
         (lambda m: m.systemd.rmdir(), "init_system"),
         (lambda m: m.launcher.unlink(), "not_installed"),
-        (lambda m: m.os_release.write_text("ID=debian\nVERSION_ID=13\n"), "system"),
+        (lambda m: m.os_release.write_text("ID=debian\nVERSION_ID=14\n"), "system"),
         (lambda m: m.cgroup.unlink(), "system"),
     ],
 )
@@ -391,6 +392,14 @@ def test_a_machine_that_cannot_have_the_shell(machine, no_thread, change, reason
     shell = RemoteShell(ACCOUNT)
     assert shell.report() == {"state": "unsupported", "reason": reason}
     assert no_thread == []
+
+
+def test_a_proxmox_ve_can_have_the_shell(machine, monkeypatch):
+    kernel = Kernel("Linux", "host", "6.8.12-18-pve", "#1 SMP", "x86_64")
+    monkeypatch.setattr(systems.os, "uname", lambda: kernel, raising=False)
+    assert remote_shell.unsupported_reason(False) == "system"  # another of Proxmox's
+    (machine.root / "pveversion").touch()
+    assert remote_shell.unsupported_reason(False) is None
 
 
 def test_a_user_installation_cannot_have_the_shell(machine, no_thread):
