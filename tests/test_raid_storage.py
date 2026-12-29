@@ -242,6 +242,79 @@ def test_all_the_reads_end_within_one_budget(monkeypatch):
     assert all("read_error" not in entry for entry in third)
 
 
+def test_every_array_gets_its_whole_time_in_turn(monkeypatch):
+    """Value: protects=with more slow arrays than one collection has time
+    for, each one still has its whole time every few collections, and the
+    list keeps /proc/mdstat's order; fails_when=every collection begins with
+    the same arrays, and the last ones read timeout for ever although their
+    disks answer; why_new=the order of the reads was fixed;
+    seam=run_privileged, time.monotonic; no_claim=real sudo children."""
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    monkeypatch.setattr(raid_storage, "_MAX_READERS", 1)
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.1")
+    arrays = [f"/dev/md{n}" for n in range(3)]
+    monkeypatch.setattr(raid_storage, "list_raid_devices", lambda: arrays)
+    clock = MagicMock()
+    clock.monotonic.return_value = 0.0
+    monkeypatch.setattr(raid_storage, "time", clock)
+
+    def run(cmd, timeout, **_kwargs):
+        # Each array answers after 25 s: one fits in 40 s, not two.
+        clock.monotonic.return_value += min(timeout, 25)
+        if timeout < 25:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", run)
+
+    read = []
+    for _tick in range(4):
+        result = raid_storage._compute_raid_storage_health()
+        assert [info["device"] for info in result] == ["md0", "md1", "md2"]
+        read.append([i["device"] for i in result if "read_error" not in i])
+    assert read == [["md0"], ["md1"], ["md2"], ["md0"]]
+
+    monkeypatch.setattr(raid_storage, "list_raid_devices", lambda: [])
+    raid_storage._compute_raid_storage_health()
+    assert raid_storage._waited == {}
+
+
+@pytest.mark.parametrize("fails", ["exits non-zero", "unparsable"])
+def test_an_array_whose_read_ended_gives_its_turn_back(monkeypatch, fails):
+    """Value: protects=an array whose read ends without its data, however
+    often, does not go before the others for that; fails_when=its turn is kept
+    from round to round, and the arrays that do answer are read less and less;
+    why_new=only a reading or a whole timeout gave the turn back;
+    seam=run_privileged, time.monotonic; no_claim=real sudo children."""
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    monkeypatch.setattr(raid_storage, "_MAX_READERS", 1)
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.1")
+    monkeypatch.setattr(
+        raid_storage, "list_raid_devices", lambda: ["/dev/md0", "/dev/md1"]
+    )
+    clock = MagicMock()
+    clock.monotonic.return_value = 0.0
+    monkeypatch.setattr(raid_storage, "time", clock)
+
+    def run(cmd, timeout, **_kwargs):
+        clock.monotonic.return_value += min(timeout, 25)
+        if timeout < 25:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if cmd[-1] == "/dev/md0":
+            return _completed(DETAIL_RAID1_REBUILDING)
+        if fails == "unparsable":
+            return _completed("    Active Devices : two\n")
+        raise subprocess.CalledProcessError(4, cmd, "", "mdadm: no such device")
+
+    monkeypatch.setattr(raid_storage, "run_privileged", run)
+
+    read = []
+    for _tick in range(8):
+        md0, _md1 = raid_storage._compute_raid_storage_health()
+        read.append("read_error" not in md0)
+    assert read == [True, False] * 4
+
+
 def test_an_array_still_blocked_is_not_read_again(clock, monkeypatch):
     """Value: protects=while an abandoned `sudo mdadm --detail` still runs on
     an array, that array reads timeout at once and no second one is started;
@@ -489,6 +562,7 @@ def _arrays_have_nodes(monkeypatch):
     monkeypatch.setattr(raid_storage, "_last_failure", {})
     monkeypatch.setattr(raid_storage, "_listed_arrays", set())
     monkeypatch.setattr(raid_storage, "_stalled", {})
+    monkeypatch.setattr(raid_storage, "_waited", {})
     monkeypatch.setattr(raid_storage, "_refused_arrays", set())
 
 

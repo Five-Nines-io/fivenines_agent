@@ -27,7 +27,7 @@ _MAX_READERS = 16
 # All the reads of a tick end within this, whatever the number of arrays that
 # do not answer: past _MAX_READERS, a read that starts late has what is left of
 # it. On the next tick an array whose mdadm is still blocked costs nothing
-# (`_stalled`), which leaves the time to those not reached.
+# (`_stalled`), and those that had the least time are read first (`_waited`).
 _ALL_READS_BUDGET = 40
 
 # mdadm version, cached for the process lifetime: it only changes on a package
@@ -152,6 +152,11 @@ _listed_arrays: set = set()
 # timeout (run_privileged abandons it, bounded.py): while it lives, that array
 # reads timeout and no second mdadm is started on it.
 _stalled: dict = {}
+# How many reads in a row had less than _DATA_SUBPROCESS_TIMEOUT for an array,
+# and did not end in it: the reads of the next tick begin with the arrays that
+# waited longest, or past two groups of slow arrays the others would never be
+# read.
+_waited: dict = {}
 # The arrays left out of this collection because sudo refused them: when there
 # is one and no array was read, the collection fails rather than ship a list
 # without it (sudo refusing everything is a policy backend down as often as
@@ -214,7 +219,10 @@ def get_raid_info(device, deadline=None):
                 ("not reached",),
                 f"{device} was not reached in time, other arrays did not answer; reported as not read",
             )
+            _waited[device] = _waited.get(device, 0) + 1
             return _unreadable(device, READ_ERROR_TIMEOUT)
+    # Any end but a timeout cut short gives the turn back.
+    waited = _waited.pop(device, 0)
     try:
         raid_info = {
             "device": device.split('/')[-1],
@@ -356,6 +364,8 @@ def get_raid_info(device, deadline=None):
         worker = getattr(e, "worker", None)
         if worker is not None:
             _stalled[device] = worker
+        if timeout < _DATA_SUBPROCESS_TIMEOUT:
+            _waited[device] = waited + 1
         _log_failure(
             device,
             ("timeout",),
@@ -505,10 +515,12 @@ def _compute_raid_storage_health():
 def _read_all(devices):
     """get_raid_info of each device, in order, read side by side: an array
     that does not answer does not hold back the others, and all of them
-    together hold the tick _ALL_READS_BUDGET at most. An exception of one of
-    them is raised once all have ended."""
+    together hold the tick _ALL_READS_BUDGET at most, the ones that waited
+    longest first. An exception of one of them is raised once all have
+    ended."""
     if len(devices) == 1:
         return [get_raid_info(devices[0])]
+    order = sorted(devices, key=lambda device: -_waited.get(device, 0))
     deadline = time.monotonic() + _ALL_READS_BUDGET
     with ThreadPoolExecutor(
         min(len(devices), _MAX_READERS),
@@ -517,7 +529,9 @@ def _read_all(devices):
         initializer=adopt_log_capture,
         initargs=(current_log_capture(),),
     ) as readers:
-        return list(readers.map(lambda device: get_raid_info(device, deadline), devices))
+        reads = readers.map(lambda device: get_raid_info(device, deadline), order)
+        infos = dict(zip(order, reads))
+    return [infos[device] for device in devices]
 
 
 def _forget_unlisted(devices):
@@ -526,5 +540,6 @@ def _forget_unlisted(devices):
     deletes them, and a new array reusing a name starts afresh. Never after
     a failed collection (null), when the server still holds them."""
     _listed_arrays.intersection_update(devices)
-    for device in set(_last_failure) - set(devices):
-        del _last_failure[device]
+    for known in (_last_failure, _waited):
+        for device in set(known) - set(devices):
+            del known[device]
