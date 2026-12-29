@@ -1025,12 +1025,16 @@ def _system_of(output):
     return system
 
 
-def _aliases_of(output):
+def _aliases_of(output, field="if_alias"):
     interfaces = {}
     SNMPCollector([_make_target()])._parse_table(
         output, IF_XTABLE_PREFIX, IFXTABLE_COLUMNS, interfaces, {}, {}
     )
-    return {index: row["if_alias"] for index, row in interfaces.items()}
+    return {index: row[field] for index, row in interfaces.items()}
+
+
+def _names_of(output):
+    return _aliases_of(output, "if_name")
 
 
 class TestWholeVarbinds:
@@ -1086,6 +1090,48 @@ class TestWholeVarbinds:
         assert _aliases_of(RECORDED_HINTED_ALIASES) == {
             **plain, 7: "quoted", 8: "open",
         }
+
+    @pytest.mark.parametrize(
+        "recorded, names",
+        [
+            (
+                RECORDED_ALIASES,
+                {
+                    1: '\\"DMZ\\" uplink',
+                    2: 'uplink to \\"core\\',
+                    3: "C:\\\\lab\\\\",
+                    4: "",
+                    5: "plain",
+                    6: "first",
+                    7: '\\"quoted\\',
+                    8: '\\"open',
+                },
+            ),
+            (
+                RECORDED_HINTED_ALIASES,
+                {
+                    1: 'DMZ" uplink',
+                    2: 'uplink to "core',
+                    3: "C:\\lab\\",
+                    4: "",
+                    5: "plain",
+                    6: "first",
+                    7: "quoted",
+                    8: "open",
+                },
+            ),
+            (
+                RECORDED_SYSTEM.replace(".2.1.1.1.0 =", ".2.1.31.1.1.1.18.1 ="),
+                {1: "53 77 69 74 63 68 20 C3 A9 74 61 67 65 20 32 2C"},
+            ),
+        ],
+        ids=["quoted", "hinted", "hexadecimal"],
+    )
+    def test_the_name_of_a_port_is_sent_as_it_always_was(self, recorded, names):
+        """The server follows a port by its name. The recorded answers, given
+        as ifName's: net-snmp prints a string the same in every column."""
+        output = recorded.replace("31.1.1.1.18.", "31.1.1.1.1.")
+        assert _names_of(output) == names
 
     def test_a_custom_string_is_whole(self):
         output = (
