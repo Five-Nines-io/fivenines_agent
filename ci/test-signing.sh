@@ -5629,6 +5629,83 @@ check "the UNRAID read-back copies a new MACHINE_ID to flash as the account, nev
 check "the UNRAID read-back leaves flash alone for a file over 4096 bytes" \
   "$(unraid_readback_run big)" "flash-token|flash-machine|su fivenines "
 
+# fivenines_setup.sh on UNRAID: the new tree is unpacked beside the installed
+# one on the flash drive, and takes its place once it is whole.
+# Value: protects=a re-install on UNRAID that finds no room, a tarball that does not unpack or one without the agent leaves the installed agent on the flash drive;
+#   fails_when=the installed tree is removed before the new one is there and checked, the room is not looked at, or a failed swap loses the tree;
+#   why_new=ci/test-own-server.sh plays UNRAID with a good tarball and room; seam=df is a function (the drive's free room), mv one that fails once;
+#   no_claim=a real vfat
+sed -n '/^stage_unraid_tree() {$/,/^}$/p;/^swap_unraid_tree() {$/,/^}$/p' "$ROOT/fivenines_setup.sh" > "$ROOTDIRS/unraid_tree.sh"
+# $1 the tarball, $2 the drive's free KB, $3 "stuck" for a tree that cannot be
+# moved into place ("stuck-both": nor the installed one back), "cut" for a drive a run cut between its two renames left.
+# Prints the status of the two steps, the agent then
+# installed, what is left beside it, and the error.
+unraid_tree_run() {
+  (
+    df_free="$2"
+    # shellcheck disable=SC2317,SC2329
+    df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1 1 %s 1%% /boot\n' "$df_free"; }
+    # shellcheck disable=SC2317,SC2329
+    stat() { echo 4096; }
+    case "${3:-}" in
+      stuck*)
+        stuck="$3"
+        # shellcheck disable=SC2317,SC2329
+        mv() {
+          case "$stuck $2" in
+            *" "*/.fivenines-new/* | stuck-both" "*/.fivenines-old) return 1 ;;
+            *) command mv "$@" ;;
+          esac
+        } ;;
+    esac
+    rm -rf "$ROOTDIRS/flash"
+    mkdir -p "$ROOTDIRS/flash/fivenines-agent-linux-amd64"
+    printf 'previous' > "$ROOTDIRS/flash/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64"
+    if [ "${3:-}" = "cut" ]; then
+      mv "$ROOTDIRS/flash/fivenines-agent-linux-amd64" "$ROOTDIRS/flash/.fivenines-old"
+      mkdir "$ROOTDIRS/flash/.fivenines-new"
+    fi
+    # shellcheck source=/dev/null
+    . "$ROOTDIRS/unraid_tree.sh"
+    UNRAID_STAGE_ERROR=""
+    stage=0; swap="-"
+    stage_unraid_tree "$1" "$ROOTDIRS/flash" fivenines-agent-linux-amd64 2> /dev/null || stage=$?
+    if [ "$stage" = "0" ]; then
+      swap=0
+      swap_unraid_tree "$ROOTDIRS/flash" fivenines-agent-linux-amd64 2> /dev/null || swap=$?
+    fi
+    # shellcheck disable=SC2012
+    printf '%s|%s|%s|%s|%s' "$stage" "$swap" \
+      "$(head -n 1 "$ROOTDIRS/flash/fivenines-agent-linux-amd64/fivenines-agent-linux-amd64" 2> /dev/null)" \
+      "$(ls -A "$ROOTDIRS/flash" | tr '\n' ' ')" "$(printf '%s' "$UNRAID_STAGE_ERROR" | sed 's/^\(Not enough room on the flash drive: the new a\).*/\1/')"
+  )
+}
+check "on UNRAID a new tree replaces the installed one, nothing left beside it" \
+  "$(unraid_tree_run "$ROOTDIRS/agent.tar.gz" 1000000)" "0|0|#!/bin/sh|fivenines-agent-linux-amd64 |"
+check "on UNRAID a flash drive without room for two trees keeps the installed agent, and says so" \
+  "$(unraid_tree_run "$ROOTDIRS/agent.tar.gz" 12)" \
+  "1|-|previous|fivenines-agent-linux-amd64 |Not enough room on the flash drive: the new a"
+check "on UNRAID a tarball that does not unpack keeps the installed agent" \
+  "$(unraid_tree_run "$ROOTDIRS/bad.tar.gz" 1000000)" "1|-|previous|fivenines-agent-linux-amd64 |Failed to extract agent."
+check "on UNRAID a tarball without the agent keeps the installed one" \
+  "$(unraid_tree_run "$ROOTDIRS/noexec.tar.gz" 1000000)" "1|-|previous|fivenines-agent-linux-amd64 |Agent executable not found in the tarball."
+check "on UNRAID the room asked for counts the drive's own clusters (4 KB here)" \
+  "$(unraid_tree_run "$ROOTDIRS/agent.tar.gz" 40)" "0|0|#!/bin/sh|fivenines-agent-linux-amd64 |"
+check "on UNRAID a new tree that cannot be moved into place puts the installed one back" \
+  "$(unraid_tree_run "$ROOTDIRS/agent.tar.gz" 1000000 stuck)" \
+  "0|1|previous|fivenines-agent-linux-amd64 |Could not put the new agent in place in $ROOTDIRS/flash: any installed one was left there."
+check "on UNRAID an installed tree that cannot be put back either is kept aside, and named" \
+  "$(unraid_tree_run "$ROOTDIRS/agent.tar.gz" 1000000 stuck-both)" \
+  "0|1||.fivenines-old |Could not put the new agent in place in $ROOTDIRS/flash, nor the installed one back: it is in $ROOTDIRS/flash/.fivenines-old. Run the install again."
+check "on UNRAID a run after one that was cut between the two renames installs the new tree" \
+  "$(unraid_tree_run "$ROOTDIRS/agent.tar.gz" 1000000 cut)" "0|0|#!/bin/sh|fivenines-agent-linux-amd64 |"
+check "on UNRAID a run after one that was cut puts the previous tree back, also when it installs nothing" \
+  "$(unraid_tree_run "$ROOTDIRS/agent.tar.gz" 12 cut)" \
+  "1|-|previous|fivenines-agent-linux-amd64 |Not enough room on the flash drive: the new a"
+check "on UNRAID the new tree is unpacked before the token is written, and swapped after" \
+  "$(awk '/^  if ! stage_unraid_tree /{printf "stage "} /tee \/boot\/config\/custom\/fivenines_agent\/TOKEN/{printf "token "} /^  swap_unraid_tree /{printf "swap "}' "$ROOT/fivenines_setup.sh")" \
+  "stage token swap "
+
 echo ""
 echo "=== install_updater_files: the local veto, the active updater kept, a single-binary launcher ==="
 # install_updater_files and its two restore helpers, every root path
