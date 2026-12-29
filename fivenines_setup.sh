@@ -3033,6 +3033,7 @@ setup_systemd() {
 
   # Start the fivenines-agent, or restart one that runs already: a re-run
   # installed another release, which the running process is not.
+  print_warning "Starting the agent (systemd waits until it is ready, 5 minutes at most)..."
   if ! systemctl restart fivenines-agent; then
     exit_with_contact "Failed to start the fivenines-agent service. Check the system logs for more information."
   fi

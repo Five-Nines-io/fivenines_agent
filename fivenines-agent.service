@@ -40,6 +40,11 @@ RestartSec=5
 Restart=always
 WatchdogSec=90
 NotifyAccess=all
+# A slow machine (a small board just started) can take minutes before the
+# agent says that it is ready. Set here because the default is a
+# distribution's choice (90s, 45s on Fedora) and an administrator's; the
+# updater counts on it (START_MAX).
+TimeoutStartSec=300
 # A stop lets the agent finish its round: it ends by itself within 45
 # seconds (STOP_TIMEOUT in shutdown.py). Set here because the default is a
 # distribution's choice (90s, 45s on Fedora) and an administrator's.

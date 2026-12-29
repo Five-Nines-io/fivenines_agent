@@ -119,8 +119,13 @@ ANSWER_FAILURES_MAX=3
 CRASH_PIDS_MAX=3
 # A process of the service that ended before it reported anything crashed
 # only when it did not last this long: one that waits for agent.lock
-# (LOCK_WAIT, 120 s) or that systemd ends at its start timeout (90 s) is slow.
+# (LOCK_WAIT, 120 s) or that systemd ends at its start timeout (300 s, 90 s
+# under a unit that sets none) is slow.
 CRASH_LIFE_MAX=60
+# The longest start systemd leaves the agent: its unit's TimeoutStartSec, and
+# RestartSec before it. A health window ends that much later at most when
+# systemd was still starting the agent in it.
+START_MAX=305
 # A whole transaction's download budget (TimeoutStartSec=30min).
 TXN_DEADLINE=1500
 TARBALL_CAP=524288000
@@ -1903,7 +1908,10 @@ agent_stopped_by_hand() {
 start_agent() {
     case "$INIT" in
         user) start_user_agent ;;
-        systemd) systemctl start fivenines-agent.service ;;
+        systemd)
+            log "starting the agent: systemd waits until it is ready, 5 minutes at most"
+            systemctl start fivenines-agent.service
+            ;;
         openrc) rc-service fivenines-agent start > /dev/null 2>&1 ;;
         *) return 1 ;;
     esac
@@ -2898,6 +2906,8 @@ agent_out_of_room() {
 # AH_NO_ROOM: the agent's account had no room for its records at some point
 # of the window (agent_out_of_room). Kept once seen: the window is the time a
 # version gets to report, and this one did not have all of it.
+# A start that systemd still waits for is not that time: the window does not
+# end before J_TIMEOUT seconds without one, or START_MAX seconds more.
 await_health() {
     AH_NO_ROOM=""
     ah_seen=""
@@ -2927,6 +2937,8 @@ await_health() {
     # be suspended in between.
     ah_look=${HW_LOOK:-$(uptime_s)}
     HW_LOOK=""
+    ah_first=$ah_look
+    ah_starting=""
     ah_gaps=0
     while :; do
         # The lock, before a pass (which may write the journal: a wider
@@ -2942,7 +2954,11 @@ await_health() {
             H_VERDICT=crash_loop
             ah_decided=1
         fi
-        # Before the lock's last check: this write may take seconds.
+        # Before the lock's last check: a rollback's wait asks here, and this
+        # write may take seconds.
+        if [ -z "$ah_decided" ] && [ -z "$ah_watch" ]; then
+            service_main_process
+        fi
         if [ -z "$ah_decided" ] && [ -n "$ah_watch" ] && [ -z "$AH_NO_ROOM" ] && agent_out_of_room; then
             AH_NO_ROOM=1
             log "the agent's account has no room to write in ${AGENT_CONFIG_DIR}"
@@ -2969,6 +2985,9 @@ await_health() {
             if [ -n "$ah_watch" ]; then
                 journal_save || true
             fi
+            if [ -n "$ah_starting" ]; then
+                ah_starting=$((ah_starting + ah_gap))
+            fi
         fi
         ah_look=$ah_up
         if [ "$INIT" = "user" ] && valid_uint "$ah_up"; then
@@ -2984,7 +3003,12 @@ await_health() {
                 return 0
             fi
         fi
-        if ! valid_uint "$ah_up" || ! valid_uint "$J_DEADLINE" || [ "$ah_up" -ge "$J_DEADLINE" ]; then
+        # Or it is about to start the agent again after one that lasted.
+        if [ -n "${SM_STARTING:-}" ] || [ "${SM_LIFE:-0}" -ge "$CRASH_LIFE_MAX" ]; then
+            ah_starting=$ah_up
+        fi
+        if ! valid_uint "$ah_up" || ! valid_uint "$J_DEADLINE" \
+            || { [ "$ah_up" -ge "$J_DEADLINE" ] && ! start_ended_late; }; then
             break
         fi
         sleep "$HEALTH_POLL"
@@ -3017,6 +3041,19 @@ await_health() {
     fi
 }
 
+# Past the window's end (await_health): did the agent have less than the
+# window's length since systemd last waited for its start, and is there less
+# than START_MAX since the window's end, or since the first look of a run that
+# came after it?
+start_ended_late() {
+    valid_uint "$ah_starting" && [ "$ah_up" -lt "$((ah_starting + J_TIMEOUT))" ] || return 1
+    sel_end=$J_DEADLINE
+    if valid_uint "$ah_first" && [ "$ah_first" -gt "$sel_end" ]; then
+        sel_end=$ah_first
+    fi
+    [ "$ah_up" -lt "$((sel_end + START_MAX))" ]
+}
+
 # The service's main process, the last one started when none runs now: its
 # PID in SM_PID (empty when it cannot be read, or for an installation with no
 # service), and in SM_ENDED whether it ended by itself, the init system about
@@ -3024,17 +3061,31 @@ await_health() {
 # meanwhile, in every version since CentOS 7's 219 (which has no NRestarts);
 # supervise-daemon keeps child_pid. An operator's stop or restart, and the
 # updater's own, never read as ended: systemd's unit is then inactive or runs
-# a new process, and supervise-daemon removed child_pid.
+# a new process, and supervise-daemon removed child_pid. systemd also says
+# that it still waits for the agent to be ready (SM_STARTING), and how many
+# seconds the process that ended had lasted (SM_LIFE, empty when not known).
 service_main_process() {
     SM_PID=""
     SM_ENDED=""
+    SM_STARTING=""
+    SM_LIFE=""
     case "$INIT" in
         systemd)
-            smp=$(timeout 10 systemctl show -p ExecMainPID -p SubState fivenines-agent.service 2> /dev/null)
-            case "$(kv_text "$smp" SubState)" in
-                auto-restart*) SM_ENDED=1 ;;
+            smp_said=$(timeout 10 systemctl show -p ExecMainPID -p SubState -p ExecMainStartTimestampMonotonic \
+                -p ExecMainExitTimestampMonotonic fivenines-agent.service 2> /dev/null)
+            case "$(kv_text "$smp_said" SubState)" in
+                auto-restart*)
+                    SM_ENDED=1
+                    smp_start=$(kv_text "$smp_said" ExecMainStartTimestampMonotonic)
+                    smp_end=$(kv_text "$smp_said" ExecMainExitTimestampMonotonic)
+                    if valid_uint "$smp_start" && valid_uint "$smp_end" \
+                        && [ "$smp_start" -gt 0 ] && [ "$smp_end" -ge "$smp_start" ]; then
+                        SM_LIFE=$(((smp_end - smp_start) / 1000000))
+                    fi
+                    ;;
+                start*) SM_STARTING=1 ;;
             esac
-            smp=$(kv_text "$smp" ExecMainPID)
+            smp=$(kv_text "$smp_said" ExecMainPID)
             ;;
         openrc) smp=$(head -c 32 "${OPENRC_VALUES}/child_pid" 2> /dev/null) ;;
         *) return 0 ;;
@@ -3065,7 +3116,8 @@ process_reported() {
 # (#517), whether the process had reported or not. One that stays alive is a
 # slow start, whatever crashed before it. One that never reported counts only
 # in the run that restarted the service, and not once it lasted
-# CRASH_LIFE_MAX seconds: it is slow then, no crash. An end that falls
+# CRASH_LIFE_MAX seconds (as systemd dates it, else since the first look at
+# it): it is slow then, no crash. An end that falls
 # between two looks is missed: the rollback then comes later, never wrongly.
 watch_main_process() {
     service_main_process
@@ -3084,7 +3136,7 @@ watch_main_process() {
     ah_main_ended=1
     if process_reported "$SM_PID"; then
         wmp_when="after it reported"
-    elif [ "$ah_watch" = "all" ] && [ "$((wmp_now - ah_main_since))" -lt "$CRASH_LIFE_MAX" ]; then
+    elif [ "$ah_watch" = "all" ] && [ "${SM_LIFE:-$((wmp_now - ah_main_since))}" -lt "$CRASH_LIFE_MAX" ]; then
         wmp_when="before its first report"
     else
         return 1

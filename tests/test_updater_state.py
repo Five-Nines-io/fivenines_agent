@@ -628,7 +628,8 @@ def _watched(tmp_path, looks, reports_at=99, watch="", agents="", init="systemd"
         "\n".join(
             [
                 f"INIT={init} HEALTH_POLL=0 J_DEADLINE=1300 USER_GONE_GRACE=30",
-                *re.findall(r"^HEALTH_GAP.*$", UPDATER, re.M),
+                *re.findall(r"^(?:HEALTH_GAP|CRASH_LIFE).*$", UPDATER, re.M),
+                "service_main_process() { :; }; start_ended_late() { false; }",
                 f"LOOK=0; AGENTS='{agents}'",
                 f"uptime_s() {{ head -n 1 {uptimes}; sed -i 1d {uptimes}; }}",
                 "keep_lock() { :; }; agent_out_of_room() { false; }",
@@ -683,6 +684,128 @@ def test_a_rollbacks_wait_gets_its_time_back_and_writes_nothing(tmp_path):
 def test_a_user_agent_is_not_gone_for_the_time_nobody_ran(tmp_path, looks, verdict):
     """None runs at the first three looks: 5 seconds of it were watched, or 35."""
     assert _watched(tmp_path, looks, 5, agents="00011", init="user") == verdict
+
+
+def _judged(tmp_path, processes, opened, deadline="", watch="", asleep=(0, 0)):
+    """await_health() on a clock of its own, over the PROCESSES systemd starts
+    one after another: (start, ready, end), ready or end None for never. An
+    agent reports as soon as it is ready, then each minute. The run looks from
+    OPENED on, at a window it opens there, or at one that ended at DEADLINE.
+    The machine is suspended from ASLEEP's first time to its second.
+    Prints the verdict, the time it came at, and the processes counted as
+    ended by themselves."""
+    rows = []
+    for pid, (start, ready, end) in enumerate(processes, 101):
+        after = processes[pid - 100][0] if pid - 100 < len(processes) else 10**6
+        ready, end = ready or 10**6, end or 10**6
+        times = f"{start}000000"
+        rows += [
+            f"{start} {min(ready, end)} {pid} start {times} 0 0",
+            f"{ready} {end} {pid} running {times} 0 {ready}",
+            f"{end} {after} {pid} auto-restart {times} {end}000000 0",
+        ]
+    table = tmp_path / "service"
+    table.write_text("\n".join(rows) + "\n")
+    names = """valid_uint kv_text health_timeout start_health_window required_ticks
+        widen_health_window acked_matches process_reported watch_main_process
+        service_main_process await_health_once await_health"""
+    if "\nstart_ended_late() {" in UPDATER:
+        names += " start_ended_late"
+    result = _sh(
+        "\n".join(
+            [
+                *re.findall(
+                    r"^(?:HEALTH|CRASH|START|REQUIRED|TICK|ANSWER)_\w+=\d+$",
+                    UPDATER,
+                    re.M,
+                ),
+                f"INIT=systemd NOW={opened} P_INTERVAL=60 LOG= SW_RESTARTED=1",
+                f"row() {{ awk -v now=$NOW '$1 <= now && now < $2' {table}; }}",
+                "uptime_s() { echo $NOW; }; sleep() { NOW=$((NOW + $1)); suspend; }",
+                f"suspend() {{ [ $NOW -lt {asleep[0]} ] || [ $NOW -ge {asleep[1]} ]"
+                f" || NOW={asleep[1]}; }}",
+                "timeout() {",
+                '  row | awk \'{ print "ExecMainPID=" $3 "\\nSubState=" $4;',
+                '    print "ExecMainStartTimestampMonotonic=" $5;',
+                '    print "ExecMainExitTimestampMonotonic=" $6 }\'',
+                "}",
+                "read_progress() {",
+                "  set -- $(row); [ ${7:-0} -gt 0 ] || return 1",
+                f"  awake=$NOW; [ $NOW -lt {asleep[1]} ]"
+                f" || awake=$((NOW - {asleep[1] - asleep[0]}))",
+                "  P_PID=$3 P_TICKS=$(((awake - $7) / 60 + 1)) P_IDLE=0",
+                "  P_INTERVAL=60 P_VERSION=1.2.3 P_BOOT=now",
+                "}",
+                "read_acked() { A_PID=$P_PID A_BOOT=now A_VERSION=1.2.3 A_OK=1; }",
+                "boot_id() { echo now; }; version_of_dir() { echo 1.2.3; }",
+                "agent_process_running() { :; }; agent_out_of_room() { false; }",
+                "keep_lock() { :; }; journal_save() { :; }; log() { :; }",
+                *map(_function, names.split()),
+                "start_health_window",
+                f"J_DEADLINE={deadline or '$J_DEADLINE'}",
+                f"await_health x '' {watch}",
+                'echo "$H_VERDICT $NOW $ah_ends"',
+            ]
+        )
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    return result.stdout.strip()
+
+
+# Value: protects=a release on a slow machine, whose start systemd ends at its limit, then starts again; fails_when=a process that ended before the first look is dated from that look; why_new=every earlier check had processes that began under the updater's eyes; seam=systemctl answers from a table, on the test's clock; no_claim=what a real systemd answers
+@pytest.mark.parametrize("limit", [90, 300])
+def test_a_start_cut_at_its_limit_is_no_crash(tmp_path, limit):
+    """The switch waits for that start: the window opens as it is cut. Then two
+    real crashes, and a start that works."""
+    again = limit + 5
+    processes = [
+        (1, None, limit),
+        (again, None, again + 2),
+        (again + 7, None, again + 9),
+        (again + 14, again + 20, None),
+    ]
+    assert _judged(tmp_path, processes, limit) == f"healthy {limit + 85} 2"
+
+
+def test_three_quick_crashes_roll_back_at_once(tmp_path):
+    processes = [(1, None, 2), (7, None, 9), (14, None, 16), (21, None, 23)]
+    assert _judged(tmp_path, processes, 0) == "crash_loop 20 3"
+
+
+# Value: protects=a release that a machine restarted meanwhile starts slowly, judged before systemd gave up on it; fails_when=the window ends while systemd still waits for the agent, or before its two reports; why_new=the switch waits for the start, these waits do not; seam=as above; no_claim=as above
+def test_a_slow_start_after_a_reboot_is_judged_once_it_reported(tmp_path):
+    """The window opens again at 1000 and the agent is ready 250 s later."""
+    assert _judged(tmp_path, [(995, 1245, None)], 1000) == "healthy 1305 0"
+
+
+def test_a_slow_start_met_by_a_later_run_is_judged_once_it_reported(tmp_path):
+def test_a_slow_start_before_the_machine_was_suspended_is_waited_for(tmp_path):
+    """Ready at 290 of a window of 300, asleep from 300 to 700."""
+    processes = [(0, 290, None)]
+    assert _judged(tmp_path, processes, 0, asleep=(300, 700)) == "healthy 750 0"
+
+
+    """The window ended long before that run, which does not open it again."""
+    assert _judged(tmp_path, [(1900, 2100, None)], 2000, 500) == "healthy 2160 0"
+
+
+def test_a_rollbacks_wait_outlasts_a_slow_start(tmp_path):
+    """The first start of the version put back was cut, the second is slow."""
+    processes = [(1, None, 300), (305, 604, None)]
+    assert _judged(tmp_path, processes, 300, watch="local") == "healthy 605 0"
+
+
+@pytest.mark.parametrize("deadline, end", [("", 905), (100, 605)])
+def test_starts_that_never_end_do_not_hold_the_window_for_ever(tmp_path, deadline, end):
+    processes = [(n * 305 + 1, None, n * 305 + 300) for n in range(9)]
+    assert _judged(tmp_path, processes, 300, deadline) == f"timeout {end} 0"
+
+
+def test_the_updater_knows_the_longest_start_of_the_agents_unit():
+    with open(os.path.join(_ROOT, "fivenines-agent.service")) as f:
+        unit = dict(re.findall(r"^(\w+)=(\d+)$", f.read(), re.M))
+    longest = int(unit["TimeoutStartSec"]) + int(unit["RestartSec"])
+    assert re.search(r"^START_MAX=(\d+)$", UPDATER, re.M).group(1) == str(longest)
 
 
 # What systemctl show answers, measured on systemd 257: a stop reads loaded,
@@ -1176,7 +1299,7 @@ def test_a_window_is_watched_from_its_start(tmp_path):
     result = _sh(
         "\n".join(
             [
-                "INIT=systemd HEALTH_POLL=5 HW_LOOK=''",
+                "INIT=systemd CRASH_LIFE_MAX=60 HEALTH_POLL=5 HW_LOOK=''",
                 *re.findall(r"^HEALTH_GAP.*$", UPDATER, re.M),
                 f"uptime_s() {{ head -n 1 {uptimes}; sed -i 1d {uptimes}; }}",
                 "boot_id() { echo b; }; sleep() { :; }; keep_lock() { :; }",

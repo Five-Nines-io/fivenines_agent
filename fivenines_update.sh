@@ -3081,7 +3081,11 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   fi
 
   # Restart the agent
-  print_warning "Restarting fivenines-agent service..."
+  if [ "$SYSTEM_TYPE" = "openrc" ]; then
+    print_warning "Restarting fivenines-agent service..."
+  else
+    print_warning "Restarting fivenines-agent service (systemd waits until the agent is ready, 5 minutes at most)..."
+  fi
   if [ "$SYSTEM_TYPE" = "openrc" ]; then
     # With SIGPIPE at its default for what the service starts.
     (trap - PIPE; exec rc-service fivenines-agent restart)
