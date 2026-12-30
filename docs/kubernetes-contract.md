@@ -88,6 +88,10 @@ agent nor in what installs it. A credential whose address is missing, or is not 
 agent reads both files again right before each call. Two spellings of one address (capitals, a slash at the end, the usual port)
 are the same.
 
+The field `ca.crt` of the key's Secret, when it is there, holds the authority of a server of a person's own, in PEM: the pod does not
+wait for it, the agent reads it at start, and `API_CA_FILE`, when it is set, stands instead. It is the authority of the server whose
+address stands in that Secret: when that one is not the address the agent reports to, the agent ends, and starts again with both.
+
 - **The agent's Secret names another server, or an address that cannot be read, or holds a secret without `api-url`**: the agent
   calls no server, with no credential, not even with a secret it had before, and stays alive. The mounted file says so, or the
   API's answer to a write. It logs both addresses and what to do, and looks again each minute.

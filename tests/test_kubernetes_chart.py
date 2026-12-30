@@ -50,6 +50,21 @@ FIVENINES = "https://api.fivenines.io"
 # What the pod sees of the Secret that holds the key, in this test and, on a real
 # cluster, in tests/kubernetes_install.py. The rest is not the agent's to read.
 KEY_FILES = ["api-url", "key"]
+
+
+def key_sources(name):
+    """Those two, which the pod waits for, and the authority of a server of a
+    person's own, which it does not, with the address of that server."""
+    fields = [{"key": field, "path": field} for field in ("key", "api-url")]
+    authority = [
+        {"key": field, "path": f"authority/{field}"} for field in ("ca.crt", "api-url")
+    ]
+    return [
+        {"secret": {"name": name, "items": fields}},
+        {"secret": {"name": name, "optional": True, "items": authority}},
+    ]
+
+
 MARK = {vault.MARK: base64.b64encode(vault.MARKED.encode()).decode()}
 
 
@@ -178,9 +193,11 @@ def test_the_pod_has_no_more_than_it_needs(pod):
     assert control_plane in {taint["key"] for taint in pod["tolerations"]}
 
 
-def test_the_pod_sees_two_fields_of_the_keys_secret(pod):
-    [key] = [it["secret"] for it in pod["volumes"] if it["name"] == "key"]
-    assert sorted(item["path"] for item in key["items"]) == KEY_FILES
+def test_the_pod_waits_for_two_fields_of_the_keys_secret(pod):
+    [key] = [it["projected"] for it in pod["volumes"] if it["name"] == "key"]
+    assert key == {"sources": key_sources("fivenines-key")}
+    waited = [it["secret"] for it in key["sources"] if not it["secret"].get("optional")]
+    assert sorted(i["path"] for it in waited for i in it["items"]) == KEY_FILES
 
 
 def test_the_agent_leaves_a_dead_node_soon(pod):
@@ -354,16 +371,8 @@ def test_what_the_agent_reads_and_writes_is_where_it_looks(pod, monkeypatch, tmp
     }
     assert mounts == {
         str(PurePosixPath(found.key_file).parent): (
-            {
-                # Not what else a person keeps in it.
-                "secret": {
-                    "secretName": "fivenines-key",
-                    "items": [
-                        {"key": "key", "path": PurePosixPath(found.key_file).name},
-                        {"key": "api-url", "path": vault.ADDRESS},
-                    ],
-                }
-            },
+            # Not what else a person keeps in it.
+            {"projected": {"sources": key_sources("fivenines-key")}},
             True,
         ),
         found.secret_dir: ({"secret": {"secretName": found.secret_name}}, True),
@@ -372,6 +381,11 @@ def test_what_the_agent_reads_and_writes_is_where_it_looks(pod, monkeypatch, tmp
             False,
         ),
     }
+    directory, authority = settings.AUTHORITY
+    named = [PurePosixPath(found.key_file).name, vault.ADDRESS]
+    named += [f"{directory}/{authority}", f"{directory}/{vault.ADDRESS}"]
+    sources = key_sources("fivenines-key")
+    assert named == [i["path"] for it in sources for i in it["secret"]["items"]]
     assert found.secret_name == AGENT
     assert found.verify_kubelets is True
     # The contract: null when no chart installed the agent.
@@ -431,12 +445,13 @@ def test_the_pod_does_not_start_before_it_knows_its_address(pod):
     [url] = [v for v in agent["env"] if v["name"] == "API_URL"]
     said = {"name": "fivenines-key", "key": "api-url"}
     assert url == {"name": "API_URL", "valueFrom": {"secretKeyRef": said}}
-    [volume] = [v["secret"] for v in pod["volumes"] if v["name"] == "key"]
-    assert [it["key"] for it in volume["items"]] == ["key", "api-url"]
-    assert "optional" not in volume
+    [volume] = [v["projected"] for v in pod["volumes"] if v["name"] == "key"]
+    waited = volume["sources"][0]["secret"]
+    assert [it["key"] for it in waited["items"]] == ["key", "api-url"]
+    assert "optional" not in waited
     # The other Secret is the agent's own.
     named = re.findall(r'"(?:secretName|name)": "(fivenines-[^"]+)"', json.dumps(pod))
-    assert sorted(named) == [AGENT, *["fivenines-key"] * 2]
+    assert sorted(named) == [AGENT, *["fivenines-key"] * 3]
     for path in (MANIFEST, *(ROOT / "kubernetes/chart").rglob("*")):
         if path.is_file():
             text = path.read_text(encoding="utf-8")

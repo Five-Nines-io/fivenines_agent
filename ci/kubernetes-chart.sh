@@ -54,12 +54,14 @@ manifest() {
 #   kubectl apply -f FILE && kubectl -n fivenines create secret generic fivenines-key --from-literal=api-url=https://api.fivenines.io --from-literal=key=KEY
 #
 # The key goes to that address alone: for a Fivenines server of your own, write its
-# address there.
+# address there. If the certificate of that server comes from an authority of your
+# own, add --from-file=ca.crt=AUTHORITY.pem to that command.
 #
-# The agent waits for that Secret with its two fields, and does not start again
-# without them: when you replace it, give both.
-# It reads the address at start: after a change, restart the deployment, then do
-# what its log says: it sends a secret to the server that gave it, and to no other.
+# The agent waits for that Secret with its first two fields, and does not start
+# again without them: when you replace it, give all of them.
+# It reads the address and the authority at start: after a change, restart the
+# deployment, then do what its log says: it sends a secret to the server that gave
+# it, and to no other.
 #
 # The key stays valid, in the Secret "fivenines-key" and in your shell's history.
 # It may be the one that your servers enroll with too. Revoke it only when nothing

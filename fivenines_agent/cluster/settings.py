@@ -9,6 +9,8 @@ import certifi
 
 from fivenines_agent.server_address import (
     add_authorities,
+    add_ca_file,
+    ca_file,
     check_settings,
     parse_address,
 )
@@ -17,6 +19,9 @@ from fivenines_agent.server_address import (
 SKIP_VERIFY = "KUBELET_INSECURE_SKIP_VERIFY"
 
 SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
+# In the directory of the enrollment key, from the same Secret: the authority of
+# its server, with that server's address beside it.
+AUTHORITY = ("authority", "ca.crt")
 TEXT_MAX = 255
 
 _CONTROL_TO_SPACE = {c: " " for c in (*range(0x20), 0x7F)}
@@ -66,14 +71,15 @@ def from_env():
             namespace = f.read().strip()
     except (OSError, ValueError):
         raise ValueError("cannot read the service account's namespace") from None
-    url, tls = _server()
+    key_file = environ.get("KEY_FILE") or "/etc/fivenines/key/key"
+    url, tls = _server(os.path.dirname(key_file))
     return Settings(
         url=url,
         tls=tls,
         node=node,
         cluster_name=text(environ.get("CLUSTER_NAME")),
         chart_version=text(environ.get("CHART_VERSION")),
-        key_file=environ.get("KEY_FILE") or "/etc/fivenines/key/key",
+        key_file=key_file,
         secret_dir=environ.get("SECRET_DIR") or "/etc/fivenines/secret",
         secret_name=environ.get("SECRET_NAME") or "fivenines-agent",
         namespace=namespace,
@@ -84,11 +90,11 @@ def from_env():
     )
 
 
-def _server():
+def _server(key_directory):
     """(API_URL as address() spells it, the authorities its certificate is
     checked against), as the Linux agent reads API_URL and API_CA_FILE. But no
     address is fivenines.io's here: one that was lost would send it the key of
-    another server."""
+    another server. When API_CA_FILE names no authority, the key's Secret may."""
     given = os.environ.get("API_URL")
     if given is None:
         raise ValueError(
@@ -97,9 +103,56 @@ def _server():
         )
     url = address(given)
     check_settings()
-    tls = ssl.create_default_context(cafile=certifi.where())
-    add_authorities(tls)
-    return url, tls
+    from fivenines_agent.cluster import vault  # which takes address() from here
+
+    def read(version):
+        # A list of its own for each version read: one that is gone leaves nothing.
+        tls = ssl.create_default_context(cafile=certifi.where())
+        add_authorities(tls)
+        if ca_file() is None:
+            _add_the_keys_authority(tls, version, url)
+        return tls
+
+    try:
+        return url, vault.of_one_version(key_directory, read)
+    except vault.VaultError as e:
+        raise ValueError(str(e)) from None
+
+
+def _add_the_keys_authority(tls, version, url):
+    """Trust the authority that the key's Secret holds, if it holds one, for the
+    server whose address stands beside it. That Secret can change while the pod
+    starts: one server is never checked with the authority of another, nor
+    without its own."""
+    from fivenines_agent.cluster import vault
+
+    path = os.path.join(version, *AUTHORITY)
+    try:
+        beside = vault.read_address(os.path.dirname(path))
+    except (OSError, ValueError):
+        beside = ""  # shown as one that cannot be read
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        if beside is None:
+            return  # nothing of that Secret is mounted there
+        path = None
+    except OSError:
+        pass  # there, and add_ca_file() says that it cannot be read
+    if not vault.may_go(beside, url):
+        raise vault.VaultError(
+            f"what the key's Secret holds is for {vault.shown(beside)}, and this "
+            f"process reports to {url}: ending, for Kubernetes to start it again "
+            "with what that Secret holds now"
+        )
+    if path is None:
+        return
+    try:
+        add_ca_file(tls, path)
+    except ValueError as e:
+        # The setting of that name is not where it came from.
+        said = str(e).replace("API_CA_FILE", "the authority", 1)
+        raise vault.VaultError(said) from None
 
 
 def _kubernetes_url(environ):

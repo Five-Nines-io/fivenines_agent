@@ -2811,6 +2811,131 @@ def test_an_authority_that_cannot_be_used(environ, tmp_path, content):
         settings.from_env()
 
 
+def test_the_authority_beside_the_key(environ, tmp_path):
+    """In the Secret that the pod waits for, so there from the first start."""
+    _certificate(tmp_path)
+    beside = tmp_path / "mounted" / "authority" / "ca.crt"
+    beside.parent.mkdir(parents=True)
+    key_file = beside.parent.parent / "key"
+    environ.update(API_URL="example.test", KEY_FILE=str(key_file))
+    # Kubernetes mounts the address with it, and alone when there is none.
+    (beside.parent / "api-url").write_text("https://Example.test/\n")
+
+    def known():
+        return settings.from_env().tls.cert_store_stats()["x509"]
+
+    without = known()
+    beside.write_bytes((tmp_path / "ca.crt").read_bytes())
+    assert known() == without + 1
+
+    # A file of another name is the one that a person chose.
+    beside.write_text("not a certificate")
+    environ["API_CA_FILE"] = str(tmp_path / "ca.crt")
+    assert known() == without + 1
+    del environ["API_CA_FILE"]
+    with pytest.raises(ValueError, match="^the authority '.*' is not a certificate"):
+        settings.from_env()
+
+
+@pytest.mark.parametrize(
+    "beside,said",
+    [
+        ("old.example.test", "https://old.example.test:443"),
+        ("https://", "an address that cannot be read"),
+        (None, "a server it does not name (no field api-url)"),
+    ],
+)
+def test_the_authority_of_another_server(environ, tmp_path, beside, said):
+    """The key's Secret changed while the pod started: its environment is of one
+    version, its files of another. The next start has both of one."""
+    _certificate(tmp_path)
+    mounted = tmp_path / "mounted" / "authority"
+    mounted.mkdir(parents=True)
+    (tmp_path / "ca.crt").rename(mounted / "ca.crt")
+    if beside is not None:
+        (mounted / "api-url").write_text(beside)
+    environ.update(API_URL="example.test", KEY_FILE=str(mounted.parent / "key"))
+    why = f"for {said}, and this process reports to https://example.test:443: ending"
+    with pytest.raises(ValueError, match=re.escape(why)):
+        settings.from_env()
+    (mounted / "api-url").write_text("example.test")
+    settings.from_env()
+    (mounted / "api-url").write_bytes(b"\xff\xfe")
+    with pytest.raises(ValueError, match="for an address that cannot be read"):
+        settings.from_env()
+
+    # The authority of the new server is not there yet: not to start without it.
+    (mounted / "ca.crt").unlink()
+    (mounted / "api-url").write_text("old.example.test")
+    with pytest.raises(ValueError, match="holds is for https://old.example.test:443,"):
+        settings.from_env()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Kubernetes mounts by links")
+def test_an_authority_beside_the_key_that_cannot_be_read(environ, tmp_path):
+    """It is not one that is not there."""
+    mounted = tmp_path / "mounted" / "authority"
+    mounted.mkdir(parents=True)
+    (mounted / "api-url").write_text("example.test")
+    environ.update(API_URL="example.test", KEY_FILE=str(mounted.parent / "key"))
+    settings.from_env()
+    (mounted / "ca.crt").symlink_to(tmp_path / "gone")
+    with pytest.raises(ValueError, match="^the authority .* cannot be read"):
+        settings.from_env()
+
+    def refused(path, *_args, **_options):
+        raise PermissionError(13, "Permission denied", path)
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(settings.os, "lstat", refused)
+        with pytest.raises(ValueError, match="^the authority .* cannot be read"):
+            settings.from_env()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Kubernetes mounts by links")
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_the_authority_and_its_address_are_of_one_version(
+    environ, tmp_path, monkeypatch, when
+):
+    """Kubernetes takes the version away that the agent is reading: an authority
+    that is missing there is not one that the Secret lacks, and one that was read
+    there is no longer trusted."""
+    _certificate(tmp_path)
+    directory = tmp_path / "mounted"
+
+    def mount(version):
+        inside = directory / version / "authority"
+        inside.mkdir(parents=True)
+        (inside / "ca.crt").write_bytes((tmp_path / "ca.crt").read_bytes())
+        (inside / "api-url").write_text("example.test")
+        (directory / "new").symlink_to(version)
+        (directory / "new").replace(directory / "..data")
+
+    environ.update(API_URL="example.test", KEY_FILE=str(directory / "key"))
+    without = settings.from_env().tls.cert_store_stats()["x509"]
+    mount("..1")
+    real, read = settings.add_ca_file, []
+
+    def add_ca_file(context, path):
+        def turn():
+            if len(read) == 1:
+                mount("..2")
+                (directory / "..1/authority/ca.crt").unlink()
+
+        read.append((context, Path(path).parent.parent.name))
+        if when == "before":
+            turn()
+        real(context, path)
+        if when == "after":
+            turn()
+
+    monkeypatch.setattr(settings, "add_ca_file", add_ca_file)
+    tls = settings.from_env().tls
+    assert tls.cert_store_stats()["x509"] == without + 1
+    assert [name for _, name in read] == ["..1", "..2"]
+    assert [name for context, name in read if context is tls] == ["..2"]
+
+
 def test_an_authority_only_adds_to_the_usual_ones(environ, tmp_path):
     _certificate(tmp_path)
     usual = settings.from_env().tls.get_ca_certs(binary_form=True)
