@@ -42,8 +42,8 @@
 #   fivenines_updater.sh --update-now [X] update now to X, or to the latest release
 #   fivenines_updater.sh --enable | --disable
 #                                         turn automatic updates on or off (the local veto)
-#   fivenines_updater.sh --status         print the status the agent reports, and
-#                                         whether automatic updates are on now
+#   fivenines_updater.sh --status         print the status the agent reports, with
+#                                         what --enable or --disable decided since
 #   fivenines_updater.sh --features       what this updater keeps, one name=value per line
 #   fivenines_updater.sh --min-version-refresh on | off
 #                                         read the latest release's MIN_VERSION once a day

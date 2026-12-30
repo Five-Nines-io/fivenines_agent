@@ -4205,7 +4205,8 @@ allow_shell_key() {
       return 0
     fi
     # The key can be there all the same: the start of the shell comes after it.
-    if grep -qFx "$SHELL_KEY" /etc/fivenines_shell/authorized_keys 2> /dev/null; then
+    if [ -f /etc/fivenines_shell/authorized_keys ] \
+      && grep -qFx "$SHELL_KEY" /etc/fivenines_shell/authorized_keys 2> /dev/null; then
       print_error "The agent is installed and the key is there, but this did not go to its end: see above. To see where the shell stands, run:"
       echo "  $shell_sudo$1 shell list"
       return 1
@@ -4226,7 +4227,11 @@ say_unused_words() {
   fi
   suw_sudo="sudo "
   command -v sudo > /dev/null 2>&1 || suw_sudo=""
-  print_warning "The command that follows the token was not run: the key was not added. Run it by itself:"
+  if [ -f "$AGENT_DIR/shell/fivenines-shell.socket" ]; then
+    print_warning "The command that follows the token was not run: the key was not added. Run it by itself:"
+  else # as in allow_shell_key
+    print_warning "The command that follows the token was not run: the key was not added, and this release has no remote shell. Once an update brings it, run:"
+  fi
   echo "  $suw_sudo/opt/fivenines/fivenines_agent shell allow '$SHELL_COMMAND_KEY'$SHELL_COMMAND_SUDO"
 }
 
@@ -4322,6 +4327,7 @@ for arg in "$@"; do
         TOKEN="$arg"
       elif is_shell_key "$arg"; then
         SHELL_COMMAND_KEY="$arg"
+        SHELL_COMMAND_SUDO="" # what came before was for another key
       elif [ -n "$SHELL_COMMAND_KEY" ] && [ "$arg" = "--sudo" ]; then
         SHELL_COMMAND_SUDO=" --sudo"
       fi

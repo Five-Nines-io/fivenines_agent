@@ -72,7 +72,7 @@ FAIL=0
 check_groups() {
   cat << 'EOF'
 stand-in 38 a sleep that runs under another name, pgrep, ps, bash and /proc
-not-root 80 an account other than root
+not-root 82 an account other than root
 base64-setsid 9 base64, setsid and no agent installed here
 root-owned 3 / and /bin/sh to be root's, and /tmp root's and anyone's to write in
 EOF
@@ -840,7 +840,8 @@ done
   sed -n '/^is_shell_key() {$/,/^}$/p;/^say_unused_words() {$/,/^}$/p;/^TOKEN=""$/,/^done$/p' "$ROOT/fivenines_setup.sh"
   echo 'echo "$TOKEN,$POSITIONAL_COUNT"; [ "$POSITIONAL_COUNT" -lt 2 ] || say_unused_words'
 } > "$WORK/unused.sh"
-unused() { "$@" 2>&1 | tr '\n' ';'; }
+unused() { AGENT_DIR="$WORK/shell-key/${RELEASE:-release}" "$@" 2>&1 | tr '\n' ';'; }
+SHELL_KEY_B="${SHELL_KEY_A% *} ada"
 _not_run='warning: The command that follows the token was not run: the key was not added. Run it by itself:;'
 for _shell in sh bash; do
   check "the installer says which words it did nothing with, and prints none that can be a token ($_shell)" \
@@ -849,6 +850,12 @@ for _shell in sh bash; do
   check "the installer says that the shell's own command, after the token, was not run ($_shell)" \
     "$(unused "$_shell" "$WORK/unused.sh" TOKEN sudo /opt/fivenines/fivenines_agent shell allow "$SHELL_KEY_A") $(NO_SUDO=1 unused "$_shell" "$WORK/unused.sh" TOKEN sudo /opt/fivenines/fivenines_agent shell allow "$SHELL_KEY_A" --sudo)" \
     "TOKEN,6;$_not_run$_type; TOKEN,7;$_not_run  ${_type#*sudo } --sudo;"
+  check "of two such commands, the --sudo of the first is never given to the key of the second ($_shell)" \
+    "$(unused "$_shell" "$WORK/unused.sh" TOKEN shell allow "$SHELL_KEY_B" --sudo shell allow "$SHELL_KEY_A")" \
+    "TOKEN,8;$_not_run$_type;"
+  check "a release without the remote shell: the command that follows the token is for later ($_shell)" \
+    "$(RELEASE=older unused "$_shell" "$WORK/unused.sh" TOKEN "$SHELL_KEY_A")" \
+    "TOKEN,2;warning: The command that follows the token was not run: the key was not added, and this release has no remote shell. Once an update brings it, run:;$_type;"
 done
 # The patterns are read as they are written.
 # shellcheck disable=SC2016
@@ -3118,7 +3125,7 @@ if [ "$(id -u)" != "0" ]; then
     "$MOVE/shell-cleaner" "$MOVE/shell-cleaner" "$MOVE/shell-sessions" "$MOVE/shell-sessions" "$MOVE/u-shell/off" "$MOVE/shell-calls" > "$MOVE/uninstbin/systemctl"
   for _tool in usermod loginctl; do
     # shellcheck disable=SC2016
-    printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$_tool" "$MOVE/shell-calls" > "$MOVE/uninstbin/$_tool"
+    printf '#!/bin/sh\necho "%s $*" >> "%s"\n[ -z "${MOVE_NO_LOCK:-}" ]\n' "$_tool" "$MOVE/shell-calls" > "$MOVE/uninstbin/$_tool"
   done
   printf '#!/bin/sh\nexit 0\n' > "$MOVE/uninstbin/sleep"
   chmod 755 "$MOVE/uninstbin/systemctl" "$MOVE/uninstbin/usermod" "$MOVE/uninstbin/loginctl" "$MOVE/uninstbin/sleep"
@@ -3459,6 +3466,13 @@ accounts-not-closed|1|0"
   check "fivenines_uninstall.sh, typed again, closes the accounts of a list that was put right" \
     "$(MOVE_ONLY_LIST=1 MOVE_NOT_CLOSED=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(grep -c 'usermod .*--lock shell-seb$' "$MOVE/shell-calls")|$(ls -A "$MOVE/u-shell")|$(grep -c '^The account shell-seb stays, locked' "$MOVE/out")" \
     "0|2|accounts|1"
+  # Value: protects=an account that an uninstall could not lock is never said to be locked, and the next uninstall tries again;
+  #   fails_when=the list alone decides, or what the uninstall before left goes with the rest;
+  #   why_new=a list that can be read counted for accounts that are closed; seam=as above, usermod fails; no_claim=why it fails
+  check "fivenines_uninstall.sh leaves its trace while an account is not locked, and says so" \
+    "$(MOVE_ONLY_LIST=1 MOVE_NOT_CLOSED=1 MOVE_NO_LOCK=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(ls -A "$MOVE/u-shell")|$(grep -c '^The account shell-seb stays, and could not be locked' "$MOVE/out")|$(grep -c 'stays, locked' "$MOVE/out")" \
+    "1|accounts
+accounts-not-closed|1|0"
   # Value: protects=root runs the live release only when every file it loads is root's alone, and says why it does not;
   #   fails_when=the path of the program alone is looked at: one library that others can write, or that another account owns, is code run as root;
   #   why_new=only the path was; seam=root's number replaced by this account's, or by another one; no_claim=root_only_chain itself

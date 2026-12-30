@@ -107,7 +107,9 @@ def wait_for_installer(machine: Machine) -> None:
     """Before the lock of our own commands, which the `off` of an uninstaller needs. The
     release that is live at the end is the one this program comes from, or it is typed
     again."""
-    seen, until = None, time.monotonic() + INSTALLER_LIMIT
+    seen, waits, until = None, False, time.monotonic() + INSTALLER_LIMIT
+    with contextlib.suppress(OSError):  # who called says what is wrong with it
+        seen = mark_of(machine)
     while True:
         try:
             check_installer(machine)
@@ -115,14 +117,14 @@ def wait_for_installer(machine: Machine) -> None:
         except Refusal:
             if time.monotonic() >= until:
                 raise
-        if seen is None:
-            seen = mark_of(machine)
+        if not waits:
+            waits = True
             say(
                 "An installer or an update is at work: waiting for its end, "
                 f"{INSTALLER_LIMIT:.0f} seconds at most."
             )
         time.sleep(0.2)
-    if seen:
+    if waits and seen:
         check_mark(machine, seen)
 
 
@@ -151,7 +153,9 @@ def check_mark(machine: Machine, seen: Mark) -> None:
     check_installer(machine)
     now = mark_of(machine)
     if now.program is None or now.program != seen.program:
-        raise Refusal("the agent was uninstalled or updated meanwhile")
+        raise Refusal(
+            "the agent was uninstalled or updated meanwhile: type the command again"
+        )
     if now.off != seen.off:
         raise Refusal("the shell was turned off meanwhile")
 

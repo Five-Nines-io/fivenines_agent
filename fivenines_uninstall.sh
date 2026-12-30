@@ -428,9 +428,10 @@ home_put_aside() {
 # Said at the end: the accounts and the homes that stay, with what deletes each.
 say_accounts_left() {
   shell_accounts | while read -r sal_name sal_uid _ sal_is; do
-    if [ "$sal_is" = ours ]; then
-      echo "The account $sal_name stays, locked. To delete it, with its home: userdel -r $sal_name"
-    fi
+    case "$sal_is$SHELL_NOT_CLOSED " in
+      ours*" $sal_name "*) echo "The account $sal_name stays, and could not be locked: see above. Put it right, then uninstall again: that closes it." ;;
+      ours*) echo "The account $sal_name stays, locked. To delete it, with its home: userdel -r $sal_name" ;;
+    esac
     if sal_home=$(home_put_aside "$sal_name" "$sal_uid"); then
       echo "The home directory of $sal_name stays, for root alone. To delete it: rm -r '$sal_home'"
     fi
@@ -672,7 +673,10 @@ number_is_shared() {
 # home is not touched. By its name alone when its number is another's too:
 # logind knows an account by its number.
 close_shell_account() {
-  usermod --expiredate 1 --lock "$1" || step_failed "could not lock the account $1."
+  if ! usermod --expiredate 1 --lock "$1"; then
+    step_failed "could not lock the account $1."
+    SHELL_NOT_CLOSED="$SHELL_NOT_CLOSED $1"
+  fi
   csa_shared=""
   if number_is_shared "$1" "$2"; then
     csa_shared=1
@@ -756,6 +760,7 @@ take_shell_off() {
 # the shell can start from then on, so what one was still writing at the first call
 # is in what the second one reads.
 close_shell_accounts() {
+  SHELL_NOT_CLOSED=""
   # Whatever account they name: only the shell writes these, those with a point
   # before they are whole.
   for csas_path in /etc/sudoers.d/fivenines-shell-* /etc/sudoers.d/.fivenines-shell-* /etc/sudoers.d/..fivenines-shell-*; do
@@ -782,8 +787,9 @@ EOF
 }
 
 # After the second call of close_shell_accounts, from what it read. Where the list
-# could not be used, something stays beside it, so that the next uninstall closes the
-# accounts it names. A directory: making one follows no link.
+# could not be used, or an account not locked, something stays beside it, so that the
+# next uninstall closes the accounts it names: made before the rest goes, which is
+# such a trace too. A directory: making one follows no link.
 remove_shell_settings() {
   if [ ! -d /etc/fivenines_shell ] && [ ! -L /etc/fivenines_shell ]; then
     return
@@ -793,8 +799,15 @@ remove_shell_settings() {
     remove_as_owner /etc/fivenines_shell || step_failed "could not remove /etc/fivenines_shell."
     return
   fi
+  rss_trace=""
+  if [ "$SHELL_LIST" != known ] || [ -n "$SHELL_NOT_CLOSED" ]; then
+    rss_trace=/etc/fivenines_shell/accounts-not-closed
+    [ -d "$rss_trace" ] || mkdir "$rss_trace" \
+      || step_failed "could not make $rss_trace: the next uninstall closes no account. Lock those of /etc/fivenines_shell/accounts by hand: usermod --expiredate 1 --lock NAME"
+  fi
   for rss_path in /etc/fivenines_shell/* /etc/fivenines_shell/.[!.]* /etc/fivenines_shell/..?*; do
-    if [ "$rss_path" != /etc/fivenines_shell/accounts ] && { [ -e "$rss_path" ] || [ -L "$rss_path" ]; }; then
+    if [ "$rss_path" != /etc/fivenines_shell/accounts ] && [ "$rss_path" != "$rss_trace" ] \
+      && { [ -e "$rss_path" ] || [ -L "$rss_path" ]; }; then
       remove_as_owner "$rss_path" || step_failed "could not remove $rss_path."
     fi
   done
@@ -804,9 +817,6 @@ remove_shell_settings() {
     && ! { (umask 077 && printf '%s\n' "$rss_lines" > /etc/fivenines_shell/.accounts.new) \
       && mv -f /etc/fivenines_shell/.accounts.new /etc/fivenines_shell/accounts; }; then
     step_failed "could not write /etc/fivenines_shell/accounts."
-  fi
-  if [ "$SHELL_LIST" != known ]; then
-    mkdir /etc/fivenines_shell/accounts-not-closed 2> /dev/null || true
   fi
 }
 
@@ -920,6 +930,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
 fi
 SHELL_WAS_HERE=""
 SHELL_LIST=known
+SHELL_NOT_CLOSED=""
 if shell_was_here; then
   SHELL_WAS_HERE=1
   take_shell_off
