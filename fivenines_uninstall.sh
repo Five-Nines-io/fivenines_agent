@@ -1192,7 +1192,9 @@ rm -f fivenines_uninstall.sh 2>/dev/null || true
 if [ "$SHELL_LIST" = known ] && numbers_were_given; then
   say_accounts_left
   echo "/etc/fivenines_shell/accounts stays: it holds the numbers of the accounts that the remote shell made, so that none is ever given to somebody else, who would own the files that are left of it."
-  echo "It can be deleted by hand if this machine never gets a remote shell again: rm -r /etc/fivenines_shell"
+  if [ -z "$SHELL_NOT_CLOSED" ]; then # else the next uninstall needs it
+    echo "It can be deleted by hand if this machine never gets a remote shell again: rm -r /etc/fivenines_shell"
+  fi
 fi
 
 if [ "$UNINSTALL_FAILED" != "0" ]; then

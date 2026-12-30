@@ -3466,11 +3466,11 @@ accounts-not-closed|1|0"
   check "fivenines_uninstall.sh, typed again, closes the accounts of a list that was put right" \
     "$(MOVE_ONLY_LIST=1 MOVE_NOT_CLOSED=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(grep -c 'usermod .*--lock shell-seb$' "$MOVE/shell-calls")|$(ls -A "$MOVE/u-shell")|$(grep -c '^The account shell-seb stays, locked' "$MOVE/out")" \
     "0|2|accounts|1"
-  # Value: protects=an account that an uninstall could not lock is never said to be locked, and the next uninstall tries again;
+  # Value: protects=an account that an uninstall could not lock is never said to be locked, and the next uninstall tries again: nothing says that the list can be deleted;
   #   fails_when=the list alone decides, or what the uninstall before left goes with the rest;
   #   why_new=a list that can be read counted for accounts that are closed; seam=as above, usermod fails; no_claim=why it fails
   check "fivenines_uninstall.sh leaves its trace while an account is not locked, and says so" \
-    "$(MOVE_ONLY_LIST=1 MOVE_NOT_CLOSED=1 MOVE_NO_LOCK=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(ls -A "$MOVE/u-shell")|$(grep -c '^The account shell-seb stays, and could not be locked' "$MOVE/out")|$(grep -c '^The account shell-seb stays, locked' "$MOVE/out")" \
+    "$(MOVE_ONLY_LIST=1 MOVE_NOT_CLOSED=1 MOVE_NO_LOCK=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(ls -A "$MOVE/u-shell")|$(grep -c '^The account shell-seb stays, and could not be locked' "$MOVE/out")|$(grep -c '^The account shell-seb stays, locked\|deleted by hand' "$MOVE/out")" \
     "1|accounts
 accounts-not-closed|1|0"
   # Value: protects=root runs the live release only when every file it loads is root's alone, and says why it does not;
