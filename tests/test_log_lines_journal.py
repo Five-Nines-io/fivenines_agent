@@ -110,7 +110,7 @@ def test_an_entry_of_another_boot_is_as_old_as_the_clock_says():
         '{"__CURSOR": 1, "__REALTIME_TIMESTAMP": "1"}',
         '{"__CURSOR": "a", "__REALTIME_TIMESTAMP": "x"}',
         '{"__CURSOR": "a", "__REALTIME_TIMESTAMP": "\u00b2"}',
-        "[" * 100_000,
+        pytest.param("[" * 100_000, id="deep nesting"),
     ],
 )
 def test_what_is_no_entry(text):

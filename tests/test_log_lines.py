@@ -2842,7 +2842,7 @@ def _place(**changed):
     kept = {"cursor": "a", "t": 1, "units": {}, "holes": [], "key": key}
     kept.update(holes_wait=False, boot=BOOT, up=None, boots=[BOOT], times=[1, 1])
     kept.update(saved=[1, BOOT, 1], set_at=None, turned_on=None)
-    return json.dumps({**kept, **changed}).encode()
+    return pytest.param(json.dumps({**kept, **changed}).encode(), id=repr(changed))
 
 
 @pytest.mark.parametrize(

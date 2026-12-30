@@ -113,7 +113,10 @@ def test_retry_after(server, said, seconds):
     )
 
 
-@pytest.mark.parametrize("body", [b"", b"<html>", b"[1]", b"null", b"[" * 60_000])
+DEEP = pytest.param(b"[" * 60_000, id="deep nesting")
+
+
+@pytest.mark.parametrize("body", [b"", b"<html>", b"[1]", b"null", DEEP])
 def test_a_body_that_says_nothing(server, body):
     server.answer = (503, {}, body)
     assert Door(server.connect).post(DATA, "x", HERE) == Answer(503, {}, None)
