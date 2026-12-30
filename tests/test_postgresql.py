@@ -918,7 +918,7 @@ def test_metrics_swallows_close_error():
 def test_regression_previous_version_tcp_config_still_connects():
     """Default/previous-version config (TCP host) reaches the driver unchanged."""
     with patch(
-        f"pg8000.dbapi.connect", return_value=fake_conn()
+        "pg8000.dbapi.connect", return_value=fake_conn()
     ) as conn, helpers_patched(_get_version="16.2"):
         result = postgresql_metrics(
             host="localhost",
@@ -934,7 +934,7 @@ def test_regression_previous_version_tcp_config_still_connects():
 def test_regression_previous_version_socket_dir_config_still_connects():
     """A previous-version socket-directory host keeps working via unix_sock."""
     with patch(
-        f"pg8000.dbapi.connect", return_value=fake_conn()
+        "pg8000.dbapi.connect", return_value=fake_conn()
     ) as conn, helpers_patched(_get_version="16.2"):
         result = postgresql_metrics(host="/var/run/postgresql", password=None)
     assert result["reachable"] is True

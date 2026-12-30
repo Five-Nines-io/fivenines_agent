@@ -282,11 +282,19 @@ def test_version_in_a_fresh_interpreter_loads_no_collector_module(script):
 
 
 def test_the_agent_in_a_fresh_interpreter_loads_no_client_library():
-    """The agent runs for months on hosts with no Docker, PostgreSQL, MySQL,
-    MongoDB or MQTT broker: importing it must not load their client libraries,
-    which would stay in its memory (about 8 MB). Only the collector that needs
-    one imports it, inside a function."""
-    libraries = ["docker", "paho", "pg8000", "pymongo", "pymysql"]
+    """The agent runs for months on hosts with none of the services these
+    libraries talk to: importing it must not load them, or they stay in its
+    memory (about 10 MB). Only the collector that needs one imports it, inside
+    a function."""
+    libraries = [
+        "docker",
+        "paho",
+        "pg8000",
+        "pymongo",
+        "pymysql",
+        "requests",
+        "urllib3",
+    ]
     probe = (
         "import sys\n"
         "import fivenines_agent.agent\n"

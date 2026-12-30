@@ -776,7 +776,9 @@ def test_new_session_posture():
     assert session.trust_env is False  # no proxy / netrc may see the token
     assert session.headers["Authorization"] == f"PBSAPIToken=a@pbs!t:{SECRET}"
     assert session.verify is False
-    assert not isinstance(session.get_adapter("https://localhost"), pbs._PinnedAdapter)
+    assert not isinstance(
+        session.get_adapter("https://localhost"), pbs._pinned_adapter_class()
+    )
     session.close()
 
 
@@ -784,7 +786,7 @@ def test_new_session_pins_the_fingerprint():
     target = _target(host="pbs.example", verify_ssl=True, fingerprint=FINGERPRINT)
     session = pbs._new_session(target)
     adapter = session.get_adapter("https://pbs.example:8007/api2/json")
-    assert isinstance(adapter, pbs._PinnedAdapter)
+    assert isinstance(adapter, pbs._pinned_adapter_class())
     assert adapter.poolmanager.connection_pool_kw["assert_fingerprint"] == FINGERPRINT
     assert session.verify is False
     session.close()
@@ -2490,7 +2492,7 @@ def test_loopback_insecure_warning_is_filtered_only_for_loopback():
             f
             for f in warnings.filters
             if f[0] == "ignore"
-            and f[2] is InsecureRequestWarning
+            and issubclass(InsecureRequestWarning, f[2])
             and f[1] is not None
             and f[1].pattern == pbs._LOOPBACK_WARNING
         ]
@@ -5051,9 +5053,7 @@ def test_import_installs_the_loopback_filter_and_initial_state():
         assert [
             f
             for f in warnings.filters
-            if f[0] == "ignore"
-            and f[2] is fresh.InsecureRequestWarning
-            and f[1].pattern == fresh._LOOPBACK_WARNING
+            if f[0] == "ignore" and f[1].pattern == fresh._LOOPBACK_WARNING
         ]
     assert fresh._read_failures == {"previous": set(), "current": set()}
     assert (fresh._listings, fresh._listings_key, fresh._deferred_walks) == (

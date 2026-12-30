@@ -1,7 +1,5 @@
 import json
 
-import requests
-
 from fivenines_agent.debug import debug, log
 from fivenines_agent.http_body import get_capped_body
 from fivenines_agent.scrub import log_safe
@@ -181,6 +179,8 @@ def caddy_metrics(admin_api_url="http://localhost:2019"):
         dict: Metrics dictionary, or None when /config/ cannot be read (the
         admin API is down, or answers something that is not Caddy's JSON)
     """
+    import requests
+
     try:
         # /config/ decides reachability: Caddy always answers it with a JSON
         # object, or null when no config is loaded, so an empty or non-JSON

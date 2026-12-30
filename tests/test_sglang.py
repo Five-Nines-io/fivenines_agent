@@ -37,7 +37,7 @@ def _resp(status=200, text="", chunks=None):
 def _collect(body, status=200, **config):
     """Run the collector against one canned /metrics body."""
     with patch(
-        "fivenines_agent.inference_metrics.requests.get",
+        "requests.get",
         return_value=_resp(status, body),
     ):
         return sglang_metrics(**config)
@@ -75,7 +75,7 @@ def test_default_metrics_url_is_the_local_sglang_api_server():
         captured["url"] = url
         return _resp(200, "")
 
-    with patch("fivenines_agent.inference_metrics.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         sglang_metrics()
 
     # SGLang serves /metrics on its API server port, which defaults to 30000
@@ -91,7 +91,7 @@ def test_metrics_url_headers_and_verify_passed_through():
         captured.update(kwargs)
         return _resp(200, "")
 
-    with patch("fivenines_agent.inference_metrics.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         sglang_metrics(
             metrics_url="https://sglang.local:30000/metrics",
             auth_header_name="Authorization",
@@ -110,9 +110,7 @@ def test_metrics_url_headers_and_verify_passed_through():
 def test_unknown_config_keys_are_tolerated():
     # Forward compatibility: the backend pushing a key this agent version does
     # not know must not raise into a None payload.
-    with patch(
-        "fivenines_agent.inference_metrics.requests.get", return_value=_resp(200, "")
-    ):
+    with patch("requests.get", return_value=_resp(200, "")):
         out = sglang_metrics(metrics_url="http://x/metrics", future_key="whatever")
     assert out == {"reachable": True, "models": []}
 
@@ -124,7 +122,7 @@ def _raising(exc):
     def boom(url, **kwargs):
         raise exc
 
-    return patch("fivenines_agent.inference_metrics.requests.get", side_effect=boom)
+    return patch("requests.get", side_effect=boom)
 
 
 def test_connection_error_is_connection_refused():
@@ -177,9 +175,7 @@ def test_pathological_url_yields_envelope_never_none(bad_url):
 def test_parse_bug_stays_reachable():
     # Force an unexpected exception AFTER the 2xx: reachable must stay true and
     # degrade to an empty models list, never page "your SGLang is down".
-    with patch(
-        "fivenines_agent.inference_metrics.requests.get", return_value=_resp(200, "x")
-    ):
+    with patch("requests.get", return_value=_resp(200, "x")):
         with patch(
             "fivenines_agent.inference_metrics._parse_exposition",
             side_effect=RuntimeError("boom"),
@@ -472,7 +468,7 @@ def test_contract_fixture_round_trip(name):
     """
     scenario = _FIXTURE["scenarios"][name]
     with patch(
-        "fivenines_agent.inference_metrics.requests.get",
+        "requests.get",
         side_effect=_fake_get_for(scenario),
     ):
         out = sglang_metrics(**scenario["config"])

@@ -67,7 +67,7 @@ _PREFORK_EMPTY_STATES = {
 
 def test_prefork_full_payload_no_none():
     resp = _response(text=PREFORK_AUTO, server="Apache/2.4.41 (Ubuntu)")
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = apache_metrics()
 
     assert out == {
@@ -123,7 +123,7 @@ EVENT_AUTO = "\n".join(
 
 def test_event_duplicate_workers_last_wins_and_event_fields_ignored():
     resp = _response(text=EVENT_AUTO)
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = apache_metrics()
 
     # Last occurrence of the duplicated worker lines wins.
@@ -167,7 +167,7 @@ def test_scoreboard_counts_every_state():
     # Two waiting plus exactly one of each remaining state, in scoreboard-char
     # order: _ _ S R W K D C L G I .
     resp = _response(text="Scoreboard: __SRWKDCLGI.\n")
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = apache_metrics()
 
     assert out["scoreboard"] == {
@@ -189,14 +189,14 @@ def test_scoreboard_ignores_unknown_chars_and_absence():
     # An unmapped character (Z, whitespace) is dropped, not bucketed; an absent
     # Scoreboard line yields an all-zero board rather than a crash.
     resp = _response(text="Scoreboard: __Z W\n")
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         board = apache_metrics()["scoreboard"]
     assert board["waiting"] == 2
     assert board["sending"] == 1
     assert sum(board.values()) == 3  # Z and the space contribute nothing
 
     resp = _response(text="BusyWorkers: 1\n")  # no Scoreboard line at all
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         board = apache_metrics()["scoreboard"]
     assert set(board.values()) == {0}
     assert len(board) == 11
@@ -207,7 +207,7 @@ def test_missing_and_unparsable_fields_return_none():
     # absent (KeyError path). Both coerce to None without sinking the payload,
     # and the scoreboard is still computed.
     resp = _response(text="BusyWorkers: notanumber\nScoreboard: __\n")
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = apache_metrics()
 
     assert out["busy_workers"] is None
@@ -225,7 +225,7 @@ def test_present_but_unparsable_float_returns_none():
     # the float branch independently of the int branch (which shares the
     # except clause), so narrowing as_float to `except KeyError` would fail here.
     resp = _response(text="ReqPerSec: n/a\nBusyWorkers: 3\n")
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = apache_metrics()
     assert out["requests_per_second"] is None
     assert out["busy_workers"] == 3
@@ -233,13 +233,13 @@ def test_present_but_unparsable_float_returns_none():
 
 def test_non_200_returns_none():
     resp = _response(text=PREFORK_AUTO, status=500)
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         assert apache_metrics() is None
 
 
 def test_timeout_returns_none():
     with patch(
-        "fivenines_agent.http_body.requests.get",
+        "requests.get",
         side_effect=requests.exceptions.Timeout("timed out"),
     ):
         assert apache_metrics() is None
@@ -247,7 +247,7 @@ def test_timeout_returns_none():
 
 def test_connection_error_returns_none():
     with patch(
-        "fivenines_agent.http_body.requests.get",
+        "requests.get",
         side_effect=requests.exceptions.ConnectionError("refused"),
     ):
         assert apache_metrics() is None
@@ -255,7 +255,7 @@ def test_connection_error_returns_none():
 
 def test_missing_server_header_yields_none_version():
     resp = _response(text=PREFORK_AUTO, server=None)
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = apache_metrics()
     assert out["apache_version"] is None
     assert out["busy_workers"] == 2  # the rest still parses
@@ -263,7 +263,7 @@ def test_missing_server_header_yields_none_version():
 
 def test_auto_appended_to_bare_url():
     resp = _response(text=PREFORK_AUTO)
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp) as mock_get:
+    with patch("requests.get", return_value=resp) as mock_get:
         apache_metrics(status_page_url="http://localhost/server-status")
     assert mock_get.call_args[0][0] == "http://localhost/server-status?auto"
     assert mock_get.call_args.kwargs["timeout"] == 5
@@ -271,7 +271,7 @@ def test_auto_appended_to_bare_url():
 
 def test_auto_appended_with_ampersand_when_query_present():
     resp = _response(text=PREFORK_AUTO)
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp) as mock_get:
+    with patch("requests.get", return_value=resp) as mock_get:
         apache_metrics(status_page_url="http://localhost/server-status?refresh=5")
     assert mock_get.call_args[0][0] == "http://localhost/server-status?refresh=5&auto"
 
@@ -279,7 +279,7 @@ def test_auto_appended_with_ampersand_when_query_present():
 def test_url_already_machine_readable_is_unchanged():
     resp = _response(text=PREFORK_AUTO)
     url = "http://127.0.0.1/server-status?auto"
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp) as mock_get:
+    with patch("requests.get", return_value=resp) as mock_get:
         apache_metrics(status_page_url=url)
     assert mock_get.call_args[0][0] == url
 
@@ -294,7 +294,7 @@ def test_auto_appended_when_host_or_path_contains_auto_substring():
         ("http://autoconfig.internal/server-status", "http://autoconfig.internal/server-status?auto"),
         ("http://localhost/auto-status", "http://localhost/auto-status?auto"),
     ):
-        with patch("fivenines_agent.http_body.requests.get", return_value=resp) as mock_get:
+        with patch("requests.get", return_value=resp) as mock_get:
             apache_metrics(status_page_url=url)
         assert mock_get.call_args[0][0] == expected
 
@@ -352,7 +352,7 @@ def test_contract_fixture_round_trip():
 
     config = fixture["config"]["apache"]
     resp = _response(text=fixture["raw_auto"], server=fixture["server_header"])
-    with patch("fivenines_agent.http_body.requests.get", return_value=resp) as mock_get:
+    with patch("requests.get", return_value=resp) as mock_get:
         out = apache_metrics(**config)
 
     assert out == fixture["payload"]["apache"]

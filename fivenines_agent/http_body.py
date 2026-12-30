@@ -27,8 +27,6 @@ contract. ``read_capped_body`` closes the response on every path; the caller of
 
 import time
 
-import requests
-
 # Matches the chunk size the pre-existing readers use (_RECV_CHUNK_BYTES in
 # inference_metrics.py / haproxy.py).
 _RECV_CHUNK_BYTES = 64 * 1024
@@ -54,6 +52,8 @@ def iter_capped_body(response, max_bytes, timeout_s):
     handling. The caller closes the response: a generator nobody started, or
     one left half-way, would not.
     """
+    import requests
+
     if isinstance(response, requests.Response):
         # iter_content waits for a whole chunk, or for the end of the body,
         # however slowly it comes: read1 gives what has arrived. A gzip body
@@ -101,6 +101,8 @@ def get_capped_body(url, max_bytes, timeout_s):
     are followed, as these pages always were: requests reads a redirect's own
     body itself, outside both bounds.
     """
+    import requests
+
     response = requests.get(url, timeout=timeout_s, stream=True)
     if response.status_code != 200:
         response.close()

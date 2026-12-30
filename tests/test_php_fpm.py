@@ -122,14 +122,14 @@ _NORM_WWW = {
 
 def test_http_single_pool(monkeypatch):
     monkeypatch.setattr(
-        php_fpm.requests, "get", lambda url, **kwargs: _http_response(json.dumps(_RAW_WWW))
+        requests, "get", lambda url, **kwargs: _http_response(json.dumps(_RAW_WWW))
     )
     assert php_fpm.php_fpm_metrics(status_page_url="http://127.0.0.1/status?json") == [_NORM_WWW]
 
 
 def test_http_non_200_returns_null(monkeypatch):
     monkeypatch.setattr(
-        php_fpm.requests, "get", lambda url, **kwargs: _http_response("x", status=500)
+        requests, "get", lambda url, **kwargs: _http_response("x", status=500)
     )
     assert php_fpm.php_fpm_metrics(status_page_url="http://127.0.0.1/status?json") is None
 
@@ -138,17 +138,17 @@ def test_http_exception_returns_null(monkeypatch):
     def boom(url, **kwargs):
         raise requests.exceptions.Timeout("timed out")
 
-    monkeypatch.setattr(php_fpm.requests, "get", boom)
+    monkeypatch.setattr(requests, "get", boom)
     assert php_fpm.php_fpm_metrics(status_page_url="http://127.0.0.1/status?json") is None
 
 
 def test_http_malformed_json_returns_null(monkeypatch):
-    monkeypatch.setattr(php_fpm.requests, "get", lambda url, **kwargs: _http_response("not json"))
+    monkeypatch.setattr(requests, "get", lambda url, **kwargs: _http_response("not json"))
     assert php_fpm.php_fpm_metrics(status_page_url="http://127.0.0.1/status?json") is None
 
 
 def test_http_non_dict_json_returns_null(monkeypatch):
-    monkeypatch.setattr(php_fpm.requests, "get", lambda url, **kwargs: _http_response("[1, 2]"))
+    monkeypatch.setattr(requests, "get", lambda url, **kwargs: _http_response("[1, 2]"))
     assert php_fpm.php_fpm_metrics(status_page_url="http://127.0.0.1/status?json") is None
 
 
@@ -160,7 +160,7 @@ def test_default_url_used_when_unset(monkeypatch):
         captured["timeout"] = timeout
         return _http_response(json.dumps(_RAW_WWW))
 
-    monkeypatch.setattr(php_fpm.requests, "get", cap)
+    monkeypatch.setattr(requests, "get", cap)
     php_fpm.php_fpm_metrics()
     assert captured["url"] == "http://127.0.0.1/status?json"
     assert captured["timeout"] == php_fpm._TIMEOUT
@@ -173,7 +173,7 @@ def test_json_query_appended_through_metrics(monkeypatch):
         captured["url"] = url
         return _http_response(json.dumps(_RAW_WWW))
 
-    monkeypatch.setattr(php_fpm.requests, "get", cap)
+    monkeypatch.setattr(requests, "get", cap)
     php_fpm.php_fpm_metrics(status_page_url="http://127.0.0.1/status")
     assert captured["url"] == "http://127.0.0.1/status?json"
 
@@ -711,7 +711,7 @@ def test_http_status_body_over_cap_returns_none(monkeypatch):
     unbounded into the long-lived daemon."""
     monkeypatch.setattr(php_fpm, "_MAX_STATUS_BYTES", 32)
     monkeypatch.setattr(
-        php_fpm.requests, "get", lambda url, **kwargs: _http_response("y" * 100)
+        requests, "get", lambda url, **kwargs: _http_response("y" * 100)
     )
     assert php_fpm._http_status_body("http://127.0.0.1/status?json") is None
 
@@ -723,7 +723,7 @@ def test_http_status_refuses_redirects(monkeypatch):
         captured.update(kwargs)
         return _http_response("{}")
 
-    monkeypatch.setattr(php_fpm.requests, "get", cap)
+    monkeypatch.setattr(requests, "get", cap)
     php_fpm._http_status_body("http://127.0.0.1/status?json")
     assert captured["allow_redirects"] is False
     assert captured["stream"] is True
@@ -742,7 +742,7 @@ def test_http_status_read_error_mid_stream_returns_none(monkeypatch):
         raise OSError("connection reset mid-body")
 
     resp.iter_content = broken_iter
-    monkeypatch.setattr(php_fpm.requests, "get", lambda url, **kwargs: resp)
+    monkeypatch.setattr(requests, "get", lambda url, **kwargs: resp)
     assert php_fpm._http_status_body("http://127.0.0.1/status?json") is None
     # Closed at least once (the shared reader closes in its finally, and the
     # caller's outer finally closes again -- close() is idempotent).
