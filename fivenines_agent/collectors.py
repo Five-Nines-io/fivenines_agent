@@ -14,7 +14,7 @@ from fivenines_agent.fans import fans
 from fivenines_agent.gpu import gpu_metrics
 from fivenines_agent.haproxy import haproxy_metrics
 from fivenines_agent.io import io, io_topology
-from fivenines_agent.logs import collect_log_signals
+from fivenines_agent.log_signals import collect_log_signals
 from fivenines_agent.memcached import memcached_metrics
 from fivenines_agent.memory import memory, swap
 from fivenines_agent.mongodb import mongodb_metrics

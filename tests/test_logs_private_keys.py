@@ -9,7 +9,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
-from fivenines_agent import logs, systemd
+from fivenines_agent import log_signals, logs, systemd
 from fivenines_agent.logs import KeyLines, redact
 from tests.linear_time import LIMIT, growth
 
@@ -243,9 +243,11 @@ def test_a_capture_holds_no_line_of_a_key(pems, monkeypatch):
     """As journalctl gives it: an entry for each line, between those of others."""
     for pem in pems:
         entries = []
+        fields = {"_SYSTEMD_UNIT": "a.service", "__REALTIME_TIMESTAMP": "1000000"}
+        fields["PRIORITY"] = "3"
         for line in pem.splitlines():
-            entries.append({"_PID": "7", "PRIORITY": "3", "MESSAGE": line})
-            entries.append({"_PID": "8", "PRIORITY": "3", "MESSAGE": "ready"})
+            entries.append({"_PID": "7", "MESSAGE": line, **fields})
+            entries.append({"_PID": "8", "MESSAGE": "ready", **fields})
         stdout = "\n".join(map(json.dumps, entries))
         monkeypatch.setattr(
             logs.subprocess,
@@ -253,7 +255,11 @@ def test_a_capture_holds_no_line_of_a_key(pems, monkeypatch):
             lambda *a, **k: MagicMock(returncode=0, stdout=stdout, stderr=""),
         )
         bundle = logs.build_capture_bundle({"unit": "a.service", "capture_id": "c"})
-        signals = logs.collect_log_signals(units=["a.service"])
+        given = [line.encode() for line in stdout.splitlines()]
+        monkeypatch.setattr(
+            log_signals, "_run", lambda *a, given=given: (x for x in given)
+        )
+        signals = log_signals.collect_log_signals(units=["a.service"])
         for sent in (bundle, signals):
             text = json.dumps(sent)
             assert not _shows(text, pem)

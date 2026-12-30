@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from fivenines_agent import journal_policy, log_capture, logs, systemd
+from fivenines_agent import journal_policy, log_capture, log_signals, logs, systemd
 
 
 @pytest.fixture
@@ -539,41 +539,45 @@ def test_long_denial_lists_are_summarised(config_dir):
 # --- every journal read honours it ---
 
 
-def test_log_signals_report_refused_units(config_dir):
+@pytest.fixture
+def asked(monkeypatch):
+    """The units that the error counts ask journalctl for."""
+    seen = []
+
+    def run(args, deadline):
+        seen.extend(args[at + 1] for at, arg in enumerate(args) if arg == "-u")
+        yield from ()
+
+    monkeypatch.setattr(log_signals, "_run", run)
+    return seen
+
+
+def test_log_signals_report_refused_units(config_dir, asked):
     """A refused unit must not render as a unit with zero errors."""
     write_allowlist(config_dir, "nginx.service\n")
-    out = logs.collect_log_signals(
+    out = log_signals.collect_log_signals(
         units=["nginx.service", "mysql.service"],
         signal_interval_s=60,
-        _entries_fn=lambda *a, **k: [],
     )
     assert out["refused_units"] == ["mysql.service"]
 
 
-def test_log_signals_carry_no_refusal_key_when_nothing_is_refused(config_dir):
+def test_log_signals_carry_no_refusal_key_when_nothing_is_refused(config_dir, asked):
     write_allowlist(config_dir, "nginx.service\n")
-    out = logs.collect_log_signals(
+    out = log_signals.collect_log_signals(
         units=["nginx.service"],
         signal_interval_s=60,
-        _entries_fn=lambda *a, **k: [],
     )
     assert "refused_units" not in out
 
 
-def test_log_signals_only_scan_allowed_units(config_dir):
+def test_log_signals_only_scan_allowed_units(config_dir, asked):
     write_allowlist(config_dir, "nginx.service\n")
-    seen = []
-
-    def fake_entries(unit, since, lines, timeout=None):
-        seen.append(unit)
-        return []
-
-    out = logs.collect_log_signals(
+    out = log_signals.collect_log_signals(
         units=["nginx.service", "mysql.service"],
         signal_interval_s=60,
-        _entries_fn=fake_entries,
     )
-    assert seen == ["nginx.service"]
+    assert asked == ["nginx.service"]
     assert list(out["units"]) == ["nginx.service"]
 
 
@@ -621,7 +625,7 @@ def test_systemd_journal_tail_honours_the_allowlist(config_dir):
     mock_journalctl.assert_not_called()
 
 
-def test_the_local_allowlist_narrows_and_never_widens(config_dir, tmp_path):
+def test_the_local_allowlist_narrows_and_never_widens(config_dir, tmp_path, asked):
     """The file is a veto, not a second source of units.
 
     Listing a unit locally cannot make the agent read a journal the SERVER
@@ -630,18 +634,11 @@ def test_the_local_allowlist_narrows_and_never_widens(config_dir, tmp_path):
     left to the fact that filter_units happens to iterate the server list.
     """
     write_allowlist(config_dir, "nginx.service\nmysql.service\n")
-    seen = []
-
-    def fake_entries(unit, since, lines, timeout=None):
-        seen.append(unit)
-        return []
-
-    out = logs.collect_log_signals(
+    out = log_signals.collect_log_signals(
         units=["nginx.service"],
         signal_interval_s=60,
-        _entries_fn=fake_entries,
     )
-    assert seen == ["nginx.service"]
+    assert asked == ["nginx.service"]
     assert list(out["units"]) == ["nginx.service"]
 
     # Same on the capture path: locally allowed, never requested -> refused.

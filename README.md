@@ -2994,7 +2994,7 @@ blank lines are ignored. Globs are for **your** file only: a unit name that
 patterns would let a compromised backend request `app-*.service` and walk
 through a policy that only allows `app-?.service`. A name with no unit suffix picks up systemd's own
 implicit `.service` on both sides of the match, so `nginx` and `nginx.service`
-are the same entry. With a policy in force the agent also matches at most 200
+are the same entry. With a policy in force the agent also matches at most 400
 units per tick out of whatever the server asked for, and refuses the rest --
 reported as refusals, not dropped silently. Edits are picked up on the next
 collection tick -- no restart needed. `SIGHUP` applies them at the start of that
