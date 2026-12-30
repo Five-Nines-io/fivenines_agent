@@ -2842,7 +2842,12 @@ def _place(**changed):
     kept = {"cursor": "a", "t": 1, "units": {}, "holes": [], "key": key}
     kept.update(holes_wait=False, boot=BOOT, up=None, boots=[BOOT], times=[1, 1])
     kept.update(saved=[1, BOOT, 1], set_at=None, turned_on=None)
-    return pytest.param(json.dumps({**kept, **changed}).encode(), id=repr(changed))
+    return json.dumps({**kept, **changed}).encode()
+
+
+def _lost(**changed):
+    """The same for a test's parameter, named by what changed."""
+    return pytest.param(_place(**changed), id=repr(changed))
 
 
 @pytest.mark.parametrize(
@@ -2852,24 +2857,24 @@ def _place(**changed):
         b"[]",
         b"\xff",
         b"{",
-        _place(cursor="a b"),
-        _place(cursor=7),
-        _place(t="1"),
-        _place(t=0),
-        _place(units=[]),
-        _place(units={"a": "b"}),
-        _place(units={"a": [5, "ab", None]}),
-        _place(saved=None),
-        _place(saved=[1, BOOT, None]),
-        _place(set_at=[1, BOOT]),
-        _place(turned_on="1"),
-        _place(boots=["-n"]),
-        _place(holes=[[1, "2", "rate"]]),
-        _place(holes=[[1, 2, "odd"]]),
-        _place(key="another"),
-        _place(boot="-n"),
-        _place(times=[1]),
-        _place(times=[1, "2"]),
+        _lost(cursor="a b"),
+        _lost(cursor=7),
+        _lost(t="1"),
+        _lost(t=0),
+        _lost(units=[]),
+        _lost(units={"a": "b"}),
+        _lost(units={"a": [5, "ab", None]}),
+        _lost(saved=None),
+        _lost(saved=[1, BOOT, None]),
+        _lost(set_at=[1, BOOT]),
+        _lost(turned_on="1"),
+        _lost(boots=["-n"]),
+        _lost(holes=[[1, "2", "rate"]]),
+        _lost(holes=[[1, 2, "odd"]]),
+        _lost(key="another"),
+        _lost(boot="-n"),
+        _lost(times=[1]),
+        _lost(times=[1, "2"]),
         b'{"cursor": "a", "t": 1}',
     ],
 )
