@@ -723,6 +723,11 @@ def test_authorities_that_cannot_be_loaded_are_our_trouble(monkeypatch):
         "64:ff9b::127.8.9.10",
         "2002:7f00:1::1",
         "::ffff:127.0.0.1",
+        # NAT64's local block, behind a prefix of 48, 56, 64 and 96 bits.
+        "64:ff9b:1:a9fe:1:200::",
+        "64:ff9b:1:64:64:64c8::",
+        "64:ff9b:1:0:a8:3f81:1000:0",
+        "64:ff9b:1::a9fe:a9fe",
         "fe80::1",
         "224.0.0.1",
         "240.0.0.1",
@@ -749,12 +754,22 @@ def test_addresses_that_are_refused(address):
         "100.100.100.201",
         "64:ff9b::10.0.0.12",
         "2002:a00:c::1",
+        "64:ff9b:1::a00:c",
+        "64:ff9b:1:0:a:0:7f00:0",
         "db-3.lan",
     ],
 )
 def test_addresses_that_are_not(host):
     assert reading.refusal(host) is None
     assert target(entry(9100, host=host), ()) is not None
+
+
+def test_both_lists_of_the_contract():
+    lists = CONTRACT["config_contract"]
+    refused, taken = lists["addresses_refused"], lists["addresses_taken"]
+    assert refused and taken
+    assert [one for one in refused if reading.refusal(one) is None] == []
+    assert [one for one in taken if reading.refusal(one) is not None] == []
 
 
 LOGIN = {"username": "a", "password": "b"}
