@@ -672,6 +672,7 @@ def test_cleanup_stops_every_worker_then_waits_once_and_names_the_abandoned():
     agent.image_inventory_uploader.name = "ImageInventoryUploader"
     agent.image_inventory_queue = events.image_inventory_queue
     agent.apt_state_worker = events.apt_state_worker
+    agent.log_lines = events.log_lines
     events.join_all.return_value = [agent.image_inventory_uploader]
     with patch.object(
         agent_module.shutdown, "arm_exit_deadline", events.arm_exit_deadline
@@ -705,6 +706,7 @@ def test_cleanup_stops_every_worker_then_waits_once_and_names_the_abandoned():
             "log_uploader.stop",
             "image_inventory_uploader.stop",
             "apt_state_worker.stop",
+            "log_lines.stop",
         )
     )
     events.join_all.assert_called_once_with(
@@ -713,6 +715,7 @@ def test_cleanup_stops_every_worker_then_waits_once_and_names_the_abandoned():
             agent.log_uploader,
             agent.image_inventory_uploader,
             agent.apt_state_worker,
+            agent.log_lines,
         ]
     )
     events.log.assert_called_with(

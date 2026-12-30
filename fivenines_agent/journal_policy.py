@@ -10,6 +10,8 @@ every journal read passes through:
     log_capture.evaluate_and_enqueue      backend-pulled incident capture
     logs._capture_entries                 the choke point both run through
     systemd.SystemdCollector._journal_tail failure drilldown
+    apt_state._journal_errors             the lines of a failed Proxmox VE update
+    log_lines.allowed_units               each line, before a reading and a send
 
 The veto can only ever REMOVE access: it is intersected with what the server
 asked for, never unioned. Semantics:
@@ -360,28 +362,41 @@ def _policy():
     return patterns
 
 
+def patterns():
+    """What the file allows now, None without one: two that are equal allow the
+    same units."""
+    return _policy()
+
+
+def unit_name(unit):
+    """The name of the unit that journalctl reads for `unit`, None when that is
+    not sure."""
+    if not isinstance(unit, str) or not unit.strip():
+        return None
+    if len(unit) > UNIT_NAME_MAX:
+        return None
+    if not _UNIT_NAME_RE.fullmatch(unit):
+        # Anything journalctl would rewrite is refused: the callers pass this
+        # name through unchanged, so a name that needs escaping authorizes one
+        # unit here and reads another there (see _UNIT_NAME_RE).
+        return None
+    if not _is_structurally_valid_unit(unit):
+        return None
+    name = _normalize(unit)
+    # The implicit `.service` can push it over systemd's limit, so systemd
+    # would reject the name and append `.service` to it anyway.
+    return name if len(name) <= UNIT_NAME_MAX else None
+
+
 def unit_allowed(unit):
     """True when this host permits reading `unit`'s journal."""
     patterns = _policy()
     if patterns is None:
         return True  # no local policy: the server allowlist decides
-    if not isinstance(unit, str) or not unit.strip():
-        return False
-    if len(unit) > UNIT_NAME_MAX:
-        return False
-    if not _UNIT_NAME_RE.fullmatch(unit):
-        # Anything journalctl would rewrite is refused: the callers pass this
-        # name through unchanged, so a name that needs escaping authorizes one
-        # unit here and reads another there (see _UNIT_NAME_RE).
-        return False
-    if not _is_structurally_valid_unit(unit):
-        return False
-    candidate = _normalize(unit)
-    if len(candidate) > UNIT_NAME_MAX:
-        # The implicit `.service` pushed it over systemd's limit, so systemd
-        # would reject the name and append `.service` to it anyway.
-        return False
-    return any(fnmatch.fnmatchcase(candidate, pattern) for pattern in patterns)
+    name = unit_name(unit)
+    return name is not None and any(
+        fnmatch.fnmatchcase(name, pattern) for pattern in patterns
+    )
 
 
 def filter_units(units):

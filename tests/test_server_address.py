@@ -29,6 +29,7 @@ from dotenv import load_dotenv
 
 from fivenines_agent import __main__ as main_module
 from fivenines_agent import server_address
+from fivenines_agent.log_lines_door import NO_ANSWER, Door
 from fivenines_agent.server_address import (
     ServerAddress,
     SettingError,
@@ -459,6 +460,71 @@ def test_a_certificate_for_another_name_is_refused(
     assert "Hostname mismatch" in out
     # The authority is known: the hint would point at the wrong thing.
     assert "API_CA_FILE" not in out
+
+
+# --- Another address than API_URL's: the journal's lines ------------------------
+
+
+def _send_lines(port):
+    door = Door(Synchronizer("token", MagicMock(), {}).lines_conn)
+    return door.post(b"x", "made-up", ServerAddress("mon.corp", port, True))
+
+
+def test_the_lines_go_to_their_own_address(
+    monkeypatch, authority, tls_server, no_system_store, mon_corp
+):
+    """By the resolver and the authorities of API_URL, which is asked nothing:
+    its name is unknown to mon_corp."""
+    port, hosts = tls_server
+    monkeypatch.setenv("API_URL", "api.corp")
+    monkeypatch.setenv("API_CA_FILE", str(authority / "ca.pem"))
+    assert _send_lines(port).status == 204
+    assert hosts == [f"mon.corp:{port}"]
+
+
+def test_the_lines_wait_for_a_certificate_that_is_good(
+    monkeypatch, capsys, tls_server, no_system_store
+):
+    """Without API_URL: DNS alone, certifi alone, and no byte of a request."""
+    port, hosts = tls_server
+    monkeypatch.delenv("API_URL", raising=False)
+    with patch("fivenines_agent.synchronizer.DNSResolver") as dns:
+        dns.return_value.resolve.side_effect = lambda family: (
+            [MagicMock(address="127.0.0.1")] if family == "A" else []
+        )
+        assert _send_lines(port) == NO_ANSWER
+    dns.assert_called_once_with("mon.corp")
+    assert hosts == []
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_the_log_never_takes_the_lines_address_for_api_url_s(monkeypatch, capsys, own):
+    """The two can have one name. With a server of the customer's own the reason
+    is said, for its certificate or its firewall is theirs to put right."""
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+    monkeypatch.delenv("API_URL", raising=False)
+    if own:
+        monkeypatch.setenv("API_URL", "mon.corp")
+    known = {socket.AF_INET: "127.0.0.1"}
+    with patch(
+        "fivenines_agent.synchronizer.known_addresses", return_value=(known, None)
+    ), patch("fivenines_agent.synchronizer.socket.socket") as made:
+        made.return_value.connect.side_effect = ConnectionRefusedError("refused")
+        assert _send_lines(443) == NO_ANSWER
+        said = capsys.readouterr().out.splitlines()
+        assert _connect() is None
+    level = "[ERROR]" if own else "[DEBUG]"
+    (why,) = [line for line in said if "Failed to connect" in line]
+    assert why.startswith(level)
+    assert "Failed to connect to the address of the log lines via A: refused" in why
+    (end,) = [line for line in said if "Could not connect" in line]
+    assert end.startswith("[DEBUG]") and "the address of the log lines: mon.corp" in end
+    assert "API host" not in "".join(said)
+    # /collect's own words.
+    ours = capsys.readouterr().out
+    assert "Failed to connect via A: refused" in ours and "log lines" not in ours
+    (end,) = [line for line in ours.splitlines() if "Could not connect" in line]
+    assert end.startswith("[ERROR]") and "Could not connect to API host: " in end
 
 
 # --- Without API_URL ----------------------------------------------------------

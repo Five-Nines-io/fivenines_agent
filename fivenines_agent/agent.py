@@ -49,6 +49,8 @@ from fivenines_agent.files import file_handles_limit, file_handles_used, handle_
 from fivenines_agent.ip import get_ip
 from fivenines_agent.load_average import load_average
 from fivenines_agent.log_capture import CaptureCoordinator, evaluate_and_enqueue
+from fivenines_agent.log_lines import CURSOR_FILE as LOG_LINES_CURSOR
+from fivenines_agent.log_lines import LogLines
 from fivenines_agent.log_uploader import LogUploader
 from fivenines_agent.logs import build_capture_bundle
 from fivenines_agent.machine_id import get_machine_id
@@ -309,6 +311,10 @@ class Agent:
     # under systemd). Class default for partially-constructed instances.
     _watchdog = None
     health_records = None
+    # The lines of the journal (log_lines.LogLines), None off Linux and under
+    # --dry-run.
+    log_lines = None
+
     # The remote shell (remote_shell.RemoteShell), None off Linux and under
     # --dry-run.
     remote_shell = None
@@ -403,8 +409,24 @@ class Agent:
             self.remote_shell = make_remote_shell(
                 self.static_data["user_context"], exit_event.is_set
             )
+            listeners = []
             if self.remote_shell is not None:
-                self.synchronizer.on_config = self.remote_shell.configure
+                listeners.append(self.remote_shell.configure)
+            # The lines of the services that the server asks for, on a thread
+            # and a connection of their own, idle until the config carries the
+            # top-level `log_lines` key. Told in the same way: a switch-off
+            # that the next answer does not repeat counts.
+            if not is_windows():
+                synchronizer = self.synchronizer
+                self.log_lines = LogLines(
+                    synchronizer.lines_conn,
+                    lambda: synchronizer.token,
+                    os.path.join(CONFIG_DIR, LOG_LINES_CURSOR),
+                    exit_event.is_set,
+                )
+                listeners.append(self.log_lines.configure)
+                self.log_lines.start()
+            self.synchronizer.on_config = tuple(listeners)
             self.synchronizer.start()
 
         # Dedicated channel for incident log-capture bundles (Brique A), kept off
@@ -545,6 +567,8 @@ class Agent:
                         # host is off, or it keeps reading and posting.
                         if self.apt_state_worker is not None:
                             self.apt_state_worker.update({}, False)
+                        if self.log_lines is not None:
+                            self.log_lines.update(False, paused=True)
                         if self.uptime_checks is not None:
                             self.uptime_checks.forget()
                         if self.node_exporters is not None:
@@ -587,6 +611,8 @@ class Agent:
                 if exit_event.is_set():
                     break
                 self._handle_capture_request(self.config)
+                if self.log_lines is not None:
+                    self.log_lines.update(self.permissions.get("journald"))
 
                 data = self.static_data.copy()
                 data["ts"] = time.time()
@@ -884,6 +910,8 @@ class Agent:
             data["remote_shell"] = self._collect(
                 "remote_shell", self.remote_shell.report
             )
+        if self.log_lines is not None and self.log_lines.is_on():
+            data["log_lines"] = self._collect("log_lines", self.log_lines.report)
 
         # Conditional metrics via registry, gated by capability where available
         collect_metrics(self.config, data, self._telemetry, self.permissions.get_all())
@@ -1278,6 +1306,14 @@ class Agent:
         # so a cgroup mount appearing after boot recovers in ~one interval.
         if config.get("systemd") and "cgroup" in caps and not caps["cgroup"]:
             pending.append("cgroup")
+        # The journal for its lines, read by a thread of their own.
+        if (
+            self.log_lines is not None
+            and self.log_lines.is_on()
+            and "journald" in caps
+            and not caps["journald"]
+        ):
+            pending.append("journald")
         # windows_update is a top-level key read by its own worker, not a
         # COLLECTORS entry.
         if (
@@ -1387,12 +1423,15 @@ class Agent:
             self.image_inventory_queue.put(None)
         if self.apt_state_worker is not None:
             self.apt_state_worker.stop()
+        if self.log_lines is not None:
+            self.log_lines.stop()
         alive = shutdown.join_all(
             [
                 self.synchronizer,
                 self.log_uploader,
                 self.image_inventory_uploader,
                 self.apt_state_worker,
+                self.log_lines,
             ]
         )
         if alive:

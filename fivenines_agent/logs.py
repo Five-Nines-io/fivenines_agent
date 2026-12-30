@@ -919,6 +919,7 @@ _KEY_LINES_AFTER_FULL = 5
 # longest prefix, or end, of a logger's lines that is looked for.
 _KEY_SOURCES_MAX = 256
 _KEY_AROUND_MAX = 300
+_JOURNAL_KEY_MAX = 64  # characters; less than a digest with its mark
 
 
 class _Key(NamedTuple):
@@ -1042,13 +1043,23 @@ def _key_spans(text, key=None):
     return spans + rest, key
 
 
+def journal_key(value):
+    """A field of an entry, to be kept as a part of a key: a program can write
+    megabytes in most of them, so a long one is told by its digest."""
+    value = str(value)
+    if len(value) <= _JOURNAL_KEY_MAX:
+        return value
+    data = value.encode("utf-8", errors="surrogatepass")
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
 def journal_source(entry):
     """Which program wrote an entry of the journal, for KeyLines: its PID and
     its container, or its name when the entry has neither."""
     known = entry.get("_PID"), entry.get("CONTAINER_ID")
     if known == (None, None):
-        return (str(entry.get("SYSLOG_IDENTIFIER")),)
-    return tuple(map(str, known))
+        return (journal_key(entry.get("SYSLOG_IDENTIFIER")),)
+    return tuple(map(journal_key, known))
 
 
 class KeyLines:
@@ -1057,6 +1068,12 @@ class KeyLines:
 
     def __init__(self):
         self._keys = {}
+
+    def copy(self):
+        """As it is now, whatever this one reads after."""
+        other = KeyLines()
+        other._keys = dict(self._keys)
+        return other
 
     def hidden(self, source, text):
         """The spans of *text*, the next thing that *source* wrote, that are

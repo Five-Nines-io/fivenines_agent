@@ -24,7 +24,7 @@ def test_each_configuration_is_handed_over_once_installed():
         # are installed, never the older one last.
         seen.append((config, sync.config is config and sync.config_lock.locked()))
 
-    sync.on_config = listen
+    sync.on_config = (listen,)
     with patch.object(sync, "_post", return_value=ANSWER):
         sync.send_metrics({})
     [(config, installed)] = seen
@@ -33,27 +33,29 @@ def test_each_configuration_is_handed_over_once_installed():
 
 def test_an_answer_without_a_configuration_is_not_handed_over():
     sync = _sync()
-    sync.on_config = MagicMock()
+    sync.on_config = (MagicMock(),)
     for answer in (None, [], {"status": "ok"}):
         with patch.object(sync, "_post", return_value=answer):
             sync.send_metrics({})
-    sync.on_config.assert_not_called()
+    sync.on_config[0].assert_not_called()
 
 
 def test_a_listener_that_fails_stops_nothing(capsys):
     """send_metrics also runs on the collection loop, which nothing guards."""
     sync = _sync()
-    sync.on_config = MagicMock(side_effect=ValueError("broken\nline"))
+    other = MagicMock(return_value=None)
+    sync.on_config = (MagicMock(side_effect=ValueError("broken\nline")), other)
     sync.health = MagicMock()
     with patch.object(sync, "_post", return_value=ANSWER):
         sync.send_metrics({})
+    other.assert_called_once_with(sync.config)
     assert sync.config["remote_shell"] == {"relay": "x"}
     assert "config listener failed: broken line" in capsys.readouterr().out
 
 
 def test_what_a_listener_wants_said_is_logged_without_the_lock():
     sync = _sync()
-    sync.on_config = lambda _config: "Remote shell: refused"
+    sync.on_config = (lambda _config: "Remote shell: refused",)
     said = []
 
     def log(line, level):
@@ -66,7 +68,7 @@ def test_what_a_listener_wants_said_is_logged_without_the_lock():
 
 
 def test_no_listener_is_the_default():
-    assert Synchronizer.on_config is None
+    assert Synchronizer.on_config == ()
 
 
 @patch("fivenines_agent.agent.collect_metrics")
@@ -109,7 +111,7 @@ def test_init_hands_the_configurations_to_the_shell(tmp_path, there):
     synchronizer = sync_class.return_value
     synchronizer.start.assert_called_once_with()
     if there:
-        assert synchronizer.on_config is shell.configure
+        assert synchronizer.on_config[0] is shell.configure
 
 
 def test_a_dry_run_has_no_shell(tmp_path):

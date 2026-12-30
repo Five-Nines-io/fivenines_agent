@@ -475,10 +475,10 @@ class Synchronizer(Thread):
     _request_options_logged = ()
     # Called with each new config as it is installed, on the thread that read
     # it and under config_lock, so in the order of installation
-    # (RemoteShell.configure). Set by Agent.__init__ before the thread starts;
-    # must return at once and log nothing: the error line it wants logged, or
-    # None, is what it returns.
-    on_config = None
+    # (RemoteShell.configure, LogLines.configure). Set by Agent.__init__ before
+    # the thread starts; each must return at once and log nothing: the error
+    # line it wants logged, or None, is what it returns.
+    on_config = ()
 
     # uptime_checks.Link: told whether each attempt to send to /collect got an
     # HTTP answer. None without one (tests, a partially-constructed instance).
@@ -885,7 +885,7 @@ class Synchronizer(Thread):
             # which have none (UpdateRequest.apply).
             config["agent_update"] = None
         problems = []
-        told = None
+        told = []
         # Merged and installed under one lock: the collection loop's own
         # fetch (get_config) can install a config while a queued tick's
         # answer is merged, and a field kept from a stale current value
@@ -899,17 +899,19 @@ class Synchronizer(Thread):
             self._install(config)
             self._refusals = 0
             log_now = self._request_options_changed(problems)
-            if self.on_config is not None:
+            for listener in self.on_config:
                 try:
-                    told = self.on_config(config)
+                    told.append(listener(config))
                 except Exception as e:
                     # Never this thread's, the agent's only sender, nor the
                     # collection loop's, which also fetches a config here.
-                    told = f"Synchronizer Error: config listener failed: {log_safe(e)}"
+                    told.append(
+                        f"Synchronizer Error: config listener failed: {log_safe(e)}"
+                    )
         if log_now:
             self._log_request_options(problems)
-        if told:
-            log(told, "error")
+        for line in filter(None, told):
+            log(line, "error")
         # Only a queued tick (a QueuedPayload) is a METRICS payload: the
         # start-up get_config also comes through here, and the server answers
         # it before ingesting anything, so it proves nothing about a version.
@@ -1058,8 +1060,18 @@ class Synchronizer(Thread):
         otherwise. Called from the AptStateWorker thread only."""
         return self._post("/apt_state", apt_state)
 
-    def get_conn(self):
-        server = parse_address(api_url())
+    def lines_conn(self, address):
+        """A connection to the address of the journal's lines, a ServerAddress.
+        It can have API_URL's very name: the log says which one it is about.
+        That it does not answer is log_lines.py's to say."""
+        return self.get_conn(address, "the address of the log lines")
+
+    def get_conn(self, server=None, what=None):
+        """A connection to *server*, a ServerAddress, API_URL's when it is not
+        given; None when there is none. *what* it is, for the log, is said when
+        it is not API_URL's."""
+        to = f" to {what}" if what else ""
+        server = server or parse_address(api_url())
         if server.tls:
             hostname, port = server.host, server.port
             # Without API_URL (None) every address comes from DNS.
@@ -1137,7 +1149,7 @@ class Synchronizer(Thread):
                         except Exception:
                             pass  # nosec B110  # best-effort close; the connect failure is logged just below
                     log(
-                        f"Failed to connect via {record_type}: {e}"
+                        f"Failed to connect{to} via {record_type}: {e}"
                         f"{certificate_hint(e)}",
                         failure_level,
                     )
@@ -1146,8 +1158,9 @@ class Synchronizer(Thread):
             for failed in failed_resolvers:
                 forget_after_connect_failure(hostname, failed)
             log(
-                f"Could not connect to API host: {hostname} (tried IPv4 and IPv6)",
-                "error",
+                f"Could not connect to {what or 'API host'}: {hostname} "
+                "(tried IPv4 and IPv6)",
+                "debug" if what else "error",
             )
             return None
         else:
