@@ -474,7 +474,7 @@ def test_distro_test_checks_the_optional_modules_each_build_checks():
     rsa = "cryptography.hazmat.primitives.asymmetric.padding"
     assert synology == ["pymongo", "pymysql", rsa]
     windows = (REPO_ROOT / "py2exe_windows.ps1").read_text(encoding="utf-8")
-    # pynvml: the nvidia_gpu collector goes without it in silence.
+    # pynvml: without it the agent starts all the same, and reads no NVIDIA card.
     for driver in ("pymongo", "pymysql", rsa, "pynvml"):
         assert driver in linux and driver in alpine
         assert re.search(
