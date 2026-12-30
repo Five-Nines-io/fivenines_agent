@@ -7,12 +7,13 @@
 #
 # Uses the runner's Python directly (no extra venv layer - GitHub's
 # windows-latest python from actions/setup-python is already isolated).
-# The virtualization Poetry group (libvirt, systemd-watchdog, proxmoxer,
-# pynvml) is excluded - libvirt does not build on Windows and the rest are
-# Linux-only. The windows group (pywin32, wmi) is included so the
-# disk-health and software-inventory collectors have what they need at
-# runtime. The dev group (pyinstaller) is included by default since
-# Poetry includes non-optional groups unless --without is passed.
+# The virtualization Poetry group is excluded: libvirt does not build on
+# Windows, systemd-watchdog is Linux-only and proxmoxer is not bundled here.
+# The windows group (pywin32, wmi, and pynvml, which the virtualization group
+# names too) is included so the disk-health, software-inventory and NVIDIA GPU
+# collectors have what they need at runtime. The dev group (pyinstaller) is
+# included by default since Poetry includes non-optional groups unless
+# --without is passed.
 
 $ErrorActionPreference = "Stop"
 
@@ -94,6 +95,8 @@ $pyInstallerArgs = @(
     "--exclude-module", "proxmoxer",
     "--hidden-import", "win32timezone",
     "--hidden-import", "wmi",
+    # The nvidia_gpu collector's (it loads the driver's nvml.dll at run time).
+    "--hidden-import", "pynvml",
     # The windows_update reader (imported inside its functions).
     "--hidden-import", "pythoncom",
     "--hidden-import", "win32com.client",
@@ -137,14 +140,14 @@ Write-Host "Executable size: $size bytes"
 # --check-imports must succeed: it imports the agent and every collector, plus
 # each module named here -- the agent imports wmi, win32pdh, win32service,
 # pythoncom, win32com.client and win32evtlog inside functions (most catching
-# ImportError), pywin32 imports win32timezone only at
-# runtime (the classic pywin32-PyInstaller gotcha), and the mongodb and mysql
+# ImportError) and pynvml under try/except, pywin32 imports win32timezone only
+# at runtime (the classic pywin32-PyInstaller gotcha), and the mongodb and mysql
 # collectors import pymongo and pymysql only when they run (pymysql's RSA
 # authentication imports cryptography under try/except) -- so a missing hidden import fails the
 # build here rather than silently at install time. Keep the list in step with
 # the --hidden-import / --collect-submodules arguments above. --version proves
 # less: it exits before the agent is imported, to stay fast.
-& $exePath --check-imports wmi win32pdh win32service pythoncom win32com.client win32evtlog win32timezone pymongo pymysql cryptography.hazmat.primitives.asymmetric.padding
+& $exePath --check-imports wmi pynvml win32pdh win32service pythoncom win32com.client win32evtlog win32timezone pymongo pymysql cryptography.hazmat.primitives.asymmetric.padding
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Smoke check failed: $exePath --check-imports returned $LASTEXITCODE"
     exit 1
@@ -165,7 +168,7 @@ Move-Item -Path (Join-Path $buildDir $BINARY_NAME) -Destination $finalDir
 # release's agent with --check-imports and that release's own list
 # (fivenines_updater.ps1). tests/test_windows_installer.py keeps the two
 # lists equal.
-[System.IO.File]::WriteAllText((Join-Path $finalDir "CHECK_IMPORTS"), "wmi win32pdh win32service pythoncom win32com.client win32evtlog win32timezone pymongo pymysql cryptography.hazmat.primitives.asymmetric.padding`n", [System.Text.Encoding]::ASCII)
+[System.IO.File]::WriteAllText((Join-Path $finalDir "CHECK_IMPORTS"), "wmi pynvml win32pdh win32service pythoncom win32com.client win32evtlog win32timezone pymongo pymysql cryptography.hazmat.primitives.asymmetric.padding`n", [System.Text.Encoding]::ASCII)
 
 # Cleanup.
 Remove-Item -Recurse -Force "$buildDir\tmp" -ErrorAction SilentlyContinue

@@ -474,7 +474,8 @@ def test_distro_test_checks_the_optional_modules_each_build_checks():
     rsa = "cryptography.hazmat.primitives.asymmetric.padding"
     assert synology == ["pymongo", "pymysql", rsa]
     windows = (REPO_ROOT / "py2exe_windows.ps1").read_text(encoding="utf-8")
-    for driver in ("pymongo", "pymysql", rsa):
+    # pynvml: the nvidia_gpu collector goes without it in silence.
+    for driver in ("pymongo", "pymysql", rsa, "pynvml"):
         assert driver in linux and driver in alpine
         assert re.search(
             rf"^& \$exePath --check-imports .*\b{driver}\b", windows, re.MULTILINE
