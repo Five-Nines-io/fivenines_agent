@@ -38,9 +38,11 @@ def _load_fixture():
 def _first_round():
     nics._next_read = 0.0
     nics._stalled_worker = None
+    nics._no_sysfs_said = False
     yield
     nics._next_read = 0.0
     nics._stalled_worker = None
+    nics._no_sysfs_said = False
 
 
 def _snics(addresses):
@@ -294,6 +296,19 @@ def test_an_engines_name_tells_a_veth_whose_two_ends_have_one_index(tmp_path):
     assert _guests(tmp_path, _link(3), "veth1") == (False, 1)
 
 
+@pytest.mark.parametrize(
+    "kind, sent",
+    [("dummy", True), ("", True), ("veth", False), ("netkit", False), (None, False)],
+)
+def test_an_engines_name_decides_for_a_pair_only(tmp_path, kind, sent):
+    """Value: protects=the addresses of an interface of the machine's own called ve-backup, and the count of a container's veth whose two ends have one index; fails_when=the name alone decides for an interface that has an address; survives=the prefix, and a kernel that does not answer"""
+    model = {"eth0": _card(1000), "ve-backup": _link(3)}
+    addresses = {"ve-backup": [_V4]}
+    data = _send_linux(tmp_path, model, addresses, kernel_kind={3: kind}.get)
+    assert ("ve-backup" in _rows(data)) is sent
+    assert data["network_interfaces"]["guests_left_out"] == (0 if sent else 1)
+
+
 def test_an_engines_name_says_nothing_of_a_card(tmp_path):
     assert _guests(tmp_path, _card(3), "eni1") == (True, 0)
 
@@ -488,6 +503,24 @@ def test_what_is_no_interface_or_just_went_away_is_skipped(tmp_path):
         data = _send_linux(tmp_path, model)
     assert list(_rows(data)) == ["eth0"]
     assert data["network_interfaces"]["guests_left_out"] == 0
+
+
+def test_a_machine_without_sysfs_is_null_and_said_once(tmp_path, monkeypatch):
+    """Value: protects=the log of a machine that has no /sys/class/net; fails_when=the error is written at every read, or a list without the guests' count is sent; survives=the machine getting it back, then losing it again"""
+    said = []
+    monkeypatch.setattr(nics, "log", lambda text, level: said.append(level))
+    monkeypatch.setattr(nics, "os_family", lambda: "linux")
+    monkeypatch.setattr(nics, "_default_routes", lambda *asked: {})
+    net = tmp_path / "net"
+    for there in (False, False, True, False):
+        monkeypatch.setattr(nics, "_next_read", 0.0)
+        monkeypatch.setattr(nics.network, "SYS_CLASS_NET", str(net))
+        if there:
+            net.mkdir()
+        assert _round() == {"network_interfaces": None}
+        if there:
+            net.rmdir()
+    assert said == ["error", "debug", "error"]
 
 
 def test_what_cannot_be_read_is_null(tmp_path):
