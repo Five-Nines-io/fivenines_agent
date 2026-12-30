@@ -1527,9 +1527,12 @@ write_sudoers_rules() {
     # agent's included. Written whether or not one is set here: it can come
     # from an included file or from LDAP, and does nothing where none is. A
     # user's Defaults apply after the global ones, whatever the file order.
-    # Not under sudo-rs, which has no requiretty: its visudo refuses the line.
+    # !pam_session: sudo opens a PAM session per command, and pam_unix logs
+    # its start and its end, so the agent's reads fill the journal three
+    # lines at a time. The line sudo logs for each command stays.
+    # Neither under sudo-rs: its visudo refuses a setting it does not have.
     sudoers_rs=0
-    sudoers_defaults_lines="Defaults:fivenines always_set_home|Defaults:fivenines !requiretty"
+    sudoers_defaults_lines="Defaults:fivenines always_set_home|Defaults:fivenines !requiretty|Defaults:fivenines !pam_session"
     if sudo_is_sudo_rs; then
         sudoers_rs=1
         sudoers_defaults_lines="Defaults:fivenines always_set_home"
@@ -1541,7 +1544,11 @@ write_sudoers_rules() {
         IFS=$sudoers_ifs
         rm -f "$sudoers_one"
         printf '%s\n' "$sudoers_defaults" > "$sudoers_one" && chmod 440 "$sudoers_one"
-        if visudo -cf "$sudoers_one" > /dev/null 2>&1; then
+        # An old visudo (sudo 1.8.6) accepts a setting it does not have with a
+        # warning naming it, which sudo would then print at every command.
+        sudoers_setting=${sudoers_defaults##* }
+        if sudoers_said=$(visudo -cf "$sudoers_one" 2>&1 > /dev/null) \
+            && ! printf '%s\n' "$sudoers_said" | grep -qF "${sudoers_setting#!}"; then
             printf '%s\n' "$sudoers_defaults" >> "$sudoers_staged"
             print_success "sudoers default: ${sudoers_defaults}"
         else

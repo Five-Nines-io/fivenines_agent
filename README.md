@@ -1608,6 +1608,17 @@ that RHEL 7 file does), not where a file read after
 always under sudo-rs: sudo-rs has no requiretty, its `visudo` refuses the
 line, and then saves nothing at all.
 
+sudo opens a PAM session for each command, and PAM logs its start and its end:
+three journal lines per command, for commands the agent runs every minute. To
+keep only the line that names the command (sudo 1.8.7 or later, not sudo-rs):
+
+```
+Defaults:fivenines !pam_session
+```
+
+It covers every command the `fivenines` account runs through sudo, one you
+allowed yourself included.
+
 **sudo-rs** (Ubuntu's default sudo from 25.10, 26.04 LTS included; `sudo -V`
 prints `sudo-rs <version>`) reads three of these rules differently:
 
@@ -1741,8 +1752,9 @@ wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenin
 ```
 
 It writes `/etc/sudoers.d/fivenines` with the rules above, plus the
-`!requiretty` line under sudo (it can come from an included file or LDAP, and
-does nothing where requiretty is not set), for each of
+`!requiretty` line (requiretty can come from an included file or LDAP; the line
+does nothing where it is not set) and the `!pam_session` line under sudo, for
+each of
 smartctl, nvme, mdadm, fail2ban-client and wg installed on the host, naming the
 path sudo itself runs: the first one found in this host's `secure_path`, as
 `sudo -V` reports it (on RHEL-family hosts `/sbin:/bin:/usr/sbin:/usr/bin`,
@@ -1756,7 +1768,7 @@ controller `/sys/class/nvme` lists, on the line without patterns. An array
 created later needs the command run again when its name is not
 `md0`-`md999`, and under sudo-rs whatever its name, as does a controller
 under sudo-rs; otherwise the agent's read of it is refused, which on Debian
-and Ubuntu mails root, and that array is not reported (the others still are). Under sudo-rs it writes no `!requiretty` line and no `[0-9]` line (the exact
+and Ubuntu mails root, and that array is not reported (the others still are). Under sudo-rs it writes neither of these two lines and no `[0-9]` line (the exact
 entries above are all sudo-rs can match), keeps `fail2ban-client status *`,
 and writes the WireGuard rule without `NOLOG_OUTPUT` when its `visudo`
 refuses the tag; under sudo a refused tag means no WireGuard rule, never one
