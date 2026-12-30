@@ -49,11 +49,14 @@ A link may also name the instance the person comes from. It is an id or nothing,
 thing: the button that goes back to that instance's page in the app. Without it, and
 beside a command for a new machine, that button goes to the list of the instances.
 
+A link may also say that the person comes from "Add instance" (`fresh`, and only `true` counts).
+The card of the command then opens on a new machine; the person can choose the other one.
+
 The command that root runs is built from a key and a name that match their grammar, or not
 at all (`keyLine` in `site/page/keys.js`).
 
 The public half of the keys made in a browser is kept there, under the site's storage, with the
-name, the device and that instance. This page cannot read a passkey's private half. It stays in
+name, the device, that instance and that word. This page cannot read a passkey's private half. It stays in
 the device that made it or, when the passkey is synced, in each of the person's devices that have
 it.
 
@@ -71,6 +74,7 @@ the two of them (`docs/remote-shell-protocol.md`), and the relay carries it unre
 | `transport.js` | what waits, what was said held, what is sent again after a drop |
 | `session.js` | one shell from its link to its end, across the connections that drop |
 | `terminal-screen.js` | the terminal, its bar, what is said before it closes |
+| `unsigned.js` | what the card says when a passkey did not answer, there and where keys are made |
 | `end-cards.js` | the card that says why a shell ended or never opened, a general one for a reason it does not know |
 
 - **A machine is known by its key, not by its name.** The first time, the page shows the code
@@ -79,6 +83,12 @@ the two of them (`docs/remote-shell-protocol.md`), and the relay carries it unre
 - **The passkey signs one request**: this machine, this account, this session, these limits.
 - **Nothing sent wrong is skipped.** A frame that does not open, that comes out of its turn or
   that the protocol does not name ends the shell, on both sides.
+- **A passkey that did not answer is said, with a name.** The browser gives one error for a window
+  closed, a passkey that is not there and a password manager that failed, so the card gives no
+  reason: it shows the error's name, and the console has the browser's sentence. Neither is sent.
+  A password manager may give back a passkey that the page did not ask for: the card then says that
+  the machine does not take it. Each try signs a new request, written before the touch, which asks
+  for the passkey itself.
 - **A refusal and a close code are not signed.** They choose which card is shown, and nothing
   else: an unknown one has its card, and none of its words is repeated.
 - **"Shell closed" is the machine's to say**, in its own sealed `close`. When the relay ends the

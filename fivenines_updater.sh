@@ -42,7 +42,8 @@
 #   fivenines_updater.sh --update-now [X] update now to X, or to the latest release
 #   fivenines_updater.sh --enable | --disable
 #                                         turn automatic updates on or off (the local veto)
-#   fivenines_updater.sh --status         print the status the agent reports
+#   fivenines_updater.sh --status         print the status the agent reports, with
+#                                         what --enable or --disable decided since
 #   fivenines_updater.sh --features       what this updater keeps, one name=value per line
 #   fivenines_updater.sh --min-version-refresh on | off
 #                                         read the latest release's MIN_VERSION once a day
@@ -119,8 +120,16 @@ ANSWER_FAILURES_MAX=3
 CRASH_PIDS_MAX=3
 # A process of the service that ended before it reported anything crashed
 # only when it did not last this long: one that waits for agent.lock
-# (LOCK_WAIT, 120 s) or that systemd ends at its start timeout (90 s) is slow.
+# (LOCK_WAIT, 120 s) or that systemd ends at its start timeout (300 s, 90 s
+# under a unit that sets none) is slow.
 CRASH_LIFE_MAX=60
+# The longest start systemd leaves the agent: its unit's TimeoutStartSec, and
+# RestartSec before it. A health window ends that much later at most when
+# systemd was still starting the agent in it.
+START_MAX=305
+# The status of a run whose own release is installed, the last steps of its
+# update alone unfinished (the installers say so).
+INSTALLED_UNFINISHED=4
 # A whole transaction's download budget (TimeoutStartSec=30min).
 TXN_DEADLINE=1500
 TARBALL_CAP=524288000
@@ -639,15 +648,17 @@ release_is_roots() {
 }
 
 setup_lock_script() {
-    cat << 'SETUP_LOCK_EOF'
-lock_path=/etc/fivenines_setup.lock
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path=/etc/fivenines_setup.lock
 if [ -d /run ]; then
     lock_path=/run/fivenines_setup.lock
 fi
 # A directory there would take the link inside it (ln -s DIR), and every run
 # would believe it held the lock.
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -673,7 +684,7 @@ while ! ln -s "$1" "$lock_path" 2> /dev/null; do
             fi
             ;;
     esac
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 # Made by this run, not inside a directory that appeared meanwhile.
@@ -681,11 +692,10 @@ if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
     if [ -L "$lock_path/$1" ]; then
         rm -f "$lock_path/$1"
     fi
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-SETUP_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 # Ceph on Proxmox VE (fivenines_server#3011): the copy of the cluster's
@@ -1201,6 +1211,17 @@ committed_dirs() {
     fi
 }
 
+# Was release dir $1 committed here? The list is read whole: a grep -q would
+# end at the name, and the shell then write that its output failed.
+is_committed() {
+    for ic_dir in $(committed_dirs); do
+        if [ "$ic_dir" = "$1" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 mark_committed() {
     mc_list=$(committed_dirs | grep -vxF -- "$1")
     state_write committed 600 "$(printf '%s\n%s\n' "$mc_list" "$1" | sed '/^$/d')
@@ -1238,18 +1259,41 @@ is_failed() {
     [ -n "$(field_of failed "$1" 1)" ]
 }
 
+# Failed here, and no retry taken up since (take_up_retry).
+is_held() {
+    is_failed "$1" && [ -z "$(field_of failed "$1" 3)" ]
+}
+
 failed_nonce() {
     field_of failed "$1" 2
 }
 
-# A version that failed here, with the retry nonce current when it did
-# ("-" for none): refused until another nonce arrives.
+# A version that failed here, with the retry nonce current when it did, else
+# the last one seen ("-" for none): refused until another nonce arrives.
 mark_failed() {
-    replace_line failed "$1" "$1 ${2:--}"
+    mf_nonce=${2:-$(kv "${STATE_DIR}/retry_seen" nonce)}
+    replace_line failed "$1" "$1 ${mf_nonce:--}"
 }
 
 clear_failed() {
     replace_line failed "$1" ""
+}
+
+# A retry of version $1 is taken up: tried as often as it takes to reach its
+# switch, and still failed here until that switch is committed.
+take_up_retry() {
+    if is_failed "$1"; then
+        replace_line failed "$1" "$1 $(failed_nonce "$1") retried"
+    fi
+}
+
+# The retries of any version but $1, no longer asked for: held again, until
+# another nonce arrives.
+end_retries() {
+    er_versions=$(awk -v v="$1" '$1 != v && $3 != "" { print $1 }' "${STATE_DIR}/failed" 2> /dev/null)
+    for er_version in $er_versions; do
+        mark_failed "$er_version" "" || true
+    done
 }
 
 # Retry backoff per version: "<version> <until> <count>".
@@ -1615,7 +1659,9 @@ read_acked() {
 
 # The request, into REQ_VERSION and REQ_RETRY. Refused unread unless the
 # stat says it is the agent's regular file under 256 bytes; then read as the
-# agent and held to the grammars.
+# agent and held to the grammars. 1: there is none; 2: there is one that could
+# not be read (a busy host cuts the read) or is refused, which says nothing of
+# what the server asks for.
 read_request() {
     REQ_VERSION=""
     REQ_RETRY=""
@@ -1625,14 +1671,14 @@ read_request() {
     fi
     if ! rr=$(agent_read "$rr_path" 256); then
         log "refusing ${rr_path}: not a regular file of ${AGENT_USER} under 256 bytes"
-        return 1
+        return 2
     fi
     REQ_VERSION=$(kv_text "$rr" version)
     REQ_RETRY=$(kv_text "$rr" retry)
     if ! valid_version "$REQ_VERSION"; then
         log "refusing ${rr_path}: no valid version"
         REQ_VERSION=""
-        return 1
+        return 2
     fi
     if [ -n "$REQ_RETRY" ] && ! valid_nonce "$REQ_RETRY"; then
         REQ_RETRY=""
@@ -1641,10 +1687,11 @@ read_request() {
 }
 
 # Is TARGET still what the agent asks for? Its file goes, or names another
-# version, once the server withdraws or changes the update. Its retry nonce is
-# then the newest one too.
+# version, once the server withdraws or changes the update (1); 2: it could not
+# be read. Its retry nonce is then the newest one too.
 request_stands() {
-    read_request && [ "$REQ_VERSION" = "$TARGET" ]
+    read_request || return "$?"
+    [ "$REQ_VERSION" = "$TARGET" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -1767,21 +1814,25 @@ release_user_signals() {
     USER_SIGNALS_HELD=""
 }
 
-# User mode, --lock-held: the installer holding the installation's lock for
-# this run may die meanwhile (an interrupt, a closed terminal), and its exit
-# releases the lock, which the agent's next updater would take beside this
-# run. 0 while the caller still holds it, or once this run took it itself;
+# --lock-held: the installer holding the lock for this run (LOCK_CALLER, at
+# CALLER_LOCK) may die meanwhile (an interrupt, a closed terminal), and its
+# exit releases the lock, which the next updater would take beside this run. 0 while the caller still holds it, or once this run took it itself;
 # 1 when another run holds it (this one must then end).
 keep_lock() {
-    if [ "$USER_MODE" != "1" ] || [ "${LOCK_HELD:-0}" != "1" ]; then
+    if [ "${LOCK_HELD:-0}" != "1" ]; then
         return 0
     fi
-    if [ "$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)" = "$LOCK_CALLER" ] \
-        && [ "${LOCK_CALLER%%:*}:$(proc_start "${LOCK_CALLER%%:*}")" = "$LOCK_CALLER" ]; then
+    if [ "$(readlink "$CALLER_LOCK" 2> /dev/null)" = "$LOCK_CALLER" ] && kill -0 "${LOCK_CALLER%%:*}" 2> /dev/null \
+        && { [ "$USER_MODE" != "1" ] || [ "${LOCK_CALLER%%:*}:$(proc_start "${LOCK_CALLER%%:*}")" = "$LOCK_CALLER" ]; }; then
         return 0
     fi
-    LOCK_ME="$$:$(proc_start "$$")"
-    kl_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || return 1
+    if [ "$USER_MODE" = "1" ]; then
+        LOCK_ME="$$:$(proc_start "$$")"
+        kl_out=$(sh -c "$(user_lock_script)" sh "$INSTALL_DIR" "$$") || return 1
+    else
+        LOCK_ME=$$
+        kl_out=$(sh -c "$(setup_lock_script)" sh "$$") || return 1
+    fi
     SETUP_LOCK="$kl_out"
     LOCK_HELD=0
     # Free, the lock may have been another run's meanwhile (it took over the
@@ -1877,7 +1928,10 @@ agent_stopped_by_hand() {
 start_agent() {
     case "$INIT" in
         user) start_user_agent ;;
-        systemd) systemctl start fivenines-agent.service ;;
+        systemd)
+            log "starting the agent: systemd waits until it is ready, 5 minutes at most"
+            systemctl start fivenines-agent.service
+            ;;
         openrc) rc-service fivenines-agent start > /dev/null 2>&1 ;;
         *) return 1 ;;
     esac
@@ -2444,6 +2498,34 @@ check_artifact() {
     return 0
 }
 
+# Runs the new binary ($2 and its arguments) as the agent account, at most
+# SMOKE_TIMEOUT seconds; what it prints goes to the file $1. CHECK_ENDED is its
+# exit status, empty when it gave none: our timer cut it, or it never ran (a
+# change of account that fails). The shell around the binary says that status
+# itself, on an output the binary does not have: no clock, and not the status
+# of `timeout`, which a command can exit with too. A binary that is cut gets a
+# KILL, whatever it does with a TERM; neither check starts another process.
+run_check() {
+    rc_output="$1"
+    shift
+    # shellcheck disable=SC2016 # expanded by the shell around the binary
+    CHECK_ENDED=$(as_agent timeout "$SMOKE_TIMEOUT" sh -c '
+        trap "kill -KILL \"\$p\" 2> /dev/null; exit 1" TERM
+        "$@" >&2 2> /dev/null &
+        p=$!
+        wait "$p"
+        echo "ended $?"
+    ' sh "$@" 2> "$rc_output" | sed -n 's/^ended \([0-9]*\)$/\1/p')
+}
+
+# The new binary's check $1 gave no exit status: the host's doing (too busy, or
+# no change of account), not the release's. Tried again after a doubling wait.
+check_timed_out() {
+    log "the new binary's ${1} gave no answer (${SMOKE_TIMEOUT} seconds allowed)"
+    FAIL_RESULT=refused
+    FAIL_REASON=check_timeout
+}
+
 # ---------------------------------------------------------------------------
 # Staging: a fresh root-owned tree, extracted with --no-same-owner, every
 # member under the agent's directory and no "..", modes normalised, labelled,
@@ -2526,13 +2608,22 @@ stage_tarball() {
     fi
     # The version the binary itself prints, as the agent account: it binds
     # the release to the binary (D5).
-    st_out=$(as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --version 2> /dev/null)
-    st_version=$(printf '%s\n' "$st_out" | sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' | head -n 1)
+    run_check "${st_staging}/.output" "$st_bin" --version
+    if [ -z "$CHECK_ENDED" ]; then
+        rm -rf "${st_staging:?}"
+        check_timed_out --version
+        return 1
+    fi
+    st_version=""
+    if [ "$CHECK_ENDED" = "0" ]; then
+        st_version=$(sed -n 's/^fivenines-agent \([0-9.]*\)$/\1/p' "${st_staging}/.output" | head -n 1)
+    fi
+    rm -f "${st_staging}/.output"
     # A binary that does not print the target's version is the release's
     # fault (FAIL_BINARY: into the failed set), unlike a mirror's VERSION.
     if ! valid_version "$st_version"; then
-        # No version at all may be the host (a timeout under load, as_agent):
-        # retried after the backoff, not held against the release.
+        # No version at all may be the host (no memory left): retried after
+        # the backoff, not held against the release.
         rm -rf "${st_staging:?}"
         log "the new binary does not print its version"
         FAIL_RESULT=refused
@@ -2561,7 +2652,13 @@ stage_tarball() {
     fi
     st_modules=$(tr ' ' '\n' < "$st_list" | grep -Ex '[A-Za-z_][A-Za-z0-9_.]{0,99}' | head -n 32 | tr '\n' ' ')
     # shellcheck disable=SC2086 # a list of module names, checked above
-    if ! as_agent timeout "$SMOKE_TIMEOUT" "$st_bin" --check-imports $st_modules > /dev/null 2>&1; then
+    run_check /dev/null "$st_bin" --check-imports $st_modules
+    if [ -z "$CHECK_ENDED" ]; then
+        rm -rf "${st_staging:?}"
+        check_timed_out --check-imports
+        return 1
+    fi
+    if [ "$CHECK_ENDED" != "0" ]; then
         rm -rf "${st_staging:?}"
         log "the new binary fails --check-imports"
         FAIL_RESULT=refused
@@ -2730,7 +2827,7 @@ compute_sha256_stdin() {
 discard_staged() {
     if [ -z "${STAGED_DIR:-}" ] || ! valid_release_dir "$STAGED_DIR" \
         || [ "$(release_dir_of "$(live_target)")" = "$STAGED_DIR" ] \
-        || committed_dirs | grep -qxF -- "$STAGED_DIR"; then
+        || is_committed "$STAGED_DIR"; then
         return 0
     fi
     rm -rf "${RELEASES_DIR:?}/${STAGED_DIR:?}"
@@ -2829,6 +2926,8 @@ agent_out_of_room() {
 # AH_NO_ROOM: the agent's account had no room for its records at some point
 # of the window (agent_out_of_room). Kept once seen: the window is the time a
 # version gets to report, and this one did not have all of it.
+# A start that systemd still waits for is not that time: the window does not
+# end before J_TIMEOUT seconds without one, or START_MAX seconds more.
 await_health() {
     AH_NO_ROOM=""
     ah_seen=""
@@ -2858,6 +2957,8 @@ await_health() {
     # be suspended in between.
     ah_look=${HW_LOOK:-$(uptime_s)}
     HW_LOOK=""
+    ah_first=$ah_look
+    ah_starting=""
     ah_gaps=0
     while :; do
         # The lock, before a pass (which may write the journal: a wider
@@ -2873,7 +2974,11 @@ await_health() {
             H_VERDICT=crash_loop
             ah_decided=1
         fi
-        # Before the lock's last check: this write may take seconds.
+        # Before the lock's last check: a rollback's wait asks here, and this
+        # write may take seconds.
+        if [ -z "$ah_decided" ] && [ -z "$ah_watch" ]; then
+            service_main_process
+        fi
         if [ -z "$ah_decided" ] && [ -n "$ah_watch" ] && [ -z "$AH_NO_ROOM" ] && agent_out_of_room; then
             AH_NO_ROOM=1
             log "the agent's account has no room to write in ${AGENT_CONFIG_DIR}"
@@ -2897,6 +3002,9 @@ await_health() {
             if [ -n "$ah_gone" ]; then
                 ah_gone=$((ah_gone + ah_gap))
             fi
+            if [ -n "$ah_starting" ]; then
+                ah_starting=$((ah_starting + ah_gap))
+            fi
             if [ -n "$ah_watch" ]; then
                 journal_save || true
             fi
@@ -2915,7 +3023,12 @@ await_health() {
                 return 0
             fi
         fi
-        if ! valid_uint "$ah_up" || ! valid_uint "$J_DEADLINE" || [ "$ah_up" -ge "$J_DEADLINE" ]; then
+        # Or it is about to start the agent again after one that lasted.
+        if [ -n "${SM_STARTING:-}" ] || [ "${SM_LIFE:-0}" -ge "$CRASH_LIFE_MAX" ]; then
+            ah_starting=$ah_up
+        fi
+        if ! valid_uint "$ah_up" || ! valid_uint "$J_DEADLINE" \
+            || { [ "$ah_up" -ge "$J_DEADLINE" ] && ! start_ended_late; }; then
             break
         fi
         sleep "$HEALTH_POLL"
@@ -2948,6 +3061,19 @@ await_health() {
     fi
 }
 
+# Past the window's end (await_health): did the agent have less than the
+# window's length since systemd last waited for its start, and is there less
+# than START_MAX since the window's end, or since the first look of a run that
+# came after it?
+start_ended_late() {
+    valid_uint "$ah_starting" && [ "$ah_up" -lt "$((ah_starting + J_TIMEOUT))" ] || return 1
+    sel_end=$J_DEADLINE
+    if valid_uint "$ah_first" && [ "$ah_first" -gt "$sel_end" ]; then
+        sel_end=$ah_first
+    fi
+    [ "$ah_up" -lt "$((sel_end + START_MAX))" ]
+}
+
 # The service's main process, the last one started when none runs now: its
 # PID in SM_PID (empty when it cannot be read, or for an installation with no
 # service), and in SM_ENDED whether it ended by itself, the init system about
@@ -2955,17 +3081,31 @@ await_health() {
 # meanwhile, in every version since CentOS 7's 219 (which has no NRestarts);
 # supervise-daemon keeps child_pid. An operator's stop or restart, and the
 # updater's own, never read as ended: systemd's unit is then inactive or runs
-# a new process, and supervise-daemon removed child_pid.
+# a new process, and supervise-daemon removed child_pid. systemd also says
+# that it still waits for the agent to be ready (SM_STARTING), and how many
+# seconds the process that ended had lasted (SM_LIFE, empty when not known).
 service_main_process() {
     SM_PID=""
     SM_ENDED=""
+    SM_STARTING=""
+    SM_LIFE=""
     case "$INIT" in
         systemd)
-            smp=$(timeout 10 systemctl show -p ExecMainPID -p SubState fivenines-agent.service 2> /dev/null)
-            case "$(kv_text "$smp" SubState)" in
-                auto-restart*) SM_ENDED=1 ;;
+            smp_said=$(timeout 10 systemctl show -p ExecMainPID -p SubState -p ExecMainStartTimestampMonotonic \
+                -p ExecMainExitTimestampMonotonic fivenines-agent.service 2> /dev/null)
+            case "$(kv_text "$smp_said" SubState)" in
+                auto-restart*)
+                    SM_ENDED=1
+                    smp_start=$(kv_text "$smp_said" ExecMainStartTimestampMonotonic)
+                    smp_end=$(kv_text "$smp_said" ExecMainExitTimestampMonotonic)
+                    if valid_uint "$smp_start" && valid_uint "$smp_end" \
+                        && [ "$smp_start" -gt 0 ] && [ "$smp_end" -ge "$smp_start" ]; then
+                        SM_LIFE=$(((smp_end - smp_start) / 1000000))
+                    fi
+                    ;;
+                start*) SM_STARTING=1 ;;
             esac
-            smp=$(kv_text "$smp" ExecMainPID)
+            smp=$(kv_text "$smp_said" ExecMainPID)
             ;;
         openrc) smp=$(head -c 32 "${OPENRC_VALUES}/child_pid" 2> /dev/null) ;;
         *) return 0 ;;
@@ -2996,7 +3136,8 @@ process_reported() {
 # (#517), whether the process had reported or not. One that stays alive is a
 # slow start, whatever crashed before it. One that never reported counts only
 # in the run that restarted the service, and not once it lasted
-# CRASH_LIFE_MAX seconds: it is slow then, no crash. An end that falls
+# CRASH_LIFE_MAX seconds (as systemd dates it, else since the first look at
+# it): it is slow then, no crash. An end that falls
 # between two looks is missed: the rollback then comes later, never wrongly.
 watch_main_process() {
     service_main_process
@@ -3015,7 +3156,7 @@ watch_main_process() {
     ah_main_ended=1
     if process_reported "$SM_PID"; then
         wmp_when="after it reported"
-    elif [ "$ah_watch" = "all" ] && [ "$((wmp_now - ah_main_since))" -lt "$CRASH_LIFE_MAX" ]; then
+    elif [ "$ah_watch" = "all" ] && [ "${SM_LIFE:-$((wmp_now - ah_main_since))}" -lt "$CRASH_LIFE_MAX" ]; then
         wmp_when="before its first report"
     else
         return 1
@@ -3209,6 +3350,8 @@ switch_to_target() {
         # Every process from here on is the new release's (await_health).
         SW_RESTARTED=1
     fi
+    # The start may have taken minutes.
+    hold_lock_or_end
     start_health_window
     J_PHASE=restarted
     journal_save
@@ -3340,6 +3483,15 @@ commit_target() {
 }
 
 finish_commit() {
+    FC_STEP="the updater's records"
+    if ! finish_commit_steps; then
+        log "${J_TARGET} is installed, but the end of its update did not finish (${FC_STEP}): the next run goes on with it"
+        return "$INSTALLED_UNFINISHED"
+    fi
+}
+
+# FC_STEP: the step under way, for the line above.
+finish_commit_steps() {
     mark_committed "$J_DIR" || return 1
     raise_high_water "$J_TARGET" || return 1
     clear_failed "$J_TARGET" || return 1
@@ -3349,6 +3501,7 @@ finish_commit() {
     drop_way_back
     fc_rel="${RELEASES_DIR}/${J_DIR}/${BINARY_NAME}/updater"
     if [ -f "${fc_rel}/fivenines_updater.sh" ] && ! older_than_updater "$J_TARGET"; then
+        FC_STEP="the updater's own files"
         place_file "${fc_rel}/fivenines_updater.sh" "$ACTIVE_UPDATER" 755 || return 1
         if [ "$USER_MODE" != "1" ] && [ -f "${fc_rel}/MIN_VERSION" ]; then
             place_file "${fc_rel}/MIN_VERSION" "${ACTIVE_DIR}/MIN_VERSION" 644 || return 1
@@ -3356,7 +3509,9 @@ finish_commit() {
         state_write updater_version 600 "version=${J_TARGET}
 " || return 1
         refresh_shell_units "$J_DIR"
+        FC_STEP="the updater's units"
         install_updater_units "$fc_rel" || return 1
+        FC_STEP="the updater's records"
     fi
     # A tarball an installer handed over: no manifest was read here.
     seed_min_version || return 1
@@ -3465,6 +3620,7 @@ install_updater_units() {
             done
             # Every time, not only after a change: a reload that failed once
             # is retried when the next run finishes the commit.
+            FC_STEP="systemctl daemon-reload"
             systemctl daemon-reload > /dev/null 2>&1 || return 1
             ;;
         openrc)
@@ -3675,6 +3831,8 @@ judge_target() {
         return $?
     fi
     await_health "$J_DIR"
+    # Its last reading of the agent's records can take seconds.
+    hold_lock_or_end
     case "$H_VERDICT" in
         healthy)
             J_RESULT=installed
@@ -3745,7 +3903,7 @@ reconcile() {
         staged)
             # Nothing live changed: the staged tree goes unless committed.
             if [ -n "$J_DIR" ] && valid_release_dir "$J_DIR" \
-                && ! committed_dirs | grep -qxF -- "$J_DIR" \
+                && ! is_committed "$J_DIR" \
                 && [ "$(release_dir_of "$(live_target)")" != "$J_DIR" ]; then
                 remove_tree "${RELEASES_DIR}/${J_DIR}"
             fi
@@ -3818,7 +3976,15 @@ reconcile() {
             if window_to_reopen; then
                 log "no run watched ${J_TARGET} meanwhile: its health window is opened again"
                 read_progress || true
-                start_health_window
+                # Never shorter than the window it had on this boot: without
+                # its record, a slow agent reads as one that reports each
+                # minute.
+                rw_length=$(health_timeout)
+                if [ "$J_BOOT" = "$(boot_id)" ] && valid_uint "$J_TIMEOUT" \
+                    && [ "$J_TIMEOUT" -gt "$rw_length" ] && [ "$J_TIMEOUT" -le "$HEALTH_MAX" ]; then
+                    rw_length=$J_TIMEOUT
+                fi
+                start_health_window "$rw_length"
                 # Watched to its end even when that cannot be noted (a full
                 # disk): this run decides then. Ending it here, as every
                 # later run would, never judged an agent that crashes in a
@@ -3870,10 +4036,14 @@ run_switch() {
     rs_wait=""
     if [ "$MODE" = "auto" ]; then
         # The service first: one that is stopping is waited for.
+        rs_asked=0
         if agent_stopped_by_hand; then
             rs_wait="the agent's service was stopped meanwhile: ${TARGET} waits until it runs again"
-        elif ! request_stands; then
+        elif request_stands || rs_asked=$?; [ "$rs_asked" = "2" ]; then
+            rs_wait="the request for ${TARGET} could not be read again: nothing was changed"
+        elif [ "$rs_asked" != "0" ]; then
             rs_wait="${TARGET} is no longer asked for: nothing was changed"
+            end_retries ""
         elif ! updater_enabled; then
             rs_wait="automatic updates were turned off meanwhile: nothing was changed"
         fi
@@ -4091,8 +4261,8 @@ handle_request() {
         fi
         clear_disk_tries "$TARGET"
     fi
-    if is_failed "$TARGET" || set_aside_for_disk "$TARGET"; then
-        if is_failed "$TARGET"; then
+    if is_held "$TARGET" || set_aside_for_disk "$TARGET"; then
+        if is_held "$TARGET"; then
             hr_nonce=$(failed_nonce "$TARGET")
         else
             hr_nonce=$(field_of disk_tries "$TARGET" 3)
@@ -4102,11 +4272,11 @@ handle_request() {
             fi
         fi
         if retry_asked "$hr_nonce"; then
-            clear_failed "$TARGET"
+            take_up_retry "$TARGET"
             clear_backoff "$TARGET"
             clear_disk_tries "$TARGET"
             log "retrying ${TARGET} (new retry nonce)"
-        elif ! is_failed "$TARGET"; then
+        elif ! is_held "$TARGET"; then
             case "$(kv "${STATE_DIR}/last" version) $(kv "${STATE_DIR}/last" result) $(kv "${STATE_DIR}/last" reason)" in
                 "$TARGET failed disk_space") ;;
                 "$TARGET failed "* | "$TARGET refused "*)
@@ -4146,6 +4316,7 @@ handle_request() {
     if floor_unproven "$TARGET"; then
         if ! prove_floor; then
             back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN" || true
+            note_retry
             log "update to ${TARGET}: failed (download)"
             last_record "$TARGET" "$hr_live" failed download
             return 1
@@ -4185,9 +4356,10 @@ handle_request() {
     if ! fetch_and_stage; then
         if [ "$FAIL_REASON" = "download" ] || [ "$FAIL_REASON" = "disk_space" ]; then
             back_off_doubling "$TARGET" "$DOWNLOAD_BACKOFF_MIN"
-        elif [ "${FAIL_NO_VERSION:-0}" = "1" ]; then
-            # No version printed: the host (a timeout) or the release (a
-            # binary this host cannot run). Retried, but less and less often.
+        elif [ "$FAIL_REASON" = "check_timeout" ] || [ "${FAIL_NO_VERSION:-0}" = "1" ]; then
+            # A check that ran out of time: the host. No version printed: the
+            # host or the release (a binary this host cannot run). Retried,
+            # but less and less often.
             back_off_doubling "$TARGET" "$REFUSAL_BACKOFF"
         else
             set_backoff "$TARGET" "$REFUSAL_BACKOFF" 0
@@ -4342,6 +4514,19 @@ refresh_status_enabled() {
     fi
 }
 
+# For --status: the file as the last run wrote it, but for its enabled line,
+# which says what --enable or --disable decided since. The agent goes on reading
+# the file, which the next run writes.
+print_status() {
+    if [ "$USER_MODE" = "1" ]; then
+        # As in refresh_status_enabled.
+        OWNER_UID=$(id -u) || return 0
+    fi
+    ps_on=1
+    updater_enabled || ps_on=0
+    sed "s/^enabled=.*/enabled=${ps_on}/" "${STATE_DIR}/status" 2> /dev/null || true
+}
+
 # ---------------------------------------------------------------------------
 # Preconditions: the paths this script runs from and writes to are root's
 # alone, up to /.
@@ -4393,25 +4578,27 @@ proc_start() {
 # lock's path (exit 0), or its holder's PID and the path (exit 1). Identical
 # in the updater and the user installers (ci/build-scripts.sh).
 user_lock_script() {
-    cat << 'USER_LOCK_EOF'
-lock_path="$1/updater.lock"
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path="$1/updater.lock"
 lock_start() {
-    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    lock_stat=$(sed "s/.*) //" "/proc/${1}/stat" 2> /dev/null) || return 0
     # A zombie (a holder killed, not reaped yet) holds nothing.
     case "$lock_stat" in
         Z*) return 0 ;;
     esac
-    printf '%s\n' "$lock_stat" | cut -d' ' -f20
+    printf "%s\n" "$lock_stat" | cut -d" " -f20
 }
 lock_me="$2:$(lock_start "$2")"
 case "$lock_me" in
     *:)
-        printf 'unknown %s\n' "$lock_path"
+        printf "unknown %s\n" "$lock_path"
         exit 1
         ;;
 esac
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -4447,15 +4634,14 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
             ;;
     esac
     lock_pid=${lock_holder%%:*}
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-USER_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 # User mode: releases/ and updater/ hold a marker file (USER_DIR_MARKER)
@@ -4688,7 +4874,8 @@ take_lock() {
     if [ "$USER_MODE" = "1" ]; then
         if [ "${LOCK_HELD:-0}" = "1" ]; then
             LOCK_CALLER="${PPID}:$(proc_start "$PPID")"
-            if [ "$(readlink "${INSTALL_DIR}/updater.lock" 2> /dev/null)" = "$LOCK_CALLER" ]; then
+            CALLER_LOCK="${INSTALL_DIR}/updater.lock"
+            if [ "$(readlink "$CALLER_LOCK" 2> /dev/null)" = "$LOCK_CALLER" ]; then
                 SETUP_LOCK=""
                 return 0
             fi
@@ -4707,6 +4894,8 @@ take_lock() {
     if [ "${LOCK_HELD:-0}" = "1" ]; then
         for tl_path in /run/fivenines_setup.lock /etc/fivenines_setup.lock; do
             if [ "$(readlink "$tl_path" 2> /dev/null)" = "$PPID" ]; then
+                LOCK_CALLER=$PPID
+                CALLER_LOCK=$tl_path
                 SETUP_LOCK=""
                 return 0
             fi
@@ -4778,11 +4967,18 @@ run_once() {
     fi
     case "$MODE" in
         auto)
-            if ! read_request; then
+            ro_asked=0
+            read_request || ro_asked=$?
+            if [ "$ro_asked" != "0" ]; then
+                # Withdrawn, never one that could not be read: a retry goes on.
+                if [ "$ro_asked" = "1" ]; then
+                    end_retries ""
+                fi
                 write_status
                 return 0
             fi
             TARGET="$REQ_VERSION"
+            end_retries "$TARGET"
             ;;
         update-now)
             TARGET="$UPDATE_TO"
@@ -5101,6 +5297,7 @@ updater_main() {
     detect_user_mode
     LOCK_ME=""
     LOCK_CALLER=""
+    CALLER_LOCK=""
     LAST_LAUNCHER=""
     USER_SIGNALS_HELD=""
     MODE=auto
@@ -5170,7 +5367,7 @@ updater_main() {
             return 0
             ;;
         --status)
-            cat "${STATE_DIR}/status" 2> /dev/null
+            print_status
             return 0
             ;;
         --features)

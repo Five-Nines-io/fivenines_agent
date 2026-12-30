@@ -149,6 +149,7 @@ PBS that goes down reads unreachable on the next tick, not after the TTL.
 """
 
 import bisect
+import functools
 import hashlib
 import heapq
 import ipaddress
@@ -161,10 +162,6 @@ import warnings
 import zlib
 from collections import Counter
 from urllib.parse import quote
-
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.exceptions import InsecureRequestWarning
 
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.cache import TTLCache
@@ -444,13 +441,12 @@ _last_logged_failure = None
 # allows unverified TLS to a loopback host (see _Target), where it is a
 # documented setup, and the same holds for any other collector that talks to
 # its own host unverified. An unverified request to any other host still warns.
+# Matched by its message alone, so that this does not import urllib3.
 _LOOPBACK_WARNING = r"Unverified HTTPS request is being made to host '(localhost|127(\.\d{1,3}){3}|::1)'"
 
 
 def _silence_loopback_insecure_warning():
-    warnings.filterwarnings(
-        "ignore", message=_LOOPBACK_WARNING, category=InsecureRequestWarning
-    )
+    warnings.filterwarnings("ignore", message=_LOOPBACK_WARNING)
 
 
 _silence_loopback_insecure_warning()
@@ -619,28 +615,37 @@ def _config_bool(value):
     return True
 
 
-class _PinnedAdapter(HTTPAdapter):
-    """Accept exactly one certificate: urllib3 checks the peer's SHA-256
-    against the pinned fingerprint on every new connection, whatever CA (or
-    none) signed it."""
+@functools.cache
+def _pinned_adapter_class():
+    """The adapter class, built on first use: requests is imported then."""
+    from requests.adapters import HTTPAdapter
 
-    def __init__(self, fingerprint):
-        self._fingerprint = fingerprint
-        super().__init__()
+    class _PinnedAdapter(HTTPAdapter):
+        """Accept exactly one certificate: urllib3 checks the peer's SHA-256
+        against the pinned fingerprint on every new connection, whatever CA (or
+        none) signed it."""
 
-    def init_poolmanager(self, *args, **kwargs):
-        kwargs["assert_fingerprint"] = self._fingerprint
-        super().init_poolmanager(*args, **kwargs)
+        def __init__(self, fingerprint):
+            self._fingerprint = fingerprint
+            super().__init__()
+
+        def init_poolmanager(self, *args, **kwargs):
+            kwargs["assert_fingerprint"] = self._fingerprint
+            super().init_poolmanager(*args, **kwargs)
+
+    return _PinnedAdapter
 
 
 def _new_session(target):
     """A keep-alive session for one tick. A test seam."""
+    import requests
+
     session = requests.Session()
     session.trust_env = False
     session.headers["Authorization"] = target.authorization
     session.verify = target.verify
     if target.fingerprint is not None:
-        session.mount("https://", _PinnedAdapter(target.fingerprint))
+        session.mount("https://", _pinned_adapter_class()(target.fingerprint))
     return session
 
 
@@ -752,6 +757,8 @@ def _get(
     must have had a real wait before a timeout means anything (the tick may
     then run over its budget by that much, still inside PBS_HARD_DEADLINE).
     The body cap is _body_cap(path)."""
+    import requests
+
     max_bytes = _body_cap(path)
     connect, read = _CONNECT_TIMEOUT, _READ_TIMEOUT
     if deadline is not None:

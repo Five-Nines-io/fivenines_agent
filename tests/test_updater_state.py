@@ -37,6 +37,39 @@ def test_the_list_names_every_record_written():
     assert listed == sorted(written)
 
 
+@pytest.mark.parametrize("mode", ["0", "1"])
+@pytest.mark.parametrize("wrote", ["0", "1"])
+@pytest.mark.parametrize("now, says", [("0", "0"), ("1", "1"), (None, "1")])
+def test_the_status_says_whether_updates_are_on_now(tmp_path, mode, wrote, now, says):
+    """Not what the last run found, an hour ago. Its file stays as it is."""
+    rest = "last_run=1767000000\nlast_reason=not_enabled=1\n"
+    status, conf = tmp_path / "status", tmp_path / "updater.conf"
+    status.write_text(f"updater=systemd\nenabled={wrote}\n{rest}")
+    if now is not None:
+        conf.write_text(f"enabled={now}\n")
+        conf.chmod(0o644)
+    result = _sh(
+        f"USER_MODE={mode}\nSTATE_DIR={tmp_path}\nUPDATER_CONF={conf}\n"
+        "root_only_chain() { return 0; }\nowner_only_path() { return 0; }\n"
+        + _function("kv")
+        + _function("updater_enabled")
+        + _function("print_status")
+        + "print_status\n"
+    )
+    assert result.stdout == f"updater=systemd\nenabled={says}\n{rest}"
+    assert (result.returncode, result.stderr) == (0, "")
+    assert f"enabled={wrote}\n" in status.read_text()
+
+
+def test_no_status_before_the_first_run(tmp_path):
+    result = _sh(
+        f"USER_MODE=0\nSTATE_DIR={tmp_path}\nupdater_enabled() {{ return 0; }}\n"
+        + _function("print_status")
+        + "print_status\n"
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+
 ROOM_DIRS = {
     "AGENT_CONFIG_DIR": "/etc/agent",
     "STATE_DIR": "/var/lib/updater",
@@ -172,7 +205,7 @@ def _counted_switches(tmp_path, before, script):
     names = "valid_uint field_of kv replace_line state_write disk_tries refuse_for_disk"
     names += " clear_disk_tries counted_switch count_switch forget_switch run_switch"
     names += " journal_load journal_save last_record finish_rolled_back reconcile"
-    names += " finish_commit"
+    names += " finish_commit finish_commit_steps"
     done = "recover_replaced drop_way_back discard_staged write_status end_switch_hold"
     done += " load_release_policy switch_back_off mark_committed raise_high_water"
     done += " clear_failed clear_backoff seed_min_version write_release_record"
@@ -513,21 +546,30 @@ def test_the_way_back_takes_the_place_of_a_link_only(tmp_path, held_by):
 
 
 def _resumed(
-    boot, deadline, reopened="", runs=True, stated=60, up=1000, start=0, main=""
+    boot,
+    deadline,
+    reopened="",
+    runs=True,
+    stated=60,
+    up=1000,
+    start=0,
+    main="",
+    length="",
 ):
     """reconcile() 1000 s after a boot, for a release whose window was opened on
     the boot BOOT ("now": this one). Its agent RUNS or not, and its record states
     a report every STATED s; the machine says it is UP for so long, and the
     agent's process began START clock ticks after its boot. MAIN: what the
-    service's main process looks like. Prints the boot and the end of the window it is
-    judged in, then the note that the window was opened again on one boot."""
+    service's main process looks like. LENGTH: the seconds the window was opened
+    for. Prints the boot and the end of the window it is judged in, then the note
+    that the window was opened again on one boot."""
     result = _sh(
         "\n".join(
             [
                 "MODE=run J_FROM_LINK=/r/old HEALTH_POLL=0 J_DIR=x J_TARGET=1.2.3",
                 "HEALTH_MIN=300 HEALTH_MAX=3600 REQUIRED_TICKS=2 TICK_MARGIN=120",
                 f"J_PHASE=restarted J_BOOT={boot} J_DEADLINE={deadline}",
-                f"J_REOPENED={reopened} P_INTERVAL=60",
+                f"J_REOPENED={reopened} P_INTERVAL=60 J_TIMEOUT={length}",
                 "recover_replaced() { :; }; journal_load() { :; }; log() { :; }",
                 "live_target() { echo /r/x; }; release_dir_of() { echo x; }",
                 f"boot_id() {{ echo now; }}; uptime_s() {{ echo {up}; }}",
@@ -574,6 +616,18 @@ def test_on_one_boot_the_window_is_opened_again_once(deadline):
     assert _resumed("now", deadline, reopened="1") == f"now {deadline} 1\n"
 
 
+# No agent's record: read as one report a minute. Then the longest window, one
+# no updater opens, and one that is no number.
+@pytest.mark.parametrize(
+    "length, end", [(2700, 3700), (3600, 4600), (3601, 1300), ("2700s", 1300)]
+)
+def test_on_one_boot_a_window_opened_again_is_never_a_shorter_one(length, end):
+    """The one it had was sized by a report every 15 minutes; it ended at 2800,
+    or an hour from now for the longest."""
+    assert _resumed("now", 2800, length=length) == f"now {end} 1\n"
+    assert _resumed("before", 2800, length=length) == "now 1300 \n"
+
+
 @pytest.mark.parametrize("start", [100, 99_900, 10**9])
 @pytest.mark.parametrize("up", [5, 1000, 10**6])
 def test_the_clocks_of_a_container_change_nothing(up, start):
@@ -607,7 +661,8 @@ def _watched(tmp_path, looks, reports_at=99, watch="", agents="", init="systemd"
         "\n".join(
             [
                 f"INIT={init} HEALTH_POLL=0 J_DEADLINE=1300 USER_GONE_GRACE=30",
-                *re.findall(r"^HEALTH_GAP.*$", UPDATER, re.M),
+                *re.findall(r"^(?:HEALTH_GAP|CRASH_LIFE).*$", UPDATER, re.M),
+                "service_main_process() { :; }; start_ended_late() { false; }",
                 f"LOOK=0; AGENTS='{agents}'",
                 f"uptime_s() {{ head -n 1 {uptimes}; sed -i 1d {uptimes}; }}",
                 "keep_lock() { :; }; agent_out_of_room() { false; }",
@@ -662,6 +717,128 @@ def test_a_rollbacks_wait_gets_its_time_back_and_writes_nothing(tmp_path):
 def test_a_user_agent_is_not_gone_for_the_time_nobody_ran(tmp_path, looks, verdict):
     """None runs at the first three looks: 5 seconds of it were watched, or 35."""
     assert _watched(tmp_path, looks, 5, agents="00011", init="user") == verdict
+
+
+def _judged(tmp_path, processes, opened, deadline="", watch="", asleep=(0, 0)):
+    """await_health() on a clock of its own, over the PROCESSES systemd starts
+    one after another: (start, ready, end), ready or end None for never. An
+    agent reports as soon as it is ready, then each minute. The run looks from
+    OPENED on, at a window it opens there, or at one that ended at DEADLINE.
+    The machine is suspended from ASLEEP's first time to its second.
+    Prints the verdict, the time it came at, and the processes counted as
+    ended by themselves."""
+    rows = []
+    for pid, (start, ready, end) in enumerate(processes, 101):
+        after = processes[pid - 100][0] if pid - 100 < len(processes) else 10**6
+        ready, end = ready or 10**6, end or 10**6
+        times = f"{start}000000"
+        rows += [
+            f"{start} {min(ready, end)} {pid} start {times} 0 0",
+            f"{ready} {end} {pid} running {times} 0 {ready}",
+            f"{end} {after} {pid} auto-restart {times} {end}000000 0",
+        ]
+    table = tmp_path / "service"
+    table.write_text("\n".join(rows) + "\n")
+    names = """valid_uint kv_text health_timeout start_health_window required_ticks
+        widen_health_window acked_matches process_reported watch_main_process
+        service_main_process await_health_once await_health"""
+    if "\nstart_ended_late() {" in UPDATER:
+        names += " start_ended_late"
+    result = _sh(
+        "\n".join(
+            [
+                *re.findall(
+                    r"^(?:HEALTH|CRASH|START|REQUIRED|TICK|ANSWER)_\w+=\d+$",
+                    UPDATER,
+                    re.M,
+                ),
+                f"INIT=systemd NOW={opened} P_INTERVAL=60 LOG= SW_RESTARTED=1",
+                f"row() {{ awk -v now=$NOW '$1 <= now && now < $2' {table}; }}",
+                "uptime_s() { echo $NOW; }; sleep() { NOW=$((NOW + $1)); suspend; }",
+                f"suspend() {{ [ $NOW -lt {asleep[0]} ] || [ $NOW -ge {asleep[1]} ]"
+                f" || NOW={asleep[1]}; }}",
+                "timeout() {",
+                '  row | awk \'{ print "ExecMainPID=" $3 "\\nSubState=" $4;',
+                '    print "ExecMainStartTimestampMonotonic=" $5;',
+                '    print "ExecMainExitTimestampMonotonic=" $6 }\'',
+                "}",
+                "read_progress() {",
+                "  set -- $(row); [ ${7:-0} -gt 0 ] || return 1",
+                f"  awake=$NOW; [ $NOW -lt {asleep[1]} ]"
+                f" || awake=$((NOW - {asleep[1] - asleep[0]}))",
+                "  P_PID=$3 P_TICKS=$(((awake - $7) / 60 + 1)) P_IDLE=0",
+                "  P_INTERVAL=60 P_VERSION=1.2.3 P_BOOT=now",
+                "}",
+                "read_acked() { A_PID=$P_PID A_BOOT=now A_VERSION=1.2.3 A_OK=1; }",
+                "boot_id() { echo now; }; version_of_dir() { echo 1.2.3; }",
+                "agent_process_running() { :; }; agent_out_of_room() { false; }",
+                "keep_lock() { :; }; journal_save() { :; }; log() { :; }",
+                *map(_function, names.split()),
+                "start_health_window",
+                f"J_DEADLINE={deadline or '$J_DEADLINE'}",
+                f"await_health x '' {watch}",
+                'echo "$H_VERDICT $NOW $ah_ends"',
+            ]
+        )
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    return result.stdout.strip()
+
+
+# Value: protects=a release on a slow machine, whose start systemd ends at its limit, then starts again; fails_when=a process that ended before the first look is dated from that look; why_new=every earlier check had processes that began under the updater's eyes; seam=systemctl answers from a table, on the test's clock; no_claim=what a real systemd answers
+@pytest.mark.parametrize("limit", [90, 300])
+def test_a_start_cut_at_its_limit_is_no_crash(tmp_path, limit):
+    """The switch waits for that start: the window opens as it is cut. Then two
+    real crashes, and a start that works."""
+    again = limit + 5
+    processes = [
+        (1, None, limit),
+        (again, None, again + 2),
+        (again + 7, None, again + 9),
+        (again + 14, again + 20, None),
+    ]
+    assert _judged(tmp_path, processes, limit) == f"healthy {limit + 85} 2"
+
+
+def test_three_quick_crashes_roll_back_at_once(tmp_path):
+    processes = [(1, None, 2), (7, None, 9), (14, None, 16), (21, None, 23)]
+    assert _judged(tmp_path, processes, 0) == "crash_loop 20 3"
+
+
+# Value: protects=a release that a machine restarted meanwhile starts slowly, judged before systemd gave up on it; fails_when=the window ends while systemd still waits for the agent, or before its two reports; why_new=the switch waits for the start, these waits do not; seam=as above; no_claim=as above
+def test_a_slow_start_after_a_reboot_is_judged_once_it_reported(tmp_path):
+    """The window opens again at 1000 and the agent is ready 250 s later."""
+    assert _judged(tmp_path, [(995, 1245, None)], 1000) == "healthy 1305 0"
+
+
+def test_a_slow_start_before_the_machine_was_suspended_is_waited_for(tmp_path):
+    """Ready at 290 of a window of 300, asleep from 300 to 700."""
+    processes = [(0, 290, None)]
+    assert _judged(tmp_path, processes, 0, asleep=(300, 700)) == "healthy 750 0"
+
+
+def test_a_slow_start_met_by_a_later_run_is_judged_once_it_reported(tmp_path):
+    """The window ended long before that run, which does not open it again."""
+    assert _judged(tmp_path, [(1900, 2100, None)], 2000, 500) == "healthy 2160 0"
+
+
+def test_a_rollbacks_wait_outlasts_a_slow_start(tmp_path):
+    """The first start of the version put back was cut, the second is slow."""
+    processes = [(1, None, 300), (305, 604, None)]
+    assert _judged(tmp_path, processes, 300, watch="local") == "healthy 605 0"
+
+
+@pytest.mark.parametrize("deadline, end", [("", 905), (100, 605)])
+def test_starts_that_never_end_do_not_hold_the_window_for_ever(tmp_path, deadline, end):
+    processes = [(n * 305 + 1, None, n * 305 + 300) for n in range(9)]
+    assert _judged(tmp_path, processes, 300, deadline) == f"timeout {end} 0"
+
+
+def test_the_updater_knows_the_longest_start_of_the_agents_unit():
+    with open(os.path.join(_ROOT, "fivenines-agent.service")) as f:
+        unit = dict(re.findall(r"^(\w+)=(\d+)$", f.read(), re.M))
+    longest = int(unit["TimeoutStartSec"]) + int(unit["RestartSec"])
+    assert re.search(r"^START_MAX=(\d+)$", UPDATER, re.M).group(1) == str(longest)
 
 
 # What systemctl show answers, measured on systemd 257: a stop reads loaded,
@@ -1098,6 +1275,161 @@ def test_a_record_not_written_is_said_once_a_run(tmp_path):
     ] == ["last", "status"]
 
 
+# Value: protects=a person who reads why an installed release's update did not end; fails_when=the updater ends there without a line; why_new=systemd that answers too late was met on a slow machine; seam=systemctl and the records' writers are stubs; no_claim=what the next run does (ci/test-updater.sh)
+@pytest.mark.parametrize(
+    "fails, step",
+    [
+        ("systemctl", "systemctl daemon-reload"),
+        ("place_file", "the updater's own files"),
+        ("raise_high_water", "the updater's records"),
+        ("seed_min_version", "the updater's records"),
+    ],
+)
+def test_an_update_whose_end_fails_names_the_step(tmp_path, fails, step):
+    updater = tmp_path / "x" / "agent" / "updater"
+    updater.mkdir(parents=True)
+    (updater / "fivenines_updater.sh").touch()
+    done = "mark_committed raise_high_water clear_failed clear_backoff forget_switch"
+    done += " drop_way_back place_file state_write refresh_shell_units systemctl"
+    done += " seed_min_version write_release_record prune_releases last_record"
+    result = _sh(
+        "\n".join(
+            [
+                f"RELEASES_DIR={tmp_path} BINARY_NAME=agent J_DIR=x J_TARGET=1.2.3",
+                f"INIT=systemd SYSTEMD_DIR={tmp_path}/none USER_MODE=0 J_MODE=run",
+                *(f"{name}() {{ :; }}" for name in done.split()),
+                "journal_save() { :; }; older_than_updater() { false; }",
+                'log() { echo "$1"; }',
+                f"{fails}() {{ return 1; }}",
+                _function("install_updater_units"),
+                _function("finish_commit_steps"),
+                "INSTALLED_UNFINISHED=4",
+                _function("finish_commit"),
+                "finish_commit",
+            ]
+        )
+    )
+    assert (result.returncode, result.stderr) == (4, "")
+    assert result.stdout == (
+        "1.2.3 is installed, but the end of its update did not finish "
+        f"({step}): the next run goes on with it\n"
+    )
+
+
+# Value: protects=an agent stopped for an update that never began: its script must read a failure and start it again; fails_when=the status of an earlier update's unfinished end is the one of a release this run installed; why_new=one status told both; seam=the last steps fail, all else is a stub; no_claim=what the scripts do of it (ci/test-signing.sh)
+@pytest.mark.parametrize("call, code", [("judge_target", 4), ("reconcile", 1)])
+def test_only_a_release_this_run_installed_reads_as_unfinished(call, code):
+    names = "judge_target commit_target finish_commit reconcile"
+    script = [
+        "INSTALLED_UNFINISHED=4 J_MODE=no-service J_PHASE=committed J_FINISHED=0",
+        "recover_replaced() { :; }; journal_load() { :; }; journal_save() { :; }",
+        "log() { :; }; finish_commit_steps() { return 1; }; hold_lock_or_end() { :; }",
+        "forget_switch() { :; }; valid_uint() { false; }",
+        *(_function(name) for name in names.split()),
+        call,
+    ]
+    result = _sh("\n".join(script))
+    assert (result.returncode, result.stderr) == (code, "")
+
+
+# Value: protects=an update that two runs would judge or roll back at once; fails_when=the lock is not looked at after the last reading of the agent's records, or after a start that took minutes; why_new=both waits got longer than the looks around them; seam=await_health and the restart are stubs; no_claim=who takes the lock (the next test)
+@pytest.mark.parametrize("verdict", ["healthy", "timeout"])
+def test_a_verdict_is_never_acted_on_without_the_lock(verdict):
+    script = [
+        f"await_health() {{ H_VERDICT={verdict} AH_NO_ROOM=; }}",
+        "keep_lock() { return 1; }; log() { :; }",
+        "commit_target() { echo committed; }; roll_back() { echo back; }",
+        _function("hold_lock_or_end"),
+        _function("judge_target"),
+        "J_MODE=run; judge_target",
+    ]
+    result = _sh("\n".join(script))
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", "")
+
+
+def test_a_switch_whose_start_outlived_its_installer_asks_for_the_lock():
+    script = [
+        "INIT=systemd J_MODE=install AGENT_UNIT= RELEASES_DIR=/x BINARY_NAME=a J_DIR=d",
+        "for f in read_progress live_target prepare_way_back swap_launcher; do",
+        '  eval "$f() { :; }"; done; legacy_launcher() { false; }; log() { :; }',
+        "journal_save() { echo $J_PHASE; }; restart_agent() { echo started; }",
+        "start_health_window() { :; }; keep_lock() { return 1; }",
+        _function("hold_lock_or_end"),
+        _function("switch_to_target"),
+        "switch_to_target",
+    ]
+    result = _sh("\n".join(script))
+    assert (result.returncode, result.stdout) == (1, "switching\nstarted\n")
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_a_long_list_of_committed_releases_is_read_without_a_word(tmp_path, shell):
+    """The name is the first of a list longer than a pipe holds."""
+    if not shutil.which(shell):
+        pytest.skip(f"no {shell}")
+    names = [f"1.2.{n}-0123456789ab" for n in range(9999)]
+    (tmp_path / "committed").write_text("\n".join(names) + "\n")
+    script = [
+        f"trap '' PIPE; STATE_DIR={tmp_path}; valid_release_dir() {{ :; }}",
+        _function("committed_dirs"),
+        _function("is_committed"),
+        f"is_committed {names[0]}; echo $?; is_committed 9.9.9-x; echo $?",
+    ]
+    result = subprocess.run(
+        [shell, "-c", "\n".join(script)], capture_output=True, text=True, timeout=30
+    )
+    assert (result.stdout, result.stderr) == ("0\n1\n", "")
+
+
+# Value: protects=a host whose installer ends while the system updater still judges a release; fails_when=the run goes on without the lock, beside the next automatic one; why_new=only the user updater was asked; seam=the lock's path is rewritten, the caller is a sleep; no_claim=a whole update (ci/test-updater-user.sh plays the user one)
+@pytest.mark.parametrize(
+    "caller, code, holder",
+    [
+        ("alive", 0, "caller"),
+        ("released", 0, "run"),
+        ("killed", 0, "run"),
+        ("replaced", 1, "other"),
+        ("resumed", 1, ""),
+    ],
+)
+def test_a_system_run_never_goes_on_without_its_installers_lock(
+    tmp_path, caller, code, holder
+):
+    lock = tmp_path / "fivenines_setup.lock"
+    (tmp_path / "journal").write_text(
+        "phase=restarted\ntarget=1.2.3\ndir=x\nfinished=0\n"
+    )
+    others = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
+    try:
+        names = {str(others[0].pid): "caller", str(others[1].pid): "other"}
+        lock.symlink_to(str(others[1 if caller == "replaced" else 0].pid))
+        if caller != "alive":
+            others[0].kill()
+            others[0].wait()
+        if caller in ("released", "resumed"):
+            lock.unlink()
+        phase = "committed" if caller == "resumed" else "restarted"
+        result = _sh(
+            f"USER_MODE=0 LOCK_HELD=1 LOCK_CALLER={others[0].pid} CALLER_LOCK={lock}\n"
+            f"STATE_DIR={tmp_path} LAST_LAUNCHER='' SETUP_LOCK=''\n"
+            f"J_PHASE={phase} J_TARGET=1.2.3 J_DIR=x J_FINISHED=0\n"
+            "log() { :; }\n"
+            + _function("kv")
+            + _function("setup_lock_script").replace(
+                "/run/fivenines_setup.lock", str(lock)
+            )
+            + _function("keep_lock")
+            + f'keep_lock; echo "$? $$ $(readlink {lock})"'
+        )
+        returned, run, held = (result.stdout.strip() + " ").split(" ")[:3]
+        names[run] = "run"
+        assert (int(returned), names.get(held, held)) == (code, holder), result.stderr
+    finally:
+        for process in others:
+            process.kill()
+            process.wait()
+
+
 @pytest.mark.parametrize("old", ["mine", "shared"])
 def test_an_old_work_directory_is_removed_once_the_state_directory_was_checked(
     tmp_path, old
@@ -1155,7 +1487,7 @@ def test_a_window_is_watched_from_its_start(tmp_path):
     result = _sh(
         "\n".join(
             [
-                "INIT=systemd HEALTH_POLL=5 HW_LOOK=''",
+                "INIT=systemd CRASH_LIFE_MAX=60 HEALTH_POLL=5 HW_LOOK=''",
                 *re.findall(r"^HEALTH_GAP.*$", UPDATER, re.M),
                 f"uptime_s() {{ head -n 1 {uptimes}; sed -i 1d {uptimes}; }}",
                 "boot_id() { echo b; }; sleep() { :; }; keep_lock() { :; }",

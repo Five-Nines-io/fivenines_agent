@@ -21,7 +21,7 @@
       domain controller the account is a domain account (see
       CreateServiceAccount.ps1).
     - Major upgrades are clean (UpgradeCode kept stable); uninstall removes
-      the service, config dir, and logs.
+      the service and the install dir, and leaves the config dir and its logs.
     - No repair (launch condition on REINSTALL, ARPNOREPAIR): a repair would
       register the service again without its account.
 
@@ -156,7 +156,7 @@
         <FileSearch Id="ExistingTokenFile" Name="TOKEN" />
       </DirectorySearch>
     </Property>
-    <Launch Condition="Installed OR TOKEN OR EXISTINGTOKEN OR ACTION = &quot;ADMIN&quot;"
+    <Launch Condition="Installed OR TOKEN OR SECRETSFILE OR EXISTINGTOKEN OR ACTION = &quot;ADMIN&quot;"
             Message="The Fivenines Monitoring Agent needs its token: pass it to msiexec as TOKEN=&lt;token&gt; (fivenines_setup.ps1 -Token &lt;token&gt;)." />
 
     <!-- Says this MSI installs without TOKEN, keeping the config
@@ -210,6 +210,13 @@
     <Property Id="SERVICEACCOUNT" />
     <Property Id="SERVICEACCOUNTPASSWORD" Secure="yes" Hidden="yes" />
 
+    <!-- A file holding both instead, the token on its first line and the
+         password after it: the account step reads it, so that neither is on
+         a command line. The bootstraps write one, then delete it, when
+         SECRETSPROPERTY says this MSI reads it. -->
+    <Property Id="SECRETSFILE" Secure="yes" />
+    <Property Id="SECRETSPROPERTY" Value="SECRETSFILE" />
+
     <!-- The custom-action data built from TOKEN and SERVICEACCOUNTPASSWORD.
          Hiding TOKEN and SERVICEACCOUNTPASSWORD themselves is not enough:
          the SetProperty action below copies them into the CreateServiceAccount
@@ -233,9 +240,14 @@
     <Property Id="ARPHELPLINK" Value="https://docs.fivenines.io/agent" />
     <Property Id="ARPURLINFOABOUT" Value="https://fivenines.io" />
 
-    <!-- Install layout. -->
+    <!-- Install layout. ScriptsFolder is the default INSTALLFOLDER, and stays
+         there when INSTALLFOLDER names another folder: the installer's own
+         steps run from a folder only administrators can write in, wherever
+         the agent is installed. Its name holds lower case letters: a private
+         property, which a command line cannot set. -->
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="fivenines-agent" />
+      <Directory Id="ScriptsFolder" Name="fivenines-agent" />
     </StandardDirectory>
 
     <StandardDirectory Id="CommonAppDataFolder">
@@ -245,8 +257,7 @@
     </StandardDirectory>
 
     <!-- Components: agent binary + the entire PyInstaller _internal/ payload,
-         WinSW (renamed for stable service path), WinSW XML config, custom-
-         action PS scripts. -->
+         WinSW (renamed for stable service path), WinSW XML config. -->
     <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
       <Component Id="AgentBinary">
         <File Id="AgentExe"
@@ -339,6 +350,20 @@
               KeyPath="yes" />
       </Component>
 
+      <!-- The module list the updater's pre-flight runs a release's agent
+           with (written by py2exe_windows.ps1). -->
+      <Component Id="CheckImportsList">
+        <File Id="CheckImports"
+              Source="$(var.AgentBinarySource)\CHECK_IMPORTS"
+              Name="CHECK_IMPORTS"
+              KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- What the custom actions and the updater's task run, and the file the
+         updater reads beside itself: in ScriptsFolder, wherever the agent
+         is installed. -->
+    <ComponentGroup Id="ScriptComponents" Directory="ScriptsFolder">
       <Component Id="DelegateWmiScript">
         <File Id="DelegateWmiPs1"
               Source="DelegateWmiStorageNamespace.ps1"
@@ -354,8 +379,7 @@
       </Component>
 
       <!-- The Windows updater, run as SYSTEM by the scheduled task
-           RegisterUpdaterTask registers, and the module list its pre-flight
-           runs a release's agent with (written by py2exe_windows.ps1). -->
+           RegisterUpdaterTask registers. -->
       <Component Id="UpdaterScript">
         <File Id="UpdaterPs1"
               Source="$(var.UpdaterSource)"
@@ -379,13 +403,6 @@
         <File Id="UpdateHelperPs1"
               Source="UpdateHelper.ps1"
               Name="UpdateHelper.ps1"
-              KeyPath="yes" />
-      </Component>
-
-      <Component Id="CheckImportsList">
-        <File Id="CheckImports"
-              Source="$(var.AgentBinarySource)\CHECK_IMPORTS"
-              Name="CHECK_IMPORTS"
               KeyPath="yes" />
       </Component>
     </ComponentGroup>
@@ -447,7 +464,7 @@
          fails here, before the service is started (the launch condition at
          EXISTINGTOKEN already refuses it). -->
     <SetProperty Id="CreateServiceAccount"
-                 Value="&quot;powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[#CreateServiceAccountPs1]&quot; -ServiceAccount &quot;[SERVICEACCOUNT]&quot; -Password &quot;[SERVICEACCOUNTPASSWORD]&quot; -Token &quot;[TOKEN]&quot; -Server &quot;[SERVER]&quot;"
+                 Value="&quot;powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[#CreateServiceAccountPs1]&quot; -ServiceAccount &quot;[SERVICEACCOUNT]&quot; -Password &quot;[SERVICEACCOUNTPASSWORD]&quot; -Token &quot;[TOKEN]&quot; -Server &quot;[SERVER]&quot; -SecretsFile &quot;[SECRETSFILE]&quot;"
                  Before="CreateServiceAccount"
                  Sequence="execute" />
     <CustomAction Id="CreateServiceAccount"
@@ -884,7 +901,8 @@ try {
     <InstallExecuteSequence>
       <!-- The install folder, checked before the installed release is
            stopped, made ready before the first file is written. The first
-           action that runs a file of the folder is CreateServiceAccount.
+           action that runs an installed file is CreateServiceAccount; every
+           one runs its script from ScriptsFolder.
            WixQuietExecCmdLine is the immediate actions' command: each
            SetProperty comes right before its own action. -->
       <Custom Action="CheckInstallFolder" Before="SetWixQuietExecCmdLine" Condition="NOT Installed AND NOT INSTALLFOLDER ~= DefaultInstallFolder" />
@@ -931,6 +949,7 @@ try {
 
     <Feature Id="MainFeature" Title="Fivenines Agent" Level="1">
       <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="ScriptComponents" />
       <ComponentGroupRef Id="ConfigDirComponents" />
       <ComponentGroupRef Id="LogDirComponents" />
     </Feature>

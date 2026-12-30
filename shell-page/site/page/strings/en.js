@@ -21,6 +21,7 @@ export default {
       device: 'This device',
       deviceHint: 'So that you know which key to revoke if you lose it.',
       act: 'Create the key',
+      notMade: ['No key reached this page', 'Nothing was saved in Fivenines. You can try again now. If a passkey was saved on your device all the same, delete it: it opens nothing.'],
       then: 'Your browser then asks for your fingerprint, your face or your PIN.'
     },
     rename: {
@@ -36,6 +37,8 @@ export default {
       lead: 'Your passkey first: it proves that the key in the command is yours.',
       account: 'Account on the machines',
       act: 'Show my command',
+      notSigned: ['Your key did not sign', 'There is no command to show yet. You can try again now. Your password manager must be up to date on this device: an old version shows the entry without the passkey.'],
+      notThisKey: (device) => ['Another key answered', device ? `This command is for your key "${device}". Try again and choose that one.` : 'This command is for another of your keys. Try again and choose that one.'],
       none: 'This device does not hold a key yet?',
       create: 'Create one'
     },
@@ -46,6 +49,7 @@ export default {
       existing: 'A machine already in Fivenines',
       fresh: 'A new machine',
       run: 'Run this on the machine, as root. Once per machine.',
+      noSudo: 'No sudo on the machine, as on Proxmox VE? Open a root shell there, leave out the first word, and leave the switch below off.',
       addAtEnd: 'In the app, open Add instance and copy the install command. Before you run it, add this at its end:',
       whole: 'The whole command then ends like this:',
       giveSudo: (name) => `Give ${name} sudo`,
@@ -115,7 +119,9 @@ export default {
     act: (name) => name ? `Sign and open a shell on ${name}` : 'Sign and open the shell',
     waits: (name) => [`${name ?? 'The machine'} waits `, ' more for your signature.'],
     notRight: 'Not the right one?',
-    nothingSigned: { title: 'Nothing was signed', text: "You closed your browser's window, or this device does not hold your key." },
+    notSigned: ['Your key did not sign', 'Nothing is open yet. You can try again now. Your password manager must be up to date on this device: an old version shows the entry without the passkey.'],
+    notFinished: ['Your key signed, but the shell did not open', 'Nothing is open yet. You can try again now.'],
+    notAllowed: (name, user) => [`This key is not allowed on ${name ?? 'this machine'}`, `It is not one of the keys of ${user} there. Try again with another one, or create a key in Fivenines: root adds it with the command you then get.`],
     stop: 'Stop',
     changed: {
       title: (name) => `This may not be ${name}`,

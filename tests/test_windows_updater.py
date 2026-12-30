@@ -197,6 +197,18 @@ def test_preflight():
     assert at == sorted(at), order
     assert '"refused" "needs_password"' in body
     assert '"failed" "check_imports"' in body
+    # A check cut at its limit is the host's, looked at before its exit code.
+    timeout = 'if ($run.TimedOut) {\n        throw (New-UpdaterFailure "refused" "check_timeout"'
+    assert body.count(timeout) == 2
+    first = body.index(timeout)
+    assert first < body.index('"failed" "version_mismatch"')
+    second = body.index(timeout, first + 1)
+    assert body.index('"--check-imports"') < second
+    assert second < body.index('"failed" "check_imports"')
+    request = _function(UPDATER, "Invoke-Request")
+    assert (
+        '"check_timeout" { Set-DoublingBackoff $Target $RefusalBackoff }\n' in request
+    )
     clean = _function(UPDATER, "Invoke-CleanProcess")
     assert "$info.EnvironmentVariables.Clear()" in clean
     assert '$info.EnvironmentVariables["CONFIG_DIR"] = $config' in clean
@@ -439,7 +451,7 @@ def test_msi_gives_the_updater_what_it_needs():
         wxs,
     )
     assert (
-        '<Launch Condition="Installed OR TOKEN OR EXISTINGTOKEN OR ACTION = &quot;ADMIN&quot;"'
+        '<Launch Condition="Installed OR TOKEN OR SECRETSFILE OR EXISTINGTOKEN OR ACTION = &quot;ADMIN&quot;"'
         in wxs
     )
     assert '<Property Id="UNATTENDEDUPGRADE" Value="1" />' in wxs
@@ -488,8 +500,8 @@ def test_bootstraps_take_no_auto_update(path):
     text = _read(path)
     assert "[switch]$NoAutoUpdate" in text
     assert '$msiArgs += "AUTOUPDATE=0"' in text
-    assert '-Name "AutoUpdate" -Value 0 -PropertyType DWord' in text
-    assert text.index('-Name "AutoUpdate" -Value 0') < text.index(
+    assert '.SetValue("AutoUpdate", 0, ' in text
+    assert text.index('.SetValue("AutoUpdate", 0, ') < text.index(
         "if (-not $applied) {"
     )
 
@@ -559,6 +571,14 @@ def test_transaction_guards():
     assert register.index("Get-UnsafeScriptPath $ScriptPath") < register.index(
         "Register-ScheduledTask"
     )
+    # The agent's own folder too, when it is another one than the script's.
+    assert (
+        "    if (-not $unsafe -and $agentDir -ne $AgentInstallDir) {\n"
+        "        $unsafe = Get-UnsafeScriptPath (Join-Path $agentDir $AgentExeName)\n"
+        "    }\n"
+        "    if ($unsafe) {\n" in register
+    )
+    assert "    $agentDir = Get-AgentInstallDir\n" in register
     unsafe = _function(UPDATER, "Get-UnsafeScriptPath")
     assert "0x500D0156" in unsafe and "0x100D0040" in unsafe
     assert "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" in unsafe
@@ -704,7 +724,7 @@ def test_updater_is_ascii():
     assert all(b < 0x80 for b in data)
 
 
-# Value: protects=the proof that the pre-flights work as SYSTEM without AppData\Roaming\Microsoft (#484): smoke-msi runs ci/windows-preflight-appdata.ps1, which must see both pre-flights fail with the helper made a no-op before it accepts them as shipped, and put SYSTEM's folder back; fails_when=the step goes from smoke-msi, the no-op arm goes (a run where the folder was never really missing would pass), the folder is not put back (the later steps run as SYSTEM too), a real failure is tried again, or a folder that always comes back passes; why_new=new CI script; seam=none; no_claim=what the run finds, which smoke-msi prints
+# Value: protects=the proof that the pre-flights work as SYSTEM without AppData\Roaming\Microsoft (#484): smoke-msi runs ci/windows-preflight-appdata.ps1, which must see both pre-flights fail with the helper made a no-op before it accepts them as shipped, and put SYSTEM's folder back; fails_when=the step goes from smoke-msi, the no-op arm goes (a run where the folder was never really missing would pass), SYSTEM may make the folder while it must be missing, or the folder or that right is not put back (the later steps run as SYSTEM too); why_new=new CI script; seam=none; no_claim=what the run finds, which smoke-msi prints
 def test_smoke_runs_the_preflights_as_system_without_the_profile_folder():
     script = "ci/windows-preflight-appdata.ps1"
     workflow = _read(".github/workflows/windows.yml")
@@ -727,23 +747,22 @@ def test_smoke_runs_the_preflights_as_system_without_the_profile_folder():
         "if ($WithoutHelper) { function Initialize-MsiexecAppData { return $null } }"
         in body
     )
-    # Parts 1 and 2 (#506): a failure with the folder there starts them again,
-    # three tries in all; one without it is a real one.
-    tries = body.split("for ($try = 1; ; $try++) {\n")[1].split('updater-with"')[0]
+    # Parts 1 and 2 (#506): SYSTEM is refused the folder, tries to make it, and
+    # may again before part 3, whose helper makes it.
     at = -1
     for step in (
-        '$tried = Join-Path $work ("try{0}" -f $try)\n',
+        "    $refused = $true\n    Set-NewFolderRefused $true\n",
+        "[System.IO.Directory]::CreateDirectory($folder)",
+        '"SYSTEM is refused the folder"',
+        "Start-Process msiexec.exe",
         'Invoke-UpdaterPreflight "updater-without" -WithoutHelper',
         'Invoke-BootstrapPreflight "bootstrap-without" -WithoutHelper',
-        "Assert-That (-not (Test-Path -LiteralPath $folder))",
-        "            break\n        } catch {\n"
-        "            if (-not (Test-Path -LiteralPath $folder)) { throw }\n",
-        "if ($try -eq 3) { throw ",
-        "Invoke-Again $removeFolder\n",
+        '"nothing made the folder meanwhile"',
+        "    Set-NewFolderRefused $false\n    $refused = $false\n",
+        'Invoke-UpdaterPreflight "updater-with"',
+        "        if ($refused) { Invoke-Again { Set-NewFolderRefused $false } }\n        if ($moved) {",
     ):
-        assert tries.count(step) == 1 and tries.index(step) > at, step
-        at = tries.index(step)
-    assert tries.count("break") == 1
-    assert body.count("Join-Path $tried $Name") == 2
+        assert body.count(step) == 1 and body.index(step) > at, step
+        at = body.index(step)
     assert 'Rename-Item -LiteralPath $hidden -NewName "Microsoft"' in body
     assert body.index("Say $verdict") > body.index("} finally {")

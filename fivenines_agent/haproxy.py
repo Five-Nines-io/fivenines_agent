@@ -51,8 +51,6 @@ by index, because the column set shifts across HAProxy versions.
 import socket
 import time
 
-import requests
-
 from fivenines_agent.debug import debug, log
 
 # Shared transport timeout (seconds), matching apache.py / php_fpm.py: a wedged
@@ -222,6 +220,8 @@ def _http_show_stat(url, username, password):
     endpoint cannot bounce the fetch to an internal address (SSRF) or amplify a
     chunk with a decompression bomb.
     """
+    import requests
+
     url = _ensure_csv(url)
     auth = (username, password or "") if username else None
     deadline = time.monotonic() + _TIMEOUT

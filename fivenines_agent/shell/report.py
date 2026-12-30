@@ -53,10 +53,17 @@ def old_units(machine: Machine) -> list[str]:
     return old
 
 
+def lost_units(machine: Machine) -> list[str]:
+    """Those whose file is gone. What listens goes on until systemd reads its files
+    again, and nothing opens after that."""
+    paths = {name: os.path.join(machine.units, name) for name in UNITS}
+    return [name for name, path in paths.items() if not os.path.lexists(path)]
+
+
 def report(machine: Machine, say: Callable[[str], None]) -> dict[str, Any]:
     """Whether a session would open now. Root's mistake in a file is said in the
     system log: the page is not told more than that nothing listens."""
-    if unsupported(machine.os_release, machine.cgroup):
+    if unsupported(machine.os_release, machine.cgroup, machine.pveversion):
         return {"state": "unsupported", "reason": "system"}  # as the agent says
     try:
         if machine.is_off():

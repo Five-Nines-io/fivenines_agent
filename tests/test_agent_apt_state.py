@@ -32,6 +32,7 @@ def test_dry_run_config_requests_the_apt_state():
     assert _DRY_RUN_CONFIG.get("dnf") is True
     assert _DRY_RUN_CONFIG.get("windows_update") is True
     assert _DRY_RUN_CONFIG.get("windows_update_pending") is True
+    assert _DRY_RUN_CONFIG.get("windows_update_events") is True
 
 
 def test_dry_run_on_windows_reads_windows_update(monkeypatch):

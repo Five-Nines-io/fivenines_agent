@@ -35,7 +35,7 @@ def _resp(status=200, text="", chunks=None):
 def _collect(body, status=200, **config):
     """Run the collector against one canned /metrics body."""
     with patch(
-        "fivenines_agent.inference_metrics.requests.get",
+        "requests.get",
         return_value=_resp(status, body),
     ):
         return vllm_metrics(**config)
@@ -66,7 +66,7 @@ def test_metrics_url_headers_and_verify_passed_through():
         captured.update(kwargs)
         return _resp(200, "")
 
-    with patch("fivenines_agent.inference_metrics.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         vllm_metrics(
             metrics_url="https://vllm.local:8000/metrics",
             auth_header_name="Authorization",
@@ -89,7 +89,7 @@ def test_default_metrics_url_is_the_local_api_server():
         captured["url"] = url
         return _resp(200, "")
 
-    with patch("fivenines_agent.inference_metrics.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         vllm_metrics()
 
     assert captured["url"] == "http://127.0.0.1:8000/metrics"
@@ -109,7 +109,7 @@ def test_partial_auth_header_is_ignored(kwargs):
         captured.update(kw)
         return _resp(200, "")
 
-    with patch("fivenines_agent.inference_metrics.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         vllm_metrics(metrics_url="http://x/metrics", **kwargs)
 
     # Half a header pair is not a header (only the transport header remains).
@@ -119,9 +119,7 @@ def test_partial_auth_header_is_ignored(kwargs):
 def test_unknown_config_keys_are_tolerated():
     # Forward compatibility: the backend pushing a key this agent version does
     # not know must not raise into a None payload.
-    with patch(
-        "fivenines_agent.inference_metrics.requests.get", return_value=_resp(200, "")
-    ):
+    with patch("requests.get", return_value=_resp(200, "")):
         out = vllm_metrics(metrics_url="http://x/metrics", future_key="whatever")
     assert out == {"reachable": True, "models": []}
 
@@ -133,7 +131,7 @@ def _raising(exc):
     def boom(url, **kwargs):
         raise exc
 
-    return patch("fivenines_agent.inference_metrics.requests.get", side_effect=boom)
+    return patch("requests.get", side_effect=boom)
 
 
 def test_connection_error_is_connection_refused():
@@ -219,9 +217,7 @@ def test_204_is_reachable():
 def test_parse_bug_stays_reachable():
     # Force an unexpected exception AFTER the 2xx: reachable must stay true and
     # degrade to an empty models list, never page "your vLLM is down".
-    with patch(
-        "fivenines_agent.inference_metrics.requests.get", return_value=_resp(200, "x")
-    ):
+    with patch("requests.get", return_value=_resp(200, "x")):
         with patch(
             "fivenines_agent.inference_metrics._parse_exposition",
             side_effect=RuntimeError("boom"),
@@ -457,7 +453,7 @@ def test_oversized_body_is_truncated_and_publishes_nothing(capsys):
     read = _series("vllm:num_requests_running", "1.0").encode()
     big = b"x" * inference_metrics._MAX_RESPONSE_BYTES
     with patch(
-        "fivenines_agent.inference_metrics.requests.get",
+        "requests.get",
         return_value=_resp(200, chunks=[read, big]),
     ):
         out = vllm_metrics(metrics_url="http://x/metrics")
@@ -477,7 +473,7 @@ def test_body_read_deadline_truncates():
         side_effect=lambda: next(ticks),
     ):
         with patch(
-            "fivenines_agent.inference_metrics.requests.get",
+            "requests.get",
             return_value=_resp(200, chunks=[body, body]),
         ):
             out = vllm_metrics(metrics_url="http://x/metrics")
@@ -489,7 +485,7 @@ def test_empty_chunks_are_skipped_and_body_still_parses():
     # requests can yield keep-alive empty chunks; they must not end the read.
     body = _series("vllm:num_requests_running", "2.0").encode()
     with patch(
-        "fivenines_agent.inference_metrics.requests.get",
+        "requests.get",
         return_value=_resp(200, chunks=[b"", body, b""]),
     ):
         out = vllm_metrics(metrics_url="http://x/metrics")
@@ -503,7 +499,7 @@ def test_transport_is_streamed_non_redirecting_and_uncompressed():
         captured.update(kwargs)
         return _resp(200, "")
 
-    with patch("fivenines_agent.inference_metrics.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         vllm_metrics(metrics_url="http://x/metrics")
 
     # stream: the body is bounded, not buffered whole.
@@ -517,7 +513,7 @@ def test_transport_is_streamed_non_redirecting_and_uncompressed():
 def test_response_is_closed_even_when_the_body_read_raises():
     resp = _resp(200, "")
     resp.iter_content.side_effect = requests.exceptions.ConnectionError("reset")
-    with patch("fivenines_agent.inference_metrics.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = vllm_metrics(metrics_url="http://x/metrics")
     # A mid-body reset is a transport failure -> the unreachable envelope...
     assert out["reachable"] is False
@@ -677,7 +673,7 @@ def test_reset_after_samples_were_read_is_still_unreachable():
 
     resp = _resp(200, "")
     resp.iter_content = chunks
-    with patch("fivenines_agent.inference_metrics.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = vllm_metrics(metrics_url="http://x/metrics")
     assert out == {
         "reachable": False,
@@ -761,7 +757,7 @@ def test_contract_fixture_round_trip(name):
     """
     scenario = _FIXTURE["scenarios"][name]
     with patch(
-        "fivenines_agent.inference_metrics.requests.get",
+        "requests.get",
         side_effect=_fake_get_for(scenario),
     ):
         out = vllm_metrics(**scenario["config"])

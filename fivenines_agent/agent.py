@@ -178,6 +178,7 @@ _DRY_RUN_CONFIG = {
     "cpu": True,
     "memory": True,
     "network": True,
+    "network_interfaces": True,
     "partitions": True,
     "io": True,
     # Block device topology (#155): host-local sysfs read with no external
@@ -252,13 +253,18 @@ _DRY_RUN_CONFIG = {
     "yum": True,
     # The apk state: on Alpine, the apk reader, printed under
     # the same key.
+    # (`apk_events` shows the changes the next read would send, writing nothing).
     "apk": True,
+    "apk_events": True,
     # The Windows Update state (WIN.1): on Windows, the windows_update reader
     # in place of the apt, dnf and yum readers, printed under the same key.
     "windows_update": True,
     # (WIN.3) and the helper's sections: its snapshot when one is there,
     # `helper.status` absent otherwise (the dry run never runs the helper).
     "windows_update_pending": True,
+    # And the last updates Windows installed or failed to (no cursor read or
+    # written).
+    "windows_update_events": True,
 }
 
 
@@ -545,6 +551,10 @@ class Agent:
                             self.node_exporters.forget()
                         if self.prometheus_lookup is not None:
                             self.prometheus_lookup.forget()
+                        self._forget_snmp_targets()
+                        # Its broker connections stay open between two
+                        # rounds, and there is no next round to close them.
+                        shutdown_mqtt()
                         # Poll through the queue only once a config fetch has
                         # succeeded (enabled is False, not still None). Before
                         # that, self.token may still be an enrollment token,
@@ -837,6 +847,17 @@ class Agent:
 
         return settled if carried else None
 
+    def _forget_snmp_targets(self):
+        """No device to poll (every one removed, or the host switched off): the
+        state of the polls goes, or an answer still on its way would read as
+        fresh when the device comes back. Housekeeping, no telemetry."""
+        try:
+            from fivenines_agent.snmp import forget_targets
+
+            forget_targets()
+        except Exception as e:
+            log(f"SNMP state reset failed: {e}", "error")
+
     def _collect_metrics(self, data, tick_started=None):
         # Core metrics (always enabled). load_average is Linux-only - psutil's
         # Windows emulation drops to zero on idle systems and resets on
@@ -894,24 +915,15 @@ class Agent:
                 tick_started=tick_started,
             )
         else:
-            from fivenines_agent.snmp import forget_targets
-
-            # Every device removed: its state must go too, or a poll still
-            # in flight reads as fresh when the device comes back. Called
-            # directly: housekeeping, not a collector with telemetry.
-            try:
-                forget_targets()
-            except Exception as e:
-                log(f"SNMP state reset failed: {e}", "error")
+            self._forget_snmp_targets()
         # MQTT: persistent background subscriptions. Reconcile runs on every
         # collection tick (this enabled path) even when the key is absent, so
         # removing the config tears the clients down; the snapshot is None until
         # a broker is configured, so data["mqtt"] stays absent for unconfigured
         # hosts (old servers see no new key). A live-but-failing broker returns
         # an error envelope (not None), so a real failure is never confused with
-        # "unconfigured". (A host toggled disabled skips collection entirely and
-        # keeps its clients until re-enable or shutdown -- like every collector,
-        # MQTT is tied to the enabled loop; teardown-on-disable is deferred.)
+        # "unconfigured". (A host switched off skips collection: the loop's
+        # disabled branch closes its clients.)
         mqtt_snapshot = self._collect("mqtt", mqtt_metrics, self.config.get("mqtt"))
         if mqtt_snapshot is not None:
             data["mqtt"] = mqtt_snapshot

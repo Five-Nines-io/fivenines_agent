@@ -25,6 +25,7 @@ from fivenines_agent.shell import (
     commands,
     files,
     local,
+    machine,
     opening,
     processes,
     report,
@@ -363,8 +364,8 @@ REFUSED = {
     "whether this is a container: 1": lambda f, s: s.tool(
         "systemd-detect-virt", "#!/bin/sh\nexit 1\n"
     ),
-    "and this is debian 13": lambda f, s: f.write(
-        "etc/os-release", 'ID=debian\nVERSION_ID="13"\n'
+    "and this is debian 14": lambda f, s: f.write(
+        "etc/os-release", 'ID=debian\nVERSION_ID="14"\n'
     ),
     "needs cgroup version 2": lambda f, s: os.unlink(f.path("sys/cgroup")),
     "no number of its own": lambda f, s: s.patch.setattr(
@@ -440,6 +441,40 @@ def test_off(fake, systemd, shell):
         for name in ("0-1-0", "1-2-0")
     ]
     assert not any(line.startswith("stop fivenines-shell@") for line in systemd.said)
+
+
+def test_off_does_not_count_a_question_of_the_agent(fake, systemd, shell):
+    """The agent asks how things are as soon as `off` has written its mark."""
+    systemd.runs("0-1-0", "SIGTERM", asks=True)
+    assert "Sessions ended: 0. The keys stay." in shell("off")[1]
+    systemd.runs("0-1-0", "SIGTERM", asks=True)
+    systemd.runs("1-2-0", "SIGTERM")
+    status, said = shell("off")
+    assert status == 0 and "Sessions ended: 1. The keys stay." in said
+    assert not list((systemd.here / "runs").iterdir())  # and it ends it all the same
+
+
+def test_which_of_them_are_sessions(fake, systemd, monkeypatch):
+    """Those whose program has a place, by the kernel's word: whoever is in the unit."""
+    in_unit = (
+        "0::/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@{}.service\n"
+    )
+    rows = {"5": in_unit.format("3-5-998"), "6": "0::/\n"}
+
+    def read(path, how):
+        if text := rows.get(path.split("/")[2]):
+            return io.BytesIO(text.encode())
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(units, "open", read, raising=False)
+    assert systemd.sessions(fake.machine) == set()
+    places_ = Places(fake.machine.run, fake.top, os.getuid())
+    held = [places_.take(9, pid, "a key") for pid in (5, 6, 7)]  # 7 ended meanwhile
+    assert systemd.sessions(fake.machine) == {"fivenines-shell@3-5-998.service"}
+    held[0].leave()
+    assert systemd.sessions(fake.machine) == set()
+    os.rename(fake.path("run"), fake.path("run-before"))  # never on
+    assert systemd.sessions(fake.machine) == set()
 
 
 def test_off_typed_in_a_session(fake, systemd, shell, monkeypatch):
@@ -715,10 +750,37 @@ def test_units_of_another_release(fake, systemd, shell):
     old = [units.SOCKET, units.SERVICE, units.CLEANER]
     assert report.report(fake.machine, print)["old_units"] == old
     said = shell("list")[1]
-    assert all(f"{name} is not the one of this release (`sudo" in said for name in old)
+    wrong = f"is not the one of this release (`{root.LINK} on` puts it right)"
+    assert all(f"{name} {wrong}" in said for name in old)
     os.rmdir(fake.path(f"etc/units/{units.SOCKET}"))
     assert shell("on")[0] == 0
     assert "of this release" not in shell("list")[1]
+
+
+def test_units_whose_file_is_gone(fake, systemd, shell):
+    """What listens goes on, until systemd reads its files again: said to root alone, and
+    only where a session could open."""
+    assert "is not there (`" not in shell("list")[1]  # nobody turned it on yet
+    shell("on")
+    os.unlink(fake.path(f"etc/units/{units.SERVICE}"))
+    assert report.report(fake.machine, print)["old_units"] == []
+    line = f"{units.SERVICE} is not there (`{root.LINK} on` puts it back)"
+    said = shell("list")[1]
+    assert line in said and said.count("is not there (`") == 1
+    shell("off")
+    assert line not in shell("list")[1]
+    assert shell("on")[0] == 0
+    assert "is not there (`" not in shell("list")[1]
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_the_word_before_a_command_of_root(tmp_path, there):
+    """A machine can have no sudo: what is printed there can be typed as it is."""
+    if there:
+        (tmp_path / "sudo").write_text("")
+        (tmp_path / "sudo").chmod(0o755)
+    assert machine.sudo_word(str(tmp_path)) == ("sudo " if there else "")
+    assert root.LINK == f"{machine.sudo_word()}/opt/fivenines/fivenines_agent shell"
 
 
 def test_list(fake, systemd, shell):
@@ -793,15 +855,16 @@ def test_list_says_why_nothing_opens(fake, systemd, shell):
 
 
 def test_a_machine_that_was_upgraded_can_close_all(fake, systemd, shell):
-    """Debian 12 with the shell, that became 13: nothing opens, and all can end."""
+    """Debian 13 with the shell, that became 14: nothing opens, and all can end."""
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="13"\n')
     assert shell("on")[0] == 0
     systemd.runs("0-1-0", "SIGTERM")
     killed = Places(fake.machine.run, fake.top, os.getuid()).take(2, 1, "a key")
     killed.add(audit=2**32 - 5)  # nobody has it
     killed.leave(clean=False)
-    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="13"\n')
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="14"\n')
     status, said = shell("list")
-    [line] = [line for line in said.splitlines() if "debian 13" in line]
+    [line] = [line for line in said.splitlines() if "debian 14" in line]
     assert status == 3 and line.startswith("State:    unsupported: the shell is for")
     assert asks(fake)[0] == {"state": "unsupported", "reason": "system"}
     line = write_key_line(reference.point(reference.PASSKEY), "seb")
@@ -811,6 +874,21 @@ def test_a_machine_that_was_upgraded_can_close_all(fake, systemd, shell):
     assert cleaner.reap(fake.machine, lambda text: None) == 0
     status, said = shell("off")
     assert status == 0 and "Sessions ended: 1." in said
+
+
+def test_a_proxmox_ve(fake, systemd, shell, monkeypatch):
+    kernel = SimpleNamespace(machine="x86_64", release="6.8.12-18-pve")
+    monkeypatch.setattr(os, "uname", lambda: kernel)
+    refused = "and this is a Proxmox system that is not Proxmox VE"
+    status, said = shell("on")
+    assert status == 1 and refused in said
+    assert refused in shell("list")[1]
+    assert asks(fake)[0] == {"state": "unsupported", "reason": "system"}
+    fake.write("etc/pveversion", "")
+    assert shell("on")[0] == 0
+    assert asks(fake)[0]["state"] == "ready"
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="14"\n')
+    assert "and this is Proxmox VE\n" in shell("list")[1]
 
 
 # --- all of them ------------------------------------------------------------------------

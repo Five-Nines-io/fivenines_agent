@@ -32,6 +32,7 @@ from fivenines_agent.shell import (
 )
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import fingerprint, write_key_line
+from fivenines_agent.shell.machine import SUDO
 from fivenines_agent.shell.places import Places
 from tests import remote_shell_reference as reference
 from tests.shell_machine import FakeMachine
@@ -267,7 +268,7 @@ def test_an_account_that_ssh_can_open(fake, systemd, shell, monkeypatch):
     fake.write("etc/sudoers.d/fivenines-shell-ada", "# !pam_acct_mgmt", 0o440)
     said = shell("list")[1]
     assert "shell-ada can be opened by ssh too: its date was changed" in said
-    assert "sudo usermod --expiredate 2 shell-ada\n" in said
+    assert f"      {SUDO}usermod --expiredate 2 shell-ada\n" in said
     assert "shell-seb can be opened" not in said
     # It would end what types it.
     monkeypatch.setattr(accounts, "runs_us", lambda account: True)
@@ -285,7 +286,7 @@ def test_an_end_that_root_wrote(fake, systemd, shell, date, day):
     said = shell("list")[1]
     assert f"  shell-seb ends on {day}" in said and "until then ssh can open" in said
     assert "fivenines_agent shell remove seb\n" in said
-    assert "sudo usermod --expiredate 2 shell-seb\n" in said
+    assert f"      {SUDO}usermod --expiredate 2 shell-seb\n" in said
     line = write_key_line(SEB, "seb")
     said = shell("allow", line, "--no-sudo", answers=["n"])[1]
     assert f"Date:     shell-seb ends on {day}" in said and "This takes that\n" in said
@@ -399,9 +400,10 @@ def test_a_number_is_never_given_twice(fake, systemd, monkeypatch):
     assert rows[2:4] == [f"shell-eve {given[0]}", f"shell-eve {given[1]}"]
 
 
-def test_an_installer_at_work(fake, systemd, shell):
+def test_an_installer_at_work(fake, systemd, shell, monkeypatch):
     """Before the questions, and again after them. `remove` and `off` go on: the
     uninstaller has the lock while it runs `off`."""
+    monkeypatch.setattr(root, "INSTALLER_LIMIT", 0.3)
     path = fake.machine.setup_lock
     line = write_key_line(NEW, "eve")
     os.unlink(fake.path("etc/shell/machine_key"))  # so that `on` asks too
@@ -424,6 +426,52 @@ def test_an_installer_at_work(fake, systemd, shell):
     comes()
     assert shell("list")[0] == 3 and shell("off")[0] == 0
     assert shell("remove", "seb", "--yes")[0] == 0
+
+
+@pytest.mark.parametrize("word", ["allow", "on"])
+@pytest.mark.parametrize("ends", ["as it was", "in another release", "uninstalled"])
+def test_an_installer_that_ends(fake, systemd, shell, monkeypatch, ends, word):
+    """Typed right after an update, both wait for the updater's first run. Not with
+    our own lock: an uninstaller runs `off`, which needs it."""
+    path = fake.machine.setup_lock
+    os.symlink(str(os.getpid()), path)
+    real = time.sleep
+
+    def pauses(seconds):
+        if not os.path.islink(path):
+            return real(seconds)  # of the steps that come after
+        with root.alone(fake.machine):
+            pass
+        os.unlink(path)
+        if ends != "as it was":
+            os.unlink(fake.machine.program)
+        if ends == "in another release":
+            fake.write(os.path.relpath(fake.machine.program, fake.top), "", 0o755)
+
+    monkeypatch.setattr(time, "sleep", pauses)
+    given = [write_key_line(NEW, "eve"), "--yes"] if word == "allow" else []
+    status, said = shell(word, *given)
+    assert said.count("waiting for its end, 30 seconds at most.") == 1
+    assert status == (0 if ends == "as it was" else 1), said
+    assert ("updated meanwhile: type the command again" in said) == bool(status)
+
+
+def test_a_release_put_in_place_as_the_wait_begins(fake, systemd, shell, monkeypatch):
+    """The one that is live before the first look is the one that this command is of."""
+    os.symlink(str(os.getpid()), fake.machine.setup_lock)
+
+    def looks(machine):
+        monkeypatch.setattr(root, "check_installer", real)
+        os.unlink(machine.program)
+        fake.write(os.path.relpath(machine.program, fake.top), "", 0o755)
+        os.unlink(machine.setup_lock)
+        raise root.Refusal("an update is at work")
+
+    real = root.check_installer
+    monkeypatch.setattr(root, "check_installer", looks)
+    status, said = shell("on")
+    assert status == 1 and "updated meanwhile: type the command again" in said
+    assert not systemd.listens
 
 
 @pytest.mark.parametrize("holds", ["4194305", "somebody", "\u0663", "a directory"])
@@ -1276,7 +1324,8 @@ def test_one_key_of_two(fake, systemd, shell):
     status, said = shell("remove", shown(NEW), "--yes")
     assert status == 0 and "stays: this person has another key" in said
     assert "shell-seb with that key stays too. If that key was lost" in said
-    ways = [one.strip() for one in said.splitlines() if one.startswith("    sudo")]
+    way = f"    {root.LINK} "
+    ways = [one.strip() for one in said.splitlines() if one.startswith(way)]
     assert ways == [f"{root.LINK} remove seb", f"{root.LINK} allow '{lines[0]}'"]
     assert said.endswith("Done.\n")
     assert keys(fake) == ["# whose", lines[0]] and still(systemd) == ["7001"]
@@ -1508,7 +1557,7 @@ def test_a_session_that_opens_with_a_key_that_nobody_has(fake, systemd, shell):
 
 def test_a_remove_on_a_machine_that_was_upgraded(fake, systemd, shell):
     """The shell is not for it any more, and what is there can be taken away."""
-    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="13"\n')
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="14"\n')
     status, said = shell("remove", "ada", "--yes")
     assert status == 0 and "Done." in said, said
 

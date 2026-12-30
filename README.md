@@ -301,7 +301,8 @@ script; `$env:FIVENINES_SKIP_VERIFY = "1"` installs without any check, loudly
 
 `fivenines_setup.ps1` and `fivenines_update.ps1` end once the agent has run
 for 10 seconds. If it keeps ending, they say so after about a minute, name the
-folder of its log and exit with 1.
+folder of its log and exit with 1, or with 3010 when Windows needs a restart to
+finish the install, which may be the cure.
 
 > **The MSI is not code-signed yet.** SmartScreen will warn on a manual
 > double-click ("Windows protected your PC" -> **More info** -> **Run anyway**),
@@ -328,23 +329,26 @@ msiexec /i fivenines-agent-windows-amd64.msi TOKEN=xxxxx /qn /norestart
 | `TOKEN` | Enrollment token (required on a first install; an upgrade over an installed agent keeps its token when none is given). |
 | `AUTOUPDATE` | `0` installs with automatic updates off, `1` turns them back on; absent leaves the setting as it is (see [Automatic updates (Windows)](#automatic-updates-windows)). |
 | `UPDATEHELPER` | `1` installs the optional [Windows Update helper](#windows-update-helper-optional) (a refusal fails a first install), `0` removes it; absent keeps the choice an earlier install recorded, so an upgrade keeps it. Off unless asked. |
-| `INSTALLFOLDER` | Installs into another folder than `%ProgramFiles%\fivenines-agent`. Name a new or an empty folder of its own for the agent, on a local NTFS or ReFS volume, without `[` or `%` in its name: one that holds other files, a junction or a symbolic link, a folder below a link, a mounted volume or a file, or one of the agent's data folders under `%ProgramData%` is refused and nothing is changed. The installer keeps the agent's folder writable by administrators only, wherever it is installed. Name a folder below ones that only administrators can change; below another one, automatic updates stay off. An update that does not name `INSTALLFOLDER`, an automatic one included, installs into the default folder. An uninstall leaves the folder there, empty. |
+| `INSTALLFOLDER` | Installs into another folder than `%ProgramFiles%\fivenines-agent`. Name a new or an empty folder of its own for the agent, on a local NTFS or ReFS volume, without `[` or `%` in its name: one that holds other files, a junction or a symbolic link, a folder below a link, a mounted volume or a file, or one of the agent's data folders under `%ProgramData%` is refused and nothing is changed. The installer keeps the agent's folder writable by administrators only, wherever it is installed. Its own scripts stay in `%ProgramFiles%\fivenines-agent`. Name a folder below ones that only administrators can change; below another one, automatic updates stay off. An update that does not name `INSTALLFOLDER`, an automatic one included, installs into the default folder. An uninstall leaves the folder there, empty. |
 | `SERVICEACCOUNT` | Use an existing **local** account instead of the MSI-managed one. Domain accounts must be pre-staged by the deployer. |
 | `SERVICEACCOUNTPASSWORD` | Required when `SERVICEACCOUNT` names an account the MSI did not create, so operator-managed credentials are never silently rotated, and on a domain controller whose account the MSI may not rotate (see [Domain controllers](#domain-controllers)). For an existing account it is checked first: a password that does not log the account on is refused. It cannot contain `"`, end with `\` or start with `-`. |
+| `SECRETSFILE` | Path of a file that holds the token on its first line and the service account's password after it (nothing after it when there is none), read instead of `TOKEN` and `SERVICEACCOUNTPASSWORD`. Let only SYSTEM and administrators read it, and delete it after the install. |
 
 `TOKEN` and `SERVICEACCOUNTPASSWORD` are declared in `MsiHiddenProperties`,
 and so is the custom-action data built from them, so neither lands in the
 installer log (`fivenines_setup.ps1` and `fivenines_update.ps1` always write a
-verbose one). Both are still briefly visible on the process command line, and
-so in process-creation auditing if your policy records command lines, and in
-your deployment tool's history -- acceptable for an enrollment-only secret,
-which the backend swaps for a per-host token on the agent's first sync; for a
-service account password, prefer the account the MSI manages itself.
+verbose one). Given as properties, both are briefly visible on the process
+command line, and so in process-creation auditing if your policy records
+command lines, and in your deployment tool's history -- acceptable for an
+enrollment-only secret, which the backend swaps for a per-host token on the
+agent's first sync; for a service account password, prefer the account the MSI
+manages itself, or `SECRETSFILE`, which the two scripts use.
 
 - **GPO**: assign the MSI per-machine (Computer Configuration -> Software
   Installation). Per-user assignment will not work; the service is machine-scoped.
 - **SCCM / Intune**: use the `msiexec` line above as the install command and
-  `msiexec /x {ProductCode} /qn` as the uninstall command. Detect on the
+  `msiexec /x {ProductCode} /qn` as the uninstall command (it keeps the
+  agent's configuration, see [Windows Removal](#windows-removal)). Detect on the
   `fivenines-agent` service or on `%ProgramFiles%\fivenines-agent\`.
 - Unblock the MSI on the distribution point (or repackage it) so
   Mark-of-the-Web does not block the silent install on clients.
@@ -431,7 +435,7 @@ iwr https://releases.fivenines.io/latest/fivenines_update.ps1 -OutFile update.ps
 
 # Uninstall: removes the MSI, the service, the local service account,
 # its SeServiceLogonRight grant and WMI Storage access (a deny entry set
-# for it is kept), and the config + log directories.
+# for it is kept). The configuration stays (see "Windows Removal").
 # Pass -KeepAccount to leave a pre-staged account in place. On a domain
 # controller, an account shared with other DCs is kept.
 iwr https://releases.fivenines.io/latest/fivenines_uninstall.ps1 -OutFile uninstall.ps1
@@ -510,8 +514,9 @@ things differ:
   only when both classes agree it is the same disk, so a VHD or VHDX file
   attached as a disk (bus type "File Backed Virtual": profile containers on a
   multi-session host, MSIX app attach) can be told apart from the machine's
-  own storage. It runs as a short-lived `Get-CimInstance` subprocess with a
-  hard 5s timeout, so a wedged WMI service cannot stall a collection tick.
+  own storage. The disks and the counters are read by two short-lived
+  `Get-CimInstance` subprocesses, given 15 and 5 seconds; after disks that did
+  not answer in time, the next read waits a minute, then two.
 - **Windows services** (the counterpart to the systemd units) lists every
   Windows service with its state (running, stopped, paused...), start type
   (automatic, manual, disabled), the "delayed start" and "trigger start" flags
@@ -533,6 +538,15 @@ things differ:
   updates Windows Update would offer needs an administrator: it is read only
   on a host where you turned on the
   [Windows Update helper](#windows-update-helper-optional).
+  Once the dashboard asks for it, the same hourly read also lists what Windows
+  installed or failed to install, from Windows Update's own entries (19 and
+  20) in the System log, the last 30 days on the first read: each update's
+  title, KB numbers, id and revision, its time, its error code when it
+  failed, the entry's number and a key; never the computer's name, an account
+  or another entry of that log. The agent keeps where it stopped reading in
+  its configuration directory (`windows_update_events_cursor`; to have the
+  last 30 days sent again, which fivenines recognises, stop the service,
+  delete the file and start the service).
 - **No load average**, and **handle count instead of file handles**. Windows has
   no load-average equivalent and psutil's emulation reads zero on an idle system,
   so the metric is omitted rather than faked. Likewise there is no
@@ -1219,7 +1233,11 @@ to `/etc/fivenines_agent/update_request`, and the updater does the rest:
    that failed here before is refused as well.
 2. It unpacks the release in its own directory under
    `/opt/fivenines/releases/` and runs its `--version` and `--check-imports`
-   as the `fivenines` account, before anything changes.
+   as the `fivenines` account, before anything changes. A server too busy to
+   run one of them within 2 minutes keeps its release (`refused` /
+   `check_timeout` in the status): the new one is not marked failed, and the
+   updater tries it again after an hour, then less and less often, down to
+   every 6 hours.
 3. It points `/opt/fivenines/fivenines_agent` at the new release (an atomic
    link swap) and restarts the agent: it stops it, rewrites the copy of a
    Proxmox VE node's Ceph configuration (see
@@ -1379,11 +1397,13 @@ rest:
    ran is refused, unless it ran here too and is still on disk. A release
    that failed here before is refused as well.
 2. Before anything changes, it extracts the MSI (`msiexec /a`), runs the
-   release's agent with `--version` and `--check-imports`, and asks the
-   release's account step what it would do with the service account. An
-   account whose password the operator manages (`SERVICEACCOUNTPASSWORD`)
-   cannot be updated unattended: the updater has no password to pass, and
-   leaves that host to `fivenines_update.ps1 -ServiceAccountPassword`.
+   release's agent with `--version` and `--check-imports` (a check cut after
+   2 minutes is `refused` / `check_timeout`, tried again later as on Linux),
+   and asks the release's account step what it would do with the service
+   account. An account whose password the operator manages
+   (`SERVICEACCOUNTPASSWORD`) cannot be updated unattended: the updater has
+   no password to pass, and leaves that host to
+   `fivenines_update.ps1 -ServiceAccountPassword`.
    Before each download and each install step it also checks that every
    disk it writes to (the system drive, `%ProgramData%` and
    `%ProgramFiles%\fivenines-agent`, where the MSI installs the agent) keeps
@@ -1485,6 +1505,16 @@ iwr https://releases.fivenines.io/latest/fivenines_uninstall.ps1 -OutFile uninst
 .\uninstall.ps1                 # add -KeepAccount to keep a pre-staged service account
 ```
 
+The agent's configuration and logs stay in `%ProgramData%\fivenines_agent`,
+with its token (`TOKEN`) and the machine's identity (`MACHINE_ID`): an agent
+installed again on this machine is the same host. `msiexec /x` and Programs
+and Features keep them too. To remove them, once the agent is uninstalled, run
+from an elevated session:
+
+```powershell
+cmd /c "cd /d %ProgramData% && rmdir /s /q fivenines_agent"
+```
+
 ## Debug
 
 If you need to debug the agent collected data, you can run the following command:
@@ -1578,6 +1608,17 @@ that RHEL 7 file does), not where a file read after
 `/etc/sudoers.d/fivenines` sets it again. Leave it out everywhere else, and
 always under sudo-rs: sudo-rs has no requiretty, its `visudo` refuses the
 line, and then saves nothing at all.
+
+sudo opens a PAM session for each command, and PAM logs its start and its end:
+three journal lines per command, for commands the agent runs every minute. To
+keep only the line that names the command (sudo 1.8.7 or later, not sudo-rs):
+
+```
+Defaults:fivenines !pam_session
+```
+
+It covers every command the `fivenines` account runs through sudo, one you
+allowed yourself included.
 
 **sudo-rs** (Ubuntu's default sudo from 25.10, 26.04 LTS included; `sudo -V`
 prints `sudo-rs <version>`) reads three of these rules differently:
@@ -1712,8 +1753,9 @@ wget -T 3 -q -O fivenines_update.sh https://releases.fivenines.io/latest/fivenin
 ```
 
 It writes `/etc/sudoers.d/fivenines` with the rules above, plus the
-`!requiretty` line under sudo (it can come from an included file or LDAP, and
-does nothing where requiretty is not set), for each of
+`!requiretty` line (requiretty can come from an included file or LDAP; the line
+does nothing where it is not set) and the `!pam_session` line under sudo, for
+each of
 smartctl, nvme, mdadm, fail2ban-client and wg installed on the host, naming the
 path sudo itself runs: the first one found in this host's `secure_path`, as
 `sudo -V` reports it (on RHEL-family hosts `/sbin:/bin:/usr/sbin:/usr/bin`,
@@ -1727,7 +1769,7 @@ controller `/sys/class/nvme` lists, on the line without patterns. An array
 created later needs the command run again when its name is not
 `md0`-`md999`, and under sudo-rs whatever its name, as does a controller
 under sudo-rs; otherwise the agent's read of it is refused, which on Debian
-and Ubuntu mails root, and that array is not reported (the others still are). Under sudo-rs it writes no `!requiretty` line and no `[0-9]` line (the exact
+and Ubuntu mails root, and that array is not reported (the others still are). Under sudo-rs it writes neither of these two lines and no `[0-9]` line (the exact
 entries above are all sudo-rs can match), keeps `fail2ban-client status *`,
 and writes the WireGuard rule without `NOLOG_OUTPUT` when its `visudo`
 refuses the tag; under sudo a refused tag means no WireGuard rule, never one
@@ -1817,7 +1859,7 @@ The agent works without sudo, but these features will be unavailable (this is al
 | Windows disk health | WMI `root\Microsoft\Windows\Storage` read access (delegated by the MSI); reliability counters (temperature, wear) need an administrator account |
 | Windows services | Service Control Manager connect + enumerate access; a service whose security settings deny the account the status read is left out of the list |
 | Windows software inventory | `HKLM\...\Uninstall` registry read access |
-| Windows Update state | the Windows Update registry keys, the `Microsoft.Update.AutoUpdate` and `Microsoft.Update.SystemInfo` COM objects, the `wuauserv` service's start type (Service Control Manager), the WindowsUpdateClient Operational log and WMI `Win32_QuickFixEngineering` (all readable by the service account) |
+| Windows Update state | the Windows Update registry keys, the `Microsoft.Update.AutoUpdate` and `Microsoft.Update.SystemInfo` COM objects, the `wuauserv` service's start type (Service Control Manager), the WindowsUpdateClient Operational log, that provider's entries in the System log and WMI `Win32_QuickFixEngineering` (all readable by the service account) |
 
 ### Capabilities by Permission Level
 
@@ -1836,6 +1878,10 @@ The agent works without sudo, but these features will be unavailable (this is al
   interface type (bridge / physical / virtual), link speed from
   `/sys/class/net/<if>/speed`, and bridge member count, so the dashboard can
   compute per-interface saturation (agent version **1.11.6+**)
+- The machine's own network interfaces, once a minute when the dashboard asks
+  for them: name, addresses (private and public), MAC, state, speed, MTU, and
+  which one carries the default route. Those of containers, pods and VMs are
+  only counted
 - Disk partition usage
 - Open file handles (kernel handle count on Windows)
 - Listening ports
@@ -1911,6 +1957,13 @@ The agent works without sudo, but these features will be unavailable (this is al
   date of its index (one `HEAD`, never a credential, 10 s each, at most 64
   repositories, following a redirect only to the same host over HTTPS). The
   same `APT_REPOSITORY_CHECKS=off` setting above turns these checks off too.
+  Once the dashboard asks for that too, the agent keeps the installed list it
+  read in its configuration directory (`apk_events_state`) and sends what
+  changed since: each package installed, removed, upgraded or downgraded, with
+  its versions and when. The time is exact when apk 3's own log has the change;
+  otherwise it is given as between two reads. A package added and removed
+  between two reads is not seen. Nothing else of the log is sent, its command
+  lines least of all. Deleting the file starts the history again.
 - DNF state on Red Hat-like systems (RHEL 8+, Rocky, Alma, Oracle Linux,
   CentOS Stream, Fedora, Amazon Linux 2023; collected once the dashboard
   enables it): the repositories dnf is configured with and when each one's
@@ -2028,7 +2081,8 @@ The agent works without sudo, but these features will be unavailable (this is al
   `repomd.xml`.
 
 **May Work Without Sudo/Root:**
-- Hardware temperatures (depends on `/sys/class/hwmon` permissions)
+- Hardware temperatures (depends on `/sys/class/hwmon` permissions, or
+  `/sys/class/thermal` on a machine whose hwmon has no temperature)
 - Fan speeds (depends on `/sys/class/hwmon` permissions)
 - NVIDIA GPU metrics (requires NVIDIA driver and pynvml library)
 

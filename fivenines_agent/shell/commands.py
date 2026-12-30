@@ -17,7 +17,7 @@ from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import NAME
 from fivenines_agent.shell.machine import Machine
 from fivenines_agent.shell.places import Places
-from fivenines_agent.shell.report import left, old_units, report
+from fivenines_agent.shell.report import left, lost_units, old_units, report
 from fivenines_agent.shell.root import (
     LINK,
     LOG,
@@ -33,6 +33,7 @@ from fivenines_agent.shell.root import (
     say_machine,
     say_people,
     turn_on,
+    wait_for_installer,
     write,
 )
 from fivenines_agent.shell.settings import (
@@ -87,7 +88,8 @@ def list_all(machine: Machine, given: argparse.Namespace) -> int:
         )
         full = len(said["left"]) >= limits["max_sessions"]
     if said["state"] == "unsupported":
-        say(f"State:    unsupported: {unsupported(machine.os_release, machine.cgroup)}")
+        why = unsupported(machine.os_release, machine.cgroup, machine.pveversion)
+        say(f"State:    unsupported: {why}")
     elif ready and not listens:
         say(f"State:    off: {units.SOCKET} is not listening (`{LINK} on`)")
     elif full:
@@ -104,6 +106,9 @@ def list_all(machine: Machine, given: argparse.Namespace) -> int:
         shows(lambda: _say_what_is_left(left(machine)))
     for name in old_units(machine):
         say(f"{name} is not the one of this release (`{LINK} on` puts it right)")
+    if ready and listens:  # else `on` was said already, and writes them
+        for name in lost_units(machine):
+            say(f"{name} is not there (`{LINK} on` puts it back)")
     # The person's programs write in the same log.
     say(f"What happened: {LOG}")
     say("Root can write that log. The sealed recording is what counts.")
@@ -148,7 +153,7 @@ class _Done(NamedTuple):
     """What became of the steps of `off`."""
 
     wrong: list[str]  # the steps that failed
-    many: int  # the sessions there were
+    ended: int  # the sessions, and no question of the agent
     stay: list[str]  # those that do not end
     taken: list[dict[str, int]]  # what a session left, that does not end
 
@@ -165,12 +170,16 @@ def _off(machine: Machine, ours: str | None) -> _Done:
             return otherwise
 
     tries(lambda: write(machine, "off", b""))
-    many, stay = 0, []
+    ended = 0
+    stay: list[str] = []
     if os.path.isdir(machine.booted):  # else nothing ever listened
         tries(units.stop_listening)
-        many, stay = tries(lambda: units.end_sessions(but=ours), (0, []))
+        there = tries(lambda: units.sessions(machine), set()) - {ours}
+        if found := tries(lambda: units.end_sessions(but=ours)):
+            stay = found[1]
+            ended = len(there - {*stay})
     taken = tries(lambda: _end_what_is_left(machine), [])
-    return _Done(wrong, many, stay, taken)
+    return _Done(wrong, ended, stay, taken)
 
 
 def off(machine: Machine, given: argparse.Namespace) -> int:
@@ -204,12 +213,12 @@ def off(machine: Machine, given: argparse.Namespace) -> int:
 
         why = lock(0.0)
         done = _off(machine, ours)
-        ended = done.many - len(done.stay)
+        ended = done.ended
         if why:
             why = lock(BUSY_LIMIT)
             if not why:
                 done = _off(machine, ours)
-                ended += done.many - len(done.stay)
+                ended += done.ended
     busy = isinstance(why, Refusal)
     wrong = [*unknown, *([str(why)] if why and not busy else []), *done.wrong]
     for text in dict.fromkeys(wrong):
@@ -271,6 +280,7 @@ def _name(machine: Machine, name: str) -> None:
 def on(machine: Machine, given: argparse.Namespace) -> int:
     if given.name:
         _check_name(given.name)
+    wait_for_installer(machine)
     release = units.check_installation(machine)
     with alone(machine):
         mark = mark_of(machine)

@@ -143,7 +143,7 @@ def check_installation(machine: Machine) -> str:
     # It leaves with 1 as well when it could not look.
     if status != 1 or said.splitlines()[-1:] != ["none"]:
         raise Unusable(f"nothing says whether this is a container: {said or status}")
-    if why := unsupported(machine.os_release, machine.cgroup):
+    if why := unsupported(machine.os_release, machine.cgroup, machine.pveversion):
         raise Unusable(why)
     if not gives_a_number():
         raise Unusable(NO_NUMBER)
@@ -220,6 +220,24 @@ def instances() -> list[str]:
     return [name for name, state in INSTANCE.findall(said) if state != "failed"]
 
 
+def _unit_of(pid: int | str) -> str | None:
+    try:
+        with open(f"/proc/{pid}/cgroup", "rb") as f:
+            found = CGROUP.search(f.read())
+    except GONE:
+        return None
+    return os.fsdecode(found[1]) if found else None
+
+
+def sessions(machine: Machine) -> set[str]:
+    """The instances that have a place: a session, or one being opened. The one that
+    answers the agent, each time it asks how things are, has none."""
+    if not os.path.isdir(machine.run):
+        return set()
+    places = Places(machine.run, machine.top, machine.root).sessions()
+    return {unit for one in places if (unit := _unit_of(one.get("pid", "")))}
+
+
 def ours(machine: Machine) -> str | None:
     """The unit of the session that this command was typed in, None when it was not in
     one. sudo can move what it starts to a unit of its own, so those above us are asked
@@ -230,14 +248,9 @@ def ours(machine: Machine) -> str | None:
     if number is not None and os.path.isdir(machine.run):
         places = Places(machine.run, machine.top, machine.root).sessions()
         same = [one.get("pid", "") for one in places if one.get("audit") == str(number)]
-    for pid in pids + same:
-        try:
-            with open(f"/proc/{pid}/cgroup", "rb") as f:
-                found = CGROUP.search(f.read())
-        except GONE:
-            continue  # the ones above it are in the list as well
-        if found:
-            return os.fsdecode(found[1])
+    for pid in pids + same:  # one that ended has those above it in the list as well
+        if unit := _unit_of(pid):
+            return unit
     if same:
         raise Unusable("this is typed in a session whose unit cannot be found")
     return None

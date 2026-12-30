@@ -123,7 +123,8 @@ $VetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"
 $BootKeyName = "fivenines-updater-boot"
 # The MSI logs kept in the state directory (msi-<version>.log), newest first.
 $KeepMsiLogs = 4
-# The installed agent's folder, the script's own (INSTALLFOLDER).
+# This script's own folder, MIN_VERSION beside it. The agent may be in another
+# one (INSTALLFOLDER): Get-AgentInstallDir.
 $AgentInstallDir = $PSScriptRoot
 $VetoValue = "AutoUpdate"
 $TaskFolder = "\Fivenines\"
@@ -144,6 +145,11 @@ $HealthGap = 60
 $HealthGapsMax = 3
 $AnswerFailuresMax = 3
 $CrashPidsMax = 3
+# How many restarts of the machine open the health window again, whole. The
+# next ones, up to the eighth, leave its last two thirds at least: two of the
+# agent's intervals. None gives time after that.
+$WindowRestartsMax = 3
+$WindowRestartsAll = 8
 # Two ends of the service's process this close together (the SCM starts it
 # again after 10, 30, then 60 seconds) are a crash loop's; a process that
 # waits for agent.lock (120 seconds) before it ends is slow, no crash.
@@ -156,6 +162,13 @@ $SeenMargin = 15
 $StopWait = 120
 # A rollback waits this long for one tick of the version it restored.
 $RollbackWait = 300
+# A rollback whose msiexec fails is tried again by the next run, then after a
+# wait that doubles from 10 minutes, an hour at most: the host may have no
+# agent meanwhile.
+$RollbackRetryMax = 3600
+# How many runs start the service of the release a rollback restored before
+# the rollback is closed without it.
+$RollbackStartsMax = 3
 # The service must reach Running within this after msiexec.
 $ServiceWait = 120
 # Retries: a new retry nonce at most hourly; a refusal of the release (its
@@ -711,7 +724,7 @@ function Remove-StateFile {
 # ---------------------------------------------------------------------------
 # The transaction journal: one key=value file, written before each step.
 
-$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "boot", "rollback_at", "pid_before", "reason", "nonce")
+$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "window_boot", "window_restarts", "boot", "rollback_at", "rollback_failures", "rollback_after", "rollback_starts", "pid_before", "reason", "nonce")
 
 function Get-Journal {
     $values = Get-StateValues "journal"
@@ -1110,7 +1123,9 @@ function Set-UpdaterEnabled {
 }
 
 function Write-UpdaterStatus {
-    $installed = Get-InstalledAgent
+    # Written without the version too: an installed product that cannot be
+    # told is the run's error, never a status that stays old.
+    $installed = try { Get-InstalledAgent } catch { $null }
     $onDisk = @()
     $kept = Get-KeptMsis
     foreach ($v in $kept.Keys) {
@@ -1158,12 +1173,32 @@ function Write-UpdaterStatus {
 # ---------------------------------------------------------------------------
 # The installed agent and its service.
 
+# Whether Windows Installer knows $ProductCode as installed
+# (INSTALLSTATE_DEFAULT). $false only when it answers that it does not;
+# $true too when the question itself fails.
+function Test-ProductInstalled {
+    param([string]$ProductCode)
+
+    $installer = $null
+    try {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        return $installer.GetType().InvokeMember("ProductState", "GetProperty", $null, $installer, @($ProductCode)) -eq 5
+    } catch {
+        return $true
+    } finally {
+        if ($installer) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer) }
+    }
+}
+
 # The installed product as Apps & Features lists it: @{ ProductCode; Version }
-# (Version as X.Y.Z), or $null. Two products of that name throw: no update
+# (Version as X.Y.Z), or $null. One that Windows Installer does not know is
+# what a removal left there, alone too: an update that removed the agent and
+# then failed must not take it for another one. Two real ones throw: no update
 # decides between them.
 function Get-InstalledAgent {
     $entries = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -match $ProductName })
+    $entries = @($entries | Where-Object { Test-ProductInstalled ([string]$_.PSChildName) })
     if ($entries.Count -eq 0) { return $null }
     if ($entries.Count -gt 1) { throw "more than one $ProductName is installed" }
     $parsed = ConvertTo-UpdaterVersion ([string]$entries[0].DisplayVersion)
@@ -1937,7 +1972,7 @@ function Get-VerifiedRelease {
 
 # Runs $Exe with $Arguments in a clean environment (the system's own
 # directories on PATH, CONFIG_DIR an empty directory: never the agent's
-# .env), at most $SmokeTimeout seconds. Returns @{ Code; Output }.
+# .env), at most $SmokeTimeout seconds. Returns @{ Code; Output; TimedOut }.
 function Invoke-CleanProcess {
     param([string]$Exe, [string[]]$Arguments, [string]$Scratch)
 
@@ -1975,10 +2010,10 @@ function Invoke-CleanProcess {
         $stderr = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit($SmokeTimeout * 1000)) {
             try { $process.Kill() } catch { }
-            return @{ Code = -1; Output = "timed out" }
+            return @{ Code = -1; Output = "timed out"; TimedOut = $true }
         }
         $process.WaitForExit()
-        return @{ Code = $process.ExitCode; Output = ($stdout.Result + $stderr.Result) }
+        return @{ Code = $process.ExitCode; Output = ($stdout.Result + $stderr.Result); TimedOut = $false }
     } finally {
         $process.Dispose()
     }
@@ -2010,7 +2045,8 @@ function Get-AgentServiceAccount {
 # Extracts $MsiPath into $Scratch\image, runs its agent's --version (must
 # print the target) and --check-imports (the module list the release
 # carries), then its account step's -PlanOnly for $Account. Throws an
-# updater failure.
+# updater failure: refused/check_timeout for a check of the agent that did
+# not end in time, a busy host's doing and not the release's.
 function Invoke-Preflight {
     param([string]$MsiPath, [string]$Version, [hashtable]$Account, [string]$Scratch)
 
@@ -2035,6 +2071,9 @@ function Invoke-Preflight {
     }
 
     $run = Invoke-CleanProcess -Exe $exe.FullName -Arguments @("--version") -Scratch (Join-Path $Scratch "version")
+    if ($run.TimedOut) {
+        throw (New-UpdaterFailure "refused" "check_timeout" ("the release's agent --version did not end within {0} seconds" -f $SmokeTimeout))
+    }
     $printed = [regex]::Match([string]$run.Output, '^fivenines-agent ([0-9.]+)\s*\z')
     if ($run.Code -ne 0 -or -not $printed.Success -or $printed.Groups[1].Value -cne $Version) {
         throw (New-UpdaterFailure "failed" "version_mismatch" ("the release's agent --version (exit {0}) did not print {1}" -f $run.Code, $Version))
@@ -2046,6 +2085,9 @@ function Invoke-Preflight {
         }
     }
     $run = Invoke-CleanProcess -Exe $exe.FullName -Arguments (@("--check-imports") + $modules) -Scratch (Join-Path $Scratch "imports")
+    if ($run.TimedOut) {
+        throw (New-UpdaterFailure "refused" "check_timeout" ("the release's agent --check-imports did not end within {0} seconds" -f $SmokeTimeout))
+    }
     if ($run.Code -ne 0) {
         throw (New-UpdaterFailure "failed" "check_imports" ("the release's agent --check-imports exit {0}" -f $run.Code))
     }
@@ -2386,10 +2428,11 @@ function Invoke-Rollback {
         Finish-Rollback $Journal
         return
     }
-    if ($installed -and $installed.Version -ne $target) {
-        # Someone installed another release meanwhile: not this
+    if ($installed -and ($installed.Version -ne $target -or $Journal["rollback_starts"])) {
+        # Someone installed another release meanwhile, or the target again
+        # after this rollback had put the earlier one back: not this
         # transaction's to undo.
-        Write-UpdaterLog ("release {0} is installed, neither {1} nor {2}: the transaction is closed without a rollback" -f $installed.Version, $target, $from)
+        Write-UpdaterLog ("release {0} was installed meanwhile, by hand: the transaction to {1} is closed without a rollback to {2}" -f $installed.Version, $target, $from)
         if ($hostFailure) {
             Remove-FailedKeptMsi $target
             Set-DoublingBackoff $target $DownloadBackoffMin
@@ -2431,8 +2474,17 @@ function Invoke-Rollback {
         return
     }
     if ($code -ne 0) {
-        # Left open: the next run tries again (nothing new starts meanwhile).
-        Write-UpdaterLog ("the rollback's msiexec failed ({0}); the next run tries again" -f $code)
+        # Left open: a later run tries again (nothing new starts meanwhile).
+        # A busy Windows Installer (1601/1618) tried nothing: not counted.
+        $wait = [long]0
+        if ($code -ne 1601 -and $code -ne 1618) {
+            $failures = [long](ConvertTo-Count $Journal["rollback_failures"]) + 1
+            if ($failures -gt 1) { $wait = [long][Math]::Min(300 * [Math]::Pow(2, $failures - 1), $RollbackRetryMax) }
+            $Journal["rollback_failures"] = [string]$failures
+            $Journal["rollback_after"] = [string]((Get-Epoch) + $wait)
+            Save-Journal $Journal
+        }
+        Write-UpdaterLog ("the rollback's msiexec failed ({0}); {1}" -f $code, $(if ($wait) { "tried again in $wait seconds" } else { "the next run tries again" }))
         Set-LastOutcome $target $from "failed" "msiexec"
         return
     }
@@ -2446,11 +2498,24 @@ function Finish-Rollback {
     $from = $Journal["from"]
     $since = ConvertTo-Count $Journal["rollback_at"]
     if ($null -eq $since) { $since = (Get-Epoch) - $ServiceWait }
+    if ($Journal["rollback_after"]) {
+        # The earlier release is back: that wait was between two installs.
+        $Journal.Remove("rollback_after")
+        Save-Journal $Journal
+    }
     $sid = Get-AgentServiceSid
     if (-not $sid -or $sid -ne $Journal["account"]) {
         # Not started: the service is not on the account it ran as before.
         Write-UpdaterLog ("after the rollback the service does not run as the account it ran as before; {0} is installed" -f $from)
     } elseif (-not (Wait-AgentService)) {
+        $starts = [long](ConvertTo-Count $Journal["rollback_starts"]) + 1
+        if ($starts -lt $RollbackStartsMax) {
+            # Left open: nothing else would start the agent again.
+            $Journal["rollback_starts"] = [string]$starts
+            Save-Journal $Journal
+            Write-UpdaterLog ("after the rollback the service does not run yet; {0} is installed, the next run starts it again" -f $from)
+            return
+        }
         Write-UpdaterLog ("after the rollback the service does not run; {0} is installed" -f $from)
     } else {
         $verdict = Wait-AgentHealth -Journal $Journal -Want $from -Since $since -Local
@@ -2472,6 +2537,17 @@ function Finish-Rollback {
     Clear-Journal
 }
 
+# The health window starts now, or, with $Over, where it stood, but never so
+# long ago that more than $Over seconds of it are over.
+function Open-HealthWindow {
+    param([hashtable]$Journal, [long]$Over)
+
+    $from = (Get-Epoch) - $Over
+    if ($Over -gt 0) { $from = [Math]::Max($from, [long](ConvertTo-Count $Journal["window_from"])) }
+    $Journal["window_from"] = [string]$from
+    Save-Journal $Journal
+}
+
 # The new release is installed: its service must run as its own account
 # (the same SID as before the install), then the release proves itself.
 # -Fresh: this run installed it (never one that resumes a transaction).
@@ -2485,11 +2561,34 @@ function Confirm-InstalledRelease {
         return
     }
     $opens = $Journal["phase"] -ne "installed"
+    # A boot that cannot be read opens nothing again: the window goes on.
+    $boot = try { Get-BootId } catch { "" }
+    $restarts = [long](ConvertTo-Count $Journal["window_restarts"])
+    # How much of the window may count as over once the agent's service runs.
+    $over = [long]0
+    if ($Journal["phase"] -eq "installed" -and $boot -and $Journal["window_boot"] -and $boot -cne $Journal["window_boot"]) {
+        # The machine restarted during the window, and the agent starts late
+        # after a boot: it gets its whole length again, as on Linux,
+        # $WindowRestartsMax times at most. After that each restart leaves two
+        # thirds of it at least, the time to report, which a machine that was
+        # off for longer than the window would not have. After the
+        # $WindowRestartsAll-th the window goes on where it stood, so that a
+        # machine that never stays up long enough judges the release too.
+        $opens = $restarts -lt $WindowRestartsAll
+        if ($opens) { $Journal["window_restarts"] = [string]($restarts + 1) }
+        if ($restarts -lt $WindowRestartsMax) {
+            Write-UpdaterLog ("the machine restarted while {0} was judged: its health window is opened again" -f $target)
+        } elseif ([long](ConvertTo-Count $Journal["window"]) -lt $HealthMax) {
+            # A window cut at $HealthMax can hold less than three intervals:
+            # it is left whole.
+            $over = [long][Math]::Floor([long](ConvertTo-Count $Journal["window"]) / 3)
+        }
+    }
     if ($opens) {
         # The window opens now (after a reboot the install asked for, too).
         $Journal["phase"] = "installed"
-        $Journal["window_from"] = [string](Get-Epoch)
-        Save-Journal $Journal
+        $Journal["window_boot"] = $boot
+        Open-HealthWindow $Journal $over
     }
     $sid = Get-AgentServiceSid
     $started = ConvertTo-Count $Journal["started"]
@@ -2507,8 +2606,7 @@ function Confirm-InstalledRelease {
     if ($opens) {
         # Its whole length from here: the machine can be suspended during the
         # wait for the service.
-        $Journal["window_from"] = [string](Get-Epoch)
-        Save-Journal $Journal
+        Open-HealthWindow $Journal $over
     }
     # The new agent starts during msiexec (the MSI's StartAgentService).
     $verdict = Wait-AgentHealth -Journal $Journal -Want $target -Since $started -CountCrashes:$Fresh
@@ -2672,8 +2770,10 @@ function Resolve-FailedInstall {
 
 # An open journal, before anything else: a crash, a kill or a reboot in any
 # phase resumes or rolls back. Returns $false while it stays open (nothing
-# new starts).
+# new starts). -AtOnce: an administrator's run waits for no retry.
 function Resolve-Journal {
+    param([switch]$AtOnce)
+
     $journal = Get-Journal
     if (-not $journal) { return $true }
     if (-not (Test-ReleaseVersion $journal["target"]) -or -not (Test-ReleaseVersion $journal["from"]) -or
@@ -2703,6 +2803,12 @@ function Resolve-Journal {
                 return $false
             }
             if (Test-InstallInProgress) { return $false }
+            $wait = [long](ConvertTo-Count $journal["rollback_after"]) - (Get-Epoch)
+            # One further ahead than any wait: the clock was set back since.
+            if (-not $AtOnce -and $wait -gt 0 -and $wait -le $RollbackRetryMax) {
+                Write-UpdaterLog ("the rollback is tried again in {0} seconds" -f $wait)
+                return $false
+            }
             Invoke-Rollback $journal $journal["reason"]
         }
         default {
@@ -2882,6 +2988,9 @@ function Invoke-Request {
                 Set-DoublingBackoff $Target $DownloadBackoffMin
             }
             "locked" { Set-Backoff $Target $DownloadBackoffMin }
+            # The host was too busy to run the release's agent in time: tried
+            # again, less and less often, never held against the release.
+            "check_timeout" { Set-DoublingBackoff $Target $RefusalBackoff }
             # Withdrawn, its agent stopped or automatic updates turned off,
             # before anything changed: no wait of its own once that is over
             # (one that an earlier failure left still counts).
@@ -3027,8 +3136,8 @@ function Get-UpdaterTaskXml {
 # The first of the script and the directories above it that an account other
 # than SYSTEM, Administrators or TrustedInstaller owns or may change (a right
 # not limited to what a directory's children inherit), else $null:
-# the default %ProgramFiles% passes, a custom INSTALLFOLDER under a
-# directory users may write does not.
+# %ProgramFiles% passes, a custom INSTALLFOLDER under a directory users may
+# write does not.
 function Get-UnsafeScriptPath {
     param([string]$ScriptPath)
 
@@ -3065,13 +3174,19 @@ function Get-UnsafeScriptPath {
 # Registers the task (as SYSTEM, from the MSI's custom action), unless one
 # that runs this very script already exists: a re-registration under a
 # running instance (the updater installing a release, whose MSI runs this)
-# changes nothing it relies on, but is not needed either.
+# changes nothing it relies on, but is not needed either. The agent's own
+# folder is checked too when INSTALLFOLDER put it elsewhere: below a folder
+# others can change, automatic updates stay off.
 function Register-UpdaterTask {
     param([string]$ScriptPath)
 
     $unsafe = Get-UnsafeScriptPath $ScriptPath
+    $agentDir = Get-AgentInstallDir
+    if (-not $unsafe -and $agentDir -ne $AgentInstallDir) {
+        $unsafe = Get-UnsafeScriptPath (Join-Path $agentDir $AgentExeName)
+    }
     if ($unsafe) {
-        Write-Warning ("The updater task is not registered: {0} can be changed by another account than SYSTEM and Administrators, and the task would run it as SYSTEM. Install the agent in a directory only administrators can change." -f $unsafe)
+        Write-Warning ("The updater task is not registered: {0} can be changed by another account than SYSTEM and Administrators. Install the agent in a directory only administrators can change." -f $unsafe)
         # Nor is one an earlier install registered left to run it.
         Unregister-UpdaterTask
         return
@@ -3130,7 +3245,7 @@ function Test-Elevated {
 function Invoke-UpdaterRun {
     param([bool]$Now, [string]$NowVersion)
 
-    if (-not (Resolve-Journal)) { return }
+    if (-not (Resolve-Journal -AtOnce:$Now)) { return }
     if ($Now) {
         $installed = Get-InstalledAgent
         $target = $NowVersion

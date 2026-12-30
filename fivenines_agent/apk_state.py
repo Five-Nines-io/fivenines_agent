@@ -104,6 +104,12 @@ def apk_requested(config):
     return isinstance(config, dict) and bool(config.get("apk"))
 
 
+def events_requested(config):
+    """True when the server reads apk's `package_events` (top-level
+    `apk_events` key): the installed list is kept and compared only then."""
+    return isinstance(config, dict) and bool(config.get("apk_events"))
+
+
 # What package_state asks every reader of READERS.
 requested = apk_requested
 
@@ -424,6 +430,8 @@ class _State:
         self.indexes = []
         self.unreadable = 0
         self.packages = {}
+        self.read_at = 0
+        self.changed_at = 0
         self.upgrade = None
         self.policy = None
         # The reboot block, and when the kernel it names was installed.
@@ -689,6 +697,7 @@ def _read_once(reader, version):
     state = _State()
     state.version = text
     # Before the first of them is read.
+    state.read_at = int(apt_state._now())
     _look(state, _watched(major))
     state.arch = _read_arch()
     found, unread, unopened = read_repositories(major, state.arch)
@@ -703,6 +712,8 @@ def _read_once(reader, version):
         built, description = _index_head(path) if st is not None else (None, None)
         state.indexes.append((st, built, description))
     state.packages = read_installed()
+    installed = _regular(INSTALLED)
+    state.changed_at = int(installed.st_mtime) if installed is not None else 0
     # A file that cannot be opened may name the repository of any package.
     known = not configured and not unopened
     if known and all(st is not None for st, _b, _d in state.indexes):
@@ -942,10 +953,16 @@ def _os(osr):
 
 
 def collect(
-    checks, version=None, run_checks=None, check_budget=apt_state.CHECK_RUN_BUDGET
+    checks,
+    version=None,
+    run_checks=None,
+    check_budget=apt_state.CHECK_RUN_BUDGET,
+    events=None,
 ):
     """One read: the full payload, {status: error, reason}, or {status:
-    unavailable} on a generation this reader does not know, each naming apk."""
+    unavailable} on a generation this reader does not know, each naming apk.
+    events: the reader of the change history (apk_events, under the server's
+    `apk_events`); without it neither `package_events` nor its flag is sent."""
     named = naming()
     if run_checks is None:
         run_checks = apt_state.checks_enabled()
@@ -958,6 +975,11 @@ def collect(
         state = _consistent_read(reader, known)
     except AptStateError as e:
         return {"status": "error", "reason": e.reason, **named}
+    if events is not None:
+        # Before the checks: a slow mirror must not lose a change.
+        history, history_cut = events.read(
+            state.packages, state.read_at, state.changed_at
+        )
 
     if run_checks:
         targets = _check_targets(state)
@@ -996,6 +1018,9 @@ def collect(
             "repositories": len({r.key for r in state.repositories}) > len(rows)
         },
     }
+    if events is not None:
+        payload["package_events"] = history
+        payload["truncated"]["package_events"] = history_cut
     payload = dnf_state.fit_budget(payload)
     for section in ("upgrade", "policy"):
         payload[section] = apt_state._with_hash(payload[section])

@@ -58,10 +58,11 @@ non-UTF-8 bytes serialize safely.
 import threading
 import time
 
-import paho.mqtt.client as mqtt_client
-from paho.mqtt.client import topic_matches_sub
-
+from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.debug import debug, log
+
+# paho is imported in the functions that use it: hosts without an MQTT broker
+# never pay its memory.
 
 # Per-monitor concrete-topic cap. Under a topic storm (a wildcard fanning out to
 # thousands of device topics) discovery stops at this many and the monitor's
@@ -76,6 +77,11 @@ PAYLOAD_MAX_BYTES = 1024
 CONNECT_KEEPALIVE = 60
 RECONNECT_MIN_DELAY = 1
 RECONNECT_MAX_DELAY = 120
+
+# The most the collection loop waits, all clients together, for the threads of
+# the ones it stops. paho's own wait has no end: a thread inside a name lookup
+# or a TLS handshake is out of it a minute later, or more.
+STOP_WAIT_SECONDS = 5
 
 # Default broker port when the config omits one (1883 plaintext; TLS brokers set
 # 8883 explicitly in config).
@@ -236,6 +242,8 @@ class _BrokerClient:
         return (self.host, self.port, self.tls, self.username, self.password)
 
     def _build_client(self):
+        import paho.mqtt.client as mqtt_client
+
         client = mqtt_client.Client(
             mqtt_client.CallbackAPIVersion.VERSION2,
             # Empty client id + clean session: the broker assigns one and keeps
@@ -271,17 +279,30 @@ class _BrokerClient:
                 self.error = str(e)
             log(f"MQTT broker {self.broker_id} failed to start: {e}", "error")
 
-    def stop(self):
-        """Tear the client down: no more callbacks mutate state, the loop thread
-        is joined, and the socket is closed. Idempotent and never raises."""
+    def close(self):
+        """Ask for the end: no more callbacks mutate state, and the broker is
+        told when connected. A connection that completes later carries no
+        credentials, and is ended (_on_connect). Never raises."""
         with self._lock:
             self._closing = True
         try:
+            self._client.username_pw_set(None)
             self._client.disconnect()
         except Exception as e:  # pragma: no cover - defensive, paho rarely raises
             log(f"MQTT broker {self.broker_id} disconnect error: {e}", "debug")
+
+    def join(self, seconds):
+        """Stop the loop thread, waiting for it `seconds` at most: one still
+        connecting is left to end by itself, as soon as it is out of it.
+        Never raises."""
         try:
-            self._client.loop_stop()
+            call_bounded(self._client.loop_stop, seconds, name="mqtt-stop")
+        except WorkerTimeout:
+            log(
+                f"MQTT broker {self.broker_id}: still connecting, its thread "
+                "ends by itself",
+                "debug",
+            )
         except Exception as e:  # pragma: no cover - defensive, paho rarely raises
             log(f"MQTT broker {self.broker_id} loop_stop error: {e}", "debug")
 
@@ -291,16 +312,15 @@ class _BrokerClient:
         status, detail = _connect_status(reason_code)
         now = _monotonic()
         with self._lock:
-            if self._closing:
-                return
-            self.status = status
-            self.error = detail
-            if status == "connected":
-                self._connected = True
-                self.connected_at = now
-            else:
-                self._connected = False
-                self.connected_at = None
+            closing = self._closing
+            if not closing:
+                self.status = status
+                self.error = detail
+                self._connected = status == "connected"
+                self.connected_at = now if self._connected else None
+        if closing:
+            client.disconnect()
+            return
         # Clean session means the broker forgot our subscriptions across the
         # reconnect, so (re)subscribe every current filter. Outside the lock:
         # the wire calls don't touch our state and shouldn't hold it.
@@ -328,6 +348,8 @@ class _BrokerClient:
         """Route one delivery to every monitor whose filter matches, using
         paho's own matcher (so the agent -- not the server -- owns wildcard
         matching, and overlapping/duplicate filters all fire)."""
+        from paho.mqtt.client import topic_matches_sub
+
         now = _monotonic()
         topic = message.topic
         retained = bool(message.retain)
@@ -394,12 +416,14 @@ class _BrokerClient:
         ``(MQTT_ERR_NO_CONN, None)`` -- so a truthful ``subscribed_at`` has to
         gate on the return code, not just the exception path.
         """
+        from paho.mqtt.client import MQTT_ERR_SUCCESS
+
         try:
             rc, _mid = self._client.subscribe(topic_filter, qos=0)
         except Exception as e:  # pragma: no cover - defensive
             log(f"MQTT subscribe {self.broker_id} {topic_filter}: {e}", "error")
             return False
-        if rc != mqtt_client.MQTT_ERR_SUCCESS:
+        if rc != MQTT_ERR_SUCCESS:
             log(
                 f"MQTT subscribe {self.broker_id} {topic_filter} not sent: rc={rc}",
                 "debug",
@@ -517,6 +541,16 @@ class _BrokerClient:
             }
 
 
+def _stop_all(clients):
+    """Stop these clients within STOP_WAIT_SECONDS. All are asked before any is
+    waited for, so none starts a new connection meanwhile."""
+    for client in clients:
+        client.close()
+    deadline = time.monotonic() + STOP_WAIT_SECONDS
+    for client in clients:
+        client.join(max(0, deadline - time.monotonic()))
+
+
 class MQTTManager:
     """Owns the live broker clients and reconciles them against desired config.
 
@@ -546,24 +580,24 @@ class MQTTManager:
                     continue
                 desired[bid] = cfg
 
-        for bid in list(self._brokers):
-            if bid not in desired:
-                self._brokers.pop(bid).stop()
+        # A reconnect loses topic state, but the operator changed the
+        # endpoint/credentials -- the old state no longer applies. Drop the
+        # stopped client BEFORE rebuilding: if constructing the replacement
+        # raises, the broker is then absent from the snapshot (honest) instead
+        # of lingering with the old client's stale status (a stopped client's
+        # on_disconnect no-ops while closing, so it would otherwise keep
+        # reporting "connected").
+        gone = [
+            bid
+            for bid, client in self._brokers.items()
+            if bid not in desired
+            or client.connection_signature() != _connection_signature(desired[bid])
+        ]
+        _stop_all([self._brokers.pop(bid) for bid in gone])
 
         for bid, cfg in desired.items():
             existing = self._brokers.get(bid)
             if existing is None:
-                self._start_broker(bid, cfg)
-            elif existing.connection_signature() != _connection_signature(cfg):
-                # A reconnect loses topic state, but the operator changed the
-                # endpoint/credentials -- the old state no longer applies. Drop
-                # the stopped client BEFORE rebuilding: if constructing the
-                # replacement raises, the broker is then absent from the snapshot
-                # (honest) instead of lingering with the old client's stale
-                # status (a stopped client's on_disconnect no-ops while closing,
-                # so it would otherwise keep reporting "connected").
-                existing.stop()
-                self._brokers.pop(bid, None)
                 self._start_broker(bid, cfg)
             else:
                 existing.update_monitors(cfg.get("monitors"))
@@ -590,9 +624,10 @@ class MQTTManager:
         }
 
     def shutdown(self):
-        """Stop every client (loop_stop + disconnect); no thread leaks."""
-        for bid in list(self._brokers):
-            self._brokers.pop(bid).stop()
+        """Stop every client (disconnect + loop_stop, see _stop_all)."""
+        clients = list(self._brokers.values())
+        self._brokers.clear()
+        _stop_all(clients)
 
 
 def _get_manager():
@@ -617,7 +652,8 @@ def mqtt_metrics(brokers):
 
 
 def shutdown_mqtt():
-    """Tear down all MQTT clients on agent shutdown. Called from Agent._cleanup."""
+    """Tear down all MQTT clients: at the agent's exit (Agent._cleanup), and at
+    each pass of a host switched off, within STOP_WAIT_SECONDS."""
     global _manager
     with _manager_lock:
         if _manager is not None:

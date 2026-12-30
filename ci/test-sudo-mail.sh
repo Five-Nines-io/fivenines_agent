@@ -419,7 +419,7 @@ else
   if visudo -c >/dev/null 2>&1; then echo "    ok   --with-sudoers: visudo -c is clean"
   else echo "    FAIL --with-sudoers: visudo -c"; visudo -c; fail=1; fi
   # sudo_is_sudo_rs tells the two apart: under sudo-rs no line it would
-  # refuse or never match is even tried (requiretty, a [0-9] class), so the
+  # refuse or never match is even tried (requiretty, pam_session, a [0-9] class), so the
   # run warns about nothing.
   if ( . /src/fivenines_common.sh; sudo_is_sudo_rs ); then detected=sudo-rs; else detected=sudo; fi
   if [ "$detected" = "$flavor" ]; then echo "    ok   --with-sudoers: sudo_is_sudo_rs reads this sudo as $detected"
@@ -471,6 +471,15 @@ else
     echo "    ok   --with-sudoers: no !requiretty line (sudo-rs has no requiretty, and its visudo refuses the line)"
   else
     echo "    FAIL --with-sudoers: no !requiretty line"; fail=1
+  fi
+  # No PAM session, so no session line beside each command's own; the
+  # commands below run under it.
+  if grep -qx 'Defaults:fivenines !pam_session' /etc/sudoers.d/fivenines; then
+    echo "    ok   --with-sudoers: the account's commands open no PAM session"
+  elif [ "$flavor" = sudo-rs ]; then
+    echo "    ok   --with-sudoers: no !pam_session line (sudo-rs has no such setting)"
+  else
+    echo "    FAIL --with-sudoers: no !pam_session line"; fail=1
   fi
   # Per tool, what the agent runs, by name as the agent runs it: sudo finds
   # it through its secure_path, as on a real host. A tool gets an exact line

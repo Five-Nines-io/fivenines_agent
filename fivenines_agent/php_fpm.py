@@ -47,8 +47,6 @@ import socket
 import struct
 from urllib.parse import parse_qs, urlsplit
 
-import requests
-
 from fivenines_agent.debug import debug, log
 from fivenines_agent.http_body import read_capped_body
 
@@ -397,6 +395,8 @@ def _fetch_status_body(endpoint):
 
 
 def _http_status_body(url):
+    import requests
+
     # Streamed, redirects refused, byte-capped (the inference_metrics posture):
     # the url is server-pushed config, so a hostile/mistaken value must not be
     # able to bounce the agent to an internal address or stream an unbounded

@@ -78,14 +78,15 @@ MAX_TIMEOUT = 30
 # in a Prometheus, the link-local range is refused, with the metadata addresses
 # outside it (Alibaba Cloud and Azure; AWS, Google Cloud, Oracle Cloud and
 # Scaleway over IPv6), and the two ranges that are nobody's.
-_REFUSED = [
+_METADATA_IPV4 = [
+    ipaddress.ip_network(network)
+    for network in ("169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32")
+]
+_REFUSED = _METADATA_IPV4 + [
     ipaddress.ip_network(network)
     for network in (
         "0.0.0.0/8",
-        "169.254.0.0/16",
         "240.0.0.0/4",
-        "100.100.100.200/32",
-        "168.63.129.16/32",
         "fe80::/10",
         "fd00:ec2::23/128",
         "fd00:ec2::254/128",
@@ -101,6 +102,9 @@ _EMBEDDED = (
     (ipaddress.ip_network("64:ff9b::/96"), 0),
     (ipaddress.ip_network("2002::/16"), 80),
 )
+# NAT64's local block (RFC 8215), for private addresses too. Its addresses do
+# not say how long their prefix is, so where the IPv4 address stands.
+_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
 
 _FAMILY = re.compile(r"node_[a-zA-Z0-9_:]{1,200}")
 _PATH = re.compile(r"/[!-~]{0,1023}")
@@ -163,7 +167,25 @@ def refusal(value):
                     # Whose machine that is, the translator decides.
                     return "a loopback address inside an IPv6 one"
                 return refusal(str(inside))
+        # The metadata addresses alone: the other ranges would refuse ordinary
+        # machines, by the bytes that the places without an address hold.
+        if address in _LOCAL_NAT64 and any(
+            inside in network
+            for inside in _local_nat64_ipv4s(address)
+            for network in _METADATA_IPV4
+        ):
+            return "a metadata address inside an IPv6 one"
     return refused
+
+
+def _local_nat64_ipv4s(address):
+    """What stands at each place RFC 6052 (section 2.2) gives the IPv4 address
+    in _LOCAL_NAT64: behind a prefix of 48, 56 or 64 bits, bits 64 to 71 left
+    out, or of 96."""
+    bits = int(address)
+    without = bits >> 64 << 56 | bits & (1 << 56) - 1
+    places = (without >> 40, without >> 32, without >> 24, bits)
+    return [ipaddress.IPv4Address(place & 0xFFFFFFFF) for place in places]
 
 
 def families(value):

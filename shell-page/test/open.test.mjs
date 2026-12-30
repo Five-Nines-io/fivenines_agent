@@ -131,7 +131,7 @@ for (const engine of ENGINES) {
       await change()
       assert.equal((await shown())[1], false)
       await page.evaluate(() => passkeyGo('closed'))
-      await page.waitForSelector('.banner:has-text("Nothing was signed")')
+      await page.waitForSelector('.banner:has-text("Your key did not sign")')
       assert.deepEqual(await shown(), ['shell-marc', false])
       assert.equal(await page.isDisabled('.account select'), false)
       await change()
@@ -166,14 +166,139 @@ for (const engine of ENGINES) {
       await page.context().close()
     })
 
-    test('nothing signed is said, and the person can sign again', async () => {
-      const { page, open, sign, enter } = await at({ fault: 'closed' })
+    const NOT_SIGNED = ['Your key did not sign', 'Nothing is open yet. You can try again now. Your password manager must be up to date on this device: an old version shows the entry without the passkey.']
+    const said = (page) => page.$$eval('.said .banner', (all) => all.map((one) => [...one.querySelectorAll('b, span, code')].map(({ textContent }) => textContent)))
+
+    test('a key that did not sign: the card says so, with the technical name, and the person tries again', async () => {
+      const cases = { closed: 'NotAllowedError', failed: 'UnknownError', nothing: 'Error', unreadable: 'UnreadableAnswer', empty: 'UnreadableAnswer' }
+      const { page, machine, open, sign } = await at({ clock: true })
+      await open()
+      await page.waitForSelector('.signed')
+      const shown = () => page.$$eval('.signed .name, .signed .account', (all) => all.map(({ textContent }) => textContent))
+      const [before, count] = [await shown(), await page.textContent('.count')]
+      for (const [fault, name] of Object.entries(cases)) {
+        await page.evaluate((fault) => { globalThis.passkeyFault = fault }, fault)
+        await sign()
+        await page.waitForSelector(`.said code:text-is("${name}")`)
+        assert.deepEqual(await said(page), [[...NOT_SIGNED, name]], fault)
+        assert.equal(machine.request, null)
+      }
+      // Said in the browser's console too: a name and the browser's own words, nothing else.
+      assert.deepEqual(page.said.filter((line) => line.includes('Error') || line.includes('Unreadable')), ['NotAllowedError closed', 'UnknownError the manager said no', 'Error ', 'UnreadableAnswer ', 'UnreadableAnswer '])
+      await page.clock.runFor(7000)
+      assert.deepEqual(await shown(), before)
+      assert.notEqual(await page.textContent('.count'), count, 'the time left did not go on')
+      await page.evaluate(() => { globalThis.passkeyFault = null })
+      await page.click('.said button:text-is("Try again")')
+      await machine.until(() => machine.request)
+      const challenges = await page.evaluate(() => passkeyAsked.map(({ challenge }) => [...new Uint8Array(challenge)].join()))
+      assert.deepEqual([challenges.length, new Set(challenges).size], [6, 6])
+      await page.context().close()
+    })
+
+    test('a key that signed, and a page that cannot go on: the card does not blame the key', async () => {
+      const { page, machine, open, sign } = await at({})
+      await open()
+      await page.waitForSelector('.signed')
+      await page.evaluate(() => {
+        globalThis.derive = SubtleCrypto.prototype.deriveBits
+        SubtleCrypto.prototype.deriveBits = async () => { throw Object.freeze(new DOMException('no', 'OperationError')) }
+      })
+      await sign()
+      await page.waitForSelector('.said code:text-is("OperationError")')
+      assert.deepEqual(await said(page), [['Your key signed, but the shell did not open', 'Nothing is open yet. You can try again now.', 'OperationError']])
+      assert.equal(machine.request, null)
+      await page.evaluate(() => { SubtleCrypto.prototype.deriveBits = derive })
+      await page.click('.said button:text-is("Try again")')
+      await machine.until(() => machine.request)
+      await page.context().close()
+    })
+
+    test('each try asks for the passkey from the touch itself, for the account on the screen', async () => {
+      const passkeys = [makePasskey()]
+      const [{ hash: key }] = passkeys
+      const { page, machine, open } = await at({ passkeys, fault: 'closed', accounts: [{ key, user: 'shell-marc', sudo: false }, { key, user: 'shell-root', sudo: true }] })
+      await open()
+      // Before the touch ends, with nothing awaited.
+      const touch = (button) => page.evaluate((button) => {
+        const before = passkeyAsked.length
+        document.querySelector(button).click()
+        return passkeyAsked.length - before
+      }, button)
+      await page.waitForSelector('.signed')
+      await page.waitForTimeout(300)
+      assert.equal(await touch('.button.primary'), 1)
+      await page.waitForSelector('.said code')
+      await page.selectOption('.account select', { label: 'shell-root' })
+      await page.waitForTimeout(300)
+      assert.equal(await touch('.said button'), 1)
+      await page.waitForFunction(() => document.querySelector('.said code') && !document.querySelector('[data-busy]'))
+      await page.waitForTimeout(300)
+      await page.evaluate(() => { globalThis.passkeyFault = null })
+      assert.equal(await touch('.said button'), 1)
+      await machine.until(() => machine.request)
+      assert.deepEqual([machine.request.user, machine.request.sudo], ['shell-root', true])
+      await page.context().close()
+    })
+
+    test('a request that took long to write is never signed for the account chosen since', async () => {
+      const passkeys = [makePasskey()]
+      const [{ hash: key }] = passkeys
+      const { page, machine, open, sign } = await at({ passkeys, accounts: [{ key, user: 'shell-marc', sudo: false }, { key, user: 'shell-root', sudo: true }] })
+      await open()
+      await page.waitForSelector('.signed')
+      await page.waitForTimeout(300)
+      await page.evaluate(() => {
+        const make = crypto.subtle.generateKey.bind(crypto.subtle)
+        let first = true
+        crypto.subtle.generateKey = async (...given) => {
+          if (first) { first = false; await new Promise((go) => { globalThis.goOn = go }) }
+          return make(...given)
+        }
+      })
+      await page.selectOption('.account select', { label: 'shell-root' })
+      await page.waitForFunction(() => globalThis.goOn)
+      await page.selectOption('.account select', { label: 'shell-marc' })
+      await page.waitForTimeout(300)
+      await page.evaluate(() => goOn())
+      await page.waitForTimeout(300)
+      await sign()
+      await machine.until(() => machine.request)
+      assert.deepEqual([machine.request.user, machine.request.sudo], ['shell-marc', false])
+      await page.context().close()
+    })
+
+    test('whoever tries again from the keyboard keeps their place', async () => {
+      const { page, open, sign } = await at({ fault: 'closed' })
       await open()
       await sign()
-      await page.waitForSelector('.banner:has-text("Nothing was signed")')
-      await page.evaluate(() => { globalThis.passkeyFault = null })
-      await enter()
+      await page.waitForSelector('.said code')
+      await page.evaluate(() => { globalThis.passkeyFault = 'held' })
+      await page.focus('.said button')
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => globalThis.passkeyGo)
+      assert.deepEqual(await page.evaluate(() => [document.activeElement.type, document.activeElement.className]), ['submit', 'button primary'])
       await page.context().close()
+    })
+
+    test('a key that this machine does not take is said as such', async () => {
+      const [mine, other] = [makePasskey(), makePasskey()]
+      const { page, machine, open, sign } = await at({ passkeys: [mine], held: [mine, other], fault: 'other' })
+      await open()
+      await sign()
+      await page.waitForSelector('.said code')
+      assert.deepEqual(await said(page), [['This key is not allowed on web-1', 'It is not one of the keys of shell-marc there. Try again with another one, or create a key in Fivenines: root adds it with the command you then get.', 'KeyNotAsked']])
+      assert.equal(machine.request, null)
+      await page.context().close()
+    })
+
+    test('a good answer opens the shell in whatever shape its bytes come', async () => {
+      for (const fault of ['views', 'text', 'hollow']) {
+        const { page, open, enter } = await at({ fault })
+        await open()
+        await enter()
+        await page.context().close()
+      }
     })
 
     test('a machine that stops waiting closes the passkey window, and what was signed too late goes nowhere', async () => {

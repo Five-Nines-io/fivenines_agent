@@ -1685,9 +1685,12 @@ write_sudoers_rules() {
     # agent's included. Written whether or not one is set here: it can come
     # from an included file or from LDAP, and does nothing where none is. A
     # user's Defaults apply after the global ones, whatever the file order.
-    # Not under sudo-rs, which has no requiretty: its visudo refuses the line.
+    # !pam_session: sudo opens a PAM session per command, and pam_unix logs
+    # its start and its end, so the agent's reads fill the journal three
+    # lines at a time. The line sudo logs for each command stays.
+    # Neither under sudo-rs: its visudo refuses a setting it does not have.
     sudoers_rs=0
-    sudoers_defaults_lines="Defaults:fivenines always_set_home|Defaults:fivenines !requiretty"
+    sudoers_defaults_lines="Defaults:fivenines always_set_home|Defaults:fivenines !requiretty|Defaults:fivenines !pam_session"
     if sudo_is_sudo_rs; then
         sudoers_rs=1
         sudoers_defaults_lines="Defaults:fivenines always_set_home"
@@ -1699,7 +1702,12 @@ write_sudoers_rules() {
         IFS=$sudoers_ifs
         rm -f "$sudoers_one"
         printf '%s\n' "$sudoers_defaults" > "$sudoers_one" && chmod 440 "$sudoers_one"
-        if visudo -cf "$sudoers_one" > /dev/null 2>&1; then
+        # visudo refuses a setting its sudo does not have (sudo 1.8.6 has no
+        # pam_session). One that only warned, naming it, counts as refused too:
+        # sudo would print that warning at every command.
+        sudoers_setting=${sudoers_defaults##* }
+        if sudoers_said=$(visudo -cf "$sudoers_one" 2>&1 > /dev/null) \
+            && ! printf '%s\n' "$sudoers_said" | grep -qF "${sudoers_setting#!}"; then
             printf '%s\n' "$sudoers_defaults" >> "$sudoers_staged"
             print_success "sudoers default: ${sudoers_defaults}"
         else
@@ -3033,11 +3041,88 @@ setup_systemd() {
 
   # Start the fivenines-agent, or restart one that runs already: a re-run
   # installed another release, which the running process is not.
+  print_warning "Starting the agent (systemd waits until it is ready, 5 minutes at most)..."
   if ! systemctl restart fivenines-agent; then
     exit_with_contact "Failed to start the fivenines-agent service. Check the system logs for more information."
   fi
 
   print_success "Systemd service installed and started successfully"
+}
+
+# UNRAID keeps the agent on its flash drive, a vfat with no owners. The new
+# tree is unpacked beside the installed one, in $2/.fivenines-new, and checked
+# there: a tarball ($1) that does not unpack, or that the drive has no room for
+# beside it, leaves the installed agent ($2/$3) as it is. Sets
+# UNRAID_STAGE_ERROR when it fails.
+stage_unraid_tree() {
+  sut_new="${2:?}/.fivenines-new"
+  # Left by a run that was cut; between swap_unraid_tree's two renames,
+  # .fivenines-old holds the only tree, which goes back first.
+  rm -rf -- "$sut_new"
+  if [ -e "$2/$3" ]; then
+    rm -rf -- "$2/.fivenines-old"
+  elif [ -e "$2/.fivenines-old" ] && ! mv -- "$2/.fivenines-old" "$2/$3"; then
+    UNRAID_STAGE_ERROR="Could not rename $2/.fivenines-old, the agent an interrupted install left, to $2/$3."
+    return 1
+  fi
+  # In KB: what the tarball holds, and a cluster of the drive for each entry
+  # (32 KB when stat does not say). A size that cannot be read stops nothing:
+  # unpacking says it then.
+  sut_cluster=$(stat -f -c %S "$2" 2> /dev/null)
+  case "$sut_cluster" in
+    "" | *[!0-9]*) sut_cluster=32768 ;;
+  esac
+  sut_need=$((($(gzip -dc "$1" 2> /dev/null | wc -c) + $(tar -tzf "$1" 2> /dev/null | wc -l) * sut_cluster) / 1024))
+  sut_free=$(df -Pk "$2" 2> /dev/null | awk 'NR == 2 { print $4 }')
+  case "$sut_free" in
+    "" | *[!0-9]*) ;;
+    *)
+      if [ "$sut_free" -lt "$sut_need" ]; then
+        UNRAID_STAGE_ERROR="Not enough room on the flash drive: the new agent needs $((sut_need / 1024 + 1)) MB in $2 beside the installed one, and $((sut_free / 1024)) MB are free."
+        return 1
+      fi
+      ;;
+  esac
+  if ! mkdir -- "$sut_new" || ! tar -xzf "$1" -C "$sut_new"; then
+    rm -rf -- "$sut_new"
+    UNRAID_STAGE_ERROR="Failed to extract agent."
+    return 1
+  fi
+  if [ ! -f "$sut_new/$3/$3" ]; then
+    rm -rf -- "$sut_new"
+    UNRAID_STAGE_ERROR="Agent executable not found in the tarball."
+    return 1
+  fi
+}
+
+# The tree stage_unraid_tree unpacked in $1/.fivenines-new takes the place of
+# $1/$2. No signal cuts it between the two renames. When it fails (1), the
+# installed tree is back in its place, or still in $1/.fivenines-old when that
+# rename failed too: UNRAID_STAGE_ERROR says which.
+swap_unraid_tree() {
+  sut_old="${1:?}/.fivenines-old"
+  UNRAID_STAGE_ERROR="Could not put the new agent in place in $1: any installed one was left there."
+  rm -rf -- "$sut_old"
+  if [ -e "$sut_old" ]; then
+    return 1
+  fi
+  trap '' INT TERM HUP
+  sut_rc=0
+  if [ -e "$1/$2" ] && ! mv -- "$1/$2" "$sut_old"; then
+    sut_rc=1
+  elif ! mv -- "$1/.fivenines-new/$2" "$1/$2"; then
+    sut_rc=1
+    if [ -e "$sut_old" ] && ! mv -- "$sut_old" "$1/$2"; then
+      UNRAID_STAGE_ERROR="Could not put the new agent in place in $1, nor the installed one back: it is in $sut_old. Run the install again."
+    fi
+  fi
+  trap - INT TERM HUP
+  rm -rf -- "$1/.fivenines-new"
+  if [ "$sut_rc" = "0" ]; then
+    rm -rf -- "$sut_old"
+    UNRAID_STAGE_ERROR=""
+  fi
+  return "$sut_rc"
 }
 
 setup_unraid() {
@@ -3049,12 +3134,15 @@ setup_unraid() {
     "/boot/config/custom/fivenines_agent/fivenines_boot" 755 \
     || exit_with_contact "Failed to install a verified fivenines_script.sh"
 
-  bash /boot/config/custom/fivenines_agent/fivenines_boot
+  bash /boot/config/custom/fivenines_agent/fivenines_boot \
+    || exit_with_contact "The boot script did not start the agent (see its message above)."
 
   sleep 3
 
-  if pgrep -f "fivenines_agent" > /dev/null; then
-    print_success "Fivenines agent is running (PID: $(pgrep -f "fivenines_agent"))"
+  # By its binary: the boot script's own path names fivenines_agent, and that
+  # script stays for ten minutes (its copy back to flash).
+  if pgrep -f "fivenines-agent-linux" > /dev/null; then
+    print_success "Fivenines agent is running (PID: $(pgrep -f "fivenines-agent-linux"))"
     if ! grep -q "fivenines_boot" /boot/config/go; then
       print_success "Adding fivenines agent to go startup"
       echo "# Start fivenines agent on boot" >> /boot/config/go
@@ -3119,7 +3207,9 @@ setup_openrc() {
 # image as scanned; it is only a cache, rebuilt by scanning each image once),
 # sudo_refusals (what sudo told another account), dpkg_log_cursor and
 # dnf_events_cursor (where the dpkg or dnf events stopped: without it the new
-# agent sends the last 7 days again, which the server drops by their keys).
+# agent sends the last 7 days again, which the server drops by their keys),
+# apk_events_state (the installed list the agent compares with: without it the
+# history starts again from the next read).
 STATE_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow"
 # A state file is a few KB at most: anything bigger is not one.
 STATE_FILE_MAX=16777216
@@ -3130,13 +3220,13 @@ STATE_FILE_MAX=16777216
 # every other file. The agent directories (fivenines-agent-*, the update's
 # .old backup among them, and the user updater's releases/ and updater/:
 # its state belongs to the installation and never moves) and the agent's
-# temporary files (sudo_refusals.*, and .update_request, .progress, .acked,
+# temporary files (sudo_refusals. and 8 hexadecimal digits, and .update_request, .progress, .acked,
 # .TOKEN, .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and
 # mkstemp's 8 characters) are found by name. ci/build-scripts.sh keeps both lines equal to
 # fivenines_uninstall_user.sh's, which also removes .env and .env.system: a
 # move leaves those to the user, since it carries neither.
 USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
-USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp update_request progress acked agent.lock fivenines_server_ca.crt fivenines_server_ca.crt.fivenines-new .env.fivenines-new"
+USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp apk_events_state apk_events_state.tmp update_request progress acked agent.lock fivenines_server_ca.crt fivenines_server_ca.crt.fivenines-new .env.fivenines-new"
 
 # The longest one as_user call may take, in seconds. The user controls the
 # scripts it runs (stop.sh), a read of /proc can hang on a process stuck on a
@@ -3491,15 +3581,17 @@ cleanup_on_exit() {
 # the lock's path (exit 0), or its holder and path (exit 1). Identical in the
 # three scripts (ci/build-scripts.sh).
 setup_lock_script() {
-    cat << 'SETUP_LOCK_EOF'
-lock_path=/etc/fivenines_setup.lock
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path=/etc/fivenines_setup.lock
 if [ -d /run ]; then
     lock_path=/run/fivenines_setup.lock
 fi
 # A directory there would take the link inside it (ln -s DIR), and every run
 # would believe it held the lock.
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -3525,7 +3617,7 @@ while ! ln -s "$1" "$lock_path" 2> /dev/null; do
             fi
             ;;
     esac
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 # Made by this run, not inside a directory that appeared meanwhile.
@@ -3533,11 +3625,10 @@ if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
     if [ -L "$lock_path/$1" ]; then
         rm -f "$lock_path/$1"
     fi
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-SETUP_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 # One run at a time (setup_lock_script), taken before the preflight looks at
@@ -4038,7 +4129,7 @@ remove_user_installation() {
     for name in $4; do
       rm -f -- "${2:?}/${name:?}" || rc=1
     done
-    for name in "$2"/sudo_refusals.* "$2"/.update_request.fivenines-tmp.???????? \
+    for name in "$2"/sudo_refusals.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] "$2"/.update_request.fivenines-tmp.???????? \
       "$2"/.progress.fivenines-tmp.???????? "$2"/.acked.fivenines-tmp.???????? \
       "$2"/.TOKEN.fivenines-tmp.???????? "$2"/.MACHINE_ID.fivenines-tmp.???????? \
       "$2"/.last_capture_id.fivenines-tmp.????????; do
@@ -4101,7 +4192,10 @@ allow_shell_key() {
   done
   cleanup_on_exit
   set -- /opt/fivenines/fivenines_agent shell allow "$SHELL_KEY"
-  shell_command="sudo $1 shell allow '$SHELL_KEY'"
+  # The commands that are printed: root types them alone where there is no sudo.
+  shell_sudo="sudo "
+  command -v sudo > /dev/null 2>&1 || shell_sudo=""
+  shell_command="$shell_sudo$1 shell allow '$SHELL_KEY'"
   if [ "$SHELL_SUDO" = "1" ]; then
     set -- "$@" --sudo
     shell_command="$shell_command --sudo"
@@ -4118,10 +4212,35 @@ allow_shell_key() {
     if (trap - PIPE; exec "$@"); then
       return 0
     fi
+    # The key can be there all the same: the start of the shell comes after it.
+    if [ -f /etc/fivenines_shell/authorized_keys ] \
+      && grep -qFx "$SHELL_KEY" /etc/fivenines_shell/authorized_keys 2> /dev/null; then
+      print_error "The agent is installed and the key is there, but this did not go to its end: see above. To see where the shell stands, run:"
+      echo "  $shell_sudo$1 shell list"
+      return 1
+    fi
     print_error "The agent is installed, but the key was not added: see above. To add it, run:"
   fi
   echo "  $shell_command"
   return 1
+}
+
+# What came after the token and is no option, said at the end: nothing was done with
+# it. Whoever pastes the command of the remote shell there, instead of the option, has
+# the agent and no key. No other word is printed: one can be a token.
+say_unused_words() {
+  if [ "$SHELL_COMMAND_KEY" = "" ]; then
+    print_warning "Only the first word that is no option is used, as the token: $((POSITIONAL_COUNT - 1)) more were not."
+    return
+  fi
+  suw_sudo="sudo "
+  command -v sudo > /dev/null 2>&1 || suw_sudo=""
+  if [ -f "$AGENT_DIR/shell/fivenines-shell.socket" ]; then
+    print_warning "The command that follows the token was not run: the key was not added. Run it by itself:"
+  else # an older binary could take these words for a start of the agent, as root
+    print_warning "The command that follows the token was not run: the key was not added, and this release has no remote shell. Once an update brings it, run:"
+  fi
+  echo "  $suw_sudo/opt/fivenines/fivenines_agent shell allow '$SHELL_COMMAND_KEY'$SHELL_COMMAND_SUDO"
 }
 
 # Only these exact words are options: anything else is the token (or, with
@@ -4184,6 +4303,8 @@ CA_FILE_GIVEN=0
 SHELL_KEY=""
 SHELL_KEY_COUNT=0
 SHELL_SUDO=0
+SHELL_COMMAND_KEY=""
+SHELL_COMMAND_SUDO=""
 NEXT_IS=""
 # What install_agent_tree moved aside, never inherited.
 AGENT_TREE_OLD=""
@@ -4212,6 +4333,11 @@ for arg in "$@"; do
       POSITIONAL_COUNT=$((POSITIONAL_COUNT + 1))
       if [ "$POSITIONAL_COUNT" -eq 1 ]; then
         TOKEN="$arg"
+      elif is_shell_key "$arg"; then
+        SHELL_COMMAND_KEY="$arg"
+        SHELL_COMMAND_SUDO="" # what came before was for another key
+      elif [ -n "$SHELL_COMMAND_KEY" ] && [ "$arg" = "--sudo" ]; then
+        SHELL_COMMAND_SUDO=" --sudo"
       fi
       ;;
   esac
@@ -4447,6 +4573,16 @@ if [ "$FROM_USER" = "1" ] && [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
   fi
 fi
 
+# UNRAID: the new tree unpacked and checked before anything of the installed
+# agent changes, its token and its server included.
+if [ "$SYSTEM_TYPE" = "unraid" ]; then
+  print_warning "Extracting agent to $INSTALL_DIR..."
+  UNRAID_STAGE_ERROR=""
+  if ! stage_unraid_tree "$TARBALL_PATH" "$INSTALL_DIR" "$BINARY_NAME"; then
+    exit_with_contact "$UNRAID_STAGE_ERROR Any installed agent was left as it is."
+  fi
+fi
+
 # Before the token: an agent that restarted between the two would send it to
 # the server it reported to until now.
 if [ -n "$SERVER_URL" ]; then
@@ -4471,21 +4607,10 @@ else
 fi
 
 if [ "$SYSTEM_TYPE" = "unraid" ]; then
-  # Remove old installation if it exists
-  if [ -d "$AGENT_DIR" ]; then
-    print_warning "Removing previous installation..."
-    rm -rf "$AGENT_DIR"
-  fi
-
-  # Extract the tarball
-  print_warning "Extracting agent to $INSTALL_DIR..."
-  tar -xzf "$TARBALL_PATH" -C "$INSTALL_DIR" || exit_with_contact "Failed to extract agent"
+  # The tree unpacked above (stage_unraid_tree) replaces the installed one.
+  swap_unraid_tree "$INSTALL_DIR" "$BINARY_NAME" \
+    || exit_with_contact "$UNRAID_STAGE_ERROR"
   rm -f "$TARBALL_PATH"
-
-  # Verify extraction was successful
-  if [ ! -f "$AGENT_EXECUTABLE" ]; then
-    exit_with_contact "Agent executable not found after extraction at $AGENT_EXECUTABLE"
-  fi
 
   # For UNRAID, create a symlink in /usr/local/bin for easy access
   chmod -R 755 "$AGENT_DIR"
@@ -4541,7 +4666,12 @@ else
       if [ -n "${AGENT_RELEASE_VERSION:-}" ]; then
         set -- "$@" --version "$AGENT_RELEASE_VERSION"
       fi
-      if ! (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@"); then
+      updater_end=0
+      (trap - PIPE; exec sh /usr/local/libexec/fivenines/fivenines_updater.sh "$@") || updater_end=$?
+      if [ "$updater_end" = "4" ]; then
+        print_warning "The new version is installed. The last steps of the updater did not finish (see its lines above): its next run, within the hour, goes on with them. To do it at once, when this script has ended, type as root:
+  sh /usr/local/libexec/fivenines/fivenines_updater.sh --once"
+      elif [ "$updater_end" != "0" ]; then
         rm -f "$TARBALL_PATH"
         restore_updater_files
         restore_legacy_launcher || print_error "Could not put ${INSTALL_DIR}/fivenines_agent back from ${INSTALL_DIR}/fivenines_agent.legacy."
@@ -4768,6 +4898,11 @@ echo "Happy monitoring!"
 
 # Remove the setup script
 rm -f "$0" 2>/dev/null || true
+
+if [ "$POSITIONAL_COUNT" -gt 1 ]; then
+  echo ""
+  say_unused_words
+fi
 
 if [ "$SHELL_KEY_COUNT" = "1" ]; then
   allow_shell_key || exit 1

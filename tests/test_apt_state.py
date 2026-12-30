@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from email.utils import formatdate
 from unittest import mock
@@ -20,6 +21,7 @@ import requests
 from urllib3.exceptions import NameResolutionError
 
 from fivenines_agent import apt_state
+from fivenines_agent.signal_flag import SignalFlag
 
 # apt_state reads a Debian-family host (apt, dpkg, /proc/locks, os.uname,
 # device numbers): on Windows the agent only ever posts {status:
@@ -2384,6 +2386,25 @@ def test_dry_run_payload(monkeypatch):
 # --- the worker ---------------------------------------------------------------
 
 
+def test_the_worker_waits_a_duration(monkeypatch):
+    """Not until a time of the wall clock, which can be set back meanwhile and
+    would hold the hourly read up (#560). It idles without a limit, then wakes
+    for the config that asks for a read."""
+    worker = apt_state.AptStateWorker(lambda m: {})
+    assert isinstance(worker._wake, SignalFlag)
+    read = threading.Event()
+    monkeypatch.setattr(worker, "cycle", lambda *_args: read.set() or True)
+    worker.start()
+    try:
+        assert not read.wait(0.1)
+        worker.update({"apt": True}, True)
+        assert read.wait(10)
+    finally:
+        worker.stop()
+        worker.join(10)
+    assert not worker.is_alive()
+
+
 def test_worker_update_wakes_only_when_newly_enabled():
     worker = apt_state.AptStateWorker(lambda m: {})
     assert worker.daemon
@@ -2622,7 +2643,7 @@ def test_worker_drains_dpkg_events_sooner(monkeypatch):
 
 
 class _CountedWake:
-    """The worker's wake Event, stopping the worker at its `last` wait."""
+    """The worker's wake flag, stopping the worker at its `last` wait."""
 
     def __init__(self, worker, last):
         self.worker = worker

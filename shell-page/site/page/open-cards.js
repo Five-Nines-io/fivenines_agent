@@ -6,12 +6,13 @@ import { banner, facts, field, form, linkButton, showCard, submitButton } from '
 import { instance } from './addresses.js'
 import { command } from './command.js'
 import { showEnd } from './end-cards.js'
-import { signRequest } from './keys.js'
+import { nameOf, signRequest } from './keys.js'
 import { machineCode, makeOnceKey, pointHash, requestMessage, sessionKeys, typedCode, writeRequest } from './protocol.js'
 import { recognize, remember } from './machines.js'
 import { Session } from './session.js'
 import { showTerminal } from './terminal-screen.js'
 import { clockTime, countdown } from './time.js'
+import { unsignedPlace } from './unsigned.js'
 
 const SHOW_CODE = 'sudo /opt/fivenines/fivenines_agent shell list'
 const CONFIG = '/etc/fivenines_shell/config'
@@ -102,7 +103,7 @@ const accountsOf = async (hello, link) => {
   return [...found.values()].sort((one, other) => one.sudo - other.sudo)
 }
 
-const showSign = (t, link, { hello, machine, code, accounts, until, sign }) => {
+const showSign = (t, link, { hello, machine, code, accounts, until, prepare, sign }) => {
   const words = t.open
   const name = short(hello.name)
   let account = accounts[0]
@@ -114,24 +115,40 @@ const showSign = (t, link, { hello, machine, code, accounts, until, sign }) => {
     sudo.hidden = !account.sudo
     says.textContent = account.sudo ? words.withSudo(name) : words.ordinary
   }
-  if (choose) choose.addEventListener('change', () => { if (!choose.disabled) { account = accounts[choose.selectedIndex]; draw() } })
+  if (choose) choose.addEventListener('change', () => { if (!choose.disabled) { account = accounts[choose.selectedIndex]; draw(); write() } })
   draw()
 
-  const nothingSigned = h('div', { role: 'status', class: 'said' })
+  // Written before the touch, which then asks for the passkey itself: some browsers refuse one
+  // that is asked for after a wait. Each serves once: another try has a key and a challenge of
+  // its own.
+  let request = null
+  const write = async () => {
+    const theirs = account
+    request = null
+    const written = await prepare(theirs).catch(() => null) // the touch then says why
+    if (theirs === account) request = written
+  }
+  const unsigned = unsignedPlace(t)
   const left = h('span', { class: 'count' })
   const [before, after] = words.waits(name)
   showCard(t, {
     title: words.title,
     size: 'medium',
     body: form(async () => {
-      nothingSigned.replaceChildren()
+      unsigned.clear()
       // What is on the screen is what is being signed.
       if (choose) choose.disabled = true
-      if (await sign(account)) return new Promise(() => {}) // the terminal takes this card's place
-      if (choose) Object.assign(choose, { disabled: false, selectedIndex: accounts.indexOf(account) })
-      nothingSigned.replaceChildren(banner('info', 'info', words.nothingSigned.title, words.nothingSigned.text))
+      let signed = false
+      try {
+        await sign(account, request ?? await prepare(account), () => { signed = true })
+      } catch (error) {
+        write()
+        if (choose) Object.assign(choose, { disabled: false, selectedIndex: accounts.indexOf(account) })
+        return unsigned.say(error, signed ? words.notFinished : nameOf(error) === 'KeyNotAsked' ? words.notAllowed(name, account.user) : words.notSigned)
+      }
+      return new Promise(() => {}) // the terminal takes this card's place
     },
-    nothingSigned,
+    unsigned.element,
     h('dl', { class: 'signed' },
       h('div', {},
         h('dt', {}, words.machine),
@@ -150,6 +167,7 @@ const showSign = (t, link, { hello, machine, code, accounts, until, sign }) => {
     submitButton(words.act(name), { iconName: 'key' }),
     h('p', { class: 'note centered' }, before, left, `${after} ${words.notRight} `, cancel(t, link)))
   })
+  write()
   each(left, () => { left.textContent = countdown((until - performance.now()) / 1000) })
 }
 
@@ -190,23 +208,26 @@ export const openShell = (t, link, signal, live) => {
       // It takes a while, on purpose: it goes on while the person reads.
       const code = machine.is === 'known' ? null : machineCode(hello)
       if (signal.aborted) return
-      const sign = async (account) => {
+      const prepare = async (account) => {
         const once = await makeOnceKey()
-        const { bytes, challenge } = await writeRequest(hello, account, once.point)
+        return { once, ...await writeRequest(hello, account, once.point) }
+      }
+      // `answered`: the key did its part. The card must not say after it that it did not.
+      const sign = async (account, { once, bytes, challenge }, answered) => {
         const signed = await signRequest(challenge, account.keys, card.signal)
-        if (!signed || card.signal.aborted) return false
+        card.signal.throwIfAborted()
+        answered()
         // Whoever signs has read which machine it is for.
         await remember(hello)
         user = account.user
         session.ask(requestMessage(signed.key, signed.response, bytes), await sessionKeys(once.privateKey, hello.onceKey, challenge), hello.maxMinutes)
-        return true
       }
       const ready = async (machine) => {
         askingCode = false
         if (signal.aborted) return
         if (ended) return over()
         const shown = await code
-        if (!signal.aborted && !ended) showSign(t, link, { hello, machine, code: shown, accounts, until: at.steady + SIGN_WITHIN * 1000, sign })
+        if (!signal.aborted && !ended) showSign(t, link, { hello, machine, code: shown, accounts, until: at.steady + SIGN_WITHIN * 1000, prepare, sign })
       }
       if (machine.is === 'known' || machine.is === 'new') return ready(machine)
       askingCode = true

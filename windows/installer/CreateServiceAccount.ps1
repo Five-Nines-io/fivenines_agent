@@ -20,7 +20,7 @@
 #     password and set it on the existing account. The old
 #     password lived only in the LSA secret of the just-removed service;
 #     the new ServiceInstall about to run receives our new password via
-#     sc.exe config. Operator workflow: no SERVICEACCOUNTPASSWORD needed.
+#     Set-ServiceAccount. Operator workflow: no SERVICEACCOUNTPASSWORD needed.
 #   * If the account exists with a DIFFERENT Description (or none), it
 #     was created by something outside the MSI - Ansible, Chef, or a
 #     hand-rolled provisioning step. Require Password explicitly so we
@@ -49,7 +49,7 @@
 #     role: the local SAM on a member server, the domain on a DC.
 #   * SeServiceLogonRight is required by SCM for any non-built-in account.
 #   * A password supplied for an EXISTING account is checked against it
-#     before anything uses it: sc.exe accepts any password, so a wrong one
+#     before anything uses it: the SCM accepts any password, so a wrong one
 #     used to surface only as a service that never starts (and, on a DC,
 #     after the account had been retagged).
 #   * -PlanOnly decides and changes nothing: it prints one
@@ -81,10 +81,17 @@ param(
     # The MSI's SERVER: a Fivenines server of your own, HOST[:PORT]. Empty
     # (every install for fivenines.io, and the updater's upgrades), a host
     # keeps the server it has (Update-KeptEnv).
-    [string]$Server = ""
+    [string]$Server = "",
+    # The MSI's SECRETSFILE: a file that holds the token on its first line and
+    # the password after it, read in place of -Token and -Password.
+    [string]$SecretsFile = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($SecretsFile) {
+    $Token, $Password = [System.IO.File]::ReadAllText($SecretsFile).Split([char[]]"`n", 2)
+}
 
 # An install without TOKEN keeps the TOKEN the config directory holds; with
 # neither it fails before anything changes, as it always has.
@@ -244,9 +251,8 @@ function Get-RandomChar {
 }
 
 function New-RandomPassword {
-    # URL-safe alphabet - sc.exe is fine with [A-Za-z0-9_-], but the standard
-    # base64 '/' and '+' characters can trip up command-line parsing in tools
-    # that see the password later (e.g. log scrapers).
+    # URL-safe alphabet: the standard base64 '/' and '+' characters can trip
+    # up tools that see the password later (e.g. log scrapers).
     #
     # Every character class is drawn EXPLICITLY rather than left to chance.
     # Windows' complexity policy wants at least three of {upper, lower, digit,
@@ -580,6 +586,59 @@ function Initialize-AccountRightsType {
         }
     }
 "@
+}
+
+# Sets the account a service runs as, and its password, through the service
+# control manager's own call, compiled once per process like FiveninesLogon.
+function Set-ServiceAccount {
+    param([string]$Service, [string]$Account, [string]$Password)
+
+    if (-not ("FiveninesServiceAccount" -as [type])) {
+        Add-Type -TypeDefinition @"
+    using System;
+    using System.ComponentModel;
+    using System.Runtime.InteropServices;
+
+    public static class FiveninesServiceAccount {
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool ChangeServiceConfigW(IntPtr service, uint type, uint start, uint error, string path,
+            string group, IntPtr tag, string dependencies, string account, string password, string display);
+        [DllImport("advapi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool CloseServiceHandle(IntPtr handle);
+
+        const uint SC_MANAGER_CONNECT = 1, SERVICE_CHANGE_CONFIG = 2, SERVICE_NO_CHANGE = 0xFFFFFFFF;
+
+        static Exception Failure() {
+            int code = Marshal.GetLastWin32Error();
+            return new Win32Exception(code, new Win32Exception(code).Message + " (error " + code + ")");
+        }
+
+        public static void Set(string name, string account, string password) {
+            IntPtr manager = OpenSCManagerW(null, null, SC_MANAGER_CONNECT);
+            if (manager == IntPtr.Zero) { throw Failure(); }
+            try {
+                IntPtr service = OpenServiceW(manager, name, SERVICE_CHANGE_CONFIG);
+                if (service == IntPtr.Zero) { throw Failure(); }
+                try {
+                    if (!ChangeServiceConfigW(service, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, null,
+                            null, IntPtr.Zero, null, account, password, null)) { throw Failure(); }
+                } finally {
+                    CloseServiceHandle(service);
+                }
+            } finally {
+                CloseServiceHandle(manager);
+            }
+        }
+    }
+"@
+    }
+    [FiveninesServiceAccount]::Set($Service, $Account, $Password)
 }
 
 # The SID of the account a service's ObjectName names (.\name and
@@ -2017,17 +2076,15 @@ foreach ($d in $agentDirectories) {
 }
 
 # Switch the service from the LocalSystem placeholder (set by InstallServices)
-# to the dedicated account. sc.exe's argument syntax requires the literal
-# tokens 'obj=' and 'password=' as separate args with the equals sign attached.
-# The account is named as its SID translates back: <ComputerName>\name on a
-# member server, <DOMAIN>\name on a domain controller, whose account domain
-# is the domain rather than the DC's own name (the MSI's default
-# SERVICEACCOUNT spells the latter).
+# to the dedicated account, named as its SID translates back:
+# <ComputerName>\name on a member server, <DOMAIN>\name on a domain
+# controller, whose account domain is the domain rather than the DC's own name
+# (the MSI's default SERVICEACCOUNT spells the latter).
 $qualified = $accountSid.Translate([System.Security.Principal.NTAccount]).Value
-$scArgs = @("config", "fivenines-agent", "obj=", $qualified, "password=", $Password)
-$scOut = & sc.exe @scArgs 2>&1
-if ($LASTEXITCODE -ne 0) {
-    throw ("sc.exe config failed (exit {0}): {1}" -f $LASTEXITCODE, ($scOut -join "`n"))
+try {
+    Set-ServiceAccount -Service "fivenines-agent" -Account $qualified -Password $Password
+} catch {
+    throw ("Could not set service 'fivenines-agent' to run as '{0}': {1}" -f $qualified, $_.Exception.GetBaseException().Message)
 }
 # Read back what the SCM stored before succeeding: the service is
 # demand-start until ConfigureServiceStart, which runs only once this action
@@ -2041,7 +2098,7 @@ try {
     $storedSid = $null
 }
 if ($storedSid -ne $sid) {
-    throw ("Service 'fivenines-agent' runs as '{0}' after sc.exe config, not as '{1}' ({2})." -f $objectName, $qualified, $sid)
+    throw ("Service 'fivenines-agent' runs as '{0}' after it was set, not as '{1}' ({2})." -f $objectName, $qualified, $sid)
 }
 Write-Host ("Configured service 'fivenines-agent' to run as '{0}'." -f $qualified)
 

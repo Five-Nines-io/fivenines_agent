@@ -348,6 +348,31 @@ wait_for() {
     return 1
 }
 
+# by_hand LOG COMMAND...: a person's own update, run in $T. The automatic
+# updater may be at work at that second (the agent has just written its request
+# again): the command then says so and changes nothing. Do as it asks: wait,
+# and run it again, for 2 minutes at most. What it said is printed when it
+# fails.
+by_hand() {
+    bh_log=$1
+    shift
+    bh_end=$(($(date +%s) + 120))
+    while :; do
+        bh_rc=0
+        (cd "$T" && "$@") > "$bh_log" 2>&1 || bh_rc=$?
+        if [ "$bh_rc" -eq 0 ] || ! grep -q 'Another fivenines installer' "$bh_log"; then
+            break
+        fi
+        if [ "$(date +%s)" -ge "$bh_end" ]; then
+            break
+        fi
+        echo "    the automatic updater is at work: again in 2 seconds"
+        sleep 2
+    done
+    [ "$bh_rc" -eq 0 ] || sed 's/^/    | /' "$bh_log"
+    return "$bh_rc"
+}
+
 # ---------------------------------------------------------------------------
 run_system_steps() {
 step 1 "install 9.0.0"
@@ -592,10 +617,9 @@ step 4 "a manual update to 9.0.3, through the updater"
 sed -i 's/mon_host = .*/mon_host = 10.10.10.21 10.10.10.22/' /etc/pve/ceph.conf
 make_release 9.0.3 latest good 9.0.3
 cp "$T/scripts/fivenines_update.sh" "$T/run-update.sh"
-(cd "$T" && sh ./run-update.sh > "$T/update.log" 2>&1)
+by_hand "$T/update.log" sh ./run-update.sh
 rc=$?
 check "fivenines_update.sh succeeds" "[ $rc -eq 0 ]"
-[ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/update.log"
 check "9.0.3 is live and committed" "[ \"\$(live_version)\" = 9.0.3 ] && [ \"\$(status_of last_result)\" = installed ] && [ \"\$(status_of high_water)\" = 9.0.3 ]"
 check "the agent reports 9.0.3" "wait_for 90 '[ \"\$(reported_version)\" = 9.0.3 ]'"
 if [ "$INIT" = systemd ]; then
@@ -607,10 +631,9 @@ if [ "$INIT" = systemd ]; then
     systemctl disable --now fivenines-shell.socket
     printf '# damaged\n' > /etc/systemd/system/fivenines-shell.socket
     shell_before=$(shell_files)
-    (cd "$T" && sh ./run-update.sh > "$T/update-again.log" 2>&1)
+    by_hand "$T/update-again.log" sh ./run-update.sh
     rc=$?
     check "fivenines_update.sh over the same version repairs the unit" "[ $rc -eq 0 ] && shell_units_are_live"
-    [ "$rc" -eq 0 ] || sed 's/^/    | /' "$T/update-again.log"
     check "a shell that is off stays off" \
         "[ \"\$(systemctl is-active fivenines-shell.socket) \$(systemctl is-enabled fivenines-shell.socket)\" = 'inactive disabled' ] && [ \"\$(shell_files)\" = \"\$shell_before\" ]"
 fi
@@ -619,7 +642,7 @@ printf '9.0.1\n' > "$API/target"
 check "9.0.1, committed here before, is refused below it" \
     "wait_for 180 '[ \"\$(status_of last_version)\" = 9.0.1 ] && [ \"\$(status_of last_result)\" = refused ] && [ \"\$(status_of last_reason)\" = below_min_version ]'"
 check "9.0.3 still runs, 9.0.1 not in the failed set" "[ \"\$(live_version)\" = 9.0.3 ] && ! grep -q '^9.0.1 ' /var/lib/fivenines-updater/failed"
-sh /usr/local/libexec/fivenines/fivenines_updater.sh --update-now 9.0.1 > "$T/update-now.log" 2>&1
+by_hand "$T/update-now.log" sh /usr/local/libexec/fivenines/fivenines_updater.sh --update-now 9.0.1
 check "root's --update-now 9.0.1 is refused too" "grep -q 'refusing 9.0.1: below_min_version' '$T/update-now.log' && [ \"\$(live_version)\" = 9.0.3 ]"
 check "the agent reports the refusal to the API" "wait_for 90 'grep -q \"below_min_version\" \"$API/agent_update\"'"
 : > "$API/target"

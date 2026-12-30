@@ -105,6 +105,7 @@ class FakeMachine:
             booted=self.path("run/systemd"),
             os_release=(self.path("etc/none"), self.path("etc/os-release")),
             cgroup=self.path("sys/cgroup"),
+            pveversion=self.path("etc/pveversion"),
             selinux=self.path("sys/selinux"),
             sudoers=self.path("etc/sudoers.d"),
             crontabs=(self.path("spool/none"), self.path("spool/cron")),

@@ -296,7 +296,9 @@ def _run_hwmon(tree, readable, errors=(), sensor="temp"):
 
     p = _probe()
     with patch.object(
-        permissions.os.path, "exists", side_effect=lambda path: path == HWMON
+        permissions.os.path,
+        "exists",
+        side_effect=lambda path: path in tree or path in errors,
     ), patch.object(permissions.os, "listdir", side_effect=listdir), patch.object(
         permissions.os, "access", side_effect=access
     ), patch(
@@ -322,8 +324,9 @@ def test_hwmon_missing_root_is_false_with_reason(sensor):
     with patch.object(permissions.os.path, "exists", return_value=False), patch.object(
         permissions.os, "listdir"
     ) as listdir:
+        listdir.return_value = []
         assert p._can_access_hwmon(sensor) is False
-    listdir.assert_not_called()
+    assert not [c for c in listdir.call_args_list if c.args[0].startswith(HWMON)]
     assert p._current_reason == f"{HWMON} does not exist"
 
 
@@ -379,6 +382,47 @@ def test_hwmon_fans_only_device_makes_fans_available_not_temperatures():
     p, result, accessed, _ = _run_hwmon(tree, readable=readable, sensor="temp")
     assert result is False
     assert accessed == [(os.path.join(hwmon0, "temp1_input"), os.R_OK)]
+    assert p._current_reason == f"no readable temp*_input under {HWMON}"
+
+
+THERMAL = "/sys/class/thermal"
+
+
+def _thermal_tree(hwmon):
+    return {
+        **hwmon,
+        THERMAL: ["cooling_device0", "thermal_zone0", "thermal_zone1"],
+    }, {
+        os.path.join(THERMAL, "thermal_zone1", "temp"),
+        os.path.join(THERMAL, "thermal_zone1", "type"),
+        os.path.join(THERMAL, "cooling_device0", "temp"),
+    }
+
+
+@pytest.mark.parametrize(
+    "hwmon",
+    [{}, {HWMON: []}, {HWMON: ["hwmon0"], os.path.join(HWMON, "hwmon0"): ["name"]}],
+    ids=["no hwmon", "empty hwmon", "hwmon without a temperature"],
+)
+def test_thermal_zones_make_temperatures_available(hwmon):
+    """With no temperature in hwmon psutil reads the thermal zones, so the
+    collector has readings to send (#442). Fans have no such source."""
+    tree, readable = _thermal_tree(hwmon)
+    assert _run_hwmon(tree, readable)[1] is True
+    assert _run_hwmon(tree, readable, sensor="fan")[1] is False
+    unreadable_type = readable - {os.path.join(THERMAL, "thermal_zone1", "type")}
+    assert _run_hwmon(tree, unreadable_type)[1] is False
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["top level", "device"])
+def test_thermal_zones_are_not_read_beside_a_hwmon_temperature(nested):
+    """psutil goes to the thermal zones only when hwmon lists no temp*_* file
+    at all: an unreadable one there means no reading."""
+    hwmon0 = os.path.join(HWMON, "hwmon0")
+    holder = os.path.join(hwmon0, "device") if nested else hwmon0
+    hwmon = {HWMON: ["hwmon0"], hwmon0: ["name"], holder: ["temp1_input"]}
+    p, result, _, _ = _run_hwmon(*_thermal_tree(hwmon))
+    assert result is False
     assert p._current_reason == f"no readable temp*_input under {HWMON}"
 
 

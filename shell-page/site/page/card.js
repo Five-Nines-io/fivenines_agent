@@ -5,7 +5,8 @@ import { SOURCE } from './addresses.js'
 const buttonClass = (primary) => primary ? 'button primary' : 'button'
 
 export const linkButton = (label, href, { primary = false } = {}) => h('a', { class: buttonClass(primary), href }, label)
-export const submitButton = (label, { iconName = null } = {}) => h('button', { class: buttonClass(true), type: 'submit' }, iconName && icon(iconName, 14), label)
+// `small`: the same act, from beside what is said of it.
+export const submitButton = (label, { iconName = null, small = false } = {}) => h('button', { class: small ? 'button small' : buttonClass(true), type: 'submit' }, iconName && icon(iconName, 14), label)
 
 // Facts, each with its name.
 export const facts = (rows) => h('dl', { class: 'facts' }, rows.map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value))))

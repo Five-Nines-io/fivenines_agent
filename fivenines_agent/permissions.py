@@ -741,7 +741,8 @@ class PermissionProbe:
         /sys/class/hwmon/<device>/ and, on kernels with the intermediate
         directory (CentOS, psutil issue 971), under <device>/device/:
         temperatures always, fans only when no <device>/ lists a fan*_* file
-        at all, as psutil 7 does. The fans capability used to be probed
+        at all, as psutil 7 does. With no temp*_* file in either, psutil reads
+        the thermal zones (_can_access_thermal_zones), and so does the probe. The fans capability used to be probed
         through temperature inputs, so a host with readable fans and no
         readable temperature lost its fans collector (#237). os.access only:
         no sensor is read here.
@@ -751,6 +752,8 @@ class PermissionProbe:
 
         if not os.path.exists(hwmon_path):
             log(f"_can_access_hwmon: {hwmon_path} does not exist", "debug")
+            if sensor == "temp" and self._can_access_thermal_zones():
+                return True
             self._set_reason(f"{hwmon_path} does not exist")
             return False
 
@@ -785,11 +788,37 @@ class PermissionProbe:
                 )
                 return True
 
+        if (
+            sensor == "temp"
+            and not any(
+                n.startswith("temp") and "_" in n
+                for _, names in listed + nested
+                for n in names
+            )
+            and self._can_access_thermal_zones()
+        ):
+            return True
+
         log(
             f"_can_access_hwmon: -> UNAVAILABLE (no readable {sensor} sensor)",
             "debug",
         )
         self._set_reason(f"no readable {sensor}*_input under {hwmon_path}")
+        return False
+
+    def _can_access_thermal_zones(self):
+        """Whether a thermal zone is readable: what psutil's
+        sensors_temperatures reads, `temp` and `type` in each
+        /sys/class/thermal/thermal_zone*, on a machine whose hwmon lists no
+        temperature (many ARM boards, #442)."""
+        root = "/sys/class/thermal"
+        for zone in self._hwmon_listing(root):
+            if zone.startswith("thermal_zone") and all(
+                os.access(os.path.join(root, zone, name), os.R_OK)
+                for name in ("temp", "type")
+            ):
+                log(f"_can_access_hwmon: -> AVAILABLE ({root}/{zone})", "debug")
+                return True
         return False
 
     @staticmethod
@@ -974,7 +1003,10 @@ class PermissionProbe:
             endpoint, source = self._docker_socket_url, "configured socket_url"
         else:
             endpoint, source = os.environ.get("DOCKER_HOST"), "DOCKER_HOST"
-        if endpoint and not str(endpoint).startswith(SUPPORTED_DOCKER_SCHEMES):
+        # The scheme in any case, blanks around the value ignored, as docker-py
+        # reads both (#441).
+        scheme = str(endpoint).strip().lower()
+        if endpoint and not scheme.startswith(SUPPORTED_DOCKER_SCHEMES):
             # The value is never quoted, here or in the log: a typo can carry
             # user:password in a shape no redaction recognises
             # ("tcp:/user:secret@host"), and the reason is shipped.
@@ -1016,10 +1048,12 @@ class PermissionProbe:
             )
             return True
 
-        log(f"_can_access_docker: checking {path} (from {source})", "debug")
+        # A path holding an @ is an address written after unix://: not quoted.
+        shown = "the socket" if "@" in path else path
+        log(f"_can_access_docker: checking {shown} (from {source})", "debug")
         if not os.path.exists(path):
-            log(f"_can_access_docker: {path} does not exist", "debug")
-            self._set_reason(f"{path} does not exist (from {source})")
+            log(f"_can_access_docker: {shown} does not exist", "debug")
+            self._set_reason(f"{shown} does not exist (from {source})")
             return False
 
         readable = os.access(path, os.R_OK)
@@ -1033,7 +1067,7 @@ class PermissionProbe:
         )
         if not accessible:
             self._set_reason(
-                f"{path} not accessible (readable={readable}, writable={writable})"
+                f"{shown} not accessible (readable={readable}, writable={writable})"
             )
         return accessible
 

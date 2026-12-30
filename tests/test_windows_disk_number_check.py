@@ -4,14 +4,23 @@ host of a given speed, and on collectors that are wrong. It must be red for
 every wrong one, however slow the host, and green for a slow host alone."""
 
 import importlib.util
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import fivenines_agent.disk_health_windows as dhw
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "ci/windows-disk-number-check.py"
 IMAGE = 2
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_left_behind():
+    yield
+    dhw._reset_backoff()
 
 
 @pytest.fixture
@@ -25,17 +34,25 @@ def check():
 def _collector(check, host_ms, spoil=None, only=None):
     """disk_health_windows() on a host whose every Storage read ends host_ms
     after the process started: two disks with counters and one image. spoil
-    makes its rows wrong, in the one collection only names or in all three."""
+    makes its rows wrong, in the one collection only names or in all of them.
+    A read cut at its bound makes the next one wait, as the agent's does."""
+    check._last_confirmed.clear()
+    dhw._reset_backoff()
 
     def collect(bounds):
+        if time.monotonic() < dhw._next_read:
+            return None
         if host_ms >= bounds.process_seconds * 1000:
+            dhw._back_off(bounds.process_seconds)
             return None
         rows = []
         for number, name in enumerate(["a", "b", "image"]):
             row = dict.fromkeys(check.KEYS, "x")
             row.update(ObjectId=name, DiskNumber=number)
             row["BusType"] = 15 if name == "image" else 17
-            if host_ms >= bounds.msft_disk_skip_after_ms:
+            if host_ms < bounds.msft_disk_skip_after_ms:
+                check._last_confirmed[str(number)] = (number, name)
+            elif str(number) not in check._last_confirmed:
                 row["DiskNumber"] = None
             if name != "image" and host_ms < bounds.reliability_budget_ms:
                 row["reliability"] = {"Wear": 0}
@@ -101,13 +118,13 @@ def _warnings(capsys):
         # The counters are read in a process of their own, with its own bounds.
         (900, _no_counters, "no reliability counters on 2 of 3 disks after"),
         (900, _first_without_counters, "no reliability counters on 1 of 3 disks after"),
-        # Over the 2.5 s after which the agent leaves the numbers out.
+        # Over the 9 s after which the agent leaves the numbers out.
         (
-            3_000,
+            9_500,
             None,
             "no disk number and no reliability counters on 2 of 3 disks after",
         ),
-        # Over the 5 s after which the agent reports no disk at all.
+        # Over the 15 s after which the agent reports no disk at all.
         (20_000, None, "no disk after"),
     ],
 )
@@ -148,7 +165,9 @@ def test_a_wrong_collector_fails_at_any_speed(
 @pytest.mark.parametrize(
     "spoil, message",
     [
-        (_set(0, DiskNumber=0), "a disk is still numbered"),
+        (_no_number, "the rows differ"),
+        (_set(0, DiskNumber=None), "the rows differ"),
+        (_swap, "the rows differ"),
         (_no_counters, "the reliability counters differ"),
         (_set(2, SerialNumber=None), "the rows differ"),
         (_set(0, Extra=1), "the rows differ"),
@@ -156,12 +175,24 @@ def test_a_wrong_collector_fails_at_any_speed(
         (list.pop, "the rows differ"),
     ],
 )
-def test_a_skipped_read_costs_the_numbers_alone(
+def test_a_skipped_read_costs_nothing_after_one_that_was_made(
     check, monkeypatch, host_ms, spoil, message
 ):
     collector = _collector(check, host_ms, spoil, check.SKIPPING)
     failure = _run(check, monkeypatch, collector)
     assert failure is not None and f"MSFT_Disk skipped: {message}" in failure
+
+
+def test_a_collector_that_never_skips_the_read_fails(check, monkeypatch):
+    collector = _collector(check, 900)
+    failure = _run(
+        check,
+        monkeypatch,
+        lambda bounds: collector(
+            check.UNHURRIED if bounds == check.SKIPPING else bounds
+        ),
+    )
+    assert failure == "MSFT_Disk skipped: numbered without a read"
 
 
 @pytest.mark.parametrize(

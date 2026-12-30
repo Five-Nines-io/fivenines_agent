@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -39,6 +40,7 @@ SETUP = "fivenines_setup.ps1"
 UPDATE = "fivenines_update.ps1"
 UNINSTALL = "fivenines_uninstall.ps1"
 UPDATER = "fivenines_updater.ps1"
+UPDATE_HELPER = "windows/installer/UpdateHelper.ps1"
 WINDOWS_WORKFLOW = ".github/workflows/windows.yml"
 RELEASE_WORKFLOW = ".github/workflows/build-release.yml"
 DC_UNATTEND = "ci/windows-dc/autounattend.xml.in"
@@ -103,6 +105,8 @@ def _constant(path, name):
         ("Resolve-ServiceAccountSid", CREATE_ACCOUNT, SETUP),
         ("Resolve-ServiceAccountSid", CREATE_ACCOUNT, UPDATE),
         ("ConvertTo-MsiPasswordArgument", SETUP, UPDATE),
+        ("Get-SecretArguments", SETUP, UPDATE),
+        ("Remove-SecretsFile", SETUP, UPDATE),
         ("Get-MsiProductCode", SETUP, UPDATE),
         ("Get-MsiProperty", SETUP, UPDATE),
         ("Test-ServiceRunsAsAgentAccount", SETUP, UPDATE),
@@ -131,10 +135,14 @@ def _constant(path, name):
         ("Get-WorkDirectoryKey", SETUP, UNINSTALL),
         ("Remove-WorkDirectory", SETUP, UPDATE),
         ("Remove-WorkDirectory", SETUP, UNINSTALL),
+        ("Get-InstalledProduct", SETUP, UPDATE),
+        ("Get-InstalledProduct", SETUP, UNINSTALL),
+        ("Get-WindowsPowerShell", SETUP, UNINSTALL),
         ("Get-WinNTUser", CREATE_ACCOUNT, UNINSTALL),
         ("Initialize-AccountRightsType", CREATE_ACCOUNT, UNINSTALL),
         ("Get-WmiNamespaceSD", DELEGATE_WMI, UNINSTALL),
         ("Set-WmiNamespaceSD", DELEGATE_WMI, UNINSTALL),
+        ("Get-AgentInstallDir", UPDATER, UPDATE_HELPER),
     ],
 )
 def test_duplicated_helpers_are_identical(name, first, second):
@@ -1132,8 +1140,8 @@ def test_agent_directories_and_token_are_written_through_handles():
     # read-back.
     assert (
         grant
-        < main.index('"config", "fivenines-agent", "obj="')
-        < main.index("after sc.exe config, not as")
+        < main.index('Set-ServiceAccount -Service "fivenines-agent"')
+        < main.index("after it was set, not as")
         < token
     )
     # An install without TOKEN keeps the config directory's, and with none
@@ -1150,7 +1158,7 @@ def test_agent_directories_and_token_are_written_through_handles():
     # Kept, it is written again for the service's account like a given one
     # (an account the step created or changed could not read the old file).
     kept = main.rindex("if ($keepToken) {\n    try {")
-    assert main.index("after sc.exe config, not as") < kept < token
+    assert main.index("after it was set, not as") < kept < token
     assert (
         "Write-AgentToken -Directory $configDirectory -Sid $sid -Root $programData"
         " -Token $keptToken"
@@ -1190,28 +1198,86 @@ def test_tags_match_earlier_releases_and_the_dc_harness():
     assert _constant(stage2, "Operator") == operator
 
 
-# Value: protects=-ServiceAccountPassword on fivenines_setup.ps1 and fivenines_update.ps1: refused before the MSI is downloaded, and once accepted handed to msiexec; fails_when=the converted argument stops reaching the array msiexec gets (PowerShell reads a renamed or misspelled variable as $null, so the install silently runs without the password and fails with 1603 on a DC whose account is shared) or the check moves after the download; why_new=the E2Es run the scripts only on Windows after the MSI build, and windows.yml checks ConvertTo-MsiPasswordArgument's body, not how the scripts use it; seam=none; no_claim=that msiexec and the custom action parse the argument, which S5 proves for the setup script
-@pytest.mark.parametrize("path", [SETUP, UPDATE])
-def test_bootstrap_checks_the_password_first_and_hands_it_to_msiexec(path):
-    code = _code(path)
-    convert = re.search(
-        r"\$(\w+) = ConvertTo-MsiPasswordArgument \$ServiceAccountPassword\b", code
-    )
-    assert convert, f"{path} does not convert -ServiceAccountPassword"
-    assert convert.start() < code.index(
-        "Save-ReleaseFile -Uri $MsiUrl"
-    ), f"{path} downloads the MSI before checking -ServiceAccountPassword"
-    msiexec = re.search(r"Invoke-Msiexec -Arguments \$(\w+)", code)
-    assert msiexec, f"{path} does not run msiexec"
-    before_msiexec = code[: msiexec.start()]
-    built = list(re.finditer(r"\$%s = @\(" % msiexec.group(1), before_msiexec))
-    assert built, f"{path} never builds the msiexec arguments"
-    appended = r"\$%s \+= \$%s\b" % (msiexec.group(1), convert.group(1))
-    built_end = built[-1].end()
-    after_built = before_msiexec[built_end:]
+# Value: protects=the token and -ServiceAccountPassword on their way to msiexec: the password refused before the MSI is downloaded, both handed over in a file that goes once msiexec has ended, and an MSI that does not read one still given its properties; fails_when=the check moves after the download, one of the two stops reaching the call, or a run that fails leaves the file; why_new=the E2Es run the scripts only on Windows after the MSI build, and ci/windows-secrets-file.ps1 plays the function, not how the scripts use it; seam=none; no_claim=that the custom action reads the file, which the smoke-msi jobs play
+@pytest.mark.parametrize("path, token", [(SETUP, "$Token"), (UPDATE, "$token")])
+def test_bootstrap_checks_the_password_first_and_hands_both_over_in_a_file(path, token):
+    code = _main(path)
+    checked = code.index("ConvertTo-MsiPasswordArgument $ServiceAccountPassword | ")
+    assert checked < code.index("Save-ReleaseFile -Uri $MsiUrl")
     assert re.search(
-        appended, after_built
-    ), f"{path} does not pass the converted password to msiexec"
+        r"\$msiArgs = @\([^)]*\)(?s:.*)\n"
+        r'    \$secretsFile = Join-Path \$WorkDir "secrets"\n'
+        r"    try \{\n"
+        r"        \$msiArgs \+= Get-SecretArguments -MsiPath \$MsiPath -Path"
+        r" \$secretsFile -Token %s -Password \$ServiceAccountPassword\n"
+        r"        \$exitCode = Invoke-Msiexec -Arguments \$msiArgs\n"
+        r"    \} finally \{\n"
+        r"        Remove-SecretsFile \$secretsFile\n    \}\n" % re.escape(token),
+        code,
+    )
+    # A file another program holds open is tried again, then said.
+    remover = _function(path, "Remove-SecretsFile")
+    assert "$attempt -le 10" in remover and "Start-Sleep -Milliseconds 500" in remover
+    # Neither the look nor the warning ends the script: a failed msiexec's
+    # cure comes after.
+    assert re.search(
+        r"        try \{\n            Remove-Item [^\n]+\n"
+        r"            if \(-not \(Test-Path [^\n]+\)\) \{ return \}\n"
+        r"        \} catch \{\n            continue\n        \}\n    \}\n"
+        r"    Write-Warning -WarningAction Continue \(",
+        remover,
+    )
+    # Nothing else in the script puts either of them on a command line.
+    for value in ("TOKEN=", "SERVICEACCOUNTPASSWORD="):
+        assert value not in code
+    helper = _function(path, "Get-SecretArguments")
+    properties = helper.split('-cne "SECRETSFILE") {\n')[1].split("return")[0]
+    assert 'if ($Token) { "TOKEN=$Token" }' in properties
+    assert "ConvertTo-MsiPasswordArgument $Password" in properties
+    assert helper.count("TOKEN=") == 1
+
+
+# Value: protects=the token an agent received from its server while the update ran; fails_when=the update hands an MSI that keeps the installed TOKEN the one it read before it downloaded that MSI; why_new=the update gave its own in every case; seam=none; no_claim=that the MSI keeps TOKEN, which smoke-msi-upgrade reads after an update
+def test_update_leaves_the_token_to_an_msi_that_keeps_it():
+    code = _main(UPDATE)
+    given_none = code.index(
+        "    if ($plainToken -and (Get-MsiProperty -MsiPath $MsiPath -Name "
+        '"UNATTENDEDUPGRADE") -ceq "1") { $token = "" }\n'
+    )
+    # A file the MSI would read otherwise (a byte order mark): it is given the
+    # token as this script read it.
+    plain = re.search(r"\n\$plainToken = \$token -cmatch '([^']+)\\z'\n", code)
+    for text in ("abc-123", "abc-123\n", "abc-123\r\n"):
+        assert re.fullmatch(plain.group(1), text), text
+    for text in ("\ufeffabc-123", "abc-123\u00a0", " abc-123", "abc-123\n\n", ""):
+        assert not re.fullmatch(plain.group(1), text), text
+    assert plain.end() <= code.index("$token = $token.TrimStart([char]0xFEFF).Trim()\n")
+    assert "TrimStart" not in _function(UPDATE, "Read-AgentTokenFile")
+    assert "ASCII.GetString(data)" in _read(CREATE_ACCOUNT)
+    # Read and checked first all the same.
+    assert code.index("if (-not (Test-AgentToken $token)) {") < given_none
+    assert given_none < code.index("$msiArgs += Get-SecretArguments ")
+    assert '<Property Id="UNATTENDEDUPGRADE" Value="1" />' in _read(PRODUCT_WXS)
+    assert "UNATTENDEDUPGRADE" not in _read(SETUP)
+
+
+# Value: protects=the account's password and the token from the command lines of what the MSI runs; fails_when=the MSI stops saying it reads the file or stops passing it on, its launch condition refuses a first install given one, the account step reads it after it decides what it was given, or sc.exe sets the service's account again; why_new=the file is new; seam=none; no_claim=that the SCM takes them, which every Windows install plays
+def test_the_account_step_takes_the_token_and_the_password_from_a_file():
+    wxs = _read(PRODUCT_WXS)
+    assert '<Property Id="SECRETSFILE" Secure="yes" />' in wxs
+    assert '<Property Id="SECRETSPROPERTY" Value="SECRETSFILE" />' in wxs
+    assert "OR SECRETSFILE OR" in wxs
+    action = _set_property(wxs, "CreateServiceAccount")
+    assert "-SecretsFile &quot;[SECRETSFILE]&quot;" in action
+    main = _main(CREATE_ACCOUNT)
+    read = main.index("$Token, $Password = [System.IO.File]::ReadAllText($SecretsFile)")
+    assert read < main.index("$keepToken = ") < main.index("-Password $Password")
+    code = _code(CREATE_ACCOUNT)
+    assert "sc.exe" not in code
+    assert (
+        'Set-ServiceAccount -Service "fivenines-agent" -Account $qualified'
+        " -Password $Password"
+    ) in main
 
 
 # Value: protects=-ServiceAccountPassword with a relative -MsiPath on the version already installed; fails_when=the bootstrap stops resolving -MsiPath, or resolves it after the download (the ProductCode read goes through COM, which resolves a relative path against the process's working directory, usually System32, instead of PowerShell's location: it found no MSI, msiexec ran a maintenance pass and the script reported success without applying the password); why_new=the smoke-msi E2E runs it from another location, but only on Windows after the MSI build; seam=none; no_claim=that the resolved path is the one Invoke-WebRequest writes, which the E2E proves
@@ -1271,7 +1337,8 @@ def test_bootstrap_downloads_into_a_private_directory(path):
     )
     after = code.rsplit(prune, 1)[1].strip().splitlines()
     assert all(
-        line.startswith("Write-Host ") or line == "if ($restartPending) { exit 3010 }"
+        line.startswith("Write-Host ")
+        or line in ("if ($restartPending) { exit 3010 }", "}")
         for line in after
         if line.strip()
     ), after
@@ -1334,6 +1401,72 @@ def test_bootstrap_downloads_into_a_private_directory(path):
     )
 
 
+# Value: protects=an install, an update or an uninstall started from a 32-bit PowerShell; fails_when=a script looks for the installed product, or keeps the choice of the automatic updates, in the registry of the PowerShell that runs it, where a 32-bit one is shown neither; why_new=the lookup is new; seam=none; no_claim=what a 32-bit PowerShell does, which windows.yml's installs, update and uninstall play
+@pytest.mark.parametrize("path", [SETUP, UPDATE, UNINSTALL])
+def test_bootstraps_read_the_64_bit_registry(path):
+    lookup = _function(path, "Get-InstalledProduct")
+    assert "[Microsoft.Win32.RegistryView]::Registry64" in lookup
+    code = _code(path)
+    assert code.count("CurrentVersion\\Uninstall") == 1
+    names = set(re.findall(r'"HKLM:\\SOFTWARE\\([^"]+)"', code))
+    names.discard("Five-Nines.io\\fivenines-bootstrap")
+    if path != UNINSTALL:
+        assert not names
+        return
+    # The uninstall reads the agent's own keys, and the records of a 32-bit
+    # setup: it runs in the 64-bit PowerShell, started before anything else.
+    assert names == {
+        "Five-Nines.io\\fivenines-agent",
+        "WOW6432Node\\Five-Nines.io\\fivenines-bootstrap",
+    }
+    # An entry it could not read may be the agent's: never "not installed"
+    # beside its service.
+    assert "catch { $script:productUnread = $true; continue }" in lookup
+    refusal = code.index(
+        "if (-not $installed -and $script:productUnread -and (Get-Service "
+    )
+    assert refusal < code.index("Nothing to uninstall.")
+    start = code[: code.index("$WorkDir = New-PrivateWorkDirectory")]
+    assert re.search(
+        r"(?s)\nif \([^\n]*\[Environment\]::Is64BitOperatingSystem -and "
+        r"-not \[Environment\]::Is64BitProcess\)+ \{\n.*"
+        r'if \(\$KeepAccount\) \{ \$arguments \+= "-KeepAccount" \}\n'
+        r'    if \(\$LogFile\) \{ \$arguments \+= "-LogFile", \$LogFile \}\n.*'
+        r"    \$global:LASTEXITCODE = 1\n    & \$powershell [^\n]*"
+        r"-File \$PSCommandPath @arguments\n    exit \$LASTEXITCODE\n\}\n",
+        start,
+    )
+
+
+# Value: protects=the removal of the account's read access to WMI by an uninstall started from PowerShell 7; fails_when=the uninstall goes on in a PowerShell that has no Get-WmiObject; why_new=the script never said which one it needs; seam=none; no_claim=that the access is gone, which windows.yml reads after such an uninstall
+def test_the_uninstall_leaves_powershell_7_for_windows_powershell():
+    code = _code(UNINSTALL)
+    assert "Get-WmiObject" in code
+    start = code[: code.index("$WorkDir = New-PrivateWorkDirectory")]
+    assert re.search(
+        r'\nif \(\$PSVersionTable\.PSEdition -eq "Core" -or [^\n]+\) \{\n'
+        r"    \$powershell = Get-WindowsPowerShell\n",
+        start,
+    )
+
+
+# Value: protects=what an administrator is told that an uninstall leaves: the configuration directory, with the agent's token and the machine's identity, and how to remove it; fails_when=a document says again that it goes, or stops giving the command, or the script or the package begins to remove it; why_new=the documents said it went; seam=none; no_claim=what Windows Installer leaves, which smoke-msi's reinstall over a kept TOKEN plays
+def test_the_documents_say_that_an_uninstall_keeps_the_configuration():
+    # The same from cmd, Windows PowerShell and PowerShell 7: no quotes inside
+    # to lose, and cd takes a folder whose name holds a blank.
+    command = 'cmd /c "cd /d %ProgramData% && rmdir /s /q fivenines_agent"'
+    removal = _read("README.md").split("### Windows Removal\n")[1].split("\n## ")[0]
+    assert command in removal and "`TOKEN`" in removal and "`MACHINE_ID`" in removal
+    assert command in _read(UNINSTALL)
+    package = _read("windows/installer/README.md").split("\n## Uninstall\n")[1]
+    assert command in package.split("\n## ")[0]
+    for path in ("README.md", "windows/installer/README.md", UNINSTALL, PRODUCT_WXS):
+        text = " ".join(_read(path).replace("\n#", "\n").split())
+        assert "config + log" not in text, path
+        assert not re.search("(?i)removes [^.]*config dir, and", text), path
+    assert "<RemoveFile" not in _read(PRODUCT_WXS)
+
+
 # Value: protects=the uninstall log; fails_when=fivenines_uninstall.ps1's -LogFile default goes back to a bare $env:TEMP name (C:\\Windows\\Temp under an RMM tool running as SYSTEM) or a successful uninstall stops removing its work directory; why_new=the Windows runs pass an explicit -LogFile; seam=none; no_claim=that the ACL is private, which windows.yml's work directory steps check
 def test_uninstall_logs_into_a_private_directory():
     code = _code(UNINSTALL)
@@ -1367,10 +1500,26 @@ def test_uninstall_logs_into_a_private_directory():
     ], rest[:3]
     after = code.rsplit("Remove-AllWorkDirectories", 1)[1].strip().splitlines()
     assert all(
-        line.startswith("Write-Host ") or line == "if ($restartPending) { exit 3010 }"
+        line.startswith("Write-Host ")
+        or line in ("if ($restartPending) { exit 3010 }", "}")
         for line in after
         if line.strip()
     ), after
+
+
+# Value: protects=a script whose file is cut short running nothing: PowerShell reads a block whole before it runs any of it, and the last line closes the one that holds the script; fails_when=a statement goes before the block or after it, or the block reads its own $PSBoundParameters (always empty: -Server and -MsiUrl would read as not given); why_new=the block is new; seam=none; no_claim=that PowerShell refuses each cut, which ci/test-windows-updater.ps1 checks under 5.1
+@pytest.mark.parametrize("path", [SETUP, UPDATE, UNINSTALL])
+def test_the_scripts_are_one_block(path):
+    code = "\n".join(line for line in _code(path).splitlines() if line.strip())
+    before, block = code.split("\n. {\n")
+    given = "\n$givenParameters = $PSBoundParameters"
+    before = before[: -len(given)] if before.endswith(given) else before
+    assert re.fullmatch(r"(?s)\[CmdletBinding\(\)\]\nparam\(\n    .*\n\)", before)
+    assert "\n)" not in before[:-2]
+    assert block.startswith('$ErrorActionPreference = "Stop"\n')
+    assert block.endswith("\nif ($restartPending) { exit 3010 }\n}")
+    assert "$PSBoundParameters" not in block
+    assert ("$givenParameters" in block) == code.count(given)
 
 
 # Value: protects=every install, update and uninstall the bootstraps run; fails_when=an msiexec call bypasses Invoke-Msiexec (no retry of the Windows Installer service's 1601/1618, an automatic restart under /qn) or a UI switch comes back at a call site, or the wrapper uses one that shows modal boxes (/qb, /qr, /qf), which hang an RMM or scheduled-task run forever; why_new=windows.yml tests Invoke-Msiexec's body, not that the scripts call it; seam=none; no_claim=that the retry and the window choice work, which windows.yml's "Verify msiexec retries" step runs
@@ -1545,6 +1694,7 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
     outside = _code_without(path, "Invoke-Msiexec")
     site = re.search(
         r"\$exitCode = Invoke-Msiexec -Arguments [^\n]+\n"
+        r"(\s*\} finally \{\n\s*Remove-SecretsFile \$secretsFile\n\s*\}\n)?"
         r"\s*if \(\$exitCode -eq 3010\) \{\n\s*\$restartPending = \$true\n"
         r"\s*Write-Warning [^\n]+\n"
         r"\s*\} elseif \(\$exitCode -ne 0\) \{\n"
@@ -1561,7 +1711,7 @@ def test_bootstraps_report_3010_as_a_warning_not_a_failure(path):
     ), f"{path}: 3010 is not a warning, or a failure does not exit with its code"
     # Under "Stop" a bare Write-Error ends the script with 1; the 3010 is
     # the script's own exit code once its work is done.
-    assert outside.rstrip().endswith("if ($restartPending) { exit 3010 }")
+    assert outside.rstrip().endswith("\nif ($restartPending) { exit 3010 }\n}")
 
 
 # Value: protects=an install or an update that says all is well only once one agent process has lived a while; fails_when=the call goes, comes before the service was started, is asked before the service's own answer, stops ending the script with 1, or a WMI that cannot answer ends it; why_new=windows.yml tests the function on scripted processes, and its installs an agent that runs; seam=none; no_claim=that an agent that lives 10 seconds stays afterwards
@@ -1572,7 +1722,9 @@ def test_bootstraps_end_well_only_on_an_agent_that_stays(path):
     asked = re.search(
         r"try \{\n    \$runFault = Get-AgentRunFault\n\} catch \{\n"
         r"    Write-Warning [^\n]+\n\}\n"
-        r"if \(\$runFault\) \{\n    Write-Warning [^\n]+\n    exit 1\n\}\n",
+        r"if \(\$runFault\) \{\n    Write-Warning [^\n]+\n"
+        r"    if \(\$restartPending\) \{\n(?:        [^\n]+\n)+        exit 3010\n    \}\n"
+        r"    exit 1\n\}\n",
         outside,
     )
     assert asked, path
@@ -1653,7 +1805,7 @@ def test_service_is_automatic_only_after_the_account_switch():
         "CreateServiceAccount" in chain
     ), "ConfigureServiceStart runs before the account switch"
     code = _code(CREATE_ACCOUNT)
-    switch = code.index('"config", "fivenines-agent", "obj="')
+    switch = code.index('Set-ServiceAccount -Service "fivenines-agent"')
     readback = code.index(r"Services\fivenines-agent", switch)
     assert code.index("throw", readback) < code.index("Configured service", readback)
 
@@ -1764,7 +1916,7 @@ def test_msi_replaces_a_newer_release():
     for path in (SETUP, UPDATE):
         text = _read(path)
         assert re.search(
-            r'if \(\$env:FIVENINES_ALLOW_DOWNGRADE -eq "1"\) \{\s*\$msiArgs \+= "ALLOWDOWNGRADE=1"\s*\}\s*(if \(\$NoAutoUpdate\) \{\s*\$msiArgs \+= "AUTOUPDATE=0"\s*\}\s*)?\$exitCode = Invoke-Msiexec -Arguments \$msiArgs',
+            r'if \(\$env:FIVENINES_ALLOW_DOWNGRADE -eq "1"\) \{\s*\$msiArgs \+= "ALLOWDOWNGRADE=1"\s*\}\s*(if \(\$NoAutoUpdate\) \{\s*\$msiArgs \+= "AUTOUPDATE=0"\s*\}\s*)?\$secretsFile = [^\n]+\s*try \{\s*\$msiArgs \+= [^\n]+\s*\$exitCode = Invoke-Msiexec -Arguments \$msiArgs',
             text,
         ), path
         assert (
@@ -2063,13 +2215,13 @@ def test_bootstrap_downloads_without_the_progress_display(path):
     )
 
 
-# Value: protects=msiexec's command line, where TOKEN=<value> is one argument only while the value is one word without a quote; fails_when=a bootstrap passes -Token or the TOKEN file to msiexec unchecked, or with another alphabet than the agent's; why_new=the agent-side check covers only what the agent writes; seam=none; no_claim=that the server's tokens fit, which the server's generators (UUID, hex) do
+# Value: protects=the TOKEN file, and the command line of an MSI given TOKEN=<value>, one argument only while the value is one word without a quote; fails_when=a bootstrap passes -Token or the TOKEN file to msiexec unchecked, or with another alphabet than the agent's; why_new=the agent-side check covers only what the agent writes; seam=none; no_claim=that the server's tokens fit, which the server's generators (UUID, hex) do
 @pytest.mark.parametrize("path, variable", [(SETUP, "Token"), (UPDATE, "token")])
 def test_bootstrap_validates_the_token_before_msiexec(path, variable):
     code = _main(path)
     check = code.index("if (-not (Test-AgentToken $%s)) {" % variable)
     assert check < code.index("Save-ReleaseFile -Uri $MsiUrl")
-    assert check < code.index('"TOKEN=$%s"' % variable)
+    assert check < code.index("Get-SecretArguments")
     download = code.index("Save-ReleaseFile -Uri $MsiUrl")
     assert "exit 1" in code[:download].split("Test-AgentToken", 1)[1]
     pattern = re.search(
@@ -2198,7 +2350,7 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
         "if (@(Get-Products).Count -gt 0) "
         '{ Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait | Out-Null }'
     ]
-    assert checked == 10
+    assert checked == 9
 
 
 def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
@@ -2574,6 +2726,66 @@ def test_each_immediate_action_gets_its_own_command():
     assert stop["Condition"] == "WIX_UPGRADE_DETECTED"
     assert "[CheckInstallFolderScript]" in check["Value"]
     assert "sc.exe stop 'fivenines-agent'" in stop["Value"]
+
+
+def _files_by_directory():
+    """{directory Id: {file Id: name}} of Product.wxs's File elements."""
+    wix = "{http://wixtoolset.org/schemas/v4/wxs}"
+    found = {}
+    for group in ElementTree.fromstring(_read(PRODUCT_WXS)).iter(
+        wix + "ComponentGroup"
+    ):
+        for component in group.findall(wix + "Component"):
+            # Windows Installer knows a file by its component: WiX makes the
+            # GUID from the folder's and the file's names.
+            assert set(component.attrib) == {"Id"}, component.attrib
+            for file in component.findall(wix + "File"):
+                names = found.setdefault(group.get("Directory"), {})
+                names[file.get("Id")] = file.get("Name")
+    return found
+
+
+# Value: protects=the installer's own steps run from %ProgramFiles%\fivenines-agent, wherever INSTALLFOLDER puts the agent; fails_when=an action, one added later included, runs a file of another folder or runs one any other way than WixQuietExec, a script or MIN_VERSION moves to the agent's folder, ScriptsFolder can be set by a property, or a component is given a GUID of its own, which would leave an upgrade without its file; why_new=the smoke-msi-folder job shows it only after a push and a build; seam=none; no_claim=what Windows Installer does with two names of one folder, which that job's upgrades and removals show
+def test_the_installer_runs_its_scripts_from_the_default_folder():
+    files = _files_by_directory()
+    assert sorted(files) == ["INSTALLFOLDER", "ScriptsFolder"]
+    assert files["ScriptsFolder"] == {
+        "CreateServiceAccountPs1": "CreateServiceAccount.ps1",
+        "DelegateWmiPs1": "DelegateWmiStorageNamespace.ps1",
+        "MinVersion": "MIN_VERSION",
+        "UpdateHelperPs1": "UpdateHelper.ps1",
+        "UpdaterPs1": "fivenines_updater.ps1",
+    }
+    wxs = _xml_without_comments(PRODUCT_WXS)
+    assert wxs.count('<Directory Id="ScriptsFolder" Name="fivenines-agent" />') == 1
+    # The folder and its components' group, no property.
+    assert wxs.count("ScriptsFolder") == 2
+    assert '<ComponentGroupRef Id="ScriptComponents" />' in wxs
+    actions = re.findall(r"<CustomAction\s([^>]*)/>", wxs)
+    assert len(actions) == wxs.count("<CustomAction") >= 14
+    for action in actions:
+        attributes = dict(re.findall(r'(\w+)="([^"]*)"', action))
+        assert set(attributes) <= {
+            "Id",
+            "DllEntry",
+            "Execute",
+            "Impersonate",
+            "Return",
+            "HideTarget",
+            "BinaryRef",
+        }, attributes
+        assert attributes["DllEntry"] == "WixQuietExec", attributes
+        assert attributes["BinaryRef"] == "Wix4UtilCA_X64", attributes
+    values = re.findall(r'\sValue="([^"]*)"', wxs)
+    run = [name for value in values for name in re.findall(r"\[[#!$]([^\]]*)\]", value)]
+    assert len(run) == 8, run
+    assert set(run) == set(files["ScriptsFolder"]) - {"MinVersion"}
+    # The agent's folder is named as data alone, after what the action runs.
+    named = [value for value in values if "INSTALLFOLDER]" in value.upper()]
+    assert len(named) == 2
+    for value in named:
+        assert value.count("INSTALLFOLDER]") == 1
+        assert value.endswith("Script] #|[INSTALLFOLDER]|&quot;"), value
 
 
 # Value: protects=an install into the default folder, which keeps the permissions Windows gives it; fails_when=DefaultInstallFolder names another folder than the Directory element's, is set before the folders are known, or either script stops leaving the default folder alone under another spelling; why_new=the smoke-msi-folder job compares the default folder's permissions with v1.24.11's only after a build; seam=none; no_claim=the permissions themselves

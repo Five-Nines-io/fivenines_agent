@@ -14,14 +14,16 @@ version, its agent_update block and, for /apt_state, its status and
 manager, and the status of its `helper` section and whether it carries a
 `pending` section (WIN.3), and its uptime_checks results as they came: the
 config asks for a ping of each loopback address and a connection to this
-server and to a closed port (#494). Nothing else of the payload is kept.
+server and to a closed port (#494). Of the updates' history it keeps the
+entries and whether more wait, and answers that they are stored. Nothing else
+of the payload is kept.
 
 STATE_DIR/control.json, when present, is read at each request (the
 updater E2E writes it): {"agent_update": {...}} is added to the config, and
 a metrics payload of the agent version "refuse_version" names is answered
 HTTP 500 (an answer failure, which the updater holds against a release),
 and the keys of {"config": {...}} are added to the config (the helper E2E's
-windows_update_pending).
+windows_update_pending, the updates' history).
 
 Usage: windows_mock_api.py PORT STATE_DIR SWAPPED_VALUE
 """
@@ -115,6 +117,10 @@ class Handler(BaseHTTPRequestHandler):
                         record["helper_status"] = helper.get("status")
                         record["helper_reason"] = helper.get("reason")
                     record["pending"] = isinstance(parsed.get("pending"), dict)
+                    if "history_events" in parsed:
+                        record["asked_history"] = True
+                        record["history"] = parsed["history_events"]
+                        record["history_cut"] = parsed["truncated"]["history_events"]
         except (ValueError, OSError) as e:
             record["error"] = str(e)
         with LOCK:
@@ -138,6 +144,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         answer = {"config": config}
+        if record.get("asked_history"):
+            answer.update(status="ok", history_events="stored")
         if token != SWAPPED_VALUE:
             answer["token"] = SWAPPED_VALUE
         payload = json.dumps(answer).encode("utf-8")

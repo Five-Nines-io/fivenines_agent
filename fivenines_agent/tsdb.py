@@ -39,8 +39,6 @@ key as no-data) -- we never fabricate a ``0``.
 import json
 import math
 
-import requests
-
 from fivenines_agent.debug import debug, log
 from fivenines_agent.exposition import iter_samples
 from fivenines_agent.http_body import iter_capped_body, read_capped_body
@@ -152,6 +150,8 @@ def tsdb_metrics(
         "error_message": ...}`` on any connection-level failure. Never ``None``:
         unreachable is the signal and must ride the payload.
     """
+    import requests
+
     # Request setup and the /metrics probe share one try: a connection-level
     # failure here (and ONLY here) is what "unreachable" means. The setup lives
     # inside it too so that even a pathological config -- a non-string url from a
@@ -238,6 +238,8 @@ def _classify_error(exc):
     error) folds into ``connection_refused`` -- the enum has no finer bucket and
     the server maps it to "unreachable" regardless.
     """
+    import requests
+
     if isinstance(exc, requests.exceptions.SSLError):
         return "tls_error"
     if isinstance(exc, requests.exceptions.Timeout):

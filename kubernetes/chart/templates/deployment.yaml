@@ -110,13 +110,23 @@ spec:
       volumes:
         # The pod does not start without the key and the address that it may go to,
         # even once enrolled. One source: Kubernetes reads both at once. The rest of
-        # a Secret of yours is not the agent's to read.
+        # a Secret of yours is not the agent's to read, but for the authority of your
+        # own server, if you put it there: the pod does not wait for that one, and
+        # reads the address with it, since it is that server's alone.
         - name: key
-          secret:
-            secretName: {{ include "fivenines.keySecret" . | quote }}
-            items:
-              - {key: key, path: key}
-              - {key: api-url, path: api-url}
+          projected:
+            sources:
+              - secret:
+                  name: {{ include "fivenines.keySecret" . | quote }}
+                  items:
+                    - {key: key, path: key}
+                    - {key: api-url, path: api-url}
+              - secret:
+                  name: {{ include "fivenines.keySecret" . | quote }}
+                  optional: true
+                  items:
+                    - {key: ca.crt, path: authority/ca.crt}
+                    - {key: api-url, path: authority/api-url}
         - name: secret
           secret:
             secretName: fivenines-agent

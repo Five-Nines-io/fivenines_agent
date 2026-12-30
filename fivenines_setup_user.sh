@@ -167,7 +167,9 @@ download_file() {
     if [ "$DOWNLOADER" = "wget" ]; then
         wget -q -T 10 "$url" -O "$output"
     else
-        curl -sL --connect-timeout 10 "$url" -o "$output"
+        # -f: an error page (404, 503) is a failure, never the file, so the other
+        # mirror is asked. A transfer that stalls for 30 seconds ends too.
+        curl -fsSL --connect-timeout 10 --speed-limit 1 --speed-time 30 "$url" -o "$output"
     fi
 }
 
@@ -1587,7 +1589,7 @@ EOF
 )
 
     cat > "$INSTALL_DIR/stop.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Stop the Fivenines agent: every process running this installation's agent.
 $control_find
 rm -f $control_dir/agent.pid
@@ -1601,7 +1603,7 @@ EOF
     print_success "Created stop.sh"
 
     cat > "$INSTALL_DIR/status.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Check Fivenines agent status
 $control_find
 if [ -n "\$PIDS" ]; then
@@ -1618,7 +1620,7 @@ EOF
     print_success "Created status.sh"
 
     cat > "$INSTALL_DIR/logs.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # View Fivenines agent logs
 tail -f $control_log
 EOF
@@ -1626,7 +1628,7 @@ EOF
     print_success "Created logs.sh"
 
     cat > "$INSTALL_DIR/refresh.sh" << EOF
-#!/bin/bash
+#!/bin/sh
 # Refresh agent capabilities (after permission changes)
 $control_find
 if [ -n "\$PIDS" ] && kill -HUP \$PIDS 2>/dev/null; then
@@ -1761,25 +1763,27 @@ is_installation_exe() {
 # lock's path (exit 0), or its holder's PID and the path (exit 1). Identical
 # in the updater and the user installers (ci/build-scripts.sh).
 user_lock_script() {
-    cat << 'USER_LOCK_EOF'
-lock_path="$1/updater.lock"
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path="$1/updater.lock"
 lock_start() {
-    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    lock_stat=$(sed "s/.*) //" "/proc/${1}/stat" 2> /dev/null) || return 0
     # A zombie (a holder killed, not reaped yet) holds nothing.
     case "$lock_stat" in
         Z*) return 0 ;;
     esac
-    printf '%s\n' "$lock_stat" | cut -d' ' -f20
+    printf "%s\n" "$lock_stat" | cut -d" " -f20
 }
 lock_me="$2:$(lock_start "$2")"
 case "$lock_me" in
     *:)
-        printf 'unknown %s\n' "$lock_path"
+        printf "unknown %s\n" "$lock_path"
         exit 1
         ;;
 esac
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -1815,15 +1819,14 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
             ;;
     esac
     lock_pid=${lock_holder%%:*}
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-USER_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 # User mode: stop the installation's agent, stop.sh first, and wait (60
@@ -1893,7 +1896,7 @@ write_start_script() {
     wss_tmp="$INSTALL_DIR/start.sh.fivenines-new"
     rm -f "$wss_tmp"
     cat > "$wss_tmp" << WSS_EOF
-#!/bin/bash
+#!/bin/sh
 # Start the Fivenines agent: the release $INSTALL_DIR/current points at.
 export CONFIG_DIR="$CONFIG_DIR"
 cd "$INSTALL_DIR"
@@ -2307,15 +2310,17 @@ as_root() {
 # the lock's path (exit 0), or its holder and path (exit 1). Identical in the
 # three scripts (ci/build-scripts.sh).
 setup_lock_script() {
-    cat << 'SETUP_LOCK_EOF'
-lock_path=/etc/fivenines_setup.lock
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path=/etc/fivenines_setup.lock
 if [ -d /run ]; then
     lock_path=/run/fivenines_setup.lock
 fi
 # A directory there would take the link inside it (ln -s DIR), and every run
 # would believe it held the lock.
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -2341,7 +2346,7 @@ while ! ln -s "$1" "$lock_path" 2> /dev/null; do
             fi
             ;;
     esac
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 # Made by this run, not inside a directory that appeared meanwhile.
@@ -2349,11 +2354,10 @@ if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
     if [ -L "$lock_path/$1" ]; then
         rm -f "$lock_path/$1"
     fi
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-SETUP_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 # One run at a time with fivenines_setup.sh and fivenines_update.sh

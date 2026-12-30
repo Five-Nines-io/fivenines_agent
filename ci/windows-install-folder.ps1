@@ -2,8 +2,10 @@
 # smoke-msi-folder job): a folder named in INSTALLFOLDER is writable by
 # administrators only before anything is written in it, a folder that cannot
 # be the agent's alone is refused with nothing changed, and the default
-# folder is left as it was. Installs, upgrades and removes the real packages
-# with msiexec, one -Part per runner: the parts share nothing.
+# folder is left as it was. The installer's own scripts are in the default
+# folder wherever the agent is, and run from there. Installs, upgrades and
+# removes the real packages with msiexec, one -Part per runner: the parts
+# share nothing.
 #
 # -Package: this build. -Next: the same build, one version higher.
 # -Old: the MSI of v1.24.11, a released one.
@@ -24,6 +26,7 @@ $Expected = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
 $File = "O:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)"
 $Subfolder = "O:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1200a9;;;BU)"
 $Default = Join-Path $env:ProgramFiles "fivenines-agent"
+$Scripts = "CreateServiceAccount.ps1", "DelegateWmiStorageNamespace.ps1", "fivenines_updater.ps1", "MIN_VERSION", "UpdateHelper.ps1"
 $Service = "HKLM:\SYSTEM\CurrentControlSet\Services\fivenines-agent"
 $Refusal = "Nothing was changed."
 $Ready = "is writable by administrators only."
@@ -74,10 +77,16 @@ function Remove-Package([string]$msi) {
     Assert "the removal succeeds" ($code -eq 0) "(exit $code)"
     Assert "the removal leaves no task" (-not (Get-Tasks))
     Assert "the removal leaves no service" (-not (Test-Path -LiteralPath $Service))
+    if ($msi -ne $Old) { Assert "the removal leaves no default folder" (-not (Test-Path -LiteralPath $Default)) }
 }
 
 function Get-Tasks {
     return (@(Get-ScheduledTask -TaskPath "\Fivenines\" -ErrorAction SilentlyContinue | ForEach-Object { $_.TaskName } | Sort-Object) -join ",")
+}
+
+# Which of the installer's scripts a folder holds.
+function Get-Scripts([string]$folder) {
+    return (@($Scripts | Where-Object { Test-Path -LiteralPath (Join-Path $folder $_) -PathType Leaf }) -join ",")
 }
 
 function Get-ServiceFolder {
@@ -89,6 +98,15 @@ function Get-ServiceFolder {
 # The running agent: its processes, which a stop and a start would change.
 function Get-AgentProcesses {
     return (@(Get-Process -Name "fivenines-agent-service", "fivenines-agent-windows-amd64" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id } | Sort-Object) -join ",")
+}
+
+# The agent the last msiexec replaced was stopped, and none of its processes is
+# left. The count the installer prints right after its own wait is not compared:
+# it can still hold a process that is ending (1 instead of 0 in 2 of 396 stops
+# read, the program's file removed within half a second).
+function Assert-OldAgentStopped {
+    $left = @(Get-CimInstance Win32_Process -Filter "Name = 'fivenines-agent-service.exe' OR Name = 'fivenines-agent-windows-amd64.exe'" | Where-Object { $_.CreationDate -lt $script:Began })
+    Assert "the old agent was stopped" ($script:Said.Contains("fivenines-agent: Stopped, processes left: ") -and $left.Count -eq 0)
 }
 
 # The agent the last msiexec started runs: one process, for 10 seconds
@@ -110,6 +128,8 @@ function Assert-Ready([string]$folder) {
     })
     Assert "and those of everything in it" ((Test-Path -LiteralPath $folder) -and $others.Count -eq 0)
     Assert "the service runs from it" ((Get-ServiceFolder) -eq $folder)
+    Assert "it holds none of the installer's scripts" ((Get-Scripts $folder) -eq "")
+    Assert "they are in the default folder, alone" ((Get-Scripts $Default) -eq ($Scripts -join ",") -and @(Get-ChildItem -LiteralPath $Default -Force).Count -eq $Scripts.Count)
 }
 
 # The names, permissions, sizes and dates of a folder and what it holds.
@@ -148,6 +168,7 @@ try {
         Assert "the install succeeds" ($code -eq 0) "(exit $code)"
         if ($code -eq 0) {
             Assert-Ready $folder
+            Assert "the installer's steps run from the default folder" ($script:Log.Contains("-File `"$Default\DelegateWmiStorageNamespace.ps1") -and -not $script:Log.Contains("-File `"$folder"))
             foreach ($made in "C:\fn first", "C:\fn first\a") {
                 $read = (Get-Sddl $made) -replace "D:P(AI)?", "D:"
                 Assert "$made has the same permissions" ($read -ceq $Expected.Replace("D:PAI", "D:"))
@@ -156,6 +177,7 @@ try {
             Wait-Agent
             Assert-Ready $folder
             Remove-Package $Package
+            Assert "the removal's steps run from the default folder" ($script:Log.Contains("-File `"$Default\fivenines_updater.ps1") -and -not $script:Log.Contains("-File `"$folder"))
             Assert "the folder stays, empty, with its permissions" ((Get-Sddl $folder) -ceq $Expected -and @(Get-ChildItem -LiteralPath $folder -Force).Count -eq 0)
         }
 
@@ -174,11 +196,15 @@ try {
         if ($code -eq 0) {
             Assert-Ready $folder
             Assert "both tasks are registered" ((Get-Tasks) -eq "fivenines-agent-update-helper,fivenines-agent-updater")
+            $updater = @((Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue).Actions)[0]
+            Assert "the updater's runs from the default folder" ("$($updater.Arguments)".Contains("-File `"$Default\fivenines_updater.ps1`""))
+            $helper = @((Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-update-helper" -ErrorAction SilentlyContinue).Actions)[0]
+            Assert "the helper's runs the agent's program" ($helper.Execute -eq "$folder\fivenines-agent-windows-amd64.exe" -and $helper.WorkingDirectory -eq $folder)
             Start-Case "the helper's own check of what the folder holds"
             & icacls.exe "$folder\_internal" /grant "*S-1-5-32-545:(M)" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "icacls failed: $LASTEXITCODE" }
             $ErrorActionPreference = "Continue"
-            $printed = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$folder\UpdateHelper.ps1" -Enable 2>&1 | ForEach-Object { "$_" }) -join "" -replace "\s", ""
+            $printed = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Default\UpdateHelper.ps1" -Enable 2>&1 | ForEach-Object { "$_" }) -join "" -replace "\s", ""
             $code = $LASTEXITCODE
             $ErrorActionPreference = "Stop"
             Assert "it refuses, naming the entry" ($code -eq 1 -and $printed.Contains("fn-folder\_internal(S-1-5-32-545maywrite:0x"))
@@ -339,7 +365,6 @@ try {
             Assert "the same permissions on the folder and all it holds" ($common.Count -gt 50 -and $changed.Count -eq 0)
             Assert "the same tasks" ((Get-Tasks) -eq $tasks)
             Remove-Package $Package
-            Assert "the removal takes the folder too" (-not (Test-Path -LiteralPath $Default))
         }
     }
 
@@ -352,7 +377,7 @@ try {
         $code = Install $Next $folder
         Assert "the upgrade succeeds" ($code -eq 0) "(exit $code)"
         if ($code -eq 0) {
-            Assert "the old agent was stopped" ($script:Said.Contains("fivenines-agent: Stopped, processes left: 0"))
+            Assert-OldAgentStopped
             Assert-Ready $folder
             Assert "the updater's task is registered" ((Get-Tasks) -eq "fivenines-agent-updater")
             Assert "nothing was left beside it" (@(Get-ChildItem "C:\" -Filter "fn same.previous-*").Count -eq 0)
@@ -387,9 +412,10 @@ try {
         Start-Case "a change of version that does not name the folder"
         $code = Invoke-Package "/i" $Package "TOKEN=ci-folder-token ALLOWDOWNGRADE=1"
         Assert "the change of version succeeds" ($code -eq 0) "(exit $code)"
-        Assert "the old agent was stopped" ($script:Said.Contains("fivenines-agent: Stopped, processes left: 0"))
+        Assert-OldAgentStopped
         Assert "the folder is not prepared" (-not $script:Said.Contains($Ready))
         Assert "the service runs from the default folder" ((Get-ServiceFolder) -eq $Default)
+        Assert "the installer's scripts are there" ((Get-Scripts $Default) -eq ($Scripts -join ","))
         Remove-Package $Package
     }
 

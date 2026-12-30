@@ -841,7 +841,7 @@ def test_config_dnf4_reads_a_variable_as_dnf_does(root):
     # Without varsdir=, /etc/yum/vars then /etc/dnf/vars, the later winning;
     # a value is the file's first line without its newline (an empty one
     # included: dnf sets the variable to ''), and a relative cachedir= is
-    # not a cache directory the agent can name.
+    # not a cache directory the agent can name: none, not the default.
     put(root, "/etc/dnf/dnf.conf", "[main]\ncachedir=cache\n")
     put(root, "/etc/yum/vars/releasever", "8\n")
     put(root, "/etc/dnf/vars/releasever", "9 \nignored\n")
@@ -849,9 +849,9 @@ def test_config_dnf4_reads_a_variable_as_dnf_does(root):
     put(root, "/etc/dnf/vars/basearch", "\n")
     config = dnf_state._config_dnf4({})
     assert config.variables == {"releasever": "9 ", "basearch": ""}
-    assert config.cache_dir(4) == dnf_state.DNF4_CACHE
+    assert config.cache_dir(4) is None
     assert dnf_state._watched(4, config.main) == (
-        dnf_state.DNF4_CACHE,
+        None,
         tuple(dnf_state.DNF4_REPOSDIRS) + ("/etc/yum/vars", "/etc/dnf/vars"),
     )
 
@@ -925,10 +925,52 @@ def test_read_variable_is_python_readline(tmp_path, content):
     assert dnf_state._read_variable(str(path)) == expected
 
 
-def test_config_dnf4_cachedir_with_a_variable(root):
-    # dnf substitutes $basearch in cachedir=: a path the agent cannot spell.
-    put(root, "/etc/dnf/dnf.conf", "[main]\ncachedir=/var/cache/yum/$basearch\n")
-    assert dnf_state._config_dnf4({}).cache_dir(4) == dnf_state.DNF4_CACHE
+@pytest.mark.parametrize(
+    "header,cache",
+    [
+        ("cachedir: /srv/yum/x86_64/8\n", "/srv/yum/x86_64/8"),
+        ("cachedir: /srv/yum/x86_64/$name\n", None),
+        ("cachedir: cache\n", None),
+        ("", None),
+    ],
+)
+def test_a_cachedir_with_a_variable_is_the_one_dnf_names(
+    root, monkeypatch, header, cache
+):
+    # #425: dnf substitutes the variables of cachedir= and prints the
+    # directory above its listing. A directory that stays unknown gives no
+    # mirror list, never the default directory's.
+    put(root, "/etc/dnf/dnf.conf", "[main]\ncachedir=/srv/yum/$basearch/$releasever\n")
+    url = "https://mirrors.example.com/list"
+    digest = hashlib.sha256(url.encode()).hexdigest()[:16]
+    for directory, host in (("/var/cache/dnf", "old"), ("/srv/yum/x86_64/8", "new")):
+        put(
+            root, f"{directory}/a-{digest}/mirrorlist", f"https://{host}.example.com/\n"
+        )
+    listing = f"{header}Repo-id : a\nRepo-status : enabled\nRepo-mirrors : {url}\n"
+    reader = FakeReader({LISTING4: (0, listing, "")})
+    snapshots = []
+    snapshot = dnf_state._snapshot
+    monkeypatch.setattr(
+        dnf_state,
+        "_snapshot",
+        lambda cache, dirs, locks: snapshots.append(cache)
+        or snapshot(cache, dirs, locks),
+    )
+    state = dnf_state._consistent_read(reader, 4, {})
+    assert state.config.cache_dir(4) == cache
+    # The directory dnf names is watched during the whole read that ships.
+    assert snapshots[-2:] == [cache, cache]
+    assert reader.calls.count(LISTING4) == (2 if cache else 1)
+    found = dnf_state._check_url(state.repos[0], cache)
+    if cache:
+        assert found == (
+            "https://new.example.com/repodata/repomd.xml",
+            "repomd",
+            None,
+        )
+    else:
+        assert found == (None, None, "no_mirror")
 
 
 def test_releasever_keeps_an_empty_variable():
@@ -1108,8 +1150,8 @@ def test_dnf4_urls_and_expire():
 def test_read_dnf4_listing():
     stderr = "Error: Cache-only enabled but no cache for 'dead'\n"
     reader = FakeReader({LISTING4: (0, BLOCKS4, stderr)})
-    repos, unknown = dnf_state.read_dnf4_listing(reader)
-    assert unknown is False
+    repos, unknown, cache = dnf_state.read_dnf4_listing(reader)
+    assert unknown is False and cache == "/var/cache/dnf"
     assert [r.id for r in repos] == ["appstream", "stream", "dead"]
     app, stream, dead = repos
     assert (app.url_kind, app.source) == ("mirrorlist", app.mirrorlist)
@@ -1123,10 +1165,10 @@ def test_read_dnf4_listing():
 
 
 def test_read_dnf4_listing_unknown_stderr_loads_nothing():
-    repos, unknown = dnf_state.read_dnf4_listing(
+    repos, unknown, cache = dnf_state.read_dnf4_listing(
         FakeReader({LISTING4: (0, BLOCKS4, "Surprise\n")})
     )
-    assert unknown is True
+    assert unknown is True and cache == "/var/cache/dnf"
     assert [r.loaded for r in repos] == [False, False, False]
     assert repos[0].has_metadata is True
 
@@ -1165,7 +1207,14 @@ def test_a_repository_stderr_names_must_be_listed():
     header = "DNF version: 4.14.0\ncachedir: /var/cache/dnf\n"
     assert dnf_state.read_dnf4_listing(
         FakeReader({LISTING4: (0, header, "No repositories available\n")})
-    ) == ([], False)
+    ) == ([], False, "/var/cache/dnf")
+
+
+def test_the_cache_directory_is_read_above_the_first_repository():
+    # A repository's name can hold any text.
+    listing = "DNF version: 4.7.0\nRepo-id : a\ncachedir: /srv/other\n"
+    assert dnf_state._listed_cache_dir(listing) is None
+    assert dnf_state._listed_cache_dir("DNF version: 4.7.0\n") is None
 
 
 def test_repo_without_a_source():
@@ -1287,7 +1336,9 @@ def test_release_packages_of_the_repositories_shown(monkeypatch):
     shown = repo("a", file="/z.repo")
     cut = repo("b", file="/a.repo")
     assert dnf_state._shown([cut, shown]) == [shown]
-    monkeypatch.setattr(dnf_state, "read_dnf4_listing", lambda r: ([cut, shown], False))
+    monkeypatch.setattr(
+        dnf_state, "read_dnf4_listing", lambda r: ([cut, shown], False, None)
+    )
     monkeypatch.setattr(dnf_state, "_config_dnf4", lambda files: None)
     monkeypatch.setattr(dnf_state, "_unread_repo_files", lambda config: False)
     monkeypatch.setattr(dnf_state, "_system_release", lambda r: (None,) * 3)
@@ -1947,6 +1998,71 @@ def test_repo_errors_reads_the_log(root):
     assert rows[0]["class"] == "connect"
 
 
+@pytest.mark.parametrize(
+    "version,files,path",
+    [
+        (4, {}, "/var/log/dnf.log"),
+        (4, {"/etc/dnf/dnf.conf": "/srv/log"}, "/srv/log/dnf.log"),
+        # dnf 4 reads no drop-in.
+        (4, {"/etc/dnf/libdnf5.conf.d/a.conf": "/srv/log"}, "/var/log/dnf.log"),
+        (4, {"/etc/dnf/dnf.conf": "log"}, None),
+        (4, {"/etc/dnf/dnf.conf": "/srv/$releasever"}, None),
+        (5, {}, "/var/log/dnf5.log"),
+        (5, {"/usr/share/dnf5/libdnf.conf.d/a.conf": "/a"}, "/a/dnf5.log"),
+        # By name whatever the directory, only *.conf, dnf.conf last.
+        (
+            5,
+            {
+                "/usr/share/dnf5/libdnf.conf.d/20.conf": "/b",
+                "/etc/dnf/libdnf5.conf.d/10.conf": "/a",
+                "/etc/dnf/libdnf5.conf.d/30.conf.old": "/c",
+            },
+            "/b/dnf5.log",
+        ),
+        (
+            5,
+            {
+                "/usr/share/dnf5/libdnf.conf.d/10.conf": "/b",
+                "/etc/dnf/libdnf5.conf.d/10.conf": "/a",
+            },
+            "/a/dnf5.log",
+        ),
+        (
+            5,
+            {
+                "/etc/dnf/libdnf5.conf.d/10.conf": "/a",
+                "/etc/dnf/dnf.conf": "/srv/log",
+            },
+            "/srv/log/dnf5.log",
+        ),
+    ],
+)
+def test_the_log_is_read_where_dnf_writes_it(root, version, files, path):
+    # #418: a stale log is left at the default place.
+    r = repo("dead", baseurls=["https://h/dead/"])
+    text = DNF5_LOG if version == 5 else DNF4_LOG
+    put(root, f"/var/log/dnf{5 if version == 5 else ''}.log", "")
+    for name, logdir in files.items():
+        put(root, name, f"[main]\nlogdir={logdir}\n")
+    if path is not None:
+        put(root, path, text)
+    rows, truncated = dnf_state._repo_errors(
+        version, [r], {"dead": "k"}, "/var/cache/dnf", 1797610000, {}
+    )
+    assert truncated is False
+    assert rows is None if path is None else rows[0]["key"] == "k"
+
+
+def test_a_log_that_cannot_be_read_gives_no_repo_errors(root):
+    # Never the default place's: /srv/log is no directory here.
+    put(root, "/etc/dnf/dnf.conf", "[main]\nlogdir=/srv/log\n")
+    put(root, "/srv/log")
+    put(root, "/var/log/dnf.log", DNF4_LOG)
+    assert dnf_state._repo_errors(
+        4, [repo("dead")], {"dead": "k"}, "/var/cache/dnf", 1797610000, {}
+    ) == (None, False)
+
+
 def test_url_prefixes(root):
     r = repo("r", metalink="https://ml/", baseurls=["https://b/"])
     name = os.path.basename(dnf_state._repo_cache_dir("/var/cache/dnf", r))
@@ -2046,7 +2162,9 @@ def test_the_kernel_owner_is_read_between_the_snapshots(monkeypatch):
     a kernel installed meanwhile retries the read instead of pairing an old
     package list with a new owner; never in a container."""
     monkeypatch.setattr(apt_state, "_running_release", lambda: "6.1")
-    monkeypatch.setattr(dnf_state, "read_dnf4_listing", lambda reader: ([], False))
+    monkeypatch.setattr(
+        dnf_state, "read_dnf4_listing", lambda reader: ([], False, None)
+    )
     monkeypatch.setattr(dnf_state, "_config_dnf4", lambda files: None)
     monkeypatch.setattr(dnf_state, "_unread_repo_files", lambda config: False)
     monkeypatch.setattr(dnf_state, "_system_release", lambda reader: (None,) * 3)

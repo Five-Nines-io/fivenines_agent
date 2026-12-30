@@ -412,7 +412,7 @@ def test_bundle_empty_window_still_acks():
     assert bundle["raw"] is None
     assert bundle["truncated"] is False
     assert bundle["digest"]["counts"] == {"error": 0, "warn": 0, "info": 0}
-    assert bundle["redaction"] == {"version": 2, "applied": True, "best_effort": True}
+    assert bundle["redaction"] == {"version": 3, "applied": True, "best_effort": True}
 
 
 def test_bundle_with_entries_builds_digest():
@@ -722,34 +722,23 @@ def test_redact_gives_a_long_token_the_fingerprint_of_a_short_one():
 
 
 @pytest.mark.parametrize(
-    "text, shown",
+    "text, masked",
     [
-        # A quote that a blank follows closes a string around a bare key.
-        ('password=" leading space" user=alice', "leading space"),
-        # The generic rule takes the backslash of an escaped quote, which
-        # then closes the quoted value around it.
-        ('{"password":"prefix token=one\\"tail end"}', "tail end"),
-        # A value behind an escaped quote that punctuation follows, and a key
-        # behind an encoded newline (pretty-printed JSON inside a string).
-        ('{"msg":"{\\"password\\":\\"!sample\\"}"}', "!sample"),
-        ('{"msg":"{\\n  \\"password\\": \\"sample\\"\\n}"}', "sample"),
-        # A quoted key's value not closed on its line (cut, or a backslash
-        # before a newline) is masked up to its first blank or quote only.
-        ('{"authorization":"Wq4 zRt8', "zRt8"),
-        ('{"passwd":"Ab1 Cd2\\', "Cd2"),
-        ('{"token": "Ab1 Cd2\\\nmore"}', "Cd2"),
-        # So does an assignment inside a quoted value (it could be the next
-        # field's: `token="cut error=EIO path="/tmp"`).
-        ('{"password":"abc token=one two three"}', "two three"),
-        # The other quote ends a quoted key's value too.
-        ('{"password":"can\'t hide"}', "hide"),
-        ("{'token': 'say \"hi\" now'}", "now"),
+        # A value that does not close on its line (cut, or a backslash before
+        # a newline) ends at its first blank or quote.
+        ('{"authorization":"Wq4 zRt8', '{"authorization=[REDACTED] zRt8'),
+        ('{"passwd":"Ab1 Cd2\\', '{"passwd=[REDACTED] Cd2\\'),
+        ('{"token": "Ab1 Cd2\\\nmore"}', '{"token=[REDACTED] Cd2\\\nmore"}'),
+        # A quoted key is a member of a structure when a blank, not an encoded
+        # newline, stands between it and its bracket.
+        (
+            '{"msg":"{\\n  \\"password\\": \\"sample\\"\\n}"}',
+            '{"msg":"{\\n  \\"password\\": \\"sample\\"\\n}"}',
+        ),
     ],
 )
-def test_redact_keeps_the_known_limits_of_the_previous_rules(text, shown):
-    """Known limits, unchanged: these words were shown before too."""
-    assert shown in _previous_redact(text)
-    assert shown in redact(text)
+def test_redact_knows_where_a_quoted_member_starts_and_ends(text, masked):
+    assert redact(text) == masked
 
 
 def test_redact_reads_escaped_values_of_three_depths_in_linear_time():
@@ -1609,7 +1598,7 @@ def test_redact_masks_all_that_the_rules_mask():
         shown, dropped = logs.redact_tracked(text)
         assert shown == redact(text)
         by_the_rules, kept = logs._redact_union(text, [])
-        assert by_the_rules == _by_the_rules(text)
+        assert by_the_rules == _by_the_rules(text) == logs._rules_alone(text)
         assert set(range(len(text))) - dropped <= set(kept), text
         left = iter(shown)
         assert all(c in left for i, c in enumerate(text) if i not in dropped), text
@@ -1783,3 +1772,154 @@ def test_redact_reads_a_quoted_key_to_its_closing_quote(quote):
     for value in ("ab cd=ef", other + "ab cd!"):
         text = "{" + quote + "DB_PASS" + quote + ":" + quote + value + quote + "}"
         assert redact(text) == "{" + quote + "DB_PASS" + quote + ":[REDACTED]}"
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        # A value that starts with a blank, its quotes telling its bounds.
+        ("PGPASSWORD=' correct horse'", "PGPASSWORD=[REDACTED]'"),
+        ('password="  two words " x', 'password=[REDACTED]" x'),
+        ('password="\\ttwo words" x', 'password=[REDACTED]" x'),
+        ('"token" => " two words" x', '"token" =>[REDACTED]" x'),
+        ('password=" ,two words" x', 'password=[REDACTED]" x'),
+        ('password=",two words" x', 'password=[REDACTED]" x'),
+        (
+            '{"msg":"password=\\" two words\\" failed"}',
+            '{"msg":"password=[REDACTED]\\" failed"}',
+        ),
+        # The same, or punctuation, in JSON escaped once and twice.
+        ('{\\"DB_PASS\\": \\"!sample word\\"}', '{\\"DB_PASS\\":[REDACTED]}'),
+        ('{\\"DB_PASS\\": \\" sample word\\"}', '{\\"DB_PASS\\":[REDACTED]}'),
+        ('{\\"password\\": \\"!sample word\\"}', '{\\"password\\":[REDACTED]}'),
+        ('{\\"password\\": \\",sample word\\"}', '{\\"password\\":[REDACTED]}'),
+        ('{\\"password\\": \\" sample word\\"}', '{\\"password\\":[REDACTED]}'),
+        (
+            r'{"m":"{\\\"token\\\":\\\"!two words\\\"}"}',
+            r'{"m":"{\\\"token\\\":[REDACTED]}"}',
+        ),
+        # Cut before its closing quote.
+        ('{\\"password\\": \\"!sample word', '{\\"password\\":[REDACTED] word'),
+        # A backslash before `n` or `r` in a quoted value.
+        ("PGPASSWORD='demo\\new phrase' psql", "PGPASSWORD=[REDACTED]' psql"),
+        ("password='demo\\new phrase' x", "password=[REDACTED]' x"),
+        ('password="demo\\run it" x', 'password=[REDACTED]" x'),
+        ("password='\\new phrase' x", "password=[REDACTED]' x"),
+        ("token => 'demo\\new phrase' x", "token=[REDACTED]' x"),
+        ('{"password":"demo\\new phrase"}', '{"password=[REDACTED]}'),
+        ('{"DB_PASS":"demo\\new phrase"}', '{"DB_PASS":[REDACTED]}'),
+        ('{"password":"demo\\\\new phrase"}', '{"password=[REDACTED]}'),
+        (
+            '{"msg":"PGPASSWORD=\\"demo\\\\new phrase\\" x"}',
+            '{"msg":"PGPASSWORD=[REDACTED]\\" x"}',
+        ),
+        # A quoted key's value that holds an assignment, or the other quote.
+        ('{"password":"abc token=one two"}', '{"password=[REDACTED]=[REDACTED]}'),
+        (
+            '{"password":"prefix token=one\\"tail end"}',
+            '{"password=[REDACTED]=[REDACTED]}',
+        ),
+        ('{"password":"can\'t hide"}', '{"password=[REDACTED]}'),
+        ("{'token': 'say \"hi\" now'}", "{'token=[REDACTED]}"),
+        # A label that ends in `_pass` is a counter by its name alone.
+        ("db_pass=1234 x", "db_pass=[REDACTED] x"),
+        ("db_pass=true", "db_pass=[REDACTED]"),
+        ("DB_PASS=3.14", "DB_PASS=[REDACTED]"),
+        ("DB_PASS=-1.5", "DB_PASS=[REDACTED]"),
+        ('{"db_pass":1234}', '{"db_pass":[REDACTED]}'),
+        ("smtp-pass: 12", "smtp-pass:[REDACTED]"),
+        ("db.test_pass=1234", "db.test_pass=[REDACTED]"),
+        ("my_spf_pass=1", "my_spf_pass=[REDACTED]"),
+    ],
+)
+def test_redact_reads_blanks_backslashes_and_numbers_as_values(text, shown):
+    assert redact(text) == shown
+    assert logs.redact_tracked(text)[0] == shown
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A quote that closes a string around the label opens no value.
+        'msg="missing password: " error=EIO',
+        'msg="missing password:" error="EIO"',
+        'msg="missing password:" user "bob" refused',
+        'msg="missing password:" "x" "y"',
+        'print("password: " + "x" + " y")',
+        'f("password:", "x y")',
+        '{"prompt":"password:","user":" bob"}',
+        '{"prompt":"password:" , "user":"bob"}',
+        '{"m":"{\\"prompt\\":\\"password:\\", \\"user\\":\\"bob\\"}"}',
+        'msg=\\"missing password:\\"\\n at \\"foo\\" x',
+        'password=" " x',
+        # An empty value.
+        '{\\"DB_PASS\\": \\"\\", \\"user\\": \\"bob\\"}',
+        # Counters by their name.
+        "unit_tests_pass=12 health_check_pass=3",
+        "total.steps_pass: 4",
+        "DKIM_PASS=-0.1 first_pass: 3",
+    ],
+)
+def test_redact_keeps_what_only_looks_like_a_value(text):
+    assert logs._hidden_spans(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token='\\n" + "ab " * 20,
+        'password="' + " " * 60 + ",",
+        '{"token":\\" ' + "\\n" * 30,
+        "DB_PASS=' x\\r",
+        '{\\"DB_PASS\\": \\"! ',
+        "'token' => ' ,",
+        "test_" * 12,
+        "spf_test-ci.",
+    ],
+)
+def test_redact_reads_loose_values_and_counters_in_linear_time(text):
+    short, long = (text * (size // len(text)) for size in (12000, 48000))
+    assert growth(redact, short, long) < LIMIT
+
+
+def test_a_value_read_whole_hides_no_label_from_the_others():
+    """A quoted value read whole can hold the next label: the other readings go
+    on beside it, so what that label announces is masked too."""
+    text = "'ssh-pass':=' x \\'password\\'=>',:S0Q' y"
+    assert "S0Q" not in redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Token: ab",
+        "BEARER abc",
+        "Proxy-AUTHORIZATION: NTLM abc",
+        "BASIC " + base64.b64encode(b"a:b").decode(),
+        "to\u212aen=ab \u212aey=" + "a1B2" * 6,
+        "pa\u017f\u017fword=ab",
+        "-----BEGIN " + "PRIVATE KEY-----",
+        "x://u:ab@h and a@b.example",
+        "AK" + "IA" + "ABCDEFGH23456789",
+        "nothing here " + "a1" * 30,
+    ],
+)
+def test_the_rules_a_text_is_spared_would_change_nothing(text):
+    assert logs._rules_alone(text) == _by_the_rules(text)
+    assert logs.redact(text) == logs.redact_tracked(text)[0] != text
+
+
+def test_a_plain_line_is_read_by_one_rule():
+    assert len(logs._RULE_HINTS) == len(logs._REDACTIONS)
+    assert len(logs._rules_for("GET /index.html 200")) == 1
+    assert len(logs._rules_for("\u00e9t\u00e9 \u4f60\u597d")) == 1
+
+
+def test_the_odd_letters_are_all_that_python_takes_for_ascii():
+    import sys
+
+    letter = re.compile("(?i)[a-z]")
+    for code in range(128, sys.maxunicode + 1):
+        odd = bool(logs._ODD_LETTERS.match(chr(code)))
+        assert odd == bool(letter.match(chr(code))), hex(code)
+    assert logs._rules_for("\u212a") is logs._REDACTIONS

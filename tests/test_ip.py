@@ -979,6 +979,22 @@ def test_traceback_is_printed_only_for_the_first_failure(mock_conn_cls, mock_tra
     assert mock_traceback.print_exc.call_count == 1
 
 
+@patch("fivenines_agent.ip.CustomHTTPSConnection")
+def test_a_stderr_that_cannot_be_written_changes_nothing(mock_conn_cls):
+    """The traceback of an unexpected failure is best effort: on a full disk
+    the lookup still answers None and its backoff still counts (#439)."""
+    _reset_caches()
+    mock_conn_cls.return_value.request.side_effect = ValueError("boom")
+    stderr = MagicMock()
+    stderr.write.side_effect = OSError(28, "No space left on device")
+
+    with patch("fivenines_agent.ip.sys.stderr", stderr):
+        assert get_ip(ipv6=False) is None
+
+    stderr.write.assert_called()
+    assert ip_module._ip_v4_cache["failures"] == 1
+
+
 @pytest.mark.parametrize("level", ["error", "debug"])
 def test_connect_logs_per_address_failures_at_the_configured_level(level):
     """The connect loop logs one line per candidate address; get_ip drops that

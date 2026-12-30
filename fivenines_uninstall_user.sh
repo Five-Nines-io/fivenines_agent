@@ -16,12 +16,12 @@ CONFIG_DIR="${FIVENINES_CONFIG_DIR:-$HOME/.config/fivenines_agent}"
 # $HOME/.config), which rm -rf took with them (#313). The agent directories
 # (fivenines-agent-*, the update's .old backup among them, and the user
 # updater's releases/ and updater/) and the agent's temporary files
-# (sudo_refusals.*, and .update_request, .progress, .acked, .TOKEN,
+# (sudo_refusals. and 8 hexadecimal digits, and .update_request, .progress, .acked, .TOKEN,
 # .MACHINE_ID and .last_capture_id followed by .fivenines-tmp. and mkstemp's 8
 # characters) are found by name. ci/build-scripts.sh keeps
 # both lines equal to fivenines_setup.sh's.
 USER_INSTALL_FILES="start.sh stop.sh status.sh logs.sh refresh.sh release_version agent.pid agent.log current fivenines_updater.sh updater.conf updater.log updater.log.1 updater.lock updater.lock.takeover start.sh.fivenines-new current.fivenines-new fivenines_updater.sh.fivenines-new updater.conf.fivenines-new release_version.fivenines-new"
-USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp update_request progress acked agent.lock fivenines_server_ca.crt fivenines_server_ca.crt.fivenines-new .env.fivenines-new"
+USER_CONFIG_FILES="TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done image_inventory_done.tmp sudo_refusals dpkg_log_cursor dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp apk_events_state apk_events_state.tmp update_request progress acked agent.lock fivenines_server_ca.crt fivenines_server_ca.crt.fivenines-new .env.fivenines-new"
 
 # Colors for output
 RED='\033[0;31m'
@@ -140,25 +140,27 @@ lock_holder() {
 # (ci/build-scripts.sh). Taken once the updater holding it is ended, so no
 # installer starts on what this run removes.
 user_lock_script() {
-    cat << 'USER_LOCK_EOF'
-lock_path="$1/updater.lock"
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path="$1/updater.lock"
 lock_start() {
-    lock_stat=$(sed 's/.*) //' "/proc/${1}/stat" 2> /dev/null) || return 0
+    lock_stat=$(sed "s/.*) //" "/proc/${1}/stat" 2> /dev/null) || return 0
     # A zombie (a holder killed, not reaped yet) holds nothing.
     case "$lock_stat" in
         Z*) return 0 ;;
     esac
-    printf '%s\n' "$lock_stat" | cut -d' ' -f20
+    printf "%s\n" "$lock_stat" | cut -d" " -f20
 }
 lock_me="$2:$(lock_start "$2")"
 case "$lock_me" in
     *:)
-        printf 'unknown %s\n' "$lock_path"
+        printf "unknown %s\n" "$lock_path"
         exit 1
         ;;
 esac
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -194,15 +196,14 @@ while ! ln -s "$lock_me" "$lock_path" 2> /dev/null; do
             ;;
     esac
     lock_pid=${lock_holder%%:*}
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 if [ "$(readlink "$lock_path" 2> /dev/null)" != "$lock_me" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-USER_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 take_installation_lock() {
@@ -357,7 +358,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
     kia_round=$((kia_round + 1))
   done
 fi
-for name in "$CONFIG_DIR"/sudo_refusals.* "$CONFIG_DIR"/.update_request.fivenines-tmp.???????? \
+for name in "$CONFIG_DIR"/sudo_refusals.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] "$CONFIG_DIR"/.update_request.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.progress.fivenines-tmp.???????? "$CONFIG_DIR"/.acked.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.TOKEN.fivenines-tmp.???????? "$CONFIG_DIR"/.MACHINE_ID.fivenines-tmp.???????? \
     "$CONFIG_DIR"/.last_capture_id.fivenines-tmp.????????; do

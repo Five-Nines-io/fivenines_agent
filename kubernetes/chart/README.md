@@ -42,6 +42,13 @@ both fields. Keep that Secret for the agent alone, and write the two together: a
 key goes to the address beside it. The first lines of the agent's log name the
 server it writes to. To change it later, see "Another address".
 
+If the certificate of that server comes from an authority of your own, add
+`--from-file=ca.crt=AUTHORITY.pem`, or give it with `apiCa`, which wins over it.
+The agent reads it at start: after a change, restart the deployment. Whatever its
+server, it trusts what that field holds: let nobody write that Secret but who may
+choose the authority. Versions up to 1.25.2 did not read the field: before you
+update one, look whether a Secret that you made has it.
+
 The key may be the one that your servers enroll with too. Revoke it only when
 nothing else is to enroll with it: an agent that loses its Secret then needs a
 new key.

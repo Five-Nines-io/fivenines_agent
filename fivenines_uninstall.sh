@@ -25,15 +25,17 @@ detect_system() {
 }
 
 setup_lock_script() {
-    cat << 'SETUP_LOCK_EOF'
-lock_path=/etc/fivenines_setup.lock
+    # Quoted, never a here-document: bash before 5.1 writes one to a file
+    # first, and prints nothing on a full disk.
+    # shellcheck disable=SC2016
+    printf '%s\n' 'lock_path=/etc/fivenines_setup.lock
 if [ -d /run ]; then
     lock_path=/run/fivenines_setup.lock
 fi
 # A directory there would take the link inside it (ln -s DIR), and every run
 # would believe it held the lock.
 if [ -d "$lock_path" ] && [ ! -L "$lock_path" ]; then
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
 lock_tries=0
@@ -59,7 +61,7 @@ while ! ln -s "$1" "$lock_path" 2> /dev/null; do
             fi
             ;;
     esac
-    printf '%s %s\n' "${lock_pid:-unknown}" "$lock_path"
+    printf "%s %s\n" "${lock_pid:-unknown}" "$lock_path"
     exit 1
 done
 # Made by this run, not inside a directory that appeared meanwhile.
@@ -67,11 +69,10 @@ if [ "$(readlink "$lock_path" 2> /dev/null)" != "$1" ]; then
     if [ -L "$lock_path/$1" ]; then
         rm -f "$lock_path/$1"
     fi
-    printf 'unknown %s\n' "$lock_path"
+    printf "unknown %s\n" "$lock_path"
     exit 1
 fi
-printf '%s\n' "$lock_path"
-SETUP_LOCK_EOF
+printf "%s\n" "$lock_path"'
 }
 
 remove_selinux_modules() {
@@ -427,9 +428,10 @@ home_put_aside() {
 # Said at the end: the accounts and the homes that stay, with what deletes each.
 say_accounts_left() {
   shell_accounts | while read -r sal_name sal_uid _ sal_is; do
-    if [ "$sal_is" = ours ]; then
-      echo "The account $sal_name stays, locked. To delete it, with its home: userdel -r $sal_name"
-    fi
+    case "$sal_is$SHELL_NOT_CLOSED " in
+      ours*" $sal_name "*) echo "The account $sal_name stays, and could not be locked: see above. Put it right, then uninstall again: that closes it." ;;
+      ours*) echo "The account $sal_name stays, locked. To delete it, with its home: userdel -r $sal_name" ;;
+    esac
     if sal_home=$(home_put_aside "$sal_name" "$sal_uid"); then
       echo "The home directory of $sal_name stays, for root alone. To delete it: rm -r '$sal_home'"
     fi
@@ -671,7 +673,10 @@ number_is_shared() {
 # home is not touched. By its name alone when its number is another's too:
 # logind knows an account by its number.
 close_shell_account() {
-  usermod --expiredate 1 --lock "$1" || step_failed "could not lock the account $1."
+  if ! usermod --expiredate 1 --lock "$1"; then
+    step_failed "could not lock the account $1."
+    SHELL_NOT_CLOSED="$SHELL_NOT_CLOSED $1"
+  fi
   csa_shared=""
   if number_is_shared "$1" "$2"; then
     csa_shared=1
@@ -755,6 +760,7 @@ take_shell_off() {
 # the shell can start from then on, so what one was still writing at the first call
 # is in what the second one reads.
 close_shell_accounts() {
+  SHELL_NOT_CLOSED=""
   # Whatever account they name: only the shell writes these, those with a point
   # before they are whole.
   for csas_path in /etc/sudoers.d/fivenines-shell-* /etc/sudoers.d/.fivenines-shell-* /etc/sudoers.d/..fivenines-shell-*; do
@@ -765,7 +771,7 @@ close_shell_accounts() {
   done
   if ! SHELL_ACCOUNTS=$(shell_accounts); then
     if [ "$SHELL_LIST" = known ]; then
-      step_failed "/etc/fivenines_shell/accounts cannot be read, or is not a file only root can change: it is left, and so are the accounts it names."
+      step_failed "/etc/fivenines_shell/accounts cannot be read, or is not a file only root can change: it is left, and so are the accounts it names. Put it right, then uninstall again: that closes them."
     fi
     SHELL_LIST=unknown
     SHELL_ACCOUNTS=""
@@ -780,7 +786,10 @@ $SHELL_ACCOUNTS
 EOF
 }
 
-# After the second call of close_shell_accounts, from what it read.
+# After the second call of close_shell_accounts, from what it read. Where the list
+# could not be used, or an account not locked, something stays beside it, so that the
+# next uninstall closes the accounts it names: made before the rest goes, which is
+# such a trace too. A directory: making one follows no link.
 remove_shell_settings() {
   if [ ! -d /etc/fivenines_shell ] && [ ! -L /etc/fivenines_shell ]; then
     return
@@ -790,8 +799,15 @@ remove_shell_settings() {
     remove_as_owner /etc/fivenines_shell || step_failed "could not remove /etc/fivenines_shell."
     return
   fi
+  rss_trace=""
+  if [ "$SHELL_LIST" != known ] || [ -n "$SHELL_NOT_CLOSED" ]; then
+    rss_trace=/etc/fivenines_shell/accounts-not-closed
+    [ -d "$rss_trace" ] || mkdir "$rss_trace" \
+      || step_failed "could not make $rss_trace: the next uninstall closes no account. Lock those of /etc/fivenines_shell/accounts by hand: usermod --expiredate 1 --lock NAME"
+  fi
   for rss_path in /etc/fivenines_shell/* /etc/fivenines_shell/.[!.]* /etc/fivenines_shell/..?*; do
-    if [ "$rss_path" != /etc/fivenines_shell/accounts ] && { [ -e "$rss_path" ] || [ -L "$rss_path" ]; }; then
+    if [ "$rss_path" != /etc/fivenines_shell/accounts ] && [ "$rss_path" != "$rss_trace" ] \
+      && { [ -e "$rss_path" ] || [ -L "$rss_path" ]; }; then
       remove_as_owner "$rss_path" || step_failed "could not remove $rss_path."
     fi
   done
@@ -914,6 +930,7 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
 fi
 SHELL_WAS_HERE=""
 SHELL_LIST=known
+SHELL_NOT_CLOSED=""
 if shell_was_here; then
   SHELL_WAS_HERE=1
   take_shell_off
@@ -1175,7 +1192,9 @@ rm -f fivenines_uninstall.sh 2>/dev/null || true
 if [ "$SHELL_LIST" = known ] && numbers_were_given; then
   say_accounts_left
   echo "/etc/fivenines_shell/accounts stays: it holds the numbers of the accounts that the remote shell made, so that none is ever given to somebody else, who would own the files that are left of it."
-  echo "It can be deleted by hand if this machine never gets a remote shell again: rm -r /etc/fivenines_shell"
+  if [ -z "$SHELL_NOT_CLOSED" ]; then # else the next uninstall needs it
+    echo "It can be deleted by hand if this machine never gets a remote shell again: rm -r /etc/fivenines_shell"
+  fi
 fi
 
 if [ "$UNINSTALL_FAILED" != "0" ]; then

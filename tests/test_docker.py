@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import docker as docker_lib
 import pytest
+import requests
 
 import fivenines_agent.docker as docker_mod
 from fivenines_agent.docker import (
@@ -20,7 +21,6 @@ from fivenines_agent.docker import (
     calculate_cpu_percent,
     calculate_memory_percent,
     calculate_memory_usage,
-    docker_containers,
     docker_metrics,
     get_docker_client,
     invalidate_docker_client,
@@ -35,9 +35,11 @@ from fivenines_agent.docker import (
 @pytest.fixture(autouse=True)
 def _reset_docker_state():
     docker_mod.previous_stats.clear()
+    docker_mod._failing.clear()
     docker_mod._cap_logged = False
     yield
     docker_mod.previous_stats.clear()
+    docker_mod._failing.clear()
     docker_mod._cap_logged = False
 
 
@@ -46,6 +48,12 @@ def _reset_docker_state():
 # ---------------------------------------------------------------------------
 
 _OMIT = object()
+
+
+def docker_containers():
+    """The containers of a report, or None."""
+    block = docker_metrics()
+    return None if block is None else block["containers"]
 
 
 def _attrs(
@@ -186,26 +194,25 @@ def _make_client(containers, images=None, list_error=None):
 
 
 class TestGetDockerClient:
-    @patch("fivenines_agent.docker.docker")
-    def test_from_env(self, mock_docker):
+    @patch("docker.from_env")
+    def test_from_env(self, from_env):
         client = MagicMock()
-        mock_docker.from_env.return_value = client
+        from_env.return_value = client
         assert get_docker_client() is client
-        mock_docker.from_env.assert_called_once_with(timeout=CLIENT_TIMEOUT)
+        from_env.assert_called_once_with(timeout=CLIENT_TIMEOUT)
 
-    @patch("fivenines_agent.docker.docker")
-    def test_with_socket_url(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_with_socket_url(self, docker_client):
         client = MagicMock()
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         assert get_docker_client(socket_url="unix:///var/run/docker.sock") is client
-        mock_docker.DockerClient.assert_called_once_with(
+        docker_client.assert_called_once_with(
             base_url="unix:///var/run/docker.sock", timeout=CLIENT_TIMEOUT
         )
 
-    @patch("fivenines_agent.docker.docker")
-    def test_connection_error(self, mock_docker):
-        mock_docker.errors.DockerException = docker_lib.errors.DockerException
-        mock_docker.from_env.side_effect = docker_lib.errors.DockerException("nope")
+    @patch("docker.from_env")
+    def test_connection_error(self, from_env):
+        from_env.side_effect = docker_lib.errors.DockerException("nope")
         assert get_docker_client() is None
 
 
@@ -252,30 +259,31 @@ class TestRootlessSocketFallback:
         ), patch("fivenines_agent.docker.os.path.exists", return_value=False):
             assert rootless_socket_url() is None
 
-    @patch("fivenines_agent.docker.docker")
-    def test_client_dials_the_rootless_socket(self, mock_docker):
+    @patch("docker.from_env")
+    @patch("docker.DockerClient")
+    def test_client_dials_the_rootless_socket(self, docker_client, from_env):
         client = MagicMock()
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         with patch(
             "fivenines_agent.docker.rootless_socket_url",
             return_value="unix:///run/user/1000/docker.sock",
         ):
             assert get_docker_client() is client
-        mock_docker.DockerClient.assert_called_once_with(
+        docker_client.assert_called_once_with(
             base_url="unix:///run/user/1000/docker.sock", timeout=CLIENT_TIMEOUT
         )
-        mock_docker.from_env.assert_not_called()
+        from_env.assert_not_called()
 
-    @patch("fivenines_agent.docker.docker")
-    def test_explicit_socket_url_still_wins(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_explicit_socket_url_still_wins(self, docker_client):
         client = MagicMock()
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         with patch(
             "fivenines_agent.docker.rootless_socket_url",
             return_value="unix:///run/user/1000/docker.sock",
         ):
             assert get_docker_client(socket_url="unix:///custom.sock") is client
-        mock_docker.DockerClient.assert_called_once_with(
+        docker_client.assert_called_once_with(
             base_url="unix:///custom.sock", timeout=CLIENT_TIMEOUT
         )
 
@@ -579,6 +587,14 @@ class TestDockerContainersStateBlock:
 # ===========================================================================
 
 
+# An answer that is an error, one that is not JSON, one of another shape.
+ERRORS_OF_ONE_CONTAINER = [
+    docker_lib.errors.APIError("500 for one"),
+    requests.exceptions.JSONDecodeError("Expecting value", "", 0),
+    KeyError("Id"),
+]
+
+
 class TestDockerContainersErrors:
     def _run(
         self, containers, images=None, seed=None, list_error=None, client="__build__"
@@ -591,6 +607,13 @@ class TestDockerContainersErrors:
             "fivenines_agent.docker.previous_stats", seed if seed is not None else {}
         ):
             return docker_containers()
+
+    def _block(self, containers):
+        client = _make_client(containers)
+        with patch(
+            "fivenines_agent.docker.get_docker_client", return_value=client
+        ), patch("fivenines_agent.docker.previous_stats", {}):
+            return docker_metrics()
 
     def test_connect_failure_returns_none(self):
         assert self._run([], client=None) is None
@@ -607,20 +630,123 @@ class TestDockerContainersErrors:
         assert "gone" not in result
         assert "alive" in result
 
-    def test_generic_exception_skips_only_that_container(self):
+    @pytest.mark.parametrize("error", ERRORS_OF_ONE_CONTAINER)
+    def test_a_container_that_cannot_be_read_is_named_unread(self, error):
+        """Value: protects=the row and the alerts of a container Docker lists but answers an error for, beside the ones it answers; fails_when=it is left out without a word, or it alone fails the whole report; survives=its name in the list, or none"""
+        listed = {"Id": "bad", "Names": ["/other/alias", "/web-1"]}
+        good = _make_container("good", _attrs(status="exited"))
+        for attrs, name in ((listed, "web-1"), ({"Id": "bad"}, None)):
+            bad = _make_container("bad", _attrs(), attrs, reload_error=error)
+            block = self._block([bad, good])
+            assert list(block["containers"]) == ["good"]
+            assert block["unread"] == {"bad": name}
+            assert "unread_truncated" not in block
+
+    def test_a_removed_container_is_not_unread(self):
+        """Value: protects=the removal of a container gone between the list and its read, its stats included; fails_when=it is named unread, so its row never goes; survives=which of the two reads finds it gone"""
+        gone = docker_lib.errors.NotFound("removed")
+        at_stats = _make_container("late", _attrs(status="running"))
+        at_stats.stats.side_effect = gone
+        early = _make_container("early", _attrs(), reload_error=gone)
+        good = _make_container("good", _attrs(status="exited"))
+        block = self._block([early, at_stats, good])
+        assert list(block) == ["containers"]
+        assert list(block["containers"]) == ["good"]
+
+    def test_no_container_read_is_a_failure(self):
+        """Value: protects=every row of a host whose Docker answers an error for each container; fails_when=the report says there are none; survives=how many there are"""
+        bad = _make_container("bad", _attrs(), reload_error=RuntimeError("kaboom"))
+        assert self._run([bad]) is None
+
+    @pytest.mark.parametrize("error", ERRORS_OF_ONE_CONTAINER)
+    def test_a_stats_failure_keeps_the_state(self, error):
+        """Value: protects=the state and the alerts of a running container whose stats Docker cannot give; fails_when=the whole container is left out; survives=the kind of error"""
+        broken = _make_container("broken", _attrs(status="running"))
+        broken.stats.side_effect = error
+        block = self._block([broken])
+        assert list(block) == ["containers"]
+        assert block["containers"]["broken"]["status"] == "running"
+        assert "cpu_percent" not in block["containers"]["broken"]
+
+    def test_a_stats_read_timeout_is_a_failure(self):
+        """Value: protects=the never-prune answer when Docker stops answering at the stats; fails_when=the pass goes on, each next container waiting as long; survives=the message"""
+        wedged = _make_container("wedged", _attrs(status="running"))
+        wedged.stats.side_effect = requests.exceptions.ReadTimeout("10s elapsed")
+        after = _make_container("after", _attrs(status="exited"))
+        assert self._run([wedged, after]) is None
+        after.reload.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "stats, kept, absent",
+        [
+            # A kernel that does not account containers' memory: Docker 29's answer.
+            (
+                {**_stats(), "memory_stats": {"stats": {"inactive_file": 0}}},
+                {"cpu_percent", "cpu_usermode_percent"},
+                {"memory_usage", "memory_percent", "memory_limit"},
+            ),
+            # Stopped after its inspect: Docker answers zeros and no system CPU.
+            (
+                {"cpu_stats": {"cpu_usage": {"total_usage": 0}}, "memory_stats": {}},
+                set(),
+                {"cpu_percent", "cpu_kernelmode_percent", "memory_usage"},
+            ),
+            ({"cpu_stats": None, "memory_stats": None}, set(), {"cpu_percent"}),
+            # No counter of the CPU time spent: not a CPU at rest.
+            (
+                {**_stats(), "cpu_stats": {"cpu_usage": {}, "system_cpu_usage": 9999}},
+                {"memory_usage"},
+                {"cpu_percent", "cpu_kernelmode_percent", "cpu_usermode_percent"},
+            ),
+        ],
+    )
+    def test_a_missing_figure_is_left_out_alone(self, stats, kept, absent):
+        """Value: protects=a running container whose stats miss figures, on every report; fails_when=it disappears from one report in two, its prior sample dropped with it; survives=which figure is missing"""
+        seed = {"c1": _prev_stats()}
+        for _ in range(4):
+            c = _make_container("c1", _attrs(status="running"), stats=stats)
+            entry = self._run([c], {"sha256:img": _make_image()}, seed=seed)["c1"]
+            assert entry["status"] == "running"
+            assert kept <= set(entry)
+            assert not absent & set(entry)
+
+    def test_the_sample_of_an_unread_container_is_kept(self):
+        """Value: protects=the figures of a container on the report that follows an unread one; fails_when=its CPU sample is dropped, one more report without figures; survives=how the read failed"""
+        seed = {"bad": _prev_stats(), "gone": _prev_stats()}
         bad = _make_container("bad", _attrs(), reload_error=RuntimeError("kaboom"))
         good = _make_container("good", _attrs(status="exited"))
-        result = self._run([bad, good], {"sha256:img": _make_image()})
-        assert "bad" not in result
-        assert "good" in result
+        self._run([bad, good], seed=seed)
+        assert list(seed) == ["bad"]
 
-    def test_stats_failure_skips_only_that_container(self):
-        broken = _make_container("broken", _attrs(status="running"))
-        broken.stats.side_effect = RuntimeError("stats boom")
-        ok = _make_container("ok", _attrs(status="exited"))
-        result = self._run([broken, ok], {"sha256:img": _make_image()})
-        assert "broken" not in result
-        assert "ok" in result
+    @pytest.mark.parametrize(
+        "read, last", [("reload", "500"), ("stats", requests.exceptions.ReadTimeout())]
+    )
+    def test_nothing_is_kept_of_a_container_docker_no_longer_lists(self, read, last):
+        """Value: protects=the agent's memory on a host where every report fails while containers come and go; fails_when=what is kept of a removed container goes only with a report that succeeds; survives=how the reports fail"""
+        refused = docker_lib.errors.APIError("500")
+        seed = {"removed": _prev_stats(), "job-4": _prev_stats()}
+        for minute in range(4, -1, -1):
+            job = _make_container(f"job-{minute}", _attrs(status="running"))
+            getattr(job, read).side_effect = refused
+            bad = _make_container("bad", _attrs())
+            bad.reload.side_effect = refused if last == "500" else last
+            assert self._run([job, bad], seed=seed) is None
+            assert list(seed) == (["job-4"] if minute == 4 else [])
+        assert "job-0" in docker_mod._failing
+        assert docker_mod._failing <= {"job-0", "bad"}
+
+    @pytest.mark.parametrize("at_stats", [False, True])
+    def test_a_container_that_stays_unread_is_said_once(self, at_stats):
+        """Value: protects=the journal and the errors sent of a host with one container Docker cannot read, for months; fails_when=the same error line at every report, or none when it fails again after a good read; survives=the message"""
+        bad = _make_container("bad", _attrs(status="running"))
+        good = _make_container("good", _attrs(status="exited"))
+        with patch("fivenines_agent.docker.log") as log:
+            for error in ("500", "500", None, "500"):
+                target = bad.stats if at_stats else bad.reload
+                target.side_effect = error and docker_lib.errors.APIError(error)
+                self._block([bad, good])
+        said = [c.args[1] for c in log.call_args_list if "container bad" in c.args[0]]
+        assert said == ["error", "debug", "error"]
 
     def test_image_metadata_failure_keeps_entry(self):
         # No image registered -> images.get raises NotFound inside the helper.
@@ -725,6 +851,26 @@ class TestContainerCap:
         ]
         assert len(cap_logs) == 1
 
+    @pytest.mark.parametrize("beyond, truncated", [(500, False), (501, True)])
+    def test_the_containers_past_the_cap_are_unread(self, beyond, truncated):
+        """Value: protects=the rows of the containers past the 500 the agent reads; fails_when=they are left out without a word and the server removes them, or more than 500 are named; survives=their number"""
+        containers = [
+            _make_container(
+                f"c{i}",
+                _attrs(name=f"/c{i}", status="exited"),
+                {**self._sparse(f"c{i}", "exited", 9999 - i), "Names": [f"/c{i}"]},
+            )
+            for i in range(500 + beyond)
+        ]
+        client = _make_client(containers)
+        with patch(
+            "fivenines_agent.docker.get_docker_client", return_value=client
+        ), patch("fivenines_agent.docker.previous_stats", {}):
+            block = docker_metrics()
+        assert len(block["containers"]) == 500
+        assert block["unread"] == {f"c{i}": f"c{i}" for i in range(500, 1000)}
+        assert block.get("unread_truncated", False) is truncated
+
     def test_under_cap_returns_all(self):
         containers = [
             _make_container(f"c{i}", _attrs(name=f"/c{i}", status="exited"))
@@ -768,11 +914,6 @@ class TestCpuUsagePercent:
     def test_zero_cpu_delta(self):
         stats = _stats(kernel=100, system=10000)
         prev = _stats(kernel=100, system=5000)
-        assert _cpu_usage_percent(stats, prev, "usage_in_kernelmode") == 0.0
-
-    def test_missing_key_returns_zero(self):
-        stats = {"cpu_stats": {"cpu_usage": {}, "system_cpu_usage": 10000}}
-        prev = {"cpu_stats": {"cpu_usage": {}, "system_cpu_usage": 5000}}
         assert _cpu_usage_percent(stats, prev, "usage_in_kernelmode") == 0.0
 
 
@@ -822,30 +963,30 @@ class TestCalculateMemoryUsage:
 
 
 class TestDockerMetrics:
-    @patch("fivenines_agent.docker.docker_containers")
+    @patch("fivenines_agent.docker._read_containers")
     def test_wraps_containers(self, mock_containers):
-        mock_containers.return_value = {"c1": {"name": "web"}}
+        mock_containers.return_value = {"c1": {"name": "web"}}, {}
         result = docker_metrics(socket_url="unix:///custom.sock")
         mock_containers.assert_called_once_with("unix:///custom.sock")
         assert result == {"containers": {"c1": {"name": "web"}}}
 
-    @patch("fivenines_agent.docker.docker_containers")
+    @patch("fivenines_agent.docker._read_containers")
     def test_empty_is_wrapped_not_none(self, mock_containers):
-        mock_containers.return_value = {}
+        mock_containers.return_value = {}, {}
         assert docker_metrics() == {"containers": {}}
 
-    @patch("fivenines_agent.docker.docker_containers")
+    @patch("fivenines_agent.docker._read_containers")
     def test_none_propagates_as_none(self, mock_containers):
         mock_containers.return_value = None
         assert docker_metrics() is None
 
-    @patch("fivenines_agent.docker.docker_containers")
+    @patch("fivenines_agent.docker._read_containers")
     def test_ignores_unknown_kwargs(self, mock_containers):
         """HAZARD guard: collectors.py splats config['docker'] as **kwargs. A new
         server-side key nested under docker must be swallowed, not raise
         TypeError (which _collect_with_telemetry would turn into data['docker']=
         None and freeze container-state rows fleet-wide). Matches systemd/ceph."""
-        mock_containers.return_value = {}
+        mock_containers.return_value = {}, {}
         result = docker_metrics(socket_url=None, image_inventory=True, future_key=42)
         assert result == {"containers": {}}
         mock_containers.assert_called_once_with(None)
@@ -911,10 +1052,12 @@ _STATE_ONLY_SCENARIOS = {
 def _container_from_spec(spec):
     c = MagicMock()
     c.id = spec["id"]
-    full = spec["attrs"]
-    c.attrs = {"Id": spec["id"]}
+    full = spec.get("attrs")
+    c.attrs = {"Id": spec["id"], **spec.get("list_attrs", {})}
 
     def _reload(_c=c, _full=full):
+        if "inspect_error" in spec:
+            raise docker_lib.errors.APIError(spec["inspect_error"])
         _c.attrs = _full
 
     c.reload.side_effect = _reload
@@ -953,6 +1096,10 @@ def test_contract_fixture_scenarios(scenario_name):
     client = _client_from_sdk(sdk)
     with patch("fivenines_agent.docker.get_docker_client", return_value=client), patch(
         "fivenines_agent.docker.previous_stats", seed
+    ), patch(
+        "fivenines_agent.docker._MAX_CONTAINERS", sdk.get("max_containers", 500)
+    ), patch(
+        "fivenines_agent.docker._MAX_UNREAD", sdk.get("max_unread", 500)
     ):
         out = docker_metrics()
     assert out == scenario["payload"]
@@ -997,9 +1144,10 @@ def test_contract_raw_blkio_stats_dropped():
 
 
 def test_contract_failure_signal_is_null_payload():
-    """Only daemon_unreachable yields a null payload; zero_containers is the
-    prune-safe empty dict."""
-    assert _CONTRACT_SCENARIOS["daemon_unreachable"]["payload"] is None
+    """Only a failure of the whole read yields a null payload; zero_containers is
+    the prune-safe empty dict."""
+    failures = {n for n, s in _CONTRACT_SCENARIOS.items() if s["payload"] is None}
+    assert failures == {"daemon_unreachable", "no_container_read"}
     assert _CONTRACT_SCENARIOS["zero_containers"]["payload"] == {"containers": {}}
 
 
@@ -1062,31 +1210,31 @@ class TestCollectionDeadline:
 
 
 class TestClientCache:
-    @patch("fivenines_agent.docker.docker")
-    def test_client_is_reused_across_calls(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_client_is_reused_across_calls(self, docker_client):
         client = MagicMock()
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         assert get_docker_client(socket_url="unix:///a.sock") is client
         assert get_docker_client(socket_url="unix:///a.sock") is client
-        assert mock_docker.DockerClient.call_count == 1
+        assert docker_client.call_count == 1
 
-    @patch("fivenines_agent.docker.docker")
-    def test_socket_url_change_rebuilds_client(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_socket_url_change_rebuilds_client(self, docker_client):
         old, new = MagicMock(), MagicMock()
-        mock_docker.DockerClient.side_effect = [old, new]
+        docker_client.side_effect = [old, new]
         assert get_docker_client(socket_url="unix:///a.sock") is old
         assert get_docker_client(socket_url="unix:///b.sock") is new
         old.close.assert_called_once()
 
-    @patch("fivenines_agent.docker.docker")
-    def test_invalidate_swallows_close_errors(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_invalidate_swallows_close_errors(self, docker_client):
         client = MagicMock()
         client.close.side_effect = OSError("gone")
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         get_docker_client(socket_url="unix:///a.sock")
         invalidate_docker_client()  # must not raise
         assert get_docker_client(socket_url="unix:///a.sock") is not None
-        assert mock_docker.DockerClient.call_count == 2
+        assert docker_client.call_count == 2
 
     def test_list_failure_invalidates_cached_client(self):
         client = _make_client([], list_error=RuntimeError("daemon gone"))
@@ -1121,3 +1269,76 @@ class TestTransportErrorHonesty:
         ) as invalidate:
             assert docker_containers() is None
         invalidate.assert_called_once()
+
+
+def test_error_lines_are_one_line_with_no_password(monkeypatch):
+    """What the Docker SDK raised can hold several lines, characters stdout
+    cannot encode, and the endpoint with its password (#450)."""
+    lines = []
+    monkeypatch.setattr(docker_mod, "log", lambda text, level: lines.append(text))
+    text = "no answer\nfrom tcp://ops:Zq9xVb7Lm2@dock.example:2375 \u63a5"
+
+    def fail(error):
+        def raise_it(*_args, **_kwargs):
+            raise error(text)
+
+        return raise_it
+
+    def client(**over):
+        container = SimpleNamespace(id="c" * 64, reload=lambda: None, attrs={})
+        for name, value in over.items():
+            setattr(container, name, value)
+        return SimpleNamespace(
+            containers=SimpleNamespace(list=lambda **_kwargs: [container]),
+            images=SimpleNamespace(get=fail(RuntimeError)),
+        )
+
+    invalidate_docker_client()
+    monkeypatch.setattr(
+        docker_lib, "DockerClient", fail(docker_lib.errors.DockerException)
+    )
+    assert get_docker_client("tcp://dock.example:2375") is None
+    docker_mod._image_tags_and_digests(client(), "sha256:img", {})
+    for one in (
+        SimpleNamespace(containers=SimpleNamespace(list=fail(RuntimeError))),
+        client(reload=fail(requests.exceptions.ConnectionError)),
+        client(reload=fail(RuntimeError)),
+        client(attrs={"State": {"Status": "running"}}, stats=fail(RuntimeError)),
+    ):
+        monkeypatch.setattr(docker_mod, "get_docker_client", lambda _url, c=one: c)
+        docker_containers()
+    assert len(lines) == 7
+    for line in lines:
+        assert "no answer from tcp://" in line and "dock.example" in line
+        assert line.isascii() and line.isprintable() and "Zq9xVb7Lm2" not in line
+
+
+@pytest.mark.parametrize("given", ["config", "environment"])
+def test_an_endpoint_with_an_at_sign_is_not_quoted(monkeypatch, given):
+    """docker-py's own refusal quotes the endpoint whole."""
+    lines = []
+    monkeypatch.setattr(docker_mod, "log", lambda text, level: lines.append(text))
+    endpoint = "tcp:/ops:" + "SAMPLE_123" + "@dock.example:2375"
+    if given == "environment":
+        monkeypatch.setenv("DOCKER_HOST", endpoint)
+        endpoint = None
+    invalidate_docker_client()
+    assert get_docker_client(endpoint) is None
+    assert lines == ["Error connecting to Docker daemon: DockerException"]
+
+
+@pytest.mark.parametrize(
+    "endpoint, said",
+    [
+        ("tcp://dock.example:port", "Port could not be cast"),
+        ("tcp://ops@dock.example:port", "ValueError"),
+    ],
+)
+def test_a_port_that_is_no_number_is_an_endpoint_refused(monkeypatch, endpoint, said):
+    """docker-py lets urllib's ValueError through for it."""
+    lines = []
+    monkeypatch.setattr(docker_mod, "log", lambda text, level: lines.append(text))
+    invalidate_docker_client()
+    assert get_docker_client(endpoint) is None
+    assert len(lines) == 1
+    assert lines[0].startswith("Error connecting to Docker daemon: " + said)

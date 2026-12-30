@@ -351,6 +351,72 @@ def a_close():
     leaves_nothing("after a close")
 
 
+CLEANS = """trap '' TERM
+trap 'echo heard >>$1.heard; sleep ${2:-1}; echo >$1.done; exit' HUP
+echo >$1.on
+while :; do sleep 0.1; done
+"""
+
+
+def a_program_that_cleans():
+    """Hung up as under ssh: in front, or left in the background by an `exit`. Under
+    sudo it can have a terminal of its own. With nothing to wait for, no time is lost.
+    """
+    print("=== a program that cleans when the shell closes", flush=True)
+    top = pathlib.Path("/run/fivenines-shell-cleans")
+    top.mkdir(mode=0o777, exist_ok=True)
+    top.chmod(0o777)
+    write(top / "cleans.sh", CLEANS)
+    for name, above, behind, end, most in (
+        ("in front", "", "", "close", 3),
+        ("in front, with sudo", "sudo -n ", "", "close", 3),
+        ("in the background", "", " &", "exit", 3),
+        ("in the background, with sudo", "sudo -n ", " &", "exit", 3),
+        # No terminal tells it: we do, after 2 seconds or at once.
+        ("in a session of its own", "sudo -n setsid -w ", " &", "close", 4.9),
+        ("in a session of its own, after an exit", "setsid -w ", " &", "exit", 3),
+    ):
+        mark = top / re.sub(r"\W+", "-", name)
+        agent = session()
+        line = f"{above}sh {top}/cleans.sh {mark}{behind}\n"
+        agent.type("typed", line.encode())
+        on = in_time(mark.with_suffix(".on").exists, 20)
+        began = time.monotonic()
+        agent.type(*(("close",) if end == "close" else ("typed", b"exit\n")))
+        agent.end()
+        took = time.monotonic() - began
+        check(f"{name}: it had the time", on and mark.with_suffix(".done").exists())
+        check(f"{name}: and no more than it took", took < most, took)
+        heard = mark.with_suffix(".heard")
+        times = heard.read_text().count("heard") if heard.exists() else 0
+        print(f"    {name}: told {times} times, over in {took:.2f} s", flush=True)
+        leaves_nothing(name)
+    for end in ("close", "exit"):
+        agent = session()
+        runs(agent, "true")
+        began = time.monotonic()
+        agent.type(*(("close",) if end == "close" else ("typed", b"exit\n")))
+        agent.end()
+        took = time.monotonic() - began
+        check(f"{end}, nothing running: over at once", took < 1, took)
+        print(f"    {end}, nothing running: over in {took * 1000:.0f} ms", flush=True)
+    mark, agent = top / "killed", session()
+    agent.type("typed", f"sudo -n sh {top}/cleans.sh {mark} 60 &\n".encode())
+    wait_for(mark.with_suffix(".on").exists, 20)
+    unit = instances()[0]
+    agent.type("typed", b"exit\n")
+    wait_for(mark.with_suffix(".heard").exists, 20)
+    began = time.monotonic()
+    os.kill(int(show("MainPID", unit)), signal.SIGKILL)
+    agent.end()
+    place_is_free("killed while a program cleans")
+    took = time.monotonic() - began
+    check("and the cleaner waited for nobody", took < 30, took)
+    check("which had no more time", not mark.with_suffix(".done").exists())
+    leaves_nothing("killed while a program cleans")
+    shutil.rmtree(top)
+
+
 def the_agent_starts_again():
     print("=== the agent starts again", flush=True)
     agent = session()
@@ -1917,6 +1983,12 @@ def is_away(where, how):
     check("which is a unit of its own", kind in where, where)
 
 
+def a_package_that_is_stopped_again():
+    """What a sudo can do with a Ctrl-Z that it reads once it is awake."""
+    print("=== after Ctrl-Z, and it is stopped again after the close", flush=True)
+    installation_goes_on("", key="Ctrl-Z", again=True)
+
+
 def _is_stopped(name):
     return said("ps", "-o", "stat=", "-C", name).startswith("T")
 
@@ -1945,7 +2017,7 @@ def an_rpm(tree):
     return f"dnf install -y --disablerepo=* {built}", f"rpm -i {built}"
 
 
-def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False):
+def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False, again=False):
     debian = shutil.which("dpkg") is not None
     tree = pathlib.Path("/root/fivenines-shell-test")
     shutil.rmtree(tree, ignore_errors=True)
@@ -1971,7 +2043,8 @@ def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False):
             agent.type("typed", FREEZES[key])
             if key == "Ctrl-Z":
                 wait_for(lambda: _is_stopped(name))
-            time.sleep(12)  # the script of the package is at its end meanwhile
+            if not again:
+                time.sleep(12)  # the script of the package is at its end meanwhile
             check("it cannot finish", said("pgrep", "-x", name), name)
         elif not pipe and not killed:
             # It dies with the sudo that holds its other side.
@@ -1984,6 +2057,9 @@ def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False):
             place_is_free("after a package")
         else:
             agent.type("close")
+            if again:
+                wait_for(lambda: not _is_stopped(name))
+                os.kill(int(said("pgrep", "-nx", name)), signal.SIGSTOP)
             agent.end()
             check("the page is told", agent.page.closed == 2, agent.page.closed)
             verdict, text = agent.store.verdict()[:2]
@@ -2293,6 +2369,7 @@ def main():
         the_socket,
         a_whole_session,
         a_close,
+        a_program_that_cleans,
         the_agent_starts_again,
         the_agent_holds_no_lock_of_ours,
         the_ends_from_root,
@@ -2315,6 +2392,7 @@ def main():
         a_package_under_a_terminal_of_sudo,
         a_frozen_package,
         a_frozen_package_that_says_much,
+        a_package_that_is_stopped_again,
         a_package_in_another_unit,
         a_package_in_a_tmux_outlives_the_program,
         a_package_on_btrfs,

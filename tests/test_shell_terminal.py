@@ -416,6 +416,10 @@ def test_one_read_is_at_most_what_one_message_holds():
     ours.close(), theirs.close()
 
 
+# A terminal is taken by a program that opens it by its name.
+TAKES = 'exec 3<>"$(tty)"; echo on; sleep 60'
+
+
 def test_a_terminal_that_nobody_has_any_more():
     master, slave = os.openpty()
     os.set_blocking(master, False)
@@ -425,6 +429,19 @@ def test_a_terminal_that_nobody_has_any_more():
     os.close(slave)
     assert ours.read() == b"last" and ours.over
     ours.close()
+
+
+def test_whether_the_kernel_hangs_somebody_up():
+    """The shell alone has the terminal, whoever else still has it open."""
+    master, slave = os.openpty()
+    here = {"start_new_session": True, "stdin": slave}
+    shell = subprocess.Popen(["sh", "-c", TAKES], **here, stdout=subprocess.PIPE)
+    ours = terminal.Terminal(master, shell.pid, (80, 24))
+    assert shell.stdout.readline() == b"on\n" and ours.has_a_shell()
+    os.killpg(shell.pid, signal.SIGKILL)
+    shell.wait(20)
+    assert not ours.has_a_shell()
+    ours.close(), os.close(slave), shell.stdout.close()
 
 
 def test_typing_into_a_terminal_that_is_over(monkeypatch):
@@ -846,6 +863,21 @@ def test_who_goes_on_after_it_was_stopped(monkeypatch):
     assert processes.whom_to_wake([56]) == {56: {(56, 1)}}
 
 
+def test_one_is_stopped_when_it_is_that_one():
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        one = child.pid, processes.started_at(child.pid)
+        assert not processes.is_stopped(one)
+        child.send_signal(signal.SIGSTOP)
+        os.waitid(os.P_PID, child.pid, os.WSTOPPED)
+        assert processes.is_stopped(one)
+        assert not processes.is_stopped((child.pid, one[1] + 1))  # its number, later
+    finally:
+        child.kill()
+        child.wait()
+    assert not processes.is_stopped(one)
+
+
 def test_one_that_leaves_while_we_look_goes_on(monkeypatch):
     """systemd can move one that we have stopped: `qm start` waits for that."""
     one = processes.Seen(1, 7, 1, True, False)
@@ -899,6 +931,40 @@ class Numbers:
         assert not traces  # a process of ours for each of thousands
         if is_one(pid):
             self.kill(pid, number)
+
+
+def test_who_is_hung_up(monkeypatch):
+    """Of this unit alone, those that run. Each one once, never its group, and it goes
+    on if it was stopped. The number of one that ended since can be a stranger's. One
+    that is another unit's by now is not told, nor one that cannot be asked."""
+    one = processes.Seen(1, 5, 1, True, True)
+    ours = {3: one, 4: one, 5: one, 6: one, 7: one._replace(runs=False)}
+    them = Numbers(monkeypatch, processes.Below(ours, {9: one}, {5}, True))
+    them.has = dict.fromkeys((3, 4, 5, 6, 7, 9), (1, 5))
+    them.after[1] = {6: (9, 5)}
+
+    def ends_with_us(pid):
+        if pid == 3:
+            raise OSError(24, "Too many open files")
+        return pid != 4
+
+    monkeypatch.setattr(processes, "ends_with_sessions", ends_with_us)
+    processes.hang_up()
+    assert them.heard == [(5, 1, signal.SIGHUP), (5, 1, signal.SIGCONT)]
+
+
+def test_whether_anybody_is_left(monkeypatch):
+    """One that is dead can have left another. A look that is not whole found nobody
+    for sure."""
+    for found, left in [
+        (NOBODY, False),
+        (OURS, True),
+        (OURS._replace(ours={5: processes.Seen(1, 5, 1, False)}), True),
+        (NOBODY._replace(whole=False), True),
+        (NOBODY._replace(others=OURS.ours), False),
+    ]:
+        them = Numbers(monkeypatch, found)
+        assert processes.is_left() == left and them.heard == [] and them.done == 1
 
 
 OURS = processes.Below({5: processes.Seen(1, 5, 1, True, False)}, {}, {5}, True)

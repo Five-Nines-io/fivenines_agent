@@ -20,6 +20,7 @@ from fivenines_agent.memory import memory, swap
 from fivenines_agent.mongodb import mongodb_metrics
 from fivenines_agent.mysql import mysql_metrics
 from fivenines_agent.network import network
+from fivenines_agent.network_interfaces import NOT_THIS_ROUND, network_interfaces
 from fivenines_agent.nginx import nginx_metrics
 from fivenines_agent.openvpn import openvpn_metrics
 from fivenines_agent.partitions import partitions_metadata, partitions_usage
@@ -71,6 +72,9 @@ COLLECTORS = [
         ],
     ),
     ("network", [("network", network, False)]),
+    # The machine's interfaces and their addresses (server #4569): a TOP-LEVEL
+    # plain boolean. Read once a minute; the key is left out in between.
+    ("network_interfaces", [("network_interfaces", network_interfaces, False)]),
     (
         "partitions",
         [
@@ -398,4 +402,6 @@ def collect_metrics(config, data, telemetry=None, permissions=None):
                 kw = config_value
             else:
                 kw = {}
-            data[data_key] = _collect_with_telemetry(data_key, fn, telemetry, **kw)
+            result = _collect_with_telemetry(data_key, fn, telemetry, **kw)
+            if result is not NOT_THIS_ROUND:
+                data[data_key] = result

@@ -11,7 +11,8 @@ This page says, to the byte, what the two ends exchange.
 - **The machine's administrator** wrote on the machine which passkeys may open a shell. Nothing that
   comes over the network adds one.
 
-Status: **not released.** Until the first release that carries it, this page can still change.
+Status: **released** since version 1.25.0 of the agent. Machines run releases of different ages: what this
+page says of version 1 does not change any more, and a change is a new version.
 
 The vectors, [`tests/fixtures/remote_shell/protocol.json`](../tests/fixtures/remote_shell/protocol.json),
 hold good and bad examples of each section. They are made by
@@ -470,12 +471,21 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   turned off, or our server ends the session with another word than these four: it ended it for
   the person, the instance is deleted, the plan ended, or the server that knows could not be asked. **Once a
   session has ended, a right that is taken away may not shorten these 600 seconds**; `off` and `remove` always end
-  what is still at work.
+  what is still at work. `remove` also ends whatever runs under the number of the account that it closes, inside a
+  container too: the shell gives its accounts numbers from 60706 to 61183.
   A question that it asks gets no answer after the `close`: it waits until the 600 seconds are over. One that is
   stopped before its end leaves what it was at work on: with dpkg, the package is unpacked and not configured, a file
   that the person had changed is as it was, and apt refuses all work until it is repaired: `sudo dpkg --configure -a`
   finishes what was begun; if `sudo dpkg --audit` still says that a package must be reinstalled:
   `sudo apt install --reinstall PACKAGE`, or `sudo dpkg -i` with the same file.
+- **Then the rest is hung up, and has 5 seconds at most to clean**, as under ssh: the terminal is closed, and what is
+  still in it is recorded whole first. Nothing can be shown after that, and what a program still writes goes nowhere.
+  What the terminal did not tell is told after 2 seconds, or at once when the shell had ended. What still runs after
+  the 5 seconds is stopped. They are over as soon as nothing runs, there are none in the cases above where nothing is
+  waited for, and when the machine stops they are within the 90 seconds. A package manager that begins meanwhile is
+  waited for as above, within the same 600 seconds, and then the rest is stopped at once. As under ssh, the shell
+  hangs up its own jobs wherever they run: one that is still its job from another unit (`systemd-run --scope`,
+  `podman run` in front) hears it too. What we tell ourselves never leaves the session's units.
 - Offsets, `stored`, and the bytes that wait for a `stored` are bytes of the file. They are kept until
   stored, and sent again as they are. Nothing is sealed twice.
 - **The server says first how many bytes it holds**, 0 for a new file. Then it stores as the bytes come, and says

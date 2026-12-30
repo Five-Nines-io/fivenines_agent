@@ -15,8 +15,12 @@ the pinned payload the server ingests.
 
 import json
 import os
+import socket
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
+import paho.mqtt.client as mqtt_client
 import pytest
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
@@ -57,7 +61,7 @@ class Harness:
 def h():
     harness = Harness()
     with patch.object(m, "_monotonic", harness.now), patch.object(
-        m.mqtt_client, "Client", side_effect=harness._make_client
+        mqtt_client, "Client", side_effect=harness._make_client
     ):
         yield harness
 
@@ -281,9 +285,10 @@ def test_on_connect_ignored_while_closing(h):
     bc = m._BrokerClient(_broker())
     bc._closing = True
     _connect(bc)
-    # Early return: no connected state, no subscribe.
+    # No connected state, no subscribe, and that late connection is ended.
     assert bc.status == "error"
     bc._client.subscribe.assert_not_called()
+    bc._client.disconnect.assert_called_once_with()
 
 
 def test_on_disconnect_marks_error_and_disarms(h):
@@ -724,6 +729,79 @@ def test_manager_shutdown_stops_all(h):
     for c in clients:
         c.disconnect.assert_called_once()
         c.loop_stop.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "brokers", [None, [_broker("b1", port=1), _broker("b2", port=1)]]
+)
+def test_a_thread_that_does_not_end_holds_no_round(h, monkeypatch, brokers):
+    """Value: protects=the collection loop, the systemd watchdog with it, when a
+    broker that never answers is removed or changed; fails_when=a stop waits for
+    the client's thread as long as it lasts, or that long per broker;
+    survives=how many brokers there are; no_claim=how long paho's thread lasts."""
+    monkeypatch.setattr(m, "STOP_WAIT_SECONDS", 0.2)
+    mgr = m.MQTTManager()
+    mgr.reconcile([_broker("b1"), _broker("b2")])
+    old = list(h.clients)
+    out_of_it, asked, waits = threading.Event(), [], []
+    bounded = m.call_bounded
+
+    def call_bounded(fn, seconds, name):
+        waits.append(seconds)
+        return bounded(fn, seconds, name)
+
+    monkeypatch.setattr(m, "call_bounded", call_bounded)
+    for client in old:
+        client.disconnect.side_effect = lambda: asked.append("close")
+        client.loop_stop.side_effect = lambda: (
+            asked.append("wait"),
+            out_of_it.wait(5),
+        )
+    started = time.monotonic()
+    mgr.reconcile(brokers)
+    try:
+        # gstack-timing-ok: that the round goes on within the bound is the contract
+        assert time.monotonic() - started < 4
+        assert asked == ["close", "close", "wait", "wait"]
+        assert waits[0] > 0.1 > waits[1]  # one wait for them all
+        assert len(mgr._brokers) == len(brokers or [])
+    finally:
+        out_of_it.set()
+
+
+def test_a_connection_that_completes_after_the_stop_carries_no_credentials(
+    monkeypatch,
+):
+    """Value: protects=the password of a broker taken out of the settings, when a
+    connection to it was still being made; fails_when=the client left to end by
+    itself signs in with it; seam=the moment the connection completes, the client
+    and the listener real; no_claim=what paho does with a broker that answers."""
+    monkeypatch.setattr(m, "STOP_WAIT_SECONDS", 0.1)
+    connecting, go_on = threading.Event(), threading.Event()
+    connect = socket.create_connection
+
+    def slow_connect(*args, **kwargs):
+        connecting.set()
+        go_on.wait(20)
+        return connect(*args, **kwargs)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(20)
+        port = listener.getsockname()[1]
+        monkeypatch.setattr(mqtt_client.socket, "create_connection", slow_connect)
+        mgr = m.MQTTManager()
+        mgr.reconcile(
+            [_broker("b1", host="127.0.0.1", port=port, username="u-1", password="p-1")]
+        )
+        assert connecting.wait(20)
+        mgr.shutdown()
+        go_on.set()
+        late, _ = listener.accept()
+        with late:
+            late.settimeout(20)
+            said = late.recv(1024)
+    assert b"MQTT" in said
+    assert b"u-1" not in said and b"p-1" not in said
 
 
 # --- module entry points (singleton) --------------------------------------

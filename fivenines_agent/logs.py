@@ -28,6 +28,7 @@ import subprocess
 import time
 from array import array
 from itertools import compress
+from typing import NamedTuple
 from urllib.parse import quote, unquote
 
 from fivenines_agent import journal_policy
@@ -45,7 +46,7 @@ _MAX_CAPTURE_LINES = 10000
 _MAX_FINGERPRINTS = 50
 _MAX_EXCERPT = 500
 # Raise it when the rules change what is masked.
-REDACTION_VERSION = 2
+REDACTION_VERSION = 3
 
 _SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
@@ -102,13 +103,21 @@ _WHOLE = (
     r"(?=[)}\],;]*(?:[\s\"']|\\+(?:[\"']|(?-i:[nrt]))|\Z)"
     r"|[)}\]]*[,;]:?[\w.\-]+[=:])"
 )
+# The names of the counters and scores that end in `pass`, every word of them:
+# what a mail server checks, and what a test run or a health check counts. Any
+# other name (`db_pass`) is a credential's, its value a number or not.
+_COUNTED = (
+    r"(?:(?:spf|helo|dkim|dmarc|arc|iprev|bimi|(?:test|unit|case|check|step|spec|"
+    r"suite|scenario|assert|assertion|healthcheck|probe)s?|health|smoke|e2e|ci|"
+    r"total|num|count|first|second)[_.\-])+pass"
+)
 # Where a label of _MORE_LABELS may start: not at a counter or a score, such as
 # `spf_pass=1`, `"tests_pass": 42` or `SPF_PASS=-0.001`.
 NOT_A_COUNTER = "".join(
     rf"(?!{name}\b(?:\\*[\"'])?{_BLANKS}(?:{ARROW}|[=:]){_BLANKS}(?:{value}){_WHOLE})"
     for name, value in (
-        (r"(?-i:[a-z0-9_.\-]*[_-]pass)", r"\d{1,4}|true|false"),
-        (r"[a-z0-9_.\-]*[_-]pass", r"-\d{1,2}(?:\.\d{1,3})?|\d{1,2}\.\d{1,3}"),
+        (rf"(?-i:{_COUNTED})", r"\d{1,4}|true|false"),
+        (_COUNTED, r"-\d{1,2}(?:\.\d{1,3})?|\d{1,2}\.\d{1,3}"),
     )
 )
 # A quoted key is a member of a structure: its opening quote, behind 0, 1, 3
@@ -180,7 +189,7 @@ _NOT_AN_ASSIGNMENT = r"=(?=[=\s\"'\\]|\Z)|:(?=\S)"
 # a 512 KiB quoted value), while a run of one character class saves none.
 
 
-def _rest_of_value(own, other, bare=False):
+def _rest_of_value(own, other, bare=False, loose=False):
     """Regex for the value in `own` quotes of a quoted key, opened with a bare
     quote, read WHOLE up to its closing quote: spaces and escaped quotes
     included. A run of backslashes and the character after it, a quote
@@ -197,10 +206,13 @@ def _rest_of_value(own, other, bare=False):
     `bare`: the value of a bare key (_QUOTED_VALUE), where `other` ends the
     value only right after `=` or `:`, as the opening quote of a later field
     (`can't`, `say "hi" now`), and which may hold an assignment when its
-    closing quote does not follow one (`path="`), so could not open a field."""
+    closing quote does not follow one (`path="`), so could not open a field.
+
+    `loose`: a bare key's (_LOOSE), which a backslash before `n` or `r` does
+    not end either (`'demo\\new'`), since its closing quote follows."""
     q, o = own, other
     plain = rf"[^{q}{o}\\\r\n=:]*"
-    escape = rf"\\+(?-i:[^\\{'' if bare else o}\r\nnr])"
+    escape = rf"\\+(?-i:[^\\{'' if bare else o}\r\n{'' if loose else 'nr'}])"
     inner = rf"|{_INNER_QUOTE}{o}" if bare else ""
     whole = rf"{plain}(?:(?:{_NOT_AN_ASSIGNMENT}|{escape}{inner}){plain})*{q}"
     if bare:
@@ -233,7 +245,7 @@ def _cut_value(other, escaped=""):
     return rf"{word}(?:[^\S\r\n]++(?!{field}){word})*+"
 
 
-def _escaped_value(own, run, other, bare=False):
+def _escaped_value(own, run, other, bare=False, loose=""):
     """Regex for a value opened with a run of N backslashes and `own`, N
     being 1, 3 or 7 (JSON quoted inside a string once, twice or three
     times), the run in group `run`, read WHOLE up to its closing quote
@@ -256,7 +268,9 @@ def _escaped_value(own, run, other, bare=False):
     earlier failed read of the same depth passed; with three depths, no
     character is read by more than three failed reads, so it stays linear
     (any depth allowed, ever deeper reads rescanned the same text). `bare` as
-    in _rest_of_value, a value that does not close being _cut_value's."""
+    in _rest_of_value, a value that does not close being _cut_value's. `loose`
+    as there too: the lookahead for how the value starts, `closing` in it being
+    its closing quote; one that does not close is not read."""
     q, o = own, other
     closing = rf"(?:(?P={run})(?P={run})\\\\)*(?P={run}){q}"
     shallow = rf"(?!(?P={run}))\\*{q}"
@@ -264,11 +278,13 @@ def _escaped_value(own, run, other, bare=False):
     # backslashes, 1, 2 or 4 (a longer run holds a literal backslash)
     line = rf"(?({run}_7)\\{{4}}|(?({run}_3)\\{{2}}|\\))"
     plain = rf"[^{q}{o}\\\r\n=:]*"
-    e = "" if bare else o
+    e = ("" if bare else o) + ("" if loose else "nr")
     inner = rf"|{_INNER_QUOTE}{o}" if bare else ""
     first = _FIRST_ESCAPED if bare else "(?=[A-Za-z0-9])"
     cut = _cut_value(o, "\"'") if bare else r"[^\s\"'\\]*"
-    escape = rf"(?!{closing})(?!{shallow})\\+(?:{q}|(?!(?-i:[\\{e}\r\nnr])))"
+    if loose:
+        first, cut = loose.replace("closing", closing), "(?!)"
+    escape = rf"(?!{closing})(?!{shallow})\\+(?:{q}|(?!(?-i:[\\{e}\r\n])))"
     whole = rf"{plain}(?:(?:{_NOT_AN_ASSIGNMENT}{inner}|{escape}){plain})*{closing}"
     if bare:
         whole = (
@@ -304,17 +320,43 @@ def _whole_quoted(name):
     )
 
 
+def _opens(own):
+    """Lookahead for how a value that _FIRST refuses can start (a blank, a `,`,
+    a backslash before `n`), or any other: not when nothing but blanks, encoded
+    ones too, and punctuation come before the next blank or quote
+    (`"password:", "x"`, `"password: " + x`)."""
+    return (
+        r"(?!(?:[^\S\r\n]|\\+(?-i:[nrt])(?!\w))*+[,;:|)}\]>.+\-]*+"
+        rf"(?:\s|\\*{own}|\Z))"
+    )
+
+
+# A quoted value whose start or whose backslashes the patterns above refuse,
+# read whole, up to its closing quote. Read beside them, never in their place:
+# a value read whole can hold the label of the next one, which would then not
+# be read (`a='b\\nc' password='d e'`, its first quote a closing one).
+_LOOSE = "|".join(
+    rf"{own}{_opens(own)}{_rest_of_value(own, other, bare=True, loose=True)}"
+    rf"|{_escaped_value(own, run, other, bare=True, loose=_opens(own))}"
+    for own, other, run in (('"', "'", "loose_dq"), ("'", '"', "loose_sq"))
+)
+
+
 # The value of a bare key in quotes, whole, for the labels of the generic
-# assignment rule, which reads it up to its first blank or quote.
-_QUOTED_VALUE = re.compile(
-    r"(?i)"
-    + _LABEL_START
-    + _LABEL_PREFIX
-    + r"(?:"
-    + _CREDENTIAL_LABELS
-    + r")\b\s*[=:](?P<gap>\s*)(?P<value>"
-    + _whole_quoted("bare")
-    + ")"
+# assignment rule, which reads it up to its first blank or quote; then the
+# same, _LOOSE.
+_QUOTED_VALUE, _LOOSE_VALUE = (
+    re.compile(
+        r"(?i)"
+        + _LABEL_START
+        + _LABEL_PREFIX
+        + r"(?:"
+        + _CREDENTIAL_LABELS
+        + r")\b\s*[=:](?P<gap>\s*)(?P<value>"
+        + value
+        + ")"
+    )
+    for value in (_whole_quoted("bare"), _LOOSE)
 )
 
 
@@ -382,9 +424,26 @@ _MORE_WHOLE_KEYS = re.compile(
     + _rest_of_value("'", '"', bare=True)
     + "))"
 )
+# The quoted keys of every label, their value read whole whatever it starts with
+# and whatever its backslashes, or, behind an escaped quote and not closed, up to
+# its first blank: beside the two above and the last of the rules.
+_LOOSE_KEYS = re.compile(
+    r"(?i)(?<=[{,\s\\][\"'])"
+    + _quoted_key(_CREDENTIAL_LABELS + "|" + _MORE_LABELS, NOT_A_COUNTER)
+    + r"(?P<value>"
+    + _BLANKS
+    + r"(?:\[\s*)?(?:"
+    + "|".join(
+        rf"{own}{_rest_of_value(own, other, bare=True, loose=True)}"
+        rf"|{_escaped_value(own, run, other, bare=True, loose='(?!closing)')}"
+        for own, other, run in (('"', "'", "keys_dq"), ("'", '"', "keys_sq"))
+    )
+    + r"|(?:\\{7}|\\{3}|\\)[\"'][^\s\"'\\]++))"
+)
 # Their values (_more_values): quoted, whole, or bare, as the generic rule
 # reads one, with the scheme before it on the same line.
 _MORE_QUOTED = re.compile(r"(?i)" + _whole_quoted("more"))
+_MORE_LOOSE = re.compile(r"(?i)" + _LOOSE)
 _SCHEME = re.compile(r"(?i)(?:basic|bearer|negotiate|ntlm)[^\S\r\n]+(?=\"?'?[^\s\"'])")
 # An opening quote here is one _MORE_QUOTED refused: it opens a value only when
 # a word follows its punctuation, else it closes a message (`"passphrase:"}`).
@@ -403,6 +462,7 @@ _NO_VALUE = re.compile(r"(?i)(?:nil|null)" + _WHOLE + r"|\\+[\"'](?![^\s\"'\w\\]
 # What a match of each holds, looked for first: most texts have none.
 _QUOTED_ASSIGNMENT = re.compile(r"[=:]\s*\\*[\"']")
 _MORE_HINTS = ("=>", ":=", "pass", "rediscli_auth")
+_KEY_QUOTE = re.compile(r"[\"']" + _BLANKS + "[=:]")
 _OPENING_QUOTE = re.compile(r"\\*[\"']|")
 
 # Where a credential written bare may start: not inside a longer word; the
@@ -599,6 +659,47 @@ _REDACTIONS = [
     (re.compile(_quoted_member(_CREDENTIAL_LABELS)), r"\1=[REDACTED]"),
 ]
 
+# What a text must hold for each of the rules above to match, the ones written
+# in lowercase looked for whatever their case: most texts hold none, and are
+# spared the rule. None: always read. No marker the rules write holds one that
+# would make a later rule match.
+_LABEL_HINTS = ("pass", "pwd", "secret", "token", "key", "authorization")
+_RULE_HINTS = (
+    ("-----BEGIN",),
+    ("://",),
+    ("eyJ",),
+    ("bearer",),
+    ("authorization",),
+    ("basic",),
+    _LABEL_HINTS,
+    None,
+    ("://",),
+    ("AKIA",),
+    ("key",),
+    ("@",),
+    _LABEL_HINTS,
+)
+
+
+# The letters past ASCII that a pattern which ignores case takes for one of
+# ASCII: the two Turkish ones for `i`, the long s, the Kelvin sign.
+_ODD_LETTERS = re.compile("[\u0130\u0131\u017f\u212a]")
+
+
+def _rules_for(text):
+    """The rules of _REDACTIONS that can match in *text*, in their order: all
+    of them when it holds one of the _ODD_LETTERS."""
+    if not text.isascii() and _ODD_LETTERS.search(text):
+        return _REDACTIONS
+    lowered = text.lower()
+    return [
+        rule
+        for rule, hints in zip(_REDACTIONS, _RULE_HINTS)
+        if hints is None
+        or any(hint in (lowered if hint.islower() else text) for hint in hints)
+    ]
+
+
 # Fingerprint masking: collapse volatile tokens so the same error template hashes
 # to one fingerprint regardless of ids/numbers. Order: structured before numbers.
 _MASKS = [
@@ -737,12 +838,13 @@ def _values(pattern, text):
     return spans
 
 
-def _more_values(text):
+def _more_values(text, pattern):
     """The spans of the values of _MORE_ASSIGNMENT, each with the blanks before
-    it, as _values gives them. The next assignment is looked for after a
-    quoted value, but from the start of a bare one, which can hold it or only
-    its label (`token=>{:password => "x y"}`); a run of bare characters is
-    read once, whatever the assignments it holds, so this stays linear."""
+    it, as _values gives them, the quoted ones as `pattern` reads them. The
+    next assignment is looked for after a quoted value, but from the start of a
+    bare one, which can hold it or only its label
+    (`token=>{:password => "x y"}`); a run of bare characters is read once,
+    whatever the assignments it holds, so this stays linear."""
     spans, run_end, alone, hidden_end = [], 0, False, 0
     match = _MORE_ASSIGNMENT.search(text)
     while match:
@@ -751,7 +853,7 @@ def _more_values(text):
             # inside a bare value, already masked up to its end
             match = _MORE_ASSIGNMENT.search(text, start)
             continue
-        quoted = _MORE_QUOTED.match(text, start)
+        quoted = pattern.match(text, start)
         if quoted:
             after = quoted.end()
             opening = _OPENING_QUOTE.match(text, start)[0]
@@ -773,10 +875,207 @@ def _more_values(text):
     return spans
 
 
+# A private key in PEM: its first and last lines, and a line of its body.
+_KEY_MARK = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+_KEY_RUN = re.compile(r"\s*([A-Za-z0-9+/]++={0,2})")
+# What ends a line of its body: the line's end, or a quote around the key. When
+# nothing the logger writes comes first, a quote that closes one: the quote of
+# `time="2026-12-29..."` opens a value.
+_KEY_RUN_END = re.compile(r"\s*\Z|\\*[\"']")
+_KEY_RUN_CLOSED = re.compile(r"\s*\Z|\\*[\"'](?=[\s,;|)\]}]|\Z)")
+# A full line of a body, on its own or in a logger's line: 64, 70 or 76
+# characters in base64, capitals and small letters, so no digest.
+_KEY_FULL_LINE = re.compile(
+    r"(?<![A-Za-z0-9+/])(?=[a-z0-9+/]*[A-Z])(?=[A-Z0-9+/]*[a-z])"
+    r"[A-Za-z0-9+/]{64,76}(?![A-Za-z0-9+/=])"
+)
+_KEY_FULL = 64
+# A body on the line of its first line, each line end written `\\n` or a blank,
+# after the headers an encrypted key has (`DEK-Info: ...`): its full lines and
+# the shorter last one.
+_LINE_END = r"(?:\s|\\++[nrt])++"
+_KEY_REST = re.compile(
+    rf"(?:{_LINE_END}[A-Za-z\-]++: [^\s\\]++)*+"
+    rf"(?:{_LINE_END}[A-Za-z0-9+/]{{40,}}+={{0,2}})++"
+    rf"(?:{_LINE_END}[A-Za-z0-9+/]++={{0,2}})?+"
+)
+# The last line of a body, right before the key's last line: a line end between
+# them, or a blank when a full line of the body comes first (what a logger
+# writes before a line is no body); looked for in so many characters before it.
+_KEY_LAST_RUN = re.compile(
+    r"(?:(?<![A-Za-z0-9+/\\])|(?<=\\[nr]))(?:[A-Za-z0-9+/]{40,}\s++[A-Za-z0-9+/]++"
+    r"={0,2}\s++|[A-Za-z0-9+/]++={0,2}[^\S\r\n]*+(?:[\r\n]|\\++[nr])"
+    rf"(?:{_LINE_END})?+)\Z"
+)
+_KEY_LAST_REACH = 200
+# A number, with the blanks that pad it (`[   9]`, `[  10]`).
+_DIGITS = re.compile(r"(?<!\s)\s*+\d++")
+# How many lines of one program are read for the rest of a key whose first line
+# it wrote (4096 bits are 51 lines, and the program can write others between
+# them), or after a full line of a body whose first line was not seen.
+_KEY_LINES_MAX = 400
+_KEY_LINES_AFTER_FULL = 5
+# How many programs are followed at once, the oldest forgotten first, and the
+# longest prefix, or end, of a logger's lines that is looked for.
+_KEY_SOURCES_MAX = 256
+_KEY_AROUND_MAX = 300
+
+
+class _Key(NamedTuple):
+    """A key being written, a line of the log for each of its lines: what the
+    logger writes before and after each (a time, a level), the numbers in it
+    left out, as seen around its first line, then around its full lines (the
+    first can hold a name too: `web | KEY=-----BEGIN`), the last four that
+    differ; how many lines are still read, and whether its first line was
+    seen."""
+
+    arounds: tuple
+    lines: int
+    begun: bool
+
+
+def _around(text):
+    """What a logger writes before or after a key's line, cut at each number."""
+    return _DIGITS.split(text) if len(text) <= _KEY_AROUND_MAX else [""]
+
+
+def _past(line, at, around):
+    """Where `around` (_around) ends in *line* when it stands at *at*, else -1."""
+    for index, part in enumerate(around):
+        if index:
+            digits = _DIGITS.match(line, at)
+            if not digits:
+                return -1
+            at = digits.end()
+        if not line.startswith(part, at):
+            return -1
+        at += len(part)
+    return at
+
+
+def _key_run(line, key):
+    """The span of the line of *key*'s body that *line* is, or None: alone, or
+    with what its logger writes around it, which is looked for first."""
+    for before, after in key.arounds:
+        at = _past(line, 0, before)
+        if at == len(line):  # all that comes before the key's last line
+            return None
+        run = _KEY_RUN.match(line, at) if at > 0 else None
+        if run and (
+            _KEY_RUN_END.match(line, run.end())
+            or _past(line, run.end(), after) == len(line)
+        ):
+            return run.span(1)
+    run = _KEY_RUN.match(line)
+    if run and (
+        _KEY_RUN_CLOSED.match(line, run.end())
+        or any(_past(line, run.end(), after) == len(line) for _, after in key.arounds)
+    ):
+        return run.span(1)
+    return None
+
+
+def _key_lines(text, start, end, key):
+    """The spans of the lines of a key in text[start:end], *key* being the one
+    already begun, or None, and the key still being written at the end."""
+    spans = []
+    while start < end:
+        stop = text.find("\n", start, end)
+        stop = end if stop < 0 else stop
+        if not key and stop - start < _KEY_FULL:
+            start = stop + 1
+            continue
+        line = text[start:stop]
+        run = _key_run(line, key) if key else None
+        if run:
+            spans.append((start + run[0], start + run[1]))
+        if key:
+            # a shorter line is the last of a body
+            last = run and not key.begun and run[1] - run[0] < _KEY_FULL
+            key = None if last or key.lines <= 1 else key._replace(lines=key.lines - 1)
+        full = None if key and key.begun and run else _KEY_FULL_LINE.search(line)
+        if full:
+            before, _, after = line.partition(full[0])
+            around = _around(before), _around(after)
+            if key and key.begun:
+                first, *others = key.arounds
+                key = key._replace(arounds=(first, *others[-3:], around))
+            else:
+                key = _Key((around,), _KEY_LINES_AFTER_FULL, False)
+        start = stop + 1
+    return spans, key
+
+
+def _key_spans(text, key=None):
+    """The spans of the private keys of *text*, from the first line of each to
+    its last, and the key still being written at its end. *key* is the one
+    being written at its start."""
+    marks = _KEY_MARK.finditer(text) if "PRIVATE KEY" in text else ()
+    # `at`: where the lines still to read start. `opened`: where the first line
+    # of a key ends, whose last line has not come.
+    spans, at, opened = [], 0, 0
+    for mark in marks:
+        start, end = mark.span()
+        if mark[1] == "BEGIN":
+            spans += _key_lines(text, at, start, key)[0]
+            stop = text.find("\n", end)
+            stop = len(text) if stop < 0 else stop
+            rest = _KEY_REST.match(text, end, stop)
+            if rest:
+                spans.append(rest.span())
+            reach = _KEY_AROUND_MAX + 1
+            since, until = max(0, start - reach), min(stop, end + reach)
+            before = _around(text[since:start].rpartition("\n")[2])
+            around = before, _around(text[end:until])
+            key = _Key((around,), _KEY_LINES_MAX, True)
+            at, opened = stop + 1, end
+            continue
+        if opened:
+            spans.append((opened, start))
+        else:
+            spans += _key_lines(text, at, start, key)[0]
+            last = _KEY_LAST_RUN.search(text, max(at, start - _KEY_LAST_REACH), start)
+            if last:
+                spans.append(last.span())
+        key, at, opened = None, end, 0
+    rest, key = _key_lines(text, at, len(text), key)
+    return spans + rest, key
+
+
+def journal_source(entry):
+    """Which program wrote an entry of the journal, for KeyLines: its PID and
+    its container, or its name when the entry has neither."""
+    known = entry.get("_PID"), entry.get("CONTAINER_ID")
+    if known == (None, None):
+        return (str(entry.get("SYSLOG_IDENTIFIER")),)
+    return tuple(map(str, known))
+
+
+class KeyLines:
+    """Follows the private keys that programs write in a log, a line of the log
+    for each line of the key: the last one, short, looks like any word."""
+
+    def __init__(self):
+        self._keys = {}
+
+    def hidden(self, source, text):
+        """The spans of *text*, the next thing that *source* wrote, that are
+        a private key's, for redact() and redact_excerpt()."""
+        key = self._keys.pop(source, None)
+        if not key and len(text) < _KEY_FULL and "-----" not in text:
+            return []
+        spans, key = _key_spans(text, key)
+        if key:
+            while len(self._keys) >= _KEY_SOURCES_MAX:
+                del self._keys[next(iter(self._keys))]
+            self._keys[source] = key
+        return spans
+
+
 def _hidden_spans(text):
     """What is masked of `text` besides what _REDACTIONS masks: the spans of
-    its quoted values, of _more_values, of _MORE_KEYS, of the known tokens and
-    of the repeated passwords. All are read on the text as it was given, so
+    its quoted values, of _more_values, of _MORE_KEYS, of the known tokens, of
+    the repeated passwords and of the private keys. All are read on the text as it was given, so
     that no rule takes a part of one first, and none changes what a rule
     reads."""
     spans = [
@@ -784,22 +1083,30 @@ def _hidden_spans(text):
         for match in _KNOWN_TOKEN.finditer(text)
         if not _WORDS.fullmatch(match[0])
     ]
-    if _QUOTED_ASSIGNMENT.search(text):
-        spans += _values(_QUOTED_VALUE, text)
     lowered = text.lower()
-    if any(hint in lowered for hint in _MORE_HINTS):
-        spans += _more_values(text)
-        for pattern in (_MORE_KEYS, _MORE_WHOLE_KEYS):
+    labelled = any(hint in lowered for hint in _LABEL_HINTS)
+    if not text.isascii() and _ODD_LETTERS.search(text):
+        labelled = True
+    if labelled and _QUOTED_ASSIGNMENT.search(text):
+        spans += _values(_QUOTED_VALUE, text) + _values(_LOOSE_VALUE, text)
+    more = any(hint in lowered for hint in _MORE_HINTS)
+    if more and _MORE_ASSIGNMENT.search(text):
+        spans += _more_values(text, _MORE_QUOTED) + _more_values(text, _MORE_LOOSE)
+    if (more or labelled) and _KEY_QUOTE.search(text):
+        for pattern in (_MORE_KEYS, _MORE_WHOLE_KEYS) if more else ():
             spans += [match.span("value") for match in pattern.finditer(text)]
+        spans += [match.span("value") for match in _LOOSE_KEYS.finditer(text)]
     if "://" in text:
         spans += _repeated_passwords(text)
+    if "PRIVATE KEY" in text or "\n" in text:
+        spans += _key_spans(text)[0]
     return spans
 
 
-def redact(text):
+def redact(text, spans=None):
     """Best-effort secret/PII redaction on a single log line: what
-    _REDACTIONS masks, and _hidden_spans."""
-    spans = _hidden_spans(text)
+    _REDACTIONS masks, _hidden_spans, and *spans* (KeyLines)."""
+    spans = _hidden_spans(text) + (spans or [])
     if spans:
         return _redact_union(text, spans)[0]
     return _rules_alone(text)
@@ -807,7 +1114,7 @@ def redact(text):
 
 def _rules_alone(text):
     """What _REDACTIONS leave of *text*."""
-    for pattern, repl in _REDACTIONS:
+    for pattern, repl in _rules_for(text):
         text = pattern.sub(repl, text)
     return text
 
@@ -892,7 +1199,7 @@ def _redact_union(text, spans, limit=None, escaped=False):
         states[start:end] = bytes([_HIDDEN]) * (end - start)
     # An array holds a position in 4 bytes, a list of integers in 36.
     origins = array("i", range(len(text)))
-    for pattern, replacement in _REDACTIONS:
+    for pattern, replacement in _rules_for(text):
         out, out_origins, at = [], array("i"), 0
         pieces = [] if callable(replacement) else _GROUP_REFERENCE.split(replacement)
         for match in pattern.finditer(text):
@@ -984,6 +1291,7 @@ def build_digest(entries):
         group = groups.get(fp)
         if group is None:
             groups[fp] = {"count": 1, "severity": sev, "message": message}
+            groups[fp]["hidden"] = e.get("hidden")
             order.append(fp)
         else:
             group["count"] += 1
@@ -996,7 +1304,9 @@ def build_digest(entries):
             "fp": fp,
             "count": groups[fp]["count"],
             "severity": groups[fp]["severity"],
-            "excerpt": redact_excerpt(groups[fp]["message"], _MAX_EXCERPT),
+            "excerpt": redact_excerpt(
+                groups[fp]["message"], _MAX_EXCERPT, groups[fp]["hidden"]
+            ),
         }
         for fp in ranked[:_MAX_FINGERPRINTS]
     ]
@@ -1038,7 +1348,8 @@ def _is_continuation(message):
 def assemble_multiline(entries):
     """Group line-per-entry stack traces into single logical entries.
 
-    Returns entries in the same {priority, message} shape; a group keeps the
+    Returns entries in the same {priority, message, hidden} shape (hidden: the
+    spans of the message that are a private key's, if any); a group keeps the
     worst severity seen across its lines and joins messages with newlines
     (text capped at _MAX_ASSEMBLED_LINES; grouping itself never stops, so an
     oversized trace still yields ONE entry with a deterministic fingerprint).
@@ -1047,13 +1358,17 @@ def assemble_multiline(entries):
     line_counts = []
     open_traceback = False  # awaiting the final unindented exception line
     for e in entries:
-        message = e.get("message") or ""
+        message, hidden = e.get("message") or "", e.get("hidden")
         if assembled:
             cont = _is_continuation(message)
             terminator = open_traceback and not cont
             if cont or terminator:
                 group = assembled[-1]
                 if line_counts[-1] < _MAX_ASSEMBLED_LINES:
+                    if hidden:
+                        shift = len(group["message"]) + 1
+                        group.setdefault("hidden", [])
+                        group["hidden"] += [(a + shift, b + shift) for a, b in hidden]
                     group["message"] = group["message"] + "\n" + message
                 line_counts[-1] += 1
                 new_sev = severity_from_priority(e.get("priority"))
@@ -1066,6 +1381,8 @@ def assemble_multiline(entries):
                     open_traceback = False
                 continue
         assembled.append({"priority": e.get("priority"), "message": message})
+        if hidden:
+            assembled[-1]["hidden"] = list(hidden)
         line_counts.append(1)
         open_traceback = message.startswith(_TRACEBACK_HEADER)
     return assembled
@@ -1107,6 +1424,7 @@ def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
         log(f"journalctl capture rc={result.returncode}: {result.stderr}", "error")
         return None
     entries = []
+    keys = KeyLines()
     for line in result.stdout.splitlines():
         if not line.strip():
             continue
@@ -1127,7 +1445,12 @@ def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
                 continue
         if not isinstance(message, str) or not message:
             continue
-        entries.append({"priority": obj.get("PRIORITY"), "message": message})
+        entry = {"priority": obj.get("PRIORITY"), "message": message}
+        # Before the assembly: a key is written by one program, a line an entry.
+        hidden = keys.hidden(journal_source(obj), message)
+        if hidden:
+            entry["hidden"] = hidden
+        entries.append(entry)
     # Single-source multiline assembly BEFORE any fingerprinting: both consumers
     # (Brique C signals and Brique A capture digests) read this seam.
     return assemble_multiline(entries)
@@ -1197,6 +1520,7 @@ def _signals_for_unit(entries):
         group = groups.get(fp)
         if group is None:
             groups[fp] = {"count": 1, "severity": sev, "message": message}
+            groups[fp]["hidden"] = e.get("hidden")
             order.append(fp)
         else:
             group["count"] += 1
@@ -1211,7 +1535,9 @@ def _signals_for_unit(entries):
                 "fp": fp,
                 "count": groups[fp]["count"],
                 "severity": groups[fp]["severity"],
-                "sample": redact_excerpt(groups[fp]["message"], _MAX_EXCERPT),
+                "sample": redact_excerpt(
+                    groups[fp]["message"], _MAX_EXCERPT, groups[fp]["hidden"]
+                ),
             }
             for fp in ranked[:_TOP_FINGERPRINTS]
         ],

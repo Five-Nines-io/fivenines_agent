@@ -1,0 +1,137 @@
+{
+  "description": "What Windows installed: the `history_events` field of a full windows_update payload (fivenines_server#3247, WIN.6). It is added to the payload of windows_update_contract_payload.json, whose endpoint, messages, hash and answers it shares. Written by the server first: the agent copies this file byte for byte.",
+  "recorded": "The entry 19 (installed) was read on windows-2022 and windows-2025 runners after a definition update: its properties are the title, the update's id and its revision. No entry 20 (failed) has been recorded yet: the agent's change records one before its release, and checks where its error code is.",
+  "source": "The System log, provider Microsoft-Windows-WindowsUpdateClient, entries 19 and 20, read as the agent's own account: no administrator right.",
+  "config_contract": "The agent reads the log only under the server's TOP-LEVEL `windows_update_events` key of /collect's config, sent beside `windows_update` once the instance's stored row is Windows Update's. Without it, no `history_events` field at all.",
+  "field_contract": {
+    "history_events": "absent: an agent before it. null: the log could not be read this time (the cursor is kept). []: nothing new. A list: the entries past the cursor, in the log's order (record_id ascending), at most 5,000 and 1,500,000 bytes of JSON; what is left comes at the next pass.",
+    "truncated.history_events": "Required beside a list, a boolean: true when more entries wait.",
+    "key": "sha256, lowercase hex, of `<record_id>|<time as logged, UTC, in 100 ns ticks>|<event id>|<update_id>|<revision>`: one record, one key, however many times it is sent.",
+    "record_id": "The record's number in the log.",
+    "time": "When Windows logged it, UTC, `YYYY-MM-DDTHH:MM:SSZ`, the instance's clock.",
+    "result": "succeeded (19) or failed (20).",
+    "hresult": "A failure's error code, `0x` and 8 uppercase hex digits; null on an install, or when the record has none.",
+    "update_id": "The update's GUID, lowercase, no braces; null when the record has none.",
+    "revision": "The update's revision, an integer; null when the record has none.",
+    "kb": "The KB numbers of the title, `KB` and digits, at most 16; [] when it names none.",
+    "title": "The update's title, at most 256 characters. No user, no path, no command leaves the instance."
+  },
+  "cursor": "The agent's: the last record it read and the server stored. It moves only on `\"history_events\": \"stored\"` beside `\"status\": \"ok\"`. Its first read goes back 30 days. When the record under it is gone (the log was cleared or wrapped), the whole log is read again and the keys absorb what is sent twice.",
+  "hash": "The payload's hash covers the list. The agent sends the unchanged message only when its read found no new entry.",
+  "ack": {
+    "stored": {
+      "status": "ok",
+      "changed": true,
+      "history_events": "stored"
+    },
+    "over_the_cap": {
+      "status": "ok",
+      "changed": true
+    }
+  },
+  "scenarios": {
+    "first_read": {
+      "history_events": [
+        {
+          "key": "e622de7cb667c201c915da0a8ee99621299c2cad46c773b8736fc7a69221a7c5",
+          "record_id": 4085,
+          "time": "2026-12-10T02:11:09Z",
+          "result": "succeeded",
+          "hresult": null,
+          "update_id": "0f9e8d7c-6b5a-4c3d-a2b1-c0d9e8f7a6b5",
+          "revision": 200,
+          "kb": [
+            "KB2267602"
+          ],
+          "title": "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.443.512.0) - Current Channel (Broad)"
+        },
+        {
+          "key": "79de489f5be1de3986e0e89aa1643635ce5b51c77e4088122c44a4fc25c3b712",
+          "record_id": 4090,
+          "time": "2026-12-10T03:00:12Z",
+          "result": "succeeded",
+          "hresult": null,
+          "update_id": "6d1f0c5e-2b7a-4b1c-9a53-0e4e6f3b7a11",
+          "revision": 1,
+          "kb": [
+            "KB5143584"
+          ],
+          "title": "2026-12 Cumulative Update for Microsoft server operating system, version 21H2 for x64-based Systems (KB5143584)"
+        },
+        {
+          "key": "0b0c1fa97b4a106c5225fcba40d75d005e0e4c383fedacc28eafa2bd856c7492",
+          "record_id": 4093,
+          "time": "2026-12-10T03:04:40Z",
+          "result": "succeeded",
+          "hresult": null,
+          "update_id": "b0c2f7d4-91e3-4f5a-8d0c-5a1b2c3d4e5f",
+          "revision": 1,
+          "kb": [
+            "KB5143207"
+          ],
+          "title": "2026-12 Cumulative Update for .NET Framework 3.5 and 4.8 for Microsoft server operating system, version 21H2 for x64 (KB5143207)"
+        }
+      ],
+      "truncated": false
+    },
+    "undone_at_the_restart": {
+      "note": "The first install of KB5143584 above, undone by Windows when the instance restarted, then installed for good the next night.",
+      "history_events": [
+        {
+          "key": "8732de61d87ae7361fe6e58197f6018b9ab56b7fb4398d162f8bc11f9b847aca",
+          "record_id": 4120,
+          "time": "2026-12-10T22:31:05Z",
+          "result": "failed",
+          "hresult": "0x800F0922",
+          "update_id": "6d1f0c5e-2b7a-4b1c-9a53-0e4e6f3b7a11",
+          "revision": 1,
+          "kb": [
+            "KB5143584"
+          ],
+          "title": "2026-12 Cumulative Update for Microsoft server operating system, version 21H2 for x64-based Systems (KB5143584)"
+        }
+      ],
+      "truncated": false,
+      "then": [
+        {
+          "key": "4ed858ebc6fba13db8340ecd6063321a0129feea5fd0f1467d2bee817873c9fa",
+          "record_id": 4160,
+          "time": "2026-12-11T03:02:18Z",
+          "result": "succeeded",
+          "hresult": null,
+          "update_id": "6d1f0c5e-2b7a-4b1c-9a53-0e4e6f3b7a11",
+          "revision": 1,
+          "kb": [
+            "KB5143584"
+          ],
+          "title": "2026-12 Cumulative Update for Microsoft server operating system, version 21H2 for x64-based Systems (KB5143584)"
+        }
+      ]
+    },
+    "definitions_failed": {
+      "history_events": [
+        {
+          "key": "03b121f34233c5ef96e9f4b4e4d0386e1c86f3f8acd6fd1853539f6617876b77",
+          "record_id": 4200,
+          "time": "2026-12-12T04:15:00Z",
+          "result": "failed",
+          "hresult": "0x80072EE2",
+          "update_id": "0f9e8d7c-6b5a-4c3d-a2b1-c0d9e8f7a6b5",
+          "revision": 201,
+          "kb": [
+            "KB2267602"
+          ],
+          "title": "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.443.512.0) - Current Channel (Broad)"
+        }
+      ],
+      "truncated": false
+    },
+    "nothing_new": {
+      "history_events": [],
+      "truncated": false
+    },
+    "log_unread": {
+      "history_events": null
+    }
+  }
+}

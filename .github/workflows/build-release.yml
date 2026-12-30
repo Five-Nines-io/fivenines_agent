@@ -100,7 +100,7 @@ jobs:
   # signals. The others run beside them.
   test-linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,7 +132,8 @@ jobs:
 
       # -rs names each skipped test and why in the log. The tests of the CI and
       # installer scripts mostly wait: they run beside the agent's, and so do
-      # those of the two servers.
+      # those of the two servers. A test that lasts 5 minutes has its threads
+      # written there, and goes on.
       - name: Run tests with coverage (100% required)
         env:
           SCRIPT_TESTS: >-
@@ -147,28 +148,29 @@ jobs:
           read -ra scripts <<< "$SCRIPT_TESTS"
           read -ra databases <<< "$DATABASE_TESTS"
           poetry run pytest "${scripts[@]}" -rs --no-cov \
+            -o faulthandler_timeout=300 \
             --junitxml=test-results-scripts.xml > scripts.log 2>&1 &
           beside=$!
           sh ci/test-databases.sh run "$RUNNER_TEMP/databases" \
             poetry run pytest "${databases[@]}" -rs --no-cov \
+            -o faulthandler_timeout=300 \
             --junitxml=test-results-databases.xml > databases.log 2>&1 &
           servers=$!
           status=0
           poetry run pytest tests/ "${scripts[@]/#/--ignore=}" \
-            "${databases[@]/#/--ignore=}" -rs \
+            "${databases[@]/#/--ignore=}" -rs -o faulthandler_timeout=300 \
             --cov=fivenines_agent \
             --cov-report=term-missing:skip-covered \
             --cov-fail-under=100 \
             --junitxml=test-results.xml || status=$?
           wait "$beside" || status=1
           wait "$servers" || status=1
-          echo "::group::The tests of the scripts"
-          cat scripts.log
-          echo "::endgroup::"
-          echo "::group::The tests of the MySQL and PostgreSQL servers"
-          cat databases.log
-          echo "::endgroup::"
           exit "$status"
+
+      # In a step of its own: also when the job's limit cut the one above.
+      - name: Show the tests of the scripts and of the two servers
+        if: always()
+        run: tail -n +1 scripts.log databases.log || true
 
       # A skip leaves pytest green: only the ones named in the script may.
       - name: Verify that no other test skipped
@@ -822,6 +824,7 @@ jobs:
             ci/fake_agent.sh \
             ci/kubernetes-image.sh \
             ci/test-updater.sh \
+            ci/test-updater-check.sh \
             ci/test-updater-user.sh \
             ci/test-own-server.sh \
             ci/test-updater-real.sh \
@@ -1291,7 +1294,7 @@ jobs:
 
   # The remote shell with the units, the built agent as root, and an account with
   # sudo, on the systems and processors of fivenines_agent/shell/systems.py, under
-  # their own systemd (not released). On x86_64 each is a virtual machine of the image
+  # their own systemd. On x86_64 each is a virtual machine of the image
   # its makers give: GitHub has no Debian, and its Ubuntu is not one that a host has.
   # Its ARM runners cannot run one.
   test-remote-shell-real:
@@ -1302,11 +1305,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {runner: ubuntu-24.04, processor: amd64, machine: ubuntu-22.04}
+          # Until GitHub takes it away, on 17 April 2027 (failures from 23 March): then by hand.
+          - {runner: ubuntu-22.04-arm, processor: arm64}
           - {runner: ubuntu-24.04, processor: amd64, machine: ubuntu-24.04}
           - {runner: ubuntu-24.04-arm, processor: arm64}
           - {runner: ubuntu-24.04, processor: amd64, machine: ubuntu-26.04}
           - {runner: ubuntu-26.04-arm, processor: arm64}
           - {runner: ubuntu-24.04, processor: amd64, machine: debian-12}
+          - {runner: ubuntu-24.04, processor: amd64, machine: debian-13}
     env:
       TARBALL: artifacts/fivenines-agent-linux-${{ matrix.processor }}.tar.gz
     steps:
@@ -1375,6 +1382,8 @@ jobs:
         run: |
           case "$MACHINE" in
             debian-12) image=https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2 ;;
+            debian-13) image=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2 ;;
+            ubuntu-22.04) image=https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img ;;
             ubuntu-24.04) image=https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img ;;
             ubuntu-26.04) image=https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-amd64.img ;;
           esac
@@ -1575,7 +1584,7 @@ jobs:
           TAG_NAME: ${{ steps.release_info.outputs.TAG_NAME }}
 
       - name: Create Pre-Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ steps.release_info.outputs.TAG_NAME }}
           name: "Test Build: ${{ steps.release_info.outputs.BRANCH_NAME }} (${{ steps.release_info.outputs.SHORT_SHA }})"
@@ -2019,7 +2028,7 @@ jobs:
       # there: a failed upload leaves a draft nobody can download, which a
       # re-run resumes, never a public release missing files.
       - name: Upload the release as a draft
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           name: Release ${{ steps.version.outputs.VERSION }}
           draft: true
@@ -2089,6 +2098,32 @@ jobs:
             echo "tag=${HIGHEST}"
             echo "latest=${LATEST}"
           } >> "$GITHUB_OUTPUT"
+
+      # A higher tag keeps latest for itself. When it has no published release
+      # (a run abandoned, a tag pushed by mistake), this one and every later
+      # one would go out without ever becoming the latest: stop here, the
+      # release still a draft, which a re-run of this job takes up again.
+      # Asked without a token, so this step can change nothing: GitHub then
+      # shows published releases and pre-releases, and no draft.
+      - name: Refuse a higher tag without a published release
+        if: steps.highest.outputs.latest == 'false'
+        env:
+          HIGHEST: ${{ steps.highest.outputs.tag }}
+        run: |
+          ANSWER="${RUNNER_TEMP}/higher-release.json"
+          CODE=$(curl -q -sS --proto '=https' --retry 3 --retry-max-time 120 --max-time 30 -o "$ANSWER" -w '%{http_code}' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${HIGHEST}") || CODE="no answer"
+          if [ "$CODE" = 200 ] && python3 -I -c 'import json, sys
+          release = json.load(open(sys.argv[1], encoding="utf-8"))
+          sys.exit(not (release["tag_name"] == sys.argv[2] and release["draft"] is False and release["prerelease"] is False))' "$ANSWER" "$HIGHEST"; then
+            echo "${HIGHEST} is higher and published: it stays the latest release."
+            exit 0
+          fi
+          case "$CODE" in
+            200 | 404) echo "::error::${HIGHEST} is a higher tag, and its release is not published: ${GITHUB_REF_NAME} would never become the latest release. Finish the release of ${HIGHEST}, or delete the tag if it was pushed by mistake, then run this job again." ;;
+            *) echo "::error::GitHub did not say whether the release of ${HIGHEST}, a higher tag, is published (${CODE}). Run this job again." ;;
+          esac
+          exit 1
 
       # The last step: publish the draft only when it holds exactly this set
       # (every file, finished uploading, same size, same SHA-256 where GitHub
