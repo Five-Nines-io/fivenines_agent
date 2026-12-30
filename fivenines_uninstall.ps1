@@ -551,10 +551,11 @@ function Remove-ServerRecord {
 # (UnregisterUpdaterTask, Return="ignore"), and the local veto, AutoUpdate
 # under the agent's registry key. The state directory goes only when it is
 # the one the updater makes (Remove-UpdaterStateDirectory).
-$updaterTask = Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -ErrorAction SilentlyContinue
-if ($updaterTask) {
-    Unregister-ScheduledTask -TaskPath "\Fivenines\" -TaskName "fivenines-agent-updater" -Confirm:$false
-    Write-Host "Removed the updater's scheduled task."
+foreach ($name in "fivenines-agent-updater", "fivenines-agent-updater-recovery") {
+    if (Get-ScheduledTask -TaskPath "\Fivenines\" -TaskName $name -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskPath "\Fivenines\" -TaskName $name -Confirm:$false
+        Write-Host ("Removed the updater's scheduled task {0}." -f $name)
+    }
 }
 $updaterState = Join-Path $env:ProgramData "fivenines_updater"
 switch (Remove-UpdaterStateDirectory $updaterState) {

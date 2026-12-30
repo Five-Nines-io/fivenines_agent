@@ -1418,6 +1418,15 @@ rest:
    API rejects what it sends, it installs the previous release's MSI again,
    kept with its digest in `%ProgramData%\fivenines_updater\msi\`.
 
+While an update is under way, a second task,
+`\Fivenines\fivenines-agent-updater-recovery`, stands by with a copy of the
+updater in `%ProgramData%\fivenines_updater`. If the machine stops while the
+MSI is being replaced, this task finishes the update or installs the previous
+release again, once the machine has been up for 15 minutes without a run of
+the updater. It checks the kept MSI against that release's signed
+`SHA256SUMS` first. The task and its copy are removed when the update ends,
+and by an uninstall.
+
 While you keep the agent's service stopped, no automatic update installs a
 release or starts it again, unless one was interrupted halfway: the next run
 finishes or undoes it, and starts the agent. An update asked for meanwhile is

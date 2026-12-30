@@ -115,9 +115,12 @@ def test_updater_never_passes_token_to_msiexec():
         in install
     )
     failed = _function(UPDATER, "Resolve-FailedInstall")
-    assert failed.index("$Code -eq 1618") < failed.index("Get-InstalledAgent")
-    locked = failed.split("$Code -eq 1618", 1)[1].split("Get-InstalledAgent", 1)[0]
-    assert "Wait-AgentService" not in locked
+    # 1601 also when Windows Installer died: nothing changed only if the
+    # earlier release is whole.
+    first = "if ($Code -eq 1618 -or ($Code -eq 1601 -and $unchanged -and (Test-AgentWhole))) {"
+    locked = failed.split(first, 1)[1].split("return", 1)[0]
+    assert "Wait-AgentService" not in locked and "Invoke-Rollback" not in locked
+    assert "Invoke-Rollback" not in failed.split(first, 1)[0]
     assert "Set-KeptMsiCommitted $Installed.Version" in _function(
         UPDATER, "Confirm-RollbackTarget"
     )
@@ -508,9 +511,12 @@ def test_bootstraps_take_no_auto_update(path):
 
 def test_uninstall_removes_the_updater():
     text = _code(UNINSTALL)
+    # The updater's task, and the one an update left open keeps.
+    names = '"fivenines-agent-updater", ' + _ps_constant("RecoveryTaskName")
+    removal = text[text.index(f"foreach ($name in {names}) {{") :]
+    removal = removal[: removal.index("\n}\n")]
     assert (
-        'Unregister-ScheduledTask -TaskPath "\\Fivenines\\" -TaskName "fivenines-agent-updater"'
-        in text
+        'Unregister-ScheduledTask -TaskPath "\\Fivenines\\" -TaskName $name' in removal
     )
     assert 'Join-Path $env:ProgramData "fivenines_updater"' in text
     assert 'Remove-ItemProperty -LiteralPath $agentKey -Name "AutoUpdate"' in text
@@ -529,6 +535,51 @@ def test_state_directory_and_lock():
     assert '$owner -notin @("S-1-5-18", "S-1-5-32-544")' in state
     assert "AreAccessRulesProtected" in state
     assert "Is64BitProcess" in code
+
+
+# Value: protects=the order of the recovery task's checks: the copy it runs pinned by its digest, others' rights read before the state directory is touched, the lock taken before anything is done, the signed manifest checked before the update is finished, the task made before the journal opens and removed once it is closed; fails_when=one is dropped or reordered; why_new=new task; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks on Windows
+def test_recovery_task_checks_before_it_acts():
+    command = _function(UPDATER, "Get-RecoveryCommand")
+    # Opened once: what was checked is what runs, not the file by its name.
+    assert command.count("$quoted") == 3
+    assert "if (Test-Path -LiteralPath $quoted) {" in command
+    assert "`$read = [System.IO.File]::ReadAllBytes($quoted);" in command
+    assert ".ComputeHash(`$read)).Replace('-', '') -eq '$digest') {" in command
+    assert (
+        ". ([scriptblock]::Create([System.Text.Encoding]::ASCII.GetString(`$read))) -Recover;"
+        in command
+    )
+    code = _code(UPDATER)
+    assert (
+        'if ($MyInvocation.InvocationName -eq "." -and -not $Recover) { return }'
+        in code
+    )
+    main = code[code.index("if ($Recover) {") :]
+    steps = [
+        main.index(step)
+        for step in (
+            "$unsafe = Get-UnsafeRecoveryPath",
+            "Initialize-StateDirectory",
+            '(Join-Path $StateDir "lock")',
+            "Invoke-RecoveryRun\n",
+            "Remove-EndedRecovery",
+            "$lock.Dispose()",
+        )
+    ]
+    assert steps == sorted(steps)
+    run = _function(UPDATER, "Invoke-RecoveryRun")
+    assert run.index("Get-ReleaseProofError $from") < run.index("Resolve-Journal")
+    begin = _function(UPDATER, "Invoke-Transaction")
+    # It downloads: before the last looks at the service, the installed
+    # release and the request.
+    order = ("Register-RecoveryTask $Installed.Version", "(Test-AgentStoppedByHand)")
+    assert begin.index(order[0]) < begin.index(order[1])
+    assert begin.index(order[1]) < begin.index("Save-Journal $journal")
+    # A full uninstall, through the MSI's custom action.
+    uninstall = code[code.index("if ($UnregisterTask) {") :]
+    assert uninstall.index("Unregister-RecoveryTask") < uninstall.index(
+        "Unregister-UpdaterTask"
+    )
 
 
 # Value: protects=the parts of a transaction that guard its own records: the boot identity read before msiexec (a failure to read it never follows a 3010 left unrecorded) from a volatile key no clock change moves, the installed release, the service's account, the request, the local setting and an operator's stop read again before msiexec, the agent's account granted the status file alone, the MSI logs bounded, and the SYSTEM task refused for a script others can change; fails_when=one is dropped or reordered; why_new=each was found missing in review; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks

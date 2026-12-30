@@ -2354,7 +2354,7 @@ def test_every_uninstall_in_the_workflow_checks_msiexecs_exit_code():
 
 
 def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
-    """The E2E's six jobs share no machine: each renames the built-in groups
+    """The E2E's jobs share no machine: each renames the built-in groups
     before its first install, or its installs would find them by their English
     names, and none waits for another."""
     workflow = _read(WINDOWS_WORKFLOW)
@@ -2365,6 +2365,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "smoke-msi-helper": "- name: An install without UPDATEHELPER installs",
         "smoke-msi-folder": "- name: Install, upgrade and remove the agent in named",
         "smoke-msi-own-server": "- name: Install, update, roll back and remove with",
+        "smoke-msi-updater-cut": "- name: Cut an update at six moments, and let",
     }
     for name, step in first_install.items():
         job = _job(workflow, name)
@@ -2380,6 +2381,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "msi-logs-helper",
         "msi-logs-own-server",
         "msi-logs-updater",
+        "msi-logs-updater-cut",
         "msi-logs-upgrade",
     ]
 

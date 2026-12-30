@@ -49,7 +49,13 @@
 #     before it runs, and every run first reconciles an open journal with
 #     what is installed, so a crash or a reboot anywhere resumes or rolls
 #     back, never guesses. The status file there is what the agent reports
-#     (agent_update.py, updater_status).
+#     (agent_update.py, updater_status);
+#   * the install removes this script with the release it came with. While a
+#     transaction is open, a copy of it stands in the state directory and a
+#     second task (fivenines-agent-updater-recovery) runs that copy: it does
+#     nothing while the updater runs, and finishes the transaction when the
+#     machine stopped before the next release, its updater included, was in
+#     place. Both go once the journal is closed.
 #
 # The local veto: AutoUpdate=0 under HKLM\SOFTWARE\Five-Nines.io\fivenines-agent
 # (the MSI's AUTOUPDATE=0, the bootstraps' -NoAutoUpdate, or -Disable here)
@@ -94,7 +100,9 @@ param(
     # and remove the task and the updater's state on a full uninstall.
     [Parameter(ParameterSetName = "RegisterTask")][switch]$RegisterTask,
     [Parameter(ParameterSetName = "RegisterTask")][string]$AutoUpdate = "",
-    [Parameter(ParameterSetName = "UnregisterTask")][switch]$UnregisterTask
+    [Parameter(ParameterSetName = "UnregisterTask")][switch]$UnregisterTask,
+    # What the recovery task runs, from the copy of this script it is given.
+    [Parameter(ParameterSetName = "Recover")][switch]$Recover
 )
 
 $ErrorActionPreference = "Stop"
@@ -129,6 +137,24 @@ $AgentInstallDir = $PSScriptRoot
 $VetoValue = "AutoUpdate"
 $TaskFolder = "\Fivenines\"
 $TaskName = "fivenines-agent-updater"
+# What Windows Installer writes while it changes the machine, and leaves when
+# it is stopped in the middle: the next msiexec, of any package, undoes that.
+$InstallerOpenKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress"
+# The recovery task and the copy of this script it runs (in the state
+# directory), which exist while a transaction is open only.
+$RecoveryTaskName = "fivenines-agent-updater-recovery"
+$RecoveryScriptName = "recovery.ps1"
+$UpdaterScript = $PSCommandPath
+# What it checks the MSI it puts back with: the release's own files.
+$RecoveryPrefix = "recovery-"
+$RecoveryProof = @("SHA256SUMS", "SHA256SUMS.sig", "VERSION") | ForEach-Object { $RecoveryPrefix + $_ }
+$RecoveryTriesMax = 24
+# Whatever keeps it from ending the update (a Windows Installer always busy, a
+# restart that never comes): 30 days of its runs, one every 5 minutes.
+$RecoveryRunsMax = 8640
+# The recovery task acts once the machine has been up, and the updater has not
+# run, for this long: the updater's own task runs every 5 minutes.
+$RecoveryAfter = 900
 
 # The health check (the Linux updater's numbers).
 $RequiredTicks = 2
@@ -684,6 +710,15 @@ function Get-StateValues {
     return ConvertFrom-KeyValue (Read-StateText $Name)
 }
 
+# The file's own ACL read first: Set-Acl writes all of what it is given.
+function Set-AdministratorsOwner {
+    param([string]$Path)
+
+    $security = Get-Acl -LiteralPath $Path
+    $security.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+    Set-Acl -LiteralPath $Path -AclObject $security
+}
+
 # Written through a temporary file in the same directory, flushed, then
 # moved over the file: a run cut short leaves the previous file whole.
 # -AdministratorsOwn gives it to Administrators first, for a file other
@@ -702,10 +737,7 @@ function Write-StateText {
         $stream.Dispose()
     }
     if ($AdministratorsOwn) {
-        # The file's own ACL read first: Set-Acl writes all of what it is given.
-        $security = Get-Acl -LiteralPath $temporary
-        $security.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
-        Set-Acl -LiteralPath $temporary -AclObject $security
+        Set-AdministratorsOwner $temporary
     }
     if (Test-Path -LiteralPath $path) {
         # No backup file: PowerShell would pass $null as "", an illegal path.
@@ -724,7 +756,7 @@ function Remove-StateFile {
 # ---------------------------------------------------------------------------
 # The transaction journal: one key=value file, written before each step.
 
-$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "window_boot", "window_restarts", "boot", "rollback_at", "rollback_failures", "rollback_after", "rollback_starts", "pid_before", "reason", "nonce")
+$JournalKeys = @("phase", "target", "from", "from_code", "account", "account_name", "mode", "started", "window_from", "window", "window_boot", "window_restarts", "boot", "rollback_at", "rollback_failures", "rollback_after", "rollback_starts", "recovery_runs", "pid_before", "reason", "nonce")
 
 function Get-Journal {
     $values = Get-StateValues "journal"
@@ -2348,6 +2380,21 @@ function Invoke-AgentInstall {
     return $code
 }
 
+# Removes $Version, listed as installed, as an upgrade removes the earlier
+# release: the agent's account, configuration and updater state stay. msiexec
+# first undoes what a stop of the machine cut short.
+function Invoke-AgentRemoval {
+    param([string]$MsiPath, [string]$Version)
+
+    $log = Join-Path $StateDir ("msi-{0}-removal.log" -f $Version)
+    Write-UpdaterLog ("msiexec /x {0}, listed as installed" -f $Version)
+    $process = Start-Process "msiexec.exe" -ArgumentList @("/x", "`"$MsiPath`"", "UPGRADINGPRODUCTCODE=1", "/l*v", "`"$log`"", "/qn", "/norestart") -Wait -PassThru
+    Write-UpdaterLog ("msiexec exit {0}" -f $process.ExitCode)
+    # 1605: undone, it was no longer installed.
+    if ($process.ExitCode -eq 1605) { return 0 }
+    return $process.ExitCode
+}
+
 # The installed release's own MSI, kept with its digest before anything
 # changes: what a rollback installs again. Fetched from its versioned prefix
 # and checked like any release the first time; its ProductCode must be the
@@ -2422,13 +2469,14 @@ function Invoke-Rollback {
     Save-Journal $Journal
     Write-UpdaterLog ("rolling back from {0} to {1} ({2})" -f $target, $from, $Reason)
     $installed = Get-InstalledAgent
-    if ($installed -and $installed.Version -eq $from) {
+    $back = $installed -and $installed.Version -eq $from
+    if ($back -and (Test-AgentWhole)) {
         # Already back (the target's own install rolled back, or a run
         # interrupted after the rollback's msiexec).
         Finish-Rollback $Journal
         return
     }
-    if ($installed -and ($installed.Version -ne $target -or $Journal["rollback_starts"])) {
+    if (-not $back -and $installed -and ($installed.Version -ne $target -or $Journal["rollback_starts"])) {
         # Someone installed another release meanwhile, or the target again
         # after this rollback had put the earlier one back: not this
         # transaction's to undo.
@@ -2463,9 +2511,16 @@ function Invoke-Rollback {
     # The boot, read before msiexec: a failure to read it never follows a
     # 3010 that could then go unrecorded.
     $boot = Get-BootId
+    # A transaction opened by an updater that has no recovery task.
+    if (-not $Journal["rollback_at"] -and -not (Test-Path -LiteralPath (Join-Path $StateDir $RecoveryScriptName))) { Register-RecoveryTask $from }
     $Journal["rollback_at"] = [string](Get-Epoch)
     Save-Journal $Journal
-    $code = Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $from) -Version $from -Account $account -Older ((Compare-ReleaseVersion $from $target) -lt 0)
+    # Listed but not whole: a package installs nothing over itself. A removal
+    # that needs a reboot (3010) waits for it.
+    $code = if ($back) { Invoke-AgentRemoval -MsiPath (Get-KeptMsiPath $from) -Version $from } else { 0 }
+    if ($code -eq 0) {
+        $code = Invoke-AgentInstall -MsiPath (Get-KeptMsiPath $from) -Version $from -Account $account -Older ((Compare-ReleaseVersion $from $target) -lt 0)
+    }
     if ($code -eq 3010) {
         $Journal["boot"] = $boot
         Save-Journal $Journal
@@ -2671,6 +2726,9 @@ function Invoke-Transaction {
     if (-not (Get-VerifiedKeptMsi $Target)) {
         throw (New-UpdaterFailure "failed" "download" "the kept copy of the release's MSI is gone")
     }
+    # Before the last looks: it downloads. A run that stops there takes it away
+    # at its end.
+    Register-RecoveryTask $Installed.Version
     # The download and the pre-flight take minutes: an agent its operator stopped
     # meanwhile is not started again. First: a service that is stopping is waited
     # for, and its operator may be installing a release themselves.
@@ -2739,18 +2797,21 @@ function Resolve-FailedInstall {
 
     $target = $Journal["target"]
     $from = $Journal["from"]
+    $installed = Get-InstalledAgent
+    $unchanged = $installed -and $installed.Version -eq $from -and $installed.ProductCode -eq $Journal["from_code"]
     # A busy Windows Installer ran nothing of this package: whatever is
     # installed now (an operator's install that held it) is left as it is.
-    if ($Code -eq 1601 -or $Code -eq 1618) {
-        # Nor is the service started: this run stopped nothing, and an
+    # 1601 is also what one that died in the middle answers: the earlier
+    # release has to be whole.
+    if ($Code -eq 1618 -or ($Code -eq 1601 -and $unchanged -and (Test-AgentWhole))) {
+        # Nor does 1618 start the service: this run stopped nothing, and an
         # operator's upgrade may have stopped it.
         Clear-Journal
         Set-Backoff $target $DownloadBackoffMin
         Set-LastOutcome $target $from "failed" "locked"
         return
     }
-    $installed = Get-InstalledAgent
-    if ($installed -and $installed.Version -eq $from -and $installed.ProductCode -eq $Journal["from_code"]) {
+    if ($unchanged -and (Test-AgentWhole)) {
         Wait-AgentService | Out-Null
         Clear-Journal
         Remove-FailedKeptMsi $target
@@ -2819,15 +2880,35 @@ function Resolve-Journal {
     return ($null -eq (Get-Journal))
 }
 
+# Whether the release listed as installed is all there and can run. Not after
+# a stop, of the machine or of Windows Installer, in the middle of its removal:
+# its service goes before its files. Nor once Windows Installer undid that
+# removal: the service it made again has no password for its account (1069: the
+# logon failed), or no account. One that is stopped is started.
+function Test-AgentWhole {
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
+    if (-not (Test-Path -LiteralPath $key) -or
+        -not (Test-Path -LiteralPath (Join-Path (Get-AgentInstallDir) $AgentExeName) -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $MsiInstallDir "fivenines_updater.ps1") -PathType Leaf)) { return $false }
+    if ((Get-ItemProperty -LiteralPath $key).ObjectName -eq "LocalSystem") { return $false }
+    if (-not (Test-ServiceRunsAsAgentAccount)) { return $true }
+    & sc.exe start $ServiceName | Out-Null
+    return $LASTEXITCODE -ne 1069
+}
+
 function Resolve-InterruptedInstall {
     param([hashtable]$Journal)
 
     $installed = Get-InstalledAgent
-    if ($installed -and $installed.Version -eq $Journal["target"]) {
+    # Listed while Windows Installer still holds an operation open, it can be
+    # undone by the next msiexec: the earlier release is installed again.
+    if ($installed -and $installed.Version -eq $Journal["target"] -and -not (Test-Path -LiteralPath $InstallerOpenKey)) {
         Confirm-InstalledRelease $Journal
         return
     }
-    if ($installed -and $installed.Version -eq $Journal["from"] -and $installed.ProductCode -eq $Journal["from_code"]) {
+    # Listed but not whole, it is removed, then installed again
+    # (Invoke-Rollback).
+    if ($installed -and $installed.Version -eq $Journal["from"] -and $installed.ProductCode -eq $Journal["from_code"] -and (Test-AgentWhole)) {
         # Nothing changed (the run died before msiexec, or the package
         # rolled itself back): not held against the release, backed off.
         Wait-AgentService | Out-Null
@@ -3071,10 +3152,11 @@ function Invoke-MinVersionRead {
 # The scheduled task.
 
 function Get-UpdaterTaskXml {
-    param([string]$ScriptPath)
+    param([string]$ScriptPath, [string]$Command, [string]$Description = "Applies the fivenines agent updates the fivenines server requests (fivenines_updater.ps1).")
 
     $powershell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
-    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ScriptPath`" -Once"
+    $run = if ($Command) { "-Command `"$Command`"" } else { "-File `"$ScriptPath`" -Once" }
+    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass $run"
     $start = [DateTime]::Now.Date.AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss")
     $escape = { param([string]$s) [System.Security.SecurityElement]::Escape($s) }
     return @"
@@ -3082,7 +3164,7 @@ function Get-UpdaterTaskXml {
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Author>Five-Nines.io</Author>
-    <Description>Applies the fivenines agent updates the fivenines server requests (fivenines_updater.ps1).</Description>
+    <Description>$(& $escape $Description)</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -3214,6 +3296,135 @@ function Register-UpdaterTask {
     Write-Host ("Registered the scheduled task {0}{1}." -f $TaskFolder, $TaskName)
 }
 
+# Before the first change of a transaction: the signed manifest of $From, the
+# release to come back to, the copy of this script, then the task that runs
+# it. An update goes on without them when they cannot be made, as it did
+# before they existed.
+function Register-RecoveryTask {
+    param([string]$From)
+
+    try {
+        # An administrator's own run could have made them that user's.
+        foreach ($path in @($MsiDir, (Get-KeptMsiPath $From))) { Set-AdministratorsOwner $path }
+        Save-ReleaseProof $From
+        Write-StateText $RecoveryScriptName ([System.IO.File]::ReadAllText($UpdaterScript, [System.Text.Encoding]::ASCII)) -AdministratorsOwn
+        $unsafe = Get-UnsafeRecoveryPath $From
+        if ($unsafe) { throw ("{0} can be changed by another account than SYSTEM and Administrators" -f $unsafe) }
+        # One of that name that another account made would stay that account's.
+        Unregister-RecoveryTask -TaskOnly
+        $xml = Get-UpdaterTaskXml -Command (Get-RecoveryCommand (Join-Path $StateDir $RecoveryScriptName)) -Description "Finishes an update of the fivenines agent that the machine stopped in the middle of. Removed when the update ends."
+        Register-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName -Xml $xml -Force | Out-Null
+    } catch {
+        Write-UpdaterLog ("no recovery task for this update: {0}" -f $_.Exception.Message)
+        try { Unregister-RecoveryTask } catch { }
+    }
+}
+
+# What the recovery task runs: the copy at $Path, read once, and what was read
+# only when it is what the task was made for. Never the file by its name after
+# that check: what stands at that path could be another one by then. Any other
+# file there, or none: the task goes.
+function Get-RecoveryCommand {
+    param([string]$Path)
+
+    $quoted = "'{0}'" -f $Path.Replace("'", "''")
+    $digest = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    return ("`$ErrorActionPreference = 'Stop'; if (Test-Path -LiteralPath $quoted) { " +
+        "`$read = [System.IO.File]::ReadAllBytes($quoted); " +
+        "if ([BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash(`$read)).Replace('-', '') -eq '$digest') { " +
+        ". ([scriptblock]::Create([System.Text.Encoding]::ASCII.GetString(`$read))) -Recover; exit 1 } }; " +
+        "Unregister-ScheduledTask -TaskPath '$TaskFolder' -TaskName '$RecoveryTaskName' -Confirm:`$false; exit 1")
+}
+
+# The task first: the copy that stays behind a run cut short here is what
+# tells the next one that a task may be left.
+function Unregister-RecoveryTask {
+    param([switch]$TaskOnly)
+
+    if (Get-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName -Confirm:$false
+    }
+    if ($TaskOnly) { return }
+    foreach ($name in @(".$RecoveryScriptName.tmp") + $RecoveryProof + $RecoveryScriptName) { Remove-StateFile $name }
+}
+
+# The first of the copy, its directory, the kept MSI of $From (when given) and
+# its directory that another account may change, or that is a link or not
+# there, else $null.
+function Get-UnsafeRecoveryPath {
+    param([string]$From)
+
+    $paths = @((Join-Path $StateDir $RecoveryScriptName), $StateDir, $MsiDir)
+    if ($From) { $paths += Get-KeptMsiPath $From }
+    foreach ($path in $paths) {
+        # A link, which Get-Acl follows.
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if (-not $item -or ([int]$item.Attributes -band 0x400) -ne 0) { return $path }
+        $unsafe = Get-UnsafeScriptPath $path
+        if ($unsafe) { return $unsafe }
+    }
+    return $null
+}
+
+# The signed manifest of $Version, its signature and its VERSION, kept so that
+# the recovery checks the MSI it puts back as an update checks its own,
+# without the network.
+function Save-ReleaseProof {
+    param([string]$Version)
+
+    foreach ($mirror in (Get-ReleaseSource).Mirrors) {
+        try {
+            foreach ($name in $RecoveryProof) {
+                $file = $name.Substring($RecoveryPrefix.Length)
+                Get-Download -Url ("{0}/v{1}/{2}" -f $mirror, $Version, $file) -Path (Join-Path $WorkRoot $name) -Cap $SmallCap -TimeoutSeconds 60
+                Move-Item -LiteralPath (Join-Path $WorkRoot $name) -Destination (Join-Path $StateDir $name) -Force
+            }
+            $wrong = Get-ReleaseProofError $Version
+            if ($wrong) { throw $wrong }
+            return
+        } catch {
+            $failure = $_.Exception.Message
+            foreach ($name in $RecoveryProof) { Remove-Item -LiteralPath (Join-Path $WorkRoot $name) -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    throw ("the signed manifest of {0} was not kept: {1}" -f $Version, $failure)
+}
+
+# Why the kept MSI of $Version is not the one the release key signed for that
+# very version, else $null. Throws when one of the files cannot be read.
+function Get-ReleaseProofError {
+    param([string]$Version)
+
+    $sums, $sig, $versionFile = foreach ($name in $RecoveryProof) { Join-Path $StateDir $name }
+    $manifest = [System.IO.File]::ReadAllBytes($sums)
+    if (-not (Test-ReleaseManifestSignature -Manifest $manifest -Signature ([System.IO.File]::ReadAllBytes($sig)))) { return "its manifest is not signed by the release key" }
+    $text = [System.Text.Encoding]::ASCII.GetString($manifest)
+    $digest = { param([string]$Path) (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    if ((& $digest $versionFile) -cne (Get-ManifestDigest -Manifest $text -Name "VERSION")) { return "its VERSION is not the signed one" }
+    $signed = ([System.IO.File]::ReadAllText($versionFile, [System.Text.Encoding]::ASCII) -split "`n")[0].TrimEnd("`r")
+    if ($signed -cne $Version) { return "its manifest is release '$signed''s" }
+    $msi = Get-KeptMsiPath $Version
+    if ((& $digest $msi) -cne (Get-ManifestDigest -Manifest $text -Name $MsiName)) { return "the kept MSI is not the signed one" }
+    if ((ConvertTo-UpdaterVersion ([string](Get-MsiProperty -MsiPath $msi -Name "ProductVersion"))) -ne (ConvertTo-UpdaterVersion $Version)) { return "the kept MSI is of another version" }
+    return $null
+}
+
+# The end of every run: no recovery task without an open journal, nor once
+# $RecoveryTriesMax installs of the earlier release have failed, nor after
+# $RecoveryRunsMax runs.
+function Remove-EndedRecovery {
+    # One of its files is enough: a run can end while it makes them.
+    if (-not (@($RecoveryProof) + $RecoveryScriptName | Where-Object { Test-Path -LiteralPath (Join-Path $StateDir $_) })) { return }
+    $journal = Get-Journal
+    if ($journal) {
+        $failures = [long](ConvertTo-Count $journal["rollback_failures"])
+        $runs = [long](ConvertTo-Count $journal["recovery_runs"])
+        if ($failures -lt $RecoveryTriesMax -and $runs -lt $RecoveryRunsMax) { return }
+        Write-UpdaterLog ("{0} is not back after {1} tries that failed and {2} runs of the recovery task: that task goes" -f $journal["from"], $failures, $runs)
+    }
+    Unregister-RecoveryTask
+}
+
 function Unregister-UpdaterTask {
     $existing = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($existing) {
@@ -3265,9 +3476,58 @@ function Invoke-UpdaterRun {
     }
 }
 
+# How long the machine has been up, in seconds.
+function Get-SecondsUp {
+    return [long]([System.Diagnostics.Stopwatch]::GetTimestamp() / [System.Diagnostics.Stopwatch]::Frequency)
+}
+
+# The recovery task's run: only a transaction left open, and only when the
+# updater itself no longer runs (its last run and the machine's start both
+# $RecoveryAfter ago or more; a last run in the future, a clock set back).
+# $script:Ran says whether it acted.
+function Invoke-RecoveryRun {
+    $journal = Get-Journal
+    if (-not $journal) { return }
+    $from = $journal["from"]
+    if (Test-ReleaseVersion $from) {
+        # Again, with the MSI this one names: the lock is held now.
+        $unsafe = Get-UnsafeRecoveryPath $from
+        if ($unsafe) {
+            Unregister-RecoveryTask -TaskOnly
+            throw ("{0} can be changed by another account than SYSTEM and Administrators: nothing was done" -f $unsafe)
+        }
+    }
+    if ((Get-SecondsUp) -lt $RecoveryAfter) { return }
+    # The agent's account reads that file, and can keep others from it.
+    $last = try { ConvertTo-Count (Get-StateValues "status")["last_run"] } catch { $null }
+    if ($null -ne $last -and [Math]::Abs((Get-Epoch) - $last) -lt $RecoveryAfter) { return }
+    try {
+        $wrong = if (Test-ReleaseVersion $from) { Get-ReleaseProofError $from } else { "the journal names no release" }
+    } catch {
+        # No answer: asked again by the next run, as many times as an install
+        # that fails.
+        $journal["rollback_failures"] = [string]([long](ConvertTo-Count $journal["rollback_failures"]) + 1)
+        Save-Journal $journal
+        Write-UpdaterLog ("an update is open and the updater has not run since; the signed files of the release before it cannot be read now: {0}" -f $_.Exception.Message)
+        return
+    }
+    if ($wrong) {
+        Write-UpdaterLog ("an update is open and the updater has not run since; the release before it is not put back: {0}" -f $wrong)
+        Unregister-RecoveryTask
+        return
+    }
+    Write-UpdaterLog "an update is open and the updater has not run since: finishing it"
+    # Said in the status, whatever comes of it.
+    $script:Ran = $true
+    $journal["recovery_runs"] = [string]([long](ConvertTo-Count $journal["recovery_runs"]) + 1)
+    Save-Journal $journal
+    Resolve-Journal | Out-Null
+}
+
 # Dot-sourced (the CI's tests of these functions), the script defines its
-# constants and functions and runs nothing.
-if ($MyInvocation.InvocationName -eq ".") { return }
+# constants and functions and runs nothing. The recovery task dot-sources what
+# it read: $script: is then the scope of all this too.
+if ($MyInvocation.InvocationName -eq "." -and -not $Recover) { return }
 
 # What other programs may rely on here. No lock, no state, no download. An
 # updater from before this switch ends with an error.
@@ -3301,6 +3561,7 @@ if ($RegisterTask) {
 }
 
 if ($UnregisterTask) {
+    try { Unregister-RecoveryTask } catch { Write-Warning ("The recovery task was not removed: {0}" -f $_.Exception.Message) }
     Unregister-UpdaterTask
     # The server of your own recorded beside it stays, as the agent's TOKEN
     # and .env do: fivenines_uninstall.ps1 removes them together.
@@ -3348,6 +3609,17 @@ if ($UpdateNow -and $Version -and -not (Test-ReleaseVersion $Version)) {
     exit 1
 }
 
+# Before anything repairs a directory's rights: what another account could
+# have changed is neither used nor written to.
+if ($Recover) {
+    $unsafe = Get-UnsafeRecoveryPath
+    if ($unsafe) {
+        Unregister-RecoveryTask -TaskOnly
+        Write-Error ("{0} can be changed by another account than SYSTEM and Administrators: nothing was done." -f $unsafe) -ErrorAction Continue
+        exit 1
+    }
+}
+
 try {
     Initialize-StateDirectory
 } catch {
@@ -3367,6 +3639,11 @@ try {
 }
 
 $exitCode = 0
+# The recovery task's run says it ran only when it acted: the updater's last
+# run is what it goes by.
+$script:Ran = -not $Recover
+# The copy is in the state directory: the release it puts back is not.
+if ($Recover) { $AgentInstallDir = $MsiInstallDir }
 try {
     $WorkRoot = Join-Path $StateDir "work"
     $script:CompileDir = Join-Path $StateDir "compile"
@@ -3374,14 +3651,18 @@ try {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
-    try { Update-MinVersionFromPackage } catch { Write-UpdaterLog ("the oldest accepted version cannot be recorded: {0}" -f $_.Exception.Message) }
-    Invoke-UpdaterRun -Now ([bool]$UpdateNow) -NowVersion $Version
+    if ($Recover) {
+        Invoke-RecoveryRun
+    } else {
+        try { Update-MinVersionFromPackage } catch { Write-UpdaterLog ("the oldest accepted version cannot be recorded: {0}" -f $_.Exception.Message) }
+        Invoke-UpdaterRun -Now ([bool]$UpdateNow) -NowVersion $Version
+    }
 } catch {
     Write-UpdaterLog ("error: {0}" -f $_.Exception.Message)
     $exitCode = 1
 } finally {
     # After the request, whatever became of it, and never the run's outcome.
-    if (-not $UpdateNow) {
+    if (-not $UpdateNow -and -not $Recover) {
         # The status first: the read may take two minutes.
         try {
             if (Test-MinVersionReadDue) {
@@ -3390,8 +3671,12 @@ try {
             }
         } catch { Write-UpdaterLog ("the latest release's MIN_VERSION could not be read, tried again later: {0}" -f $_.Exception.Message) }
     }
-    try { Write-UpdaterStatus } catch { Write-UpdaterLog ("the status file cannot be written: {0}" -f $_.Exception.Message) }
+    if ($script:Ran) {
+        try { Write-UpdaterStatus } catch { Write-UpdaterLog ("the status file cannot be written: {0}" -f $_.Exception.Message) }
+    }
     Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue
+    # Last: this may be the recovery task's own run.
+    try { Remove-EndedRecovery } catch { Write-UpdaterLog ("the recovery task cannot be removed, tried again by the next run: {0}" -f $_.Exception.Message) }
     $lock.Dispose()
 }
 exit $exitCode

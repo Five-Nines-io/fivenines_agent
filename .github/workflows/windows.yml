@@ -2203,7 +2203,8 @@ jobs:
           $text = [regex]::Replace($text, '(?ms)^\$ReleaseMirrors = @\(.*?^\)', { param($m) '$ReleaseMirrors = @("https://127.0.0.1:18443/releases")' })
           $text = [regex]::Replace($text, '(?m)^\$LatestVersionUrl = [^\r\n]*', { param($m) '$LatestVersionUrl = "https://127.0.0.1:18443/releases/latest/VERSION"' })
           $text = [regex]::Replace($text, "(?ms)(^function Get-ReleaseSigningKey \{\s*return @')\r?\n.*?\r?\n('@)", { param($m) $m.Groups[1].Value + "`n" + $pub + "`n" + $m.Groups[2].Value })
-          if ($text -notmatch [regex]::Escape('$ReleaseMirrors = @("https://127.0.0.1:18443/releases")') -or $text -notmatch [regex]::Escape(($pub -split "`n")[1].Trim()) -or $text -match "releases\.fivenines\.io") {
+          $text = [regex]::Replace($text, '(?m)^\$RecoveryAfter = 900', { param($m) '$RecoveryAfter = 120' })
+          if ($text -notmatch [regex]::Escape('$ReleaseMirrors = @("https://127.0.0.1:18443/releases")') -or $text -notmatch [regex]::Escape(($pub -split "`n")[1].Trim()) -or $text -match "releases\.fivenines\.io" -or $text -notmatch '(?m)^\$RecoveryAfter = 120') {
             throw "the updater copy was not patched"
           }
           $updater = Join-Path $out "fivenines_updater.ps1"
@@ -2265,7 +2266,7 @@ jobs:
             ${{ runner.temp }}/updater-e2e/release.key
           retention-days: 7
 
-  # The E2E on this runner, in five jobs that need only the built packages
+  # The E2E on this runner, in jobs that need only the built packages
   # and start together. Steps share the machine's one installation, so a job
   # is a chain: this one goes from the fresh install to
   # fivenines_uninstall.ps1. Each job first gives the built-in groups their
@@ -5163,6 +5164,55 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # An update cut in the middle, then finished by the updater's recovery task
+  # (ci/windows-updater-cut.ps1 says how).
+  smoke-msi-updater-cut:
+    name: E2E smoke (an update cut in the middle)
+    needs: build-msi
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the updater E2E packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ci-updater-e2e
+          path: updater-e2e
+
+      # As in the smoke-msi job: nothing may look a group up by its English
+      # name.
+      - name: Rename the built-in groups as a German Windows names them
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Rename-LocalGroup -SID "S-1-5-32-558" -NewName "Leistungsueberwachungsbenutzer"
+          Rename-LocalGroup -SID "S-1-5-32-545" -NewName "Benutzer"
+          Rename-LocalGroup -SID "S-1-5-32-544" -NewName "Administratoren"
+
+      - name: Setup Python (the mirror and the mock API)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      # Value: protects=a host whose update was cut by a stop of the machine: the recovery task alone brings the agent back, in the release the update left it, with its account, its TOKEN and its settings, then goes; fails_when=the task is not registered before msiexec, does not run without the agent's folder, leaves a half-removed agent as it is, puts back another release, or stays after the update or an uninstall; why_new=only a real Windows Installer leaves an operation open, and no other job stops one; seam=the packages' throwaway release key, and a recovery task that waits two minutes, not fifteen; no_claim=what a power cut does to writes that had not reached the disk
+      - name: Cut an update at six moments, and let the recovery task finish it
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci\windows-updater-cut.ps1 -Packages updater-e2e -Logs updater-cut-logs
+          exit $LASTEXITCODE
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs-updater-cut
+          path: updater-cut-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
   # Whether the domain controllers run: on request, else when what their E2E
   # tests changed: the MSI sources (windows/installer/, and windows/winsw/ for
   # the service it installs), the bootstrap scripts, the DC harness (with
@@ -5342,7 +5392,7 @@ jobs:
       && (github.event_name == 'pull_request' && 'Windows checks' ||
       'Windows checks (no pull request)') || 'Windows checks (tests only)'
       }}
-    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, smoke-msi-own-server, installer-changed, smoke-msi-domain-controller]
+    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, smoke-msi-own-server, smoke-msi-updater-cut, installer-changed, smoke-msi-domain-controller]
     # Also when a job failed or the run was cancelled: a skipped check counts
     # as passed. All but a draft's cancelled run, which a newer push or
     # somebody's hand ended: nobody reads a red there.
