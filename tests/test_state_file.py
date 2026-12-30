@@ -18,6 +18,7 @@ from fivenines_agent import (
     machine_id,
     state_file,
     sudo_refusals,
+    windows_update_events,
 )
 from fivenines_agent.docker_image_inventory import ImageInventoryCoordinator
 from fivenines_agent.log_capture import CaptureCoordinator
@@ -174,6 +175,8 @@ def test_each_writer_keeps_the_temp_name_the_uninstallers_remove(tmp_path, monke
     ImageInventoryCoordinator(str(tmp_path / "image_inventory_done"))._persist()
     dpkg_events.save_cursor(str(tmp_path / "dpkg_log_cursor"), {"a": 1})
     dnf_events.save_cursor(str(tmp_path / "dnf_events_cursor"), {"b": 2})
+    windows_cursor = str(tmp_path / windows_update_events.CURSOR_FILE)
+    windows_update_events.save_cursor(windows_cursor, {"c": 3})
     apk_events.ApkEvents(str(tmp_path / "apk_events_state")).read({}, 1, 1)
     with patch.object(sudo_refusals, "config_dir", return_value=str(tmp_path)):
         with patch.object(sudo_refusals, "dry_run", return_value=False):
@@ -185,6 +188,7 @@ def test_each_writer_keeps_the_temp_name_the_uninstallers_remove(tmp_path, monke
         r"image_inventory_done\.tmp",
         r"dpkg_log_cursor\.tmp",
         r"dnf_events_cursor\.tmp",
+        r"windows_update_events_cursor\.tmp",
         r"apk_events_state\.tmp",
         r"sudo_refusals\.[a-z0-9_]{8}",
         r"\.MACHINE_ID\.fivenines-tmp\.[a-z0-9_]{8}",

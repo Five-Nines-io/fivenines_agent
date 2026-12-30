@@ -537,6 +537,15 @@ things differ:
   updates Windows Update would offer needs an administrator: it is read only
   on a host where you turned on the
   [Windows Update helper](#windows-update-helper-optional).
+  Once the dashboard asks for it, the same hourly read also lists what Windows
+  installed or failed to install, from Windows Update's own entries (19 and
+  20) in the System log, the last 30 days on the first read: each update's
+  title, KB numbers, id and revision, its time, its error code when it
+  failed, the entry's number and a key; never the computer's name, an account
+  or another entry of that log. The agent keeps where it stopped reading in
+  its configuration directory (`windows_update_events_cursor`; to have the
+  last 30 days sent again, which fivenines recognises, stop the service,
+  delete the file and start the service).
 - **No load average**, and **handle count instead of file handles**. Windows has
   no load-average equivalent and psutil's emulation reads zero on an idle system,
   so the metric is omitted rather than faked. Likewise there is no
@@ -1837,7 +1846,7 @@ The agent works without sudo, but these features will be unavailable (this is al
 | Windows disk health | WMI `root\Microsoft\Windows\Storage` read access (delegated by the MSI); reliability counters (temperature, wear) need an administrator account |
 | Windows services | Service Control Manager connect + enumerate access; a service whose security settings deny the account the status read is left out of the list |
 | Windows software inventory | `HKLM\...\Uninstall` registry read access |
-| Windows Update state | the Windows Update registry keys, the `Microsoft.Update.AutoUpdate` and `Microsoft.Update.SystemInfo` COM objects, the `wuauserv` service's start type (Service Control Manager), the WindowsUpdateClient Operational log and WMI `Win32_QuickFixEngineering` (all readable by the service account) |
+| Windows Update state | the Windows Update registry keys, the `Microsoft.Update.AutoUpdate` and `Microsoft.Update.SystemInfo` COM objects, the `wuauserv` service's start type (Service Control Manager), the WindowsUpdateClient Operational log, that provider's entries in the System log and WMI `Win32_QuickFixEngineering` (all readable by the service account) |
 
 ### Capabilities by Permission Level
 
