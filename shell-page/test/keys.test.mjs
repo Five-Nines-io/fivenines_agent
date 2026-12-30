@@ -150,7 +150,6 @@ for (const engine of ENGINES) {
         await waitTitle(page, 'Your key is ready')
         assert.equal(await chosen(page), tab)
       }
-      await quiet(page)
       await page.context().close()
     })
 
