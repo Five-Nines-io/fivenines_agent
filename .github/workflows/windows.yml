@@ -2912,8 +2912,15 @@ jobs:
 
             # Ordinary entries until the log drops its oldest: it is full.
             if (-not [System.Diagnostics.EventLog]::SourceExists($source)) { [System.Diagnostics.EventLog]::CreateEventSource($source, "System") }
-            $oldest = (Get-WinEvent -ListLog System).OldestRecordNumber
             $message = "An ordinary entry. " * 15
+            # A source just created is refused for a moment: its first entry is
+            # tried again, for a minute at most.
+            $ready = (Get-Date).AddMinutes(1)
+            while ($true) {
+              try { [System.Diagnostics.EventLog]::WriteEntry($source, $message, [System.Diagnostics.EventLogEntryType]::Information, 1000); break }
+              catch { if ((Get-Date) -gt $ready) { throw }; Start-Sleep -Seconds 1 }
+            }
+            $oldest = (Get-WinEvent -ListLog System).OldestRecordNumber
             $deadline = (Get-Date).AddMinutes(6)
             do {
               foreach ($n in 1..2000) { [System.Diagnostics.EventLog]::WriteEntry($source, $message, [System.Diagnostics.EventLogEntryType]::Information, 1000) }
