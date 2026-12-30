@@ -3,6 +3,8 @@ nodes are all measured. It runs on real clusters itself."""
 
 import types
 
+import pytest
+
 from tests import kubernetes_install
 
 
@@ -116,3 +118,52 @@ def test_a_pod_waits_when_kubernetes_says_it_of_that_pod(monkeypatch):
     )
     kubernetes_install.the_pod_waits("fivenines-key")
     assert next(looks, None) is None
+
+
+def _ends(monkeypatch, *ends):
+    """A cluster where each new greedy ends so; what kubectl was asked."""
+    ends = iter(ends)
+    now = {}
+    asked = []
+
+    def kubectl(*args, **options):
+        asked.append(args[0] if args[0] == "apply" else args[2])
+        # Nothing yet, then running, then ended.
+        now["looks"] = [None, {}, {"terminated": next(ends)}] if options else []
+
+    def get(kind, name, namespace):
+        assert (kind, name, namespace) == ("pod", "greedy", "default")
+        looks = now["looks"]
+        last = looks.pop(0) if len(looks) > 1 else looks[0]
+        statuses = {} if last is None else {"containerStatuses": [{"lastState": last}]}
+        return {"status": statuses}
+
+    monkeypatch.setattr(kubernetes_install, "kubectl", kubectl)
+    monkeypatch.setattr(kubernetes_install, "get", get)
+    monkeypatch.setattr(kubernetes_install.time, "sleep", lambda seconds: None)
+    return asked
+
+
+OOM = {"reason": "OOMKilled", "exitCode": 137, "finishedAt": "then"}
+MISSED = {"reason": "Error", "exitCode": 137, "finishedAt": "before"}
+
+
+def test_a_kill_that_kubernetes_does_not_name_is_made_again(monkeypatch):
+    asked = _ends(monkeypatch, MISSED, OOM)
+    assert kubernetes_install._killed("image") == OOM
+    assert asked == ["apply", "delete", "apply"]
+
+
+@pytest.mark.parametrize(
+    "ends, said",
+    [
+        ([MISSED] * 4, "4 kills, and none"),
+        ([{"reason": "Error", "exitCode": 1}], "'exitCode': 1"),
+    ],
+)
+def test_an_end_of_another_kind_is_a_failure(monkeypatch, ends, said):
+    asked = _ends(monkeypatch, *ends)
+    with pytest.raises(AssertionError, match=said):
+        kubernetes_install._killed("image")
+    # The last one stays, to be described.
+    assert asked == ["apply"] + ["delete", "apply"] * (len(ends) - 1)
