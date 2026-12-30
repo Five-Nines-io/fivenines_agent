@@ -3,8 +3,10 @@
 import gzip
 import json
 import socket
+import sys
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import MagicMock
 
@@ -33,6 +35,19 @@ def test_reads_body_and_closes():
     resp = _resp([b"hello ", b"", b"world"])  # empty keep-alive chunk skipped
     assert read_capped_body(resp, 1024, 5) == b"hello world"
     resp.close.assert_called_once()
+
+
+def test_a_page_read_without_requests_does_not_load_it(monkeypatch):
+    # node_exporter reads through http.client, and its time is counted.
+    monkeypatch.delitem(sys.modules, "requests")
+    assert read_capped_body(_resp([b"page"]), 1024, 5) == b"page"
+    assert "requests" not in sys.modules
+
+
+def test_a_page_read_while_another_thread_loads_requests(monkeypatch):
+    # The module is there, its Response not yet.
+    monkeypatch.setitem(sys.modules, "requests", types.ModuleType("requests"))
+    assert read_capped_body(_resp([b"page"]), 1024, 5) == b"page"
 
 
 def test_byte_cap_raises_and_closes():

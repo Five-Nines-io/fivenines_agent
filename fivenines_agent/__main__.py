@@ -109,11 +109,11 @@ def start():
     if args.check_imports is not None:
         # Build/install smoke check. The import above loaded the agent and
         # every module it imports at load time, so in a frozen binary a
-        # missing hidden import, an unloadable extension module or package
-        # metadata a dependency reads at import (pg8000) has already raised.
-        # check_imports() adds what that import does not prove: the modules
-        # the agent imports lazily (snmp), and each optional module the build
-        # names on the command line -- the ones the agent imports under
+        # missing hidden import or an unloadable extension module has already
+        # raised. check_imports() adds what that import does not prove: the
+        # modules and libraries the agent imports lazily (snmp; pg8000, which
+        # reads its package metadata at import), and each optional module the
+        # build names on the command line -- the ones the agent imports under
         # try/except ImportError and would otherwise silently go without
         # (libvirt, pynvml, proxmoxer, systemd_watchdog; wmi and win32pdh on
         # Windows). Still not proven: the agent's own metadata (cli.py falls
