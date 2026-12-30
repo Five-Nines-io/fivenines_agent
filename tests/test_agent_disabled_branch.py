@@ -124,7 +124,7 @@ def test_a_disabled_host_closes_its_broker_connections(mock_dr):
         "host": "broker.example",
         "monitors": [{"id": "m-1", "topic_filter": "site/+/state"}],
     }
-    with patch("fivenines_agent.mqtt.mqtt_client.Client") as client:
+    with patch("paho.mqtt.client.Client") as client:
         mqtt_metrics([broker])
         opened = client.return_value
         opened.loop_start.assert_called_once_with()

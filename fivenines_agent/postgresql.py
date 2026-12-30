@@ -2,9 +2,6 @@ import os
 import socket
 import ssl
 
-import pg8000.dbapi
-from pg8000.exceptions import DatabaseError, InterfaceError
-
 from fivenines_agent.debug import debug, log
 
 
@@ -12,7 +9,9 @@ from fivenines_agent.debug import debug, log
 #
 # Connects directly to PostgreSQL over a socket using pg8000 (a pure-Python
 # driver). No `psql` binary is required on the host, so a PostgreSQL running
-# inside a Docker container is reachable over its published TCP port.
+# inside a Docker container is reachable over its published TCP port. pg8000 is
+# imported in the functions that use it: hosts without a postgresql config never
+# pay its memory.
 #
 # Metrics collected (one connection per tick, six read-only queries; a replica
 # adds a seventh query for replication lag):
@@ -190,6 +189,9 @@ def _resolve_password(host, port, database, user, password):
 
 def _connect(host, port, user, password, database):
     """Open a pg8000 connection, routing path-like hosts to a unix socket."""
+    import pg8000.dbapi
+    from pg8000.exceptions import InterfaceError
+
     try:
         port_num = int(port)
     except (TypeError, ValueError):
@@ -231,6 +233,8 @@ def _connect(host, port, user, password, database):
 
 def _error_category(exc):
     """Map a connection exception to a stable, backend-facing category."""
+    from pg8000.exceptions import DatabaseError, InterfaceError
+
     if isinstance(exc, DatabaseError):
         detail = exc.args[0] if exc.args else None
         code = detail.get("C") if isinstance(detail, dict) else None
@@ -272,6 +276,8 @@ def _query(cursor, sql):
     propagate to postgresql_metrics()'s outer handler, which reports
     reachable: False instead of false-healthy partial data.
     """
+    from pg8000.exceptions import DatabaseError
+
     try:
         cursor.execute(sql)
         return cursor.fetchall()

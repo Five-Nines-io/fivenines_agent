@@ -59,8 +59,6 @@ import json
 import time
 from urllib.parse import quote
 
-import requests
-
 from fivenines_agent.debug import debug, log
 from fivenines_agent.http_body import read_capped_body
 
@@ -207,6 +205,8 @@ def _new_session(username, password):
     avoids a fresh TCP+TLS handshake each call. A test seam: swapped for a fake
     session so the round-trip test mocks only the HTTP transport.
     """
+    import requests
+
     session = requests.Session()
     if username is not None:
         session.auth = (username, password or "")
@@ -219,6 +219,8 @@ def _http_get(session, url):
     Every failure maps onto one of the four wire error_types; on success the raw
     Response is returned for the caller to interpret its status code.
     """
+    import requests
+
     try:
         # Streamed with redirects refused (the inference_metrics posture): the
         # management url is server-pushed config, so it must not be able to

@@ -281,6 +281,36 @@ def test_version_in_a_fresh_interpreter_loads_no_collector_module(script):
     assert result.stdout.splitlines() == [f"fivenines-agent {cli.VERSION}", "[]"]
 
 
+def test_the_agent_in_a_fresh_interpreter_loads_no_client_library():
+    """The agent runs for months on hosts with none of the services these
+    libraries talk to: importing it must not load them, or they stay in its
+    memory (about 10 MB). Only the collector that needs one imports it, inside
+    a function."""
+    libraries = [
+        "docker",
+        "paho",
+        "pg8000",
+        "pymongo",
+        "pymysql",
+        "requests",
+        "urllib3",
+    ]
+    probe = (
+        "import sys\n"
+        "import fivenines_agent.agent\n"
+        f"print(sorted(m for m in {libraries!r} if m in sys.modules))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=REPO_ROOT,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "[]"
+
+
 def test_start_check_imports_imports_the_agent_then_exits_without_building_it(
     monkeypatch, capsys
 ):

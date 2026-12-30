@@ -36,13 +36,13 @@ def _resp(status=200, text="", json_data=None):
 
 
 def _patch_get(mapping=None, side_effect=None):
-    """Patch tsdb.requests.get with a path-routed fake.
+    """Patch requests.get with a path-routed fake.
 
     mapping: {path: _resp(...)} looked up by URL path. side_effect (a callable)
     takes precedence for full control (e.g. raising).
     """
     if side_effect is not None:
-        return patch("fivenines_agent.tsdb.requests.get", side_effect=side_effect)
+        return patch("requests.get", side_effect=side_effect)
 
     def fake_get(url, **kwargs):
         path = urlsplit(url).path
@@ -50,7 +50,7 @@ def _patch_get(mapping=None, side_effect=None):
             raise AssertionError(f"unexpected GET path: {path}")
         return mapping[path]
 
-    return patch("fivenines_agent.tsdb.requests.get", side_effect=fake_get)
+    return patch("requests.get", side_effect=fake_get)
 
 
 # --- transport wiring: headers / auth / verify -----------------------------
@@ -67,7 +67,7 @@ def test_custom_auth_header_and_verify_passed_through():
             captured.update(kwargs)
         return _resp(200, "prometheus_tsdb_head_series 1\n", json_data={"data": {}})
 
-    with patch("fivenines_agent.tsdb.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         tsdb_metrics(
             url="https://tsdb.local:9090/",
             auth_header_name="X-Scope-OrgID",
@@ -90,7 +90,7 @@ def test_basic_auth_tuple_built_with_empty_password_default():
         captured.update(kwargs)
         return _resp(200, "vm_app_version{short_version=\"v1.0.0\"} 1\n")
 
-    with patch("fivenines_agent.tsdb.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         tsdb_metrics(url="http://x", basic_auth_username="monitor")
 
     # username set, password omitted -> ("monitor", "").
@@ -104,7 +104,7 @@ def test_partial_custom_header_is_ignored():
         captured.update(kwargs)
         return _resp(200, "prometheus_tsdb_head_series 1\n")
 
-    with patch("fivenines_agent.tsdb.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         # Only the name, no value -> the header is not sent.
         tsdb_metrics(url="http://x", auth_header_name="X-Only-Name")
 
@@ -457,7 +457,7 @@ def test_contract_fixture_round_trip(name):
     """
     scenario = _FIXTURE["scenarios"][name]
     with patch(
-        "fivenines_agent.tsdb.requests.get", side_effect=_fake_get_for(scenario)
+        "requests.get", side_effect=_fake_get_for(scenario)
     ):
         out = tsdb_metrics(**scenario["config"])
     assert out == scenario["payload"]
@@ -495,7 +495,7 @@ def _collect_chunks(chunks):
     """The payload of a /metrics page that comes in these chunks."""
     resp = _resp(200)
     resp.iter_content = lambda chunk_size: iter(chunks)
-    with patch("fivenines_agent.tsdb.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
     resp.close.assert_called_once()
     return out
@@ -539,7 +539,7 @@ def test_get_refuses_redirects_and_streams(monkeypatch):
         captured.update(kwargs)
         return _resp(200, text="")
 
-    with patch("fivenines_agent.tsdb.requests.get", side_effect=cap):
+    with patch("requests.get", side_effect=cap):
         tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
     assert captured["allow_redirects"] is False
     assert captured["stream"] is True
@@ -552,7 +552,7 @@ def test_read_capped_skips_empty_keepalive_chunks():
     resp = MagicMock()
     resp.status_code = 200
     resp.iter_content = lambda chunk_size=65536: iter([b"", raw])
-    with patch("fivenines_agent.tsdb.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
     assert out["reachable"] is True
 
@@ -562,7 +562,7 @@ def test_non_2xx_streamed_response_is_closed():
     closed on that path rather than leaking the checked-out socket to GC."""
     resp = _resp(403, text="forbidden")
     resp.close = MagicMock()
-    with patch("fivenines_agent.tsdb.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         out = tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
     assert out["error_type"] == "auth_failed"
     resp.close.assert_called_once()
@@ -571,7 +571,7 @@ def test_non_2xx_streamed_response_is_closed():
 def test_metrics_response_is_closed_when_parsing_fails():
     """The page is parsed as it is read, so the connection may still be open."""
     resp = _resp(200, text="vm_x 1\n")
-    with patch("fivenines_agent.tsdb.requests.get", return_value=resp):
+    with patch("requests.get", return_value=resp):
         with patch("fivenines_agent.tsdb._parse_exposition", side_effect=ValueError):
             tsdb.tsdb_metrics(url="http://127.0.0.1:9090")
     resp.close.assert_called_once()

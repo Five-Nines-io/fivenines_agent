@@ -34,7 +34,7 @@ def _response(text="", status=200, server="nginx/1.24.0"):
 
 def test_stub_status_is_parsed():
     with patch(
-        "fivenines_agent.http_body.requests.get", return_value=_response(STUB_STATUS)
+        "requests.get", return_value=_response(STUB_STATUS)
     ) as get:
         out = nginx_metrics()
 
@@ -53,7 +53,7 @@ def test_stub_status_is_parsed():
 def test_custom_status_url_is_fetched():
     url = "http://localhost/basic_status"
     with patch(
-        "fivenines_agent.http_body.requests.get", return_value=_response(STUB_STATUS)
+        "requests.get", return_value=_response(STUB_STATUS)
     ) as get:
         assert nginx_metrics(status_page_url=url)["active_connections"] == 291
     get.assert_called_once_with(url, timeout=5, stream=True)
@@ -61,7 +61,7 @@ def test_custom_status_url_is_fetched():
 
 def test_non_200_returns_none():
     with patch(
-        "fivenines_agent.http_body.requests.get",
+        "requests.get",
         return_value=_response("Not Found", status=404),
     ):
         assert nginx_metrics() is None
@@ -70,7 +70,7 @@ def test_non_200_returns_none():
 def test_empty_body_returns_none():
     """An empty 200 is not a stub_status page: nothing was read, so the
     read reports None rather than a block with a version alone."""
-    with patch("fivenines_agent.http_body.requests.get", return_value=_response("")):
+    with patch("requests.get", return_value=_response("")):
         assert nginx_metrics() is None
 
 
@@ -78,7 +78,7 @@ def test_truncated_page_returns_none_and_logs_error():
     """A page that is not stub_status (a proxy error page, a truncated
     body) fails the whole read rather than shipping partial counters."""
     with patch(
-        "fivenines_agent.http_body.requests.get",
+        "requests.get",
         return_value=_response("Active connections: 3 \n"),
     ), patch("fivenines_agent.nginx.log") as mock_log:
         assert nginx_metrics() is None
@@ -92,7 +92,7 @@ def test_missing_server_header_keeps_the_counts():
     server_tokens off behind another front end) is still a stub_status page:
     the version is null and the counts ship (#233)."""
     with patch(
-        "fivenines_agent.http_body.requests.get",
+        "requests.get",
         return_value=_response(STUB_STATUS, server=None),
     ), patch("fivenines_agent.nginx.log") as mock_log:
         out = nginx_metrics()
@@ -109,7 +109,7 @@ def test_missing_server_header_keeps_the_counts():
 
 def test_connection_error_returns_none_and_logs_error():
     with patch(
-        "fivenines_agent.http_body.requests.get",
+        "requests.get",
         side_effect=requests.exceptions.ConnectionError("refused"),
     ), patch("fivenines_agent.nginx.log") as mock_log:
         assert nginx_metrics() is None
@@ -141,7 +141,7 @@ def test_page_that_is_not_whole_stub_status_returns_none(page):
     """A page cut mid-number ("Waiting: 1" of 106) or of another shape is no
     reading: it fails the whole read rather than shipping a shorter count."""
     with patch(
-        "fivenines_agent.http_body.requests.get", return_value=_response(page, server=None)
+        "requests.get", return_value=_response(page, server=None)
     ), patch("fivenines_agent.nginx.log") as mock_log:
         assert nginx_metrics() is None
     message, level = mock_log.call_args.args
@@ -153,5 +153,5 @@ def test_tengine_style_totals_with_more_columns_are_read():
         "server accepts handled requests\n 16630948 16630948 31070465 \n",
         "server accepts handled requests request_time\n 16630948 16630948 31070465 77 \n",
     )
-    with patch("fivenines_agent.http_body.requests.get", return_value=_response(page)):
+    with patch("requests.get", return_value=_response(page)):
         assert nginx_metrics()["waiting_connections"] == 106

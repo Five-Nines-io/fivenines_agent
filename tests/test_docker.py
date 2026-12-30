@@ -194,26 +194,25 @@ def _make_client(containers, images=None, list_error=None):
 
 
 class TestGetDockerClient:
-    @patch("fivenines_agent.docker.docker")
-    def test_from_env(self, mock_docker):
+    @patch("docker.from_env")
+    def test_from_env(self, from_env):
         client = MagicMock()
-        mock_docker.from_env.return_value = client
+        from_env.return_value = client
         assert get_docker_client() is client
-        mock_docker.from_env.assert_called_once_with(timeout=CLIENT_TIMEOUT)
+        from_env.assert_called_once_with(timeout=CLIENT_TIMEOUT)
 
-    @patch("fivenines_agent.docker.docker")
-    def test_with_socket_url(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_with_socket_url(self, docker_client):
         client = MagicMock()
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         assert get_docker_client(socket_url="unix:///var/run/docker.sock") is client
-        mock_docker.DockerClient.assert_called_once_with(
+        docker_client.assert_called_once_with(
             base_url="unix:///var/run/docker.sock", timeout=CLIENT_TIMEOUT
         )
 
-    @patch("fivenines_agent.docker.docker")
-    def test_connection_error(self, mock_docker):
-        mock_docker.errors.DockerException = docker_lib.errors.DockerException
-        mock_docker.from_env.side_effect = docker_lib.errors.DockerException("nope")
+    @patch("docker.from_env")
+    def test_connection_error(self, from_env):
+        from_env.side_effect = docker_lib.errors.DockerException("nope")
         assert get_docker_client() is None
 
 
@@ -260,30 +259,31 @@ class TestRootlessSocketFallback:
         ), patch("fivenines_agent.docker.os.path.exists", return_value=False):
             assert rootless_socket_url() is None
 
-    @patch("fivenines_agent.docker.docker")
-    def test_client_dials_the_rootless_socket(self, mock_docker):
+    @patch("docker.from_env")
+    @patch("docker.DockerClient")
+    def test_client_dials_the_rootless_socket(self, docker_client, from_env):
         client = MagicMock()
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         with patch(
             "fivenines_agent.docker.rootless_socket_url",
             return_value="unix:///run/user/1000/docker.sock",
         ):
             assert get_docker_client() is client
-        mock_docker.DockerClient.assert_called_once_with(
+        docker_client.assert_called_once_with(
             base_url="unix:///run/user/1000/docker.sock", timeout=CLIENT_TIMEOUT
         )
-        mock_docker.from_env.assert_not_called()
+        from_env.assert_not_called()
 
-    @patch("fivenines_agent.docker.docker")
-    def test_explicit_socket_url_still_wins(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_explicit_socket_url_still_wins(self, docker_client):
         client = MagicMock()
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         with patch(
             "fivenines_agent.docker.rootless_socket_url",
             return_value="unix:///run/user/1000/docker.sock",
         ):
             assert get_docker_client(socket_url="unix:///custom.sock") is client
-        mock_docker.DockerClient.assert_called_once_with(
+        docker_client.assert_called_once_with(
             base_url="unix:///custom.sock", timeout=CLIENT_TIMEOUT
         )
 
@@ -1210,31 +1210,31 @@ class TestCollectionDeadline:
 
 
 class TestClientCache:
-    @patch("fivenines_agent.docker.docker")
-    def test_client_is_reused_across_calls(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_client_is_reused_across_calls(self, docker_client):
         client = MagicMock()
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         assert get_docker_client(socket_url="unix:///a.sock") is client
         assert get_docker_client(socket_url="unix:///a.sock") is client
-        assert mock_docker.DockerClient.call_count == 1
+        assert docker_client.call_count == 1
 
-    @patch("fivenines_agent.docker.docker")
-    def test_socket_url_change_rebuilds_client(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_socket_url_change_rebuilds_client(self, docker_client):
         old, new = MagicMock(), MagicMock()
-        mock_docker.DockerClient.side_effect = [old, new]
+        docker_client.side_effect = [old, new]
         assert get_docker_client(socket_url="unix:///a.sock") is old
         assert get_docker_client(socket_url="unix:///b.sock") is new
         old.close.assert_called_once()
 
-    @patch("fivenines_agent.docker.docker")
-    def test_invalidate_swallows_close_errors(self, mock_docker):
+    @patch("docker.DockerClient")
+    def test_invalidate_swallows_close_errors(self, docker_client):
         client = MagicMock()
         client.close.side_effect = OSError("gone")
-        mock_docker.DockerClient.return_value = client
+        docker_client.return_value = client
         get_docker_client(socket_url="unix:///a.sock")
         invalidate_docker_client()  # must not raise
         assert get_docker_client(socket_url="unix:///a.sock") is not None
-        assert mock_docker.DockerClient.call_count == 2
+        assert docker_client.call_count == 2
 
     def test_list_failure_invalidates_cached_client(self):
         client = _make_client([], list_error=RuntimeError("daemon gone"))
@@ -1295,7 +1295,7 @@ def test_error_lines_are_one_line_with_no_password(monkeypatch):
 
     invalidate_docker_client()
     monkeypatch.setattr(
-        docker_mod.docker, "DockerClient", fail(docker_lib.errors.DockerException)
+        docker_lib, "DockerClient", fail(docker_lib.errors.DockerException)
     )
     assert get_docker_client("tcp://dock.example:2375") is None
     docker_mod._image_tags_and_digests(client(), "sha256:img", {})

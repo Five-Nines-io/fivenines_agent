@@ -58,11 +58,11 @@ non-UTF-8 bytes serialize safely.
 import threading
 import time
 
-import paho.mqtt.client as mqtt_client
-from paho.mqtt.client import topic_matches_sub
-
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.debug import debug, log
+
+# paho is imported in the functions that use it: hosts without an MQTT broker
+# never pay its memory.
 
 # Per-monitor concrete-topic cap. Under a topic storm (a wildcard fanning out to
 # thousands of device topics) discovery stops at this many and the monitor's
@@ -242,6 +242,8 @@ class _BrokerClient:
         return (self.host, self.port, self.tls, self.username, self.password)
 
     def _build_client(self):
+        import paho.mqtt.client as mqtt_client
+
         client = mqtt_client.Client(
             mqtt_client.CallbackAPIVersion.VERSION2,
             # Empty client id + clean session: the broker assigns one and keeps
@@ -346,6 +348,8 @@ class _BrokerClient:
         """Route one delivery to every monitor whose filter matches, using
         paho's own matcher (so the agent -- not the server -- owns wildcard
         matching, and overlapping/duplicate filters all fire)."""
+        from paho.mqtt.client import topic_matches_sub
+
         now = _monotonic()
         topic = message.topic
         retained = bool(message.retain)
@@ -412,12 +416,14 @@ class _BrokerClient:
         ``(MQTT_ERR_NO_CONN, None)`` -- so a truthful ``subscribed_at`` has to
         gate on the return code, not just the exception path.
         """
+        from paho.mqtt.client import MQTT_ERR_SUCCESS
+
         try:
             rc, _mid = self._client.subscribe(topic_filter, qos=0)
         except Exception as e:  # pragma: no cover - defensive
             log(f"MQTT subscribe {self.broker_id} {topic_filter}: {e}", "error")
             return False
-        if rc != mqtt_client.MQTT_ERR_SUCCESS:
+        if rc != MQTT_ERR_SUCCESS:
             log(
                 f"MQTT subscribe {self.broker_id} {topic_filter} not sent: rc={rc}",
                 "debug",

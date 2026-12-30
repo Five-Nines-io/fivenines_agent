@@ -91,7 +91,7 @@ def _collect(config, upstreams=None, pki=None):
         upstreams=_response(UPSTREAMS) if upstreams is None else upstreams,
         pki=_response(PKI) if pki is None else pki,
     )
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         return caddy_metrics()
 
 
@@ -101,7 +101,7 @@ def test_full_payload_from_a_current_caddy():
     fake_get = _route(
         config=_response(CONFIG), upstreams=_response(UPSTREAMS), pki=_response(PKI)
     )
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get) as get:
+    with patch("requests.get", side_effect=fake_get) as get:
         out = caddy_metrics()
 
     assert out == {
@@ -203,7 +203,7 @@ def test_custom_admin_url_is_used_for_every_endpoint():
         seen.append(url)
         return _response({}, status=404)
 
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get):
+    with patch("requests.get", side_effect=fake_get):
         assert caddy_metrics(admin_api_url=base) is None
     # A non-200 /config/ stops before the other two endpoints.
     assert seen == [f"{base}/config/"]
@@ -211,7 +211,7 @@ def test_custom_admin_url_is_used_for_every_endpoint():
 
 def test_non_200_config_returns_none():
     fake_get = _route(config=_response({}, status=403))
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get) as get:
+    with patch("requests.get", side_effect=fake_get) as get:
         assert caddy_metrics() is None
     get.assert_called_once()
 
@@ -325,7 +325,7 @@ def test_config_that_is_not_an_object_returns_none(config):
     """Caddy answers /config/ with an object, or null with no config loaded:
     JSON of any other shape is not a Caddy admin API, so nothing is read."""
     with patch(
-        "fivenines_agent.caddy.requests.get",
+        "requests.get",
         side_effect=_route(config=_response(config)),
     ) as fake_get, patch("fivenines_agent.caddy.log") as mock_log:
         assert caddy_metrics() is None
@@ -374,7 +374,7 @@ def test_unknown_member_shape_nulls_only_its_own_count():
 
 def test_connection_refused_returns_none_logged_at_debug():
     fake_get = _route(config=requests.exceptions.ConnectionError("refused"))
-    with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get), patch(
+    with patch("requests.get", side_effect=fake_get), patch(
         "fivenines_agent.caddy.log"
     ) as mock_log:
         assert caddy_metrics() is None
@@ -387,7 +387,7 @@ def test_unparseable_config_returns_none_logged_at_error():
     for body in (b"<html>", b""):
         config = _response(raw=body)
         fake_get = _route(config=config)
-        with patch("fivenines_agent.caddy.requests.get", side_effect=fake_get), patch(
+        with patch("requests.get", side_effect=fake_get), patch(
             "fivenines_agent.caddy.log"
         ) as mock_log:
             assert caddy_metrics() is None

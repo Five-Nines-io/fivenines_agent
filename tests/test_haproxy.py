@@ -251,7 +251,7 @@ def test_http_show_stat_success(monkeypatch):
         captured.update(kwargs)
         return resp
 
-    monkeypatch.setattr(haproxy.requests, "get", fake_get)
+    monkeypatch.setattr(requests, "get", fake_get)
     out = haproxy._http_show_stat("http://127.0.0.1:8404/stats", "admin", "secret")
     assert "pxname" in out
     assert captured["url"] == "http://127.0.0.1:8404/stats;csv"
@@ -270,7 +270,7 @@ def test_http_show_stat_no_auth(monkeypatch):
         captured["auth"] = kwargs["auth"]
         return _http_response(_csv())
 
-    monkeypatch.setattr(haproxy.requests, "get", fake_get)
+    monkeypatch.setattr(requests, "get", fake_get)
     haproxy._http_show_stat("http://h/stats;csv", None, None)
     assert captured["auth"] is None
 
@@ -282,14 +282,14 @@ def test_http_show_stat_username_without_password(monkeypatch):
         captured["auth"] = kwargs["auth"]
         return _http_response(_csv())
 
-    monkeypatch.setattr(haproxy.requests, "get", fake_get)
+    monkeypatch.setattr(requests, "get", fake_get)
     haproxy._http_show_stat("http://h/stats;csv", "user", None)
     assert captured["auth"] == ("user", "")
 
 
 def test_http_show_stat_non_200(monkeypatch):
     monkeypatch.setattr(
-        haproxy.requests, "get", lambda *a, **k: _http_response("nope", 503)
+        requests, "get", lambda *a, **k: _http_response("nope", 503)
     )
     assert haproxy._http_show_stat("http://h/stats", None, None) is None
 
@@ -298,7 +298,7 @@ def test_http_show_stat_exception(monkeypatch):
     def boom(*a, **k):
         raise requests.exceptions.Timeout("timed out")
 
-    monkeypatch.setattr(haproxy.requests, "get", boom)
+    monkeypatch.setattr(requests, "get", boom)
     assert haproxy._http_show_stat("http://h/stats", None, None) is None
 
 
@@ -307,7 +307,7 @@ def test_http_show_stat_byte_cap_returns_none(monkeypatch):
     # (shipping partial CSV would prune the tail and false-resolve).
     monkeypatch.setattr(haproxy, "_MAX_RESPONSE_BYTES", 8)
     monkeypatch.setattr(
-        haproxy.requests, "get", lambda *a, **k: _http_response("x" * 64)
+        requests, "get", lambda *a, **k: _http_response("x" * 64)
     )
     assert haproxy._http_show_stat("http://h/stats;csv", None, None) is None
 
@@ -318,7 +318,7 @@ def test_http_show_stat_wall_clock_deadline(monkeypatch):
     monkeypatch.setattr(haproxy, "_RECV_CHUNK_BYTES", 1)
     monkeypatch.setattr(haproxy.time, "monotonic", _fake_clock([0, 1, 2, 100]))
     monkeypatch.setattr(
-        haproxy.requests, "get", lambda *a, **k: _http_response("x" * 10)
+        requests, "get", lambda *a, **k: _http_response("x" * 10)
     )
     assert haproxy._http_show_stat("http://h/stats;csv", None, None) is None
 
@@ -333,13 +333,13 @@ def test_http_show_stat_iter_content_error_returns_none(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(haproxy.requests, "get", lambda *a, **k: BadStream())
+    monkeypatch.setattr(requests, "get", lambda *a, **k: BadStream())
     assert haproxy._http_show_stat("http://h/stats;csv", None, None) is None
 
 
 def test_http_show_stat_empty_body_returns_none(monkeypatch):
     # A 200 with an empty body -> None, not "".
-    monkeypatch.setattr(haproxy.requests, "get", lambda *a, **k: _http_response(""))
+    monkeypatch.setattr(requests, "get", lambda *a, **k: _http_response(""))
     assert haproxy._http_show_stat("http://h/stats;csv", None, None) is None
 
 
@@ -359,7 +359,7 @@ def test_http_show_stat_skips_empty_keepalive_chunks(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(haproxy.requests, "get", lambda *a, **k: KeepAliveStream())
+    monkeypatch.setattr(requests, "get", lambda *a, **k: KeepAliveStream())
     out = haproxy._http_show_stat("http://h/stats;csv", None, None)
     assert out is not None and "BACKEND" in out
 

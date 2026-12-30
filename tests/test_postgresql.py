@@ -80,7 +80,7 @@ def with_cause(exc, cause):
 
 def test_connect_tcp_passes_host_and_port():
     """Normal host routes to a TCP connection (host/port)."""
-    with patch(f"{PG}.pg8000.dbapi.connect") as conn:
+    with patch("pg8000.dbapi.connect") as conn:
         _connect("db.example.com", 5432, "postgres", "secret", "appdb")
         kwargs = conn.call_args.kwargs
         assert kwargs["host"] == "db.example.com"
@@ -94,7 +94,7 @@ def test_connect_tcp_passes_host_and_port():
 def test_connect_socket_timeout_exceeds_statement_timeout():
     """The socket timeout (10s) must exceed statement_timeout (5000ms) so the
     server cancels a slow query before the socket read times out."""
-    with patch(f"{PG}.pg8000.dbapi.connect") as conn:
+    with patch("pg8000.dbapi.connect") as conn:
         _connect("localhost", 5432, "postgres", None, "postgres")
         kwargs = conn.call_args.kwargs
         assert kwargs["timeout"] == 10
@@ -106,17 +106,17 @@ def test_connect_socket_timeout_exceeds_statement_timeout():
 
 def test_connect_safe_port_defaults_when_unparseable():
     """A null/empty port (valid for a socket config) falls back to 5432."""
-    with patch(f"{PG}.pg8000.dbapi.connect") as conn:
+    with patch("pg8000.dbapi.connect") as conn:
         _connect("localhost", None, "postgres", None, "postgres")
         assert conn.call_args.kwargs["port"] == 5432
-    with patch(f"{PG}.pg8000.dbapi.connect") as conn:
+    with patch("pg8000.dbapi.connect") as conn:
         _connect("/var/run/postgresql", "", "postgres", None, "postgres")
         assert conn.call_args.kwargs["unix_sock"] == "/var/run/postgresql/.s.PGSQL.5432"
 
 
 def test_connect_path_like_host_routes_to_unix_socket():
     """A path-like host (psql socket directory) routes to pg8000 unix_sock."""
-    with patch(f"{PG}.pg8000.dbapi.connect") as conn:
+    with patch("pg8000.dbapi.connect") as conn:
         _connect("/var/run/postgresql", 5432, "postgres", None, "postgres")
         kwargs = conn.call_args.kwargs
         assert kwargs["unix_sock"] == "/var/run/postgresql/.s.PGSQL.5432"
@@ -126,14 +126,14 @@ def test_connect_path_like_host_routes_to_unix_socket():
 
 def test_connect_unix_socket_strips_trailing_slash():
     """Trailing slash on the socket directory is normalized."""
-    with patch(f"{PG}.pg8000.dbapi.connect") as conn:
+    with patch("pg8000.dbapi.connect") as conn:
         _connect("/tmp/", 5433, "postgres", None, "postgres")
         assert conn.call_args.kwargs["unix_sock"] == "/tmp/.s.PGSQL.5433"
 
 
 def test_connect_non_string_host_uses_tcp():
     """A non-string host (defensive) falls through to the TCP branch."""
-    with patch(f"{PG}.pg8000.dbapi.connect") as conn:
+    with patch("pg8000.dbapi.connect") as conn:
         _connect(None, 5432, "postgres", None, "postgres")
         assert "unix_sock" not in conn.call_args.kwargs
         assert conn.call_args.kwargs["host"] is None
@@ -142,7 +142,7 @@ def test_connect_non_string_host_uses_tcp():
 def test_connect_forwards_ssl_context(monkeypatch):
     """PGSSLMODE drives the ssl_context passed to pg8000."""
     monkeypatch.setenv("PGSSLMODE", "require")
-    with patch(f"{PG}.pg8000.dbapi.connect") as conn:
+    with patch("pg8000.dbapi.connect") as conn:
         _connect("db.example.com", 5432, "postgres", None, "postgres")
         assert isinstance(conn.call_args.kwargs["ssl_context"], ssl.SSLContext)
 
@@ -172,7 +172,7 @@ def test_connect_scram_without_password_is_an_auth_interface_error(host, route):
     `local ... scram-sha-256` pg_hba line reaches the same path over the unix
     socket, where password=None (peer auth) is the norm."""
     crash = scram_decode_crash()
-    with patch(f"{PG}.pg8000.dbapi.connect", side_effect=crash) as conn:
+    with patch("pg8000.dbapi.connect", side_effect=crash) as conn:
         with pytest.raises(InterfaceError) as raised:
             _connect(host, 5432, "postgres", None, "postgres")
     assert route in conn.call_args.kwargs
@@ -202,7 +202,7 @@ def test_connect_decode_crash_with_a_password_is_not_reclassified(
         monkeypatch.setenv("PGPASSWORD", pgpassword)
     if pgpass_content is not None:
         monkeypatch.setenv("PGPASSFILE", _write_pgpass(tmp_path, pgpass_content))
-    with patch(f"{PG}.pg8000.dbapi.connect", side_effect=scram_decode_crash()) as conn:
+    with patch("pg8000.dbapi.connect", side_effect=scram_decode_crash()) as conn:
         with pytest.raises(AttributeError):
             _connect("localhost", 5432, "postgres", config_password, "postgres")
     assert conn.call_args.kwargs["password"] is not None
@@ -226,7 +226,7 @@ def test_metrics_other_attribute_error_without_password_stays_a_generic_error(
     AttributeError with no password (a server sending SASLContinue before SASL
     leaves pg8000 without self.auth) is a different bug: it keeps the generic
     error and its detail instead of reading as "check credentials"."""
-    with patch(f"{PG}.pg8000.dbapi.connect", side_effect=crash):
+    with patch("pg8000.dbapi.connect", side_effect=crash):
         result = postgresql_metrics(host="127.0.0.1", password=None)
     assert result == {"reachable": False, "error": "error", "error_detail": str(crash)}
 
@@ -248,7 +248,7 @@ def test_metrics_attribute_error_with_a_password_stays_a_generic_error(
     """Regression guard on the payload: with a password configured, an
     AttributeError out of pg8000 still ships the generic error (with its
     detail when it has one), exactly as before the SCRAM reclassification."""
-    with patch(f"{PG}.pg8000.dbapi.connect", side_effect=AttributeError(message)):
+    with patch("pg8000.dbapi.connect", side_effect=AttributeError(message)):
         result = postgresql_metrics(host="127.0.0.1", password="secret")
     assert result == expected
 
@@ -342,7 +342,7 @@ def test_metrics_scram_decode_crash_without_password_reports_auth_failed():
     """The payload pinned without the installed pg8000: should an upgrade add
     its own SCRAM guard, the fake-server test stops reaching _connect's except
     branch, and this one still holds what the reclassified crash ships."""
-    with patch(f"{PG}.pg8000.dbapi.connect", side_effect=scram_decode_crash()):
+    with patch("pg8000.dbapi.connect", side_effect=scram_decode_crash()):
         result = postgresql_metrics(host="127.0.0.1", password=None)
     assert result == {"reachable": False, "error": "auth_failed"}
 
@@ -365,7 +365,7 @@ def test_metrics_other_connect_errors_without_password_keep_their_category(
     """Only AttributeError is reclassified: with no password anywhere, a
     refused port, a timeout or a mistyped database out of pg8000 must keep its
     own category, never read as auth_failed."""
-    with patch(f"{PG}.pg8000.dbapi.connect", side_effect=exc):
+    with patch("pg8000.dbapi.connect", side_effect=exc):
         result = postgresql_metrics(host="127.0.0.1", password=None)
     assert result["reachable"] is False
     assert result["error"] == expected
@@ -918,7 +918,7 @@ def test_metrics_swallows_close_error():
 def test_regression_previous_version_tcp_config_still_connects():
     """Default/previous-version config (TCP host) reaches the driver unchanged."""
     with patch(
-        f"{PG}.pg8000.dbapi.connect", return_value=fake_conn()
+        "pg8000.dbapi.connect", return_value=fake_conn()
     ) as conn, helpers_patched(_get_version="16.2"):
         result = postgresql_metrics(
             host="localhost",
@@ -934,7 +934,7 @@ def test_regression_previous_version_tcp_config_still_connects():
 def test_regression_previous_version_socket_dir_config_still_connects():
     """A previous-version socket-directory host keeps working via unix_sock."""
     with patch(
-        f"{PG}.pg8000.dbapi.connect", return_value=fake_conn()
+        "pg8000.dbapi.connect", return_value=fake_conn()
     ) as conn, helpers_patched(_get_version="16.2"):
         result = postgresql_metrics(host="/var/run/postgresql", password=None)
     assert result["reachable"] is True

@@ -36,8 +36,6 @@ import tarfile
 import time
 from threading import Lock
 
-import docker
-
 from fivenines_agent.debug import log
 from fivenines_agent.docker import get_docker_client, invalidate_docker_client
 from fivenines_agent.packages import (
@@ -259,6 +257,8 @@ def _get_archive(container, path, symlink_of=None):
     Messages are deterministic (they do NOT embed the SDK exception text, which
     varies by daemon version) so the errors[] payload is a stable cross-repo
     contract; the raw exception is logged at debug for diagnosis."""
+    import docker
+
     where = f"symlink target {path}" if symlink_of else path
     try:
         return container.get_archive(path)
@@ -553,6 +553,8 @@ def build_image_inventory(job):
     image_id = job["image_id"]
     container_id = job["container_id"]
     socket_url = job.get("socket_url")
+
+    import docker
 
     client = get_docker_client(socket_url)
     if client is None:

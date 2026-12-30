@@ -60,10 +60,12 @@ def shell(arguments):
 def check_imports(optional):
     """Import what importing the agent does not: the modules the agent imports
     only inside a function (snmp; tests/test_main_entry.py checks that no
-    module of the package is left out), then each optional module the build
-    says it bundles. An ImportError propagates, so the frozen binary exits
+    module of the package is left out), the client libraries every build
+    bundles and only their collectors import, then each optional module the
+    build says it bundles. An ImportError propagates, so the frozen binary exits
     non-zero."""
     lazy = ["fivenines_agent.snmp", "fivenines_agent.windows_update_helper"]
+    lazy += ["docker", "paho.mqtt.client", "pg8000.dbapi", "requests"]
     if sys.platform != "win32":
         # The remote shell, with websockets, which no Windows build bundles.
         lazy.append("fivenines_agent.remote_shell_session")
@@ -83,7 +85,7 @@ def start():
     escape_unencodable_output()
     # Parse args first: --version prints and exits here, BEFORE the agent is
     # imported. fivenines_agent.agent pulls in the whole collector graph
-    # (requests, docker, pg8000, psutil, libvirt, ...): about 70% of the frozen
+    # (psutil, dnspython, libvirt, ...): about 70% of the frozen
     # binary's --version time (~210ms -> ~60ms measured). The import stays in
     # this function so nothing can drag the graph back in at module import.
     args = parse_args()
