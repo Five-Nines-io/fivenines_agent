@@ -399,9 +399,10 @@ def test_a_number_is_never_given_twice(fake, systemd, monkeypatch):
     assert rows[2:4] == [f"shell-eve {given[0]}", f"shell-eve {given[1]}"]
 
 
-def test_an_installer_at_work(fake, systemd, shell):
+def test_an_installer_at_work(fake, systemd, shell, monkeypatch):
     """Before the questions, and again after them. `remove` and `off` go on: the
     uninstaller has the lock while it runs `off`."""
+    monkeypatch.setattr(root, "INSTALLER_LIMIT", 0.3)
     path = fake.machine.setup_lock
     line = write_key_line(NEW, "eve")
     os.unlink(fake.path("etc/shell/machine_key"))  # so that `on` asks too
@@ -424,6 +425,32 @@ def test_an_installer_at_work(fake, systemd, shell):
     comes()
     assert shell("list")[0] == 3 and shell("off")[0] == 0
     assert shell("remove", "seb", "--yes")[0] == 0
+
+
+@pytest.mark.parametrize("ends", ["as it was", "in another release", "uninstalled"])
+def test_an_installer_that_ends(fake, systemd, shell, monkeypatch, ends):
+    """Typed right after an update, `allow` waits for the updater's first run. Not with
+    our own lock: an uninstaller runs `off`, which needs it."""
+    path = fake.machine.setup_lock
+    os.symlink(str(os.getpid()), path)
+    real = time.sleep
+
+    def pauses(seconds):
+        if not os.path.islink(path):
+            return real(seconds)  # of the steps that come after
+        with root.alone(fake.machine):
+            pass
+        os.unlink(path)
+        if ends != "as it was":
+            os.unlink(fake.machine.program)
+        if ends == "in another release":
+            fake.write(os.path.relpath(fake.machine.program, fake.top), "", 0o755)
+
+    monkeypatch.setattr(time, "sleep", pauses)
+    status, said = shell("allow", write_key_line(NEW, "eve"), "--yes")
+    assert said.count("waiting for its end, 30 seconds at most.") == 1
+    assert status == (0 if ends == "as it was" else 1), said
+    assert ("uninstalled or updated meanwhile" in said) == bool(status)
 
 
 @pytest.mark.parametrize("holds", ["4194305", "somebody", "\u0663", "a directory"])

@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fivenines_agent.shell import units
 from fivenines_agent.shell.files import open_lock, write_file
 from fivenines_agent.shell.forms import CURVE, fingerprint, machine_code, point_of
-from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.machine import SUDO, Machine
 from fivenines_agent.shell.processes import started_at
 from fivenines_agent.shell.settings import (
     read_identity,
@@ -24,8 +24,10 @@ from fivenines_agent.shell.settings import (
     write_identity,
 )
 
-LOG = "sudo journalctl _UID=0 -u 'fivenines-shell*'"
-LINK = "sudo /opt/fivenines/fivenines_agent shell"
+LOG = f"{SUDO}journalctl _UID=0 -u 'fivenines-shell*'"
+LINK = f"{SUDO}/opt/fivenines/fivenines_agent shell"
+# The updater runs once right after an installation or an update, for a few seconds.
+INSTALLER_LIMIT = 30.0
 
 
 def say(text: str = "") -> None:
@@ -99,6 +101,29 @@ def check_installer(machine: Machine) -> None:
             f"an installer, an update or an uninstaller is at work (process {holder}): "
             "try again when it has ended"
         )
+
+
+def wait_for_installer(machine: Machine) -> None:
+    """Before the lock of our own commands, which the `off` of an uninstaller needs. The
+    release that is live at the end is the one this program comes from, or it is typed
+    again."""
+    seen, until = None, time.monotonic() + INSTALLER_LIMIT
+    while True:
+        try:
+            check_installer(machine)
+            break
+        except Refusal:
+            if time.monotonic() >= until:
+                raise
+        if seen is None:
+            seen = mark_of(machine)
+            say(
+                "An installer or an update is at work: waiting for its end, "
+                f"{INSTALLER_LIMIT:.0f} seconds at most."
+            )
+        time.sleep(0.2)
+    if seen:
+        check_mark(machine, seen)
 
 
 class Mark(NamedTuple):

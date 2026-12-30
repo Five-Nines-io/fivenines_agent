@@ -792,9 +792,12 @@ chmod 755 "$WORK/shell-key/agent/fivenines_agent"
   # The updater's first run is at work for one look, and must find the lock.
   echo 'systemctl() { [ -e "$LOCK.seen" ] || { echo ActiveState=activating; : > "$LOCK.seen"; }; }'
   echo 'sleep() { [ -L "$LOCK" ] && echo waits; }'
+  # The script asks it one thing: whether there is a sudo.
+  echo 'command() { [ -z "${NO_SUDO:-}" ]; }'
   sed -n '/^cleanup_on_exit() {$/,/^}$/p;/^allow_shell_key() {$/,/^}$/p' "$ROOT/fivenines_setup.sh"
   echo 'ln -s "$$" "$SETUP_LOCK" && allow_shell_key'
-} | sed "s|/opt/fivenines/|$WORK/shell-key/agent/|g" > "$WORK/shell-key/run.sh"
+} | sed "s|/opt/fivenines/|$WORK/shell-key/agent/|g;s|/etc/fivenines_shell/|$WORK/shell-key/etc/|g" > "$WORK/shell-key/run.sh"
+mkdir "$WORK/shell-key/etc"
 # key_goes SHELL RELEASE STATUS SUDO
 key_goes() {
   LOCK="$WORK/shell-key/lock" SETUP_LOCK="$WORK/shell-key/lock" WORK_DIR="" LEAVES="$3" SHELL_SUDO="$4" \
@@ -810,10 +813,47 @@ for _shell in sh bash; do
   check "a key that is not let in leaves the command to type, and 1 ($_shell)" \
     "$(key_goes "$_shell" release 1 0) $(key_goes "$_shell" release 1 1)" \
     "1|waits;called [shell] [allow] [$SHELL_KEY_A];error: The agent is installed, but the key was not added: see above. To add it, run:;$_type; 1|waits;called [shell] [allow] [$SHELL_KEY_A] [--sudo];error: The agent is installed, but the key was not added: see above. To add it, run:;$_type --sudo;"
+  check "on a machine without sudo, the command to type has none ($_shell)" \
+    "$(NO_SUDO=1 key_goes "$_shell" release 1 0)" \
+    "1|waits;called [shell] [allow] [$SHELL_KEY_A];error: The agent is installed, but the key was not added: see above. To add it, run:;  ${_type#*sudo };"
+  # Value: protects=whoever reads the installer's end: a key that is on the machine is never said not to have been added when what comes after it failed;
+  #   fails_when=the exit status alone is read, or another key of the file, or one that this one begins, is taken for it;
+  #   why_new=the start of the shell comes after the key; seam=the path of the keys; no_claim=what `shell allow` writes (tests/test_shell_people.py)
+  printf '%s\n%s\n' "p256:AAAA ada" "$SHELL_KEY_A" > "$WORK/shell-key/etc/authorized_keys"
+  _there=$(key_goes "$_shell" release 1 0)
+  printf '%s\n' "${SHELL_KEY_A}x" > "$WORK/shell-key/etc/authorized_keys"
+  check "a key that is there, and a shell that did not start: said, and where to look ($_shell)" \
+    "$_there $(key_goes "$_shell" release 1 0 | grep -c 'the key was not added')" \
+    "1|waits;called [shell] [allow] [$SHELL_KEY_A];error: The agent is installed and the key is there, but this did not go to its end: see above. To see where the shell stands, run:;  sudo /opt/fivenines/fivenines_agent shell list; 1"
+  rm "$WORK/shell-key/etc/authorized_keys"
   check "a release without the remote shell is never called ($_shell)" \
     "$(key_goes "$_shell" older 0 1)" \
     "1|waits;error: The agent is installed, but this release has no remote shell: the key was not added. Once an update brings it, run:;$_type --sudo;"
 done
+# Value: protects=whoever pastes the command of a machine that has the agent after the token of a new one: the end says that the key was not added, and the command to run;
+#   fails_when=words that nothing is done with are not said, one that is not the shell's is printed (it can be a token), or the command is printed without its quotes or its --sudo;
+#   why_new=they were ignored without a word; seam=the loop alone; no_claim=where it is said (the check below)
+# shellcheck disable=SC2016
+{
+  echo 'print_warning() { echo "warning: $1"; }'
+  echo 'command() { [ -z "${NO_SUDO:-}" ]; }'
+  sed -n '/^is_shell_key() {$/,/^}$/p;/^say_unused_words() {$/,/^}$/p;/^TOKEN=""$/,/^done$/p' "$ROOT/fivenines_setup.sh"
+  echo 'echo "$TOKEN,$POSITIONAL_COUNT"; [ "$POSITIONAL_COUNT" -lt 2 ] || say_unused_words'
+} > "$WORK/unused.sh"
+unused() { "$@" 2>&1 | tr '\n' ';'; }
+_not_run='warning: The command that follows the token was not run: the key was not added. Run it by itself:;'
+for _shell in sh bash; do
+  check "the installer says which words it did nothing with, and prints none that can be a token ($_shell)" \
+    "$(unused "$_shell" "$WORK/unused.sh" TOKEN --yes) $(unused "$_shell" "$WORK/unused.sh" TOKEN secret again)" \
+    "TOKEN,1; TOKEN,3;warning: Only the first word that is no option is used, as the token: 2 more were not.;"
+  check "the installer says that the shell's own command, after the token, was not run ($_shell)" \
+    "$(unused "$_shell" "$WORK/unused.sh" TOKEN sudo /opt/fivenines/fivenines_agent shell allow "$SHELL_KEY_A") $(NO_SUDO=1 unused "$_shell" "$WORK/unused.sh" TOKEN sudo /opt/fivenines/fivenines_agent shell allow "$SHELL_KEY_A" --sudo)" \
+    "TOKEN,6;$_not_run$_type; TOKEN,7;$_not_run  ${_type#*sudo } --sudo;"
+done
+# The patterns are read as they are written.
+# shellcheck disable=SC2016
+check "the words that nothing was done with are said at the end, before the key" \
+  "$(in_order "$ROOT/fivenines_setup.sh" 'Happy monitoring!' 'if [ "$POSITIONAL_COUNT" -gt 1 ]; then' '  say_unused_words' '  allow_shell_key || exit 1')" "yes"
 # The patterns are read as they are written.
 # shellcheck disable=SC2016
 check "the key comes once the agent runs, after all else, and only when it was given" \
@@ -3035,6 +3075,7 @@ if [ "$(id -u)" != "0" ]; then
     if [ -n "${MOVE_ONLY_LIST:-}" ]; then
       rm -rf "$MOVE/u-run" "$MOVE/u-units" "$MOVE/u-shell"
       mkdir "$MOVE/u-shell" && printf 'shell-seb 64101\n' > "$MOVE/u-shell/accounts"
+      [ -z "${MOVE_NOT_CLOSED:-}" ] || mkdir "$MOVE/u-shell/accounts-not-closed"
     fi
     [ -z "${MOVE_UNREADABLE:-}" ] || chmod 000 "$MOVE/u-shell/accounts"
     # PID:sessionid:cgroup, a word each.
@@ -3403,13 +3444,21 @@ EOF
   #   why_new=the status of the read was lost in a pipe; seam=as above, the file made unreadable; no_claim=a disk that fails halfway
   check "fivenines_uninstall.sh keeps a list of accounts that it cannot read" \
     "$(MOVE_UNREADABLE=1 MOVE_SHELL=0 system_uninstall | cut -d'|' -f1)|$(chmod 600 "$MOVE/u-shell/accounts" && wc -l < "$MOVE/u-shell/accounts" | tr -d ' ')|$(ls -A "$MOVE/u-shell")|$(grep -c 'usermod\|remove' "$MOVE/shell-calls")|$(grep -c 'accounts cannot be read' "$MOVE/out")|$(grep -c 'deleted by hand' "$MOVE/out")" \
-    "1|5|accounts|0|1|0"
+    "1|5|accounts
+accounts-not-closed|0|1|0"
   # Value: protects=an uninstall typed again names the list that it still cannot read, and never says that it is complete, nor that the list can be deleted;
   #   fails_when=a list that cannot be used counts for one whose accounts were closed;
-  #   why_new=the check above is the first uninstall; seam=as above; no_claim=the accounts of a list that root corrected since
+  #   why_new=the check above is the first uninstall; seam=as above; no_claim=none
   check "fivenines_uninstall.sh, typed again, still names a list of accounts that it cannot read" \
     "$(MOVE_ONLY_LIST=1 MOVE_UNREADABLE=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(chmod 600 "$MOVE/u-shell/accounts" && ls -A "$MOVE/u-shell")|$(grep -c 'accounts cannot be read' "$MOVE/out")|$(grep -c 'deleted by hand\|complete' "$MOVE/out")" \
-    "1|accounts|1|0"
+    "1|accounts
+accounts-not-closed|1|0"
+  # Value: protects=an uninstall typed again, once root has put the list right, closes the accounts it names, and says that they stay locked only then;
+  #   fails_when=what the uninstall before left beside the list is not looked at, or stays after this one;
+  #   why_new=the list alone was read as a shell whose accounts were closed; seam=as above; no_claim=none
+  check "fivenines_uninstall.sh, typed again, closes the accounts of a list that was put right" \
+    "$(MOVE_ONLY_LIST=1 MOVE_NOT_CLOSED=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(grep -c 'usermod .*--lock shell-seb$' "$MOVE/shell-calls")|$(ls -A "$MOVE/u-shell")|$(grep -c '^The account shell-seb stays, locked' "$MOVE/out")" \
+    "0|2|accounts|1"
   # Value: protects=root runs the live release only when every file it loads is root's alone, and says why it does not;
   #   fails_when=the path of the program alone is looked at: one library that others can write, or that another account owns, is code run as root;
   #   why_new=only the path was; seam=root's number replaced by this account's, or by another one; no_claim=root_only_chain itself

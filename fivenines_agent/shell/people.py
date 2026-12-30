@@ -25,7 +25,7 @@ from fivenines_agent.shell.forms import (
     read_key_line,
     write_key_line,
 )
-from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.machine import SUDO, Machine
 from fivenines_agent.shell.places import Places
 from fivenines_agent.shell.root import (
     LINK,
@@ -43,6 +43,7 @@ from fivenines_agent.shell.root import (
     say_machine,
     say_people,
     turn_on,
+    wait_for_installer,
     write,
 )
 from fivenines_agent.shell.settings import (
@@ -303,6 +304,7 @@ def allow(machine: Machine, given: argparse.Namespace) -> int:
         raise Refusal(
             "this is no key: copy the whole command from the page, quotes included"
         ) from None
+    wait_for_installer(machine)
     release = units.check_installation(machine)
     with alone(machine):
         read_settings(machine)  # a mistake there would open nothing
@@ -682,4 +684,4 @@ def say_not_closed(machine: Machine) -> None:
             else:
                 say(f"  {user} can be opened by ssh too: its date was changed. This")
                 say("  closes that, but for the sessions that are open:")
-            say(f"      sudo usermod --expiredate {EXPIRED.decode()} {user}")
+            say(f"      {SUDO}usermod --expiredate {EXPIRED.decode()} {user}")

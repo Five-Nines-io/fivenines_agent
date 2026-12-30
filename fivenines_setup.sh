@@ -4184,7 +4184,10 @@ allow_shell_key() {
   done
   cleanup_on_exit
   set -- /opt/fivenines/fivenines_agent shell allow "$SHELL_KEY"
-  shell_command="sudo $1 shell allow '$SHELL_KEY'"
+  # The commands that are printed: root types them alone where there is no sudo.
+  shell_sudo="sudo "
+  command -v sudo > /dev/null 2>&1 || shell_sudo=""
+  shell_command="$shell_sudo$1 shell allow '$SHELL_KEY'"
   if [ "$SHELL_SUDO" = "1" ]; then
     set -- "$@" --sudo
     shell_command="$shell_command --sudo"
@@ -4201,10 +4204,30 @@ allow_shell_key() {
     if (trap - PIPE; exec "$@"); then
       return 0
     fi
+    # The key can be there all the same: the start of the shell comes after it.
+    if grep -qFx "$SHELL_KEY" /etc/fivenines_shell/authorized_keys 2> /dev/null; then
+      print_error "The agent is installed and the key is there, but this did not go to its end: see above. To see where the shell stands, run:"
+      echo "  $shell_sudo$1 shell list"
+      return 1
+    fi
     print_error "The agent is installed, but the key was not added: see above. To add it, run:"
   fi
   echo "  $shell_command"
   return 1
+}
+
+# What came after the token and is no option, said at the end: nothing was done with
+# it. Whoever pastes the command of the remote shell there, instead of the option, has
+# the agent and no key. No other word is printed: one can be a token.
+say_unused_words() {
+  if [ "$SHELL_COMMAND_KEY" = "" ]; then
+    print_warning "Only the first word that is no option is used, as the token: $((POSITIONAL_COUNT - 1)) more were not."
+    return
+  fi
+  suw_sudo="sudo "
+  command -v sudo > /dev/null 2>&1 || suw_sudo=""
+  print_warning "The command that follows the token was not run: the key was not added. Run it by itself:"
+  echo "  $suw_sudo/opt/fivenines/fivenines_agent shell allow '$SHELL_COMMAND_KEY'$SHELL_COMMAND_SUDO"
 }
 
 # Only these exact words are options: anything else is the token (or, with
@@ -4267,6 +4290,8 @@ CA_FILE_GIVEN=0
 SHELL_KEY=""
 SHELL_KEY_COUNT=0
 SHELL_SUDO=0
+SHELL_COMMAND_KEY=""
+SHELL_COMMAND_SUDO=""
 NEXT_IS=""
 # What install_agent_tree moved aside, never inherited.
 AGENT_TREE_OLD=""
@@ -4295,6 +4320,10 @@ for arg in "$@"; do
       POSITIONAL_COUNT=$((POSITIONAL_COUNT + 1))
       if [ "$POSITIONAL_COUNT" -eq 1 ]; then
         TOKEN="$arg"
+      elif is_shell_key "$arg"; then
+        SHELL_COMMAND_KEY="$arg"
+      elif [ -n "$SHELL_COMMAND_KEY" ] && [ "$arg" = "--sudo" ]; then
+        SHELL_COMMAND_SUDO=" --sudo"
       fi
       ;;
   esac
@@ -4855,6 +4884,11 @@ echo "Happy monitoring!"
 
 # Remove the setup script
 rm -f "$0" 2>/dev/null || true
+
+if [ "$POSITIONAL_COUNT" -gt 1 ]; then
+  echo ""
+  say_unused_words
+fi
 
 if [ "$SHELL_KEY_COUNT" = "1" ]; then
   allow_shell_key || exit 1

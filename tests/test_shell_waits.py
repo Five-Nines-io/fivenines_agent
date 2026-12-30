@@ -15,6 +15,7 @@ from fivenines_agent.shell import places as module
 from fivenines_agent.shell import processes
 from fivenines_agent.shell.births import Births
 from fivenines_agent.shell.forms import fingerprint
+from fivenines_agent.shell.machine import SUDO
 from fivenines_agent.shell.places import Places
 from tests import remote_shell_reference as reference
 from tests.shell_machine import FakeMachine
@@ -149,9 +150,9 @@ def test_the_wait_has_an_end(every, world, lock):
     [line] = world.heard(" and is waited for no more: ")
     assert f"process {ONE} " in line and line.endswith(packages.repair(lock))
     words = {
-        DPKG: "`sudo dpkg --configure -a` finishes what was begun; if `sudo dpkg --audit` "
-        "still says that a package must be reinstalled: `sudo apt install --reinstall "
-        "PACKAGE`, or `sudo dpkg -i` with the same file",
+        DPKG: f"`{SUDO}dpkg --configure -a` finishes what was begun; if `{SUDO}dpkg "
+        f"--audit` still says that a package must be reinstalled: `{SUDO}apt install "
+        f"--reinstall PACKAGE`, or `{SUDO}dpkg -i` with the same file",
         RPM: "the same command again installs what is missing",
     }
     assert words[lock] in line

@@ -17,7 +17,7 @@ from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import NAME
 from fivenines_agent.shell.machine import Machine
 from fivenines_agent.shell.places import Places
-from fivenines_agent.shell.report import left, old_units, report
+from fivenines_agent.shell.report import left, lost_units, old_units, report
 from fivenines_agent.shell.root import (
     LINK,
     LOG,
@@ -33,6 +33,7 @@ from fivenines_agent.shell.root import (
     say_machine,
     say_people,
     turn_on,
+    wait_for_installer,
     write,
 )
 from fivenines_agent.shell.settings import (
@@ -105,6 +106,9 @@ def list_all(machine: Machine, given: argparse.Namespace) -> int:
         shows(lambda: _say_what_is_left(left(machine)))
     for name in old_units(machine):
         say(f"{name} is not the one of this release (`{LINK} on` puts it right)")
+    if ready and listens:  # else `on` was said already, and writes them
+        for name in lost_units(machine):
+            say(f"{name} is not there (`{LINK} on` puts it back)")
     # The person's programs write in the same log.
     say(f"What happened: {LOG}")
     say("Root can write that log. The sealed recording is what counts.")
@@ -272,6 +276,7 @@ def _name(machine: Machine, name: str) -> None:
 def on(machine: Machine, given: argparse.Namespace) -> int:
     if given.name:
         _check_name(given.name)
+    wait_for_installer(machine)
     release = units.check_installation(machine)
     with alone(machine):
         mark = mark_of(machine)

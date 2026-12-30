@@ -766,7 +766,7 @@ close_shell_accounts() {
   done
   if ! SHELL_ACCOUNTS=$(shell_accounts); then
     if [ "$SHELL_LIST" = known ]; then
-      step_failed "/etc/fivenines_shell/accounts cannot be read, or is not a file only root can change: it is left, and so are the accounts it names."
+      step_failed "/etc/fivenines_shell/accounts cannot be read, or is not a file only root can change: it is left, and so are the accounts it names. Put it right, then uninstall again: that closes them."
     fi
     SHELL_LIST=unknown
     SHELL_ACCOUNTS=""
@@ -781,7 +781,9 @@ $SHELL_ACCOUNTS
 EOF
 }
 
-# After the second call of close_shell_accounts, from what it read.
+# After the second call of close_shell_accounts, from what it read. Where the list
+# could not be used, something stays beside it, so that the next uninstall closes the
+# accounts it names. A directory: making one follows no link.
 remove_shell_settings() {
   if [ ! -d /etc/fivenines_shell ] && [ ! -L /etc/fivenines_shell ]; then
     return
@@ -802,6 +804,9 @@ remove_shell_settings() {
     && ! { (umask 077 && printf '%s\n' "$rss_lines" > /etc/fivenines_shell/.accounts.new) \
       && mv -f /etc/fivenines_shell/.accounts.new /etc/fivenines_shell/accounts; }; then
     step_failed "could not write /etc/fivenines_shell/accounts."
+  fi
+  if [ "$SHELL_LIST" != known ]; then
+    mkdir /etc/fivenines_shell/accounts-not-closed 2> /dev/null || true
   fi
 }
 

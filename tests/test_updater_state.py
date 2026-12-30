@@ -37,6 +37,39 @@ def test_the_list_names_every_record_written():
     assert listed == sorted(written)
 
 
+@pytest.mark.parametrize("mode", ["0", "1"])
+@pytest.mark.parametrize("wrote", ["0", "1"])
+@pytest.mark.parametrize("now, says", [("0", "0"), ("1", "1"), (None, "1")])
+def test_the_status_says_whether_updates_are_on_now(tmp_path, mode, wrote, now, says):
+    """Not what the last run found, an hour ago. Its file stays as it is."""
+    rest = "last_run=1767000000\nlast_reason=not_enabled=1\n"
+    status, conf = tmp_path / "status", tmp_path / "updater.conf"
+    status.write_text(f"updater=systemd\nenabled={wrote}\n{rest}")
+    if now is not None:
+        conf.write_text(f"enabled={now}\n")
+        conf.chmod(0o644)
+    result = _sh(
+        f"USER_MODE={mode}\nSTATE_DIR={tmp_path}\nUPDATER_CONF={conf}\n"
+        "root_only_chain() { return 0; }\nowner_only_path() { return 0; }\n"
+        + _function("kv")
+        + _function("updater_enabled")
+        + _function("print_status")
+        + "print_status\n"
+    )
+    assert result.stdout == f"updater=systemd\nenabled={says}\n{rest}"
+    assert (result.returncode, result.stderr) == (0, "")
+    assert f"enabled={wrote}\n" in status.read_text()
+
+
+def test_no_status_before_the_first_run(tmp_path):
+    result = _sh(
+        f"USER_MODE=0\nSTATE_DIR={tmp_path}\nupdater_enabled() {{ return 0; }}\n"
+        + _function("print_status")
+        + "print_status\n"
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+
 ROOM_DIRS = {
     "AGENT_CONFIG_DIR": "/etc/agent",
     "STATE_DIR": "/var/lib/updater",
