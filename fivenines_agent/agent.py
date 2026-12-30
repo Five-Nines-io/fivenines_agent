@@ -552,6 +552,9 @@ class Agent:
                         if self.prometheus_lookup is not None:
                             self.prometheus_lookup.forget()
                         self._forget_snmp_targets()
+                        # Its broker connections stay open between two
+                        # rounds, and there is no next round to close them.
+                        shutdown_mqtt()
                         # Poll through the queue only once a config fetch has
                         # succeeded (enabled is False, not still None). Before
                         # that, self.token may still be an enrollment token,
@@ -919,9 +922,8 @@ class Agent:
         # a broker is configured, so data["mqtt"] stays absent for unconfigured
         # hosts (old servers see no new key). A live-but-failing broker returns
         # an error envelope (not None), so a real failure is never confused with
-        # "unconfigured". (A host toggled disabled skips collection entirely and
-        # keeps its clients until re-enable or shutdown -- like every collector,
-        # MQTT is tied to the enabled loop; teardown-on-disable is deferred.)
+        # "unconfigured". (A host switched off skips collection: the loop's
+        # disabled branch closes its clients.)
         mqtt_snapshot = self._collect("mqtt", mqtt_metrics, self.config.get("mqtt"))
         if mqtt_snapshot is not None:
             data["mqtt"] = mqtt_snapshot
