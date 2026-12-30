@@ -2655,7 +2655,8 @@ printf 'the operator keeps notes here\n' > "$MOVE_UI/notes.txt"
 printf 'mine\n' > "$MOVE_UC/sudo_refusals.backup01"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.0a1b2c3d dpkg_log_cursor \
-  dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp apk_events_state apk_events_state.tmp update_request \
+  dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp apk_events_state apk_events_state.tmp \
+  log_lines_cursor log_lines_cursor.tmp update_request \
   .update_request.fivenines-tmp.qw12er34 progress \
   .progress.fivenines-tmp.ty34ui56 acked .acked.fivenines-tmp.op56as78 agent.lock .env .env.system \
   .TOKEN.fivenines-tmp.df78gh90 .MACHINE_ID.fivenines-tmp.jk12lm34 .last_capture_id.fivenines-tmp.no56pq78; do
@@ -2871,7 +2872,8 @@ chmod 755 "$MOVE_DAVE/bin/start.sh" "$MOVE_DAVE/bin/stop.sh"
 printf 'mine\n' > "$MOVE_DAVE/bin/my-tool"
 for _f in TOKEN MACHINE_ID last_capture_id journal_units.allow image_inventory_done \
   image_inventory_done.tmp sudo_refusals sudo_refusals.4e5f6a7b dpkg_log_cursor \
-  dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp apk_events_state apk_events_state.tmp update_request \
+  dpkg_log_cursor.tmp dnf_events_cursor dnf_events_cursor.tmp apk_events_state apk_events_state.tmp \
+  log_lines_cursor log_lines_cursor.tmp update_request \
   .update_request.fivenines-tmp.qw12er34 progress \
   .progress.fivenines-tmp.ty34ui56 acked .acked.fivenines-tmp.op56as78 agent.lock .env .env.system \
   .TOKEN.fivenines-tmp.df78gh90 .MACHINE_ID.fivenines-tmp.jk12lm34 .last_capture_id.fivenines-tmp.no56pq78; do

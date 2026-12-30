@@ -1847,7 +1847,7 @@ The agent works without sudo, but these features will be unavailable (this is al
 | Ping checks from the agent | `net.ipv4.ping_group_range` covering the agent's group, or a `ping` command it may run; nothing on Windows (see [Ping and TCP Checks From an Agent](#ping-and-tcp-checks-from-an-agent)) |
 | systemd unit metrics | `systemd` init system (`systemctl`; `journalctl` only for failure journal tails) |
 | systemd failure journal tails | journal read access: the bundled service unit grants `SupplementaryGroups=systemd-journal`; for user installs add your user to the `systemd-journal` group (tails degrade to empty without it) |
-| Log monitoring (journald capture + signals) | journal read access (`systemd-journal` group) |
+| Log monitoring (journald capture + signals + log lines) | journal read access (`systemd-journal` group) |
 | WireGuard peer health | `sudo wg show all dump` -- one exact-argv sudoers rule, no capability granted to the agent itself (agent version **1.17.6+**) |
 | OpenVPN instance + client health | a readable **management unix socket** per instance: two config lines (`management <path> unix` + `management-client-group <group>`) and a restart, no sudo (agent version **1.18.0+**) |
 | Tailscale node state | `tailscale` CLI on `PATH` + a reachable `tailscaled` (no extra privilege) |
@@ -2827,9 +2827,10 @@ the snapshot is hashed or sent. Sending `SIGHUP` forces a full resend.
 
 Requires agent version **1.11.1+** and journal read access (the `journald`
 capability -- the bundled systemd unit grants `SupplementaryGroups=systemd-journal`;
-for user installs, add your user to the `systemd-journal` group). Enabled per
-host from the dashboard, with a `units` allowlist -- the agent never reads the
-journal at large, only the units you name.
+for user installs, add your user to the `systemd-journal` group). Signals and
+captures are enabled per host from the dashboard. Log monitoring uses the text of
+no unit but those the server asks for; to find its place in the journal, it also
+looks at the date and position of other entries.
 
 Two host-side controls sit **underneath** that dashboard setting, for fleets
 where the answer is not "whatever the dashboard says":
@@ -2854,6 +2855,17 @@ thread -- never on the collection loop, so a large capture cannot stall metric
 collection or trip the systemd watchdog. Each request carries a nonce that is
 persisted to disk, so a capture fires exactly once and never replays after a
 service restart.
+
+**Log lines.** From the first release whose README has this paragraph, the agent
+can also follow the journal of the systemd services the server names, mask each
+line, and send it over HTTPS. It does so only while the server asks for it: while
+**Keep the logs** is on for the host. Where fivenines.io offers that setting, it is
+on by default for a host whose systemd collector is on, unless somebody turned log
+monitoring off there. Turn it off in the dashboard, for a service, a host or your
+whole organization, or bound it on the host with
+[`journal_units.allow`](#locally-enforced-unit-allowlist). Turning it off for the
+organization does not stop a host where somebody turned it on: turn that one off
+too. It starts from the moment it is turned on: nothing logged before is sent.
 
 ### Removing journal access
 
@@ -2904,7 +2916,7 @@ login session before restarting the agent.
 
 What this changes: the `journald` capability probes false, so the `logs`
 collector is gated off entirely (the key is omitted from the payload, and
-incident captures cannot run), the systemd collector's failure drilldown
+incident captures cannot run), no log line is sent, the systemd collector's failure drilldown
 ships empty journal tails, and on Proxmox VE the APT state reports its
 `pveupdate` failures as unknown. Unit health, restarts, resource usage and every
 other metric are unaffected. Re-granting is the reverse -- add the group back, then restart
@@ -2928,15 +2940,15 @@ EOF
 ```
 
 The file is a local **veto**, intersected with the dashboard's `units`
-allowlist -- it can only ever remove access, never add it. It bounds *every*
-journal read the agent makes: continuous signals, incident captures, the
-systemd failure drilldown's journal tail, and the Proxmox VE `pveupdate`
-failures the APT state reports.
+allowlist -- it can only ever remove access, never add it. It bounds the units
+whose text the agent uses, in *every* journal read it makes: continuous signals,
+incident captures, log lines, the systemd failure drilldown's journal tail, and the
+Proxmox VE `pveupdate` failures the APT state reports.
 
 | The file | Effect |
 |----------|--------|
 | absent | No local policy. The dashboard allowlist decides (the default; nothing changes for existing installs). |
-| lists units | Only units matching a listed pattern may be read. Anything else the server asks for is refused and logged once. |
+| lists units | Only units matching a listed pattern may be read. Anything else the server asks for is refused. |
 | present but empty (or only comments) | Nothing may be read. A deliberate "configured, but reads nothing" state. |
 | present but unreadable by the agent | Nothing may be read, and the agent says so. A policy that exists but cannot be applied is never treated as no policy. |
 | a symlink whose target is missing | Nothing may be read. A policy pointing at a file that is not there is broken, not absent -- reading it as "no policy" would open every journal at the moment a deployment broke. |
@@ -2977,11 +2989,18 @@ A refused unit is reported once, at error level, rather than on every tick:
 [ERROR] journal allowlist: refusing 1 unit(s) requested by the server: mysql.service
 ```
 
+For the log lines, refused units are reported in the payload alone, in
+`log_lines.vetoed`, and not in the agent's journal. Names past the first 200 the
+server sends are ignored.
+
 ### Redaction
 
-**Raw log lines never leave the host.** What is sent is a digest: per-severity
+**The journal is followed line by line only while keeping the host's logs is on**,
+each line redacted first. Otherwise, log monitoring sends a digest: per-severity
 counts, and for each fingerprint one *representative excerpt*, capped at 500
-characters and redacted first. The redaction pass masks PEM private-key headers,
+characters and redacted first. Apart from it,
+[systemd unit monitoring](#systemd-unit-monitoring) sends the last error lines of a
+unit that fails, redacted too. The redaction pass masks PEM private-key headers,
 JWTs, AWS access keys, `Bearer` tokens, passwords embedded in connection strings
 (`scheme://user:pass@host`) and the same password wherever the text repeats it,
 generic `password=` / `secret=` / `token=` / `api_key=` / `authorization=`
@@ -2998,11 +3017,10 @@ reports -- `ceph` can echo lines of a broken config or keyring into its own
 parse errors.
 
 Redaction is best-effort by nature -- it cannot recognise a secret format it has
-never seen. The digest-only posture is the real mitigation: a novel secret format
-has to appear *inside* a chosen fingerprint's single 500-character excerpt to
-escape, rather than in any of the thousands of lines that were scanned. An
-opt-in raw-lines mode is a planned follow-up and is not available in this
-version.
+never seen. With the digest alone, a novel secret format has to appear *inside* a
+chosen fingerprint's single 500-character excerpt to escape. While log lines are
+kept, it escapes from any line that holds it. If a service may log secrets, leave
+it out in the dashboard or with `journal_units.allow`.
 
 ## ZFS Pool Health
 

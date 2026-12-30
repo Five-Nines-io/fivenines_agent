@@ -1,0 +1,718 @@
+{
+  "description": "The examples of the contract between the agent and the server for the lines of the journal, version 1. `collect` is what the two say in /collect, `batches` a request to POST /logs/v1/lines, its answer, and what the agent does of it. tests/test_log_lines.py plays every one.",
+  "endpoint": {
+    "method": "POST",
+    "path": "/logs/v1/lines",
+    "headers": {
+      "Authorization": "Token token=\"...\"",
+      "Content-Type": "application/json",
+      "Content-Encoding": "gzip"
+    },
+    "_note": "The address is the one /collect says (`log_lines.url`), the key is /collect's. Requests are written here before gzip."
+  },
+  "limits": {
+    "sent_bytes": 2000000,
+    "inflated_bytes": 6000000,
+    "ident_chars": 128,
+    "agent_waits_s": 10,
+    "retry_s": {
+      "first": 5,
+      "most": 300,
+      "random_share": 0.2
+    },
+    "late_before_jump_s": 900,
+    "agent_ceilings": {
+      "batch_lines": 10000,
+      "batch_bytes": 4000000,
+      "line_bytes": 65536,
+      "catch_up_s": 86400
+    },
+    "_note": "agent_ceilings hold whatever /collect answers. retry_s: 5, 10, 20... up to 300 s, 20 % at random, for a 503, any other code and no answer."
+  },
+  "collect": {
+    "answers": {
+      "on": {
+        "_note": "A top-level key of /collect's answer, never inside `logs`. The agent starts from now: nothing from before is sent. `units` is cut by journal_units.allow on the machine, always. `url`: where the lines go. The agent takes it in https, on this path, without a port, and only where the name is api.fivenines.io, logs.fivenines.io or logs-<something>.fivenines.io, or is under the domain its own environment names. Absent or any other: it sends nothing, says so once in its journal, keeps its cursor, and its state is `refused`. `turned_on`: another number each time the switch is turned on, to be compared, never read as a time. When it is not the one its cursor was made under, the agent forgets that cursor and starts from now, as at a first time.",
+        "answer": {
+          "log_lines": {
+            "url": "https://api.fivenines.io/logs/v1/lines",
+            "turned_on": 1798569000123,
+            "units": [
+              "nginx.service",
+              "postgresql.service"
+            ],
+            "wait_s": 15,
+            "batch_lines": 5000,
+            "batch_bytes": 1000000,
+            "line_bytes": 16384,
+            "minute_lines": 20000,
+            "minute_bytes": 4000000,
+            "catch_up_s": 21600
+          }
+        }
+      },
+      "off": {
+        "_note": "The agent stops and deletes its cursor.",
+        "answer": {
+          "log_lines": false
+        }
+      },
+      "absent": {
+        "_note": "No change: what was on stays on, with the same values, what was off stays off.",
+        "answer": {}
+      }
+    },
+    "agent_says": {
+      "_note": "In /collect's payload, under data['log_lines'], while the switch is on. vetoed: the services asked for that journal_units.allow refuses.",
+      "ok": {
+        "log_lines": {
+          "state": "ok",
+          "behind_s": 0,
+          "vetoed": []
+        }
+      },
+      "waiting": {
+        "_note": "The last batch was not taken (429, 503, no answer): it waits, 95 s behind.",
+        "log_lines": {
+          "state": "waiting",
+          "behind_s": 95,
+          "vetoed": []
+        }
+      },
+      "refused": {
+        "_note": "Stopped by a 401 or a 403, or by an address it does not take.",
+        "log_lines": {
+          "state": "refused",
+          "behind_s": 0,
+          "vetoed": []
+        }
+      },
+      "no_access": {
+        "_note": "The journal cannot be read.",
+        "log_lines": {
+          "state": "no_access",
+          "behind_s": 0,
+          "vetoed": []
+        }
+      },
+      "vetoed": {
+        "_note": "The machine allows nginx.service alone, `on` asked for two.",
+        "log_lines": {
+          "state": "ok",
+          "behind_s": 0,
+          "vetoed": [
+            "postgresql.service"
+          ]
+        }
+      }
+    }
+  },
+  "counting": {
+    "bytes": "batch_bytes and minute_bytes count the UTF-8 bytes of every line's `m`, summed: not the JSON, not the gzip.",
+    "one_microsecond": "No batch ends between two lines of the same microsecond, unless that microsecond alone fills it."
+  },
+  "cutting": {
+    "_note": "`m` is masked first, then cut: line_bytes bytes of UTF-8 at most, never in the middle of a character. `x` is true when it was cut, absent otherwise. Small values here, the same rule at 16384.",
+    "examples": [
+      {
+        "line_bytes": 16,
+        "text": "connect() failed",
+        "m": "connect() failed"
+      },
+      {
+        "line_bytes": 16,
+        "text": "connect() failed (111)",
+        "m": "connect() failed",
+        "x": true
+      },
+      {
+        "line_bytes": 6,
+        "text": "arr\u00eat\u00e9",
+        "m": "arr\u00eat",
+        "x": true
+      }
+    ]
+  },
+  "batches_contract": {
+    "after": "Names an example played just before.",
+    "answer": "Of a 200 the agent reads `seq`, which must be its request's own, and `wait_s`; of any other status, `error`. null: the status alone counts, whatever the body.",
+    "Retry-After": "Whole seconds. The value is an example. Of a 429 the agent obeys it, for a day at most; when it is under 5, and of a 503, it keeps a pace of its own.",
+    "lines_repeated": "Stands for `lines`: `line`, `times` times, its `t` one microsecond later each time.",
+    "body_bytes": "Stands for `request`: any body of that size, inflated.",
+    "agent": "What the agent does of the answer. On a 200: it writes its cursor, then waits wait_s; after a full batch the next one follows at once, within the rate."
+  },
+  "batches": {
+    "plain": {
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 42,
+        "stored": 1,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "two_services": {
+      "_note": "Two lines of one microsecond keep their order. The third has no priority, no name and no number.",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          },
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 4,
+            "i": "nginx",
+            "pid": 812,
+            "m": "while reading response header from upstream"
+          },
+          {
+            "t": 1798570000000128,
+            "u": "postgresql.service",
+            "m": "relation \"commandes_\u00e9t\u00e9\" does not exist"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 42,
+        "stored": 3,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "full": {
+      "_note": "batch_lines reached: the agent sends the next one at once, whatever wait_s.",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3
+      },
+      "lines_repeated": {
+        "times": 5000,
+        "line": {
+          "t": 1798569999995123,
+          "u": "nginx.service",
+          "p": 3,
+          "i": "nginx",
+          "pid": 812,
+          "m": "connect() failed"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "seq": 42,
+        "stored": 5000,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "a_shorter_wait": {
+      "_note": "A shorter wait_s: the next request comes as soon.",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 42,
+        "stored": 1,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 2
+      }
+    },
+    "with_a_hole": {
+      "_note": "What was not sent, in microseconds. why: rotated (the machine had already deleted it), behind, rate, refused (a batch answered 400, one line answered 413, or an entry of the journal that is too long to be read).",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ],
+        "holes": [
+          {
+            "from": 1798560000000000,
+            "to": 1798569000000000,
+            "why": "behind"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 42,
+        "stored": 1,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "a_hole_alone": {
+      "_note": "Nothing to send but the hole: `lines` is empty.",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [],
+        "holes": [
+          {
+            "from": 1798560000000000,
+            "to": 1798569000000000,
+            "why": "rotated"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 42,
+        "stored": 0,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "a_cut_line": {
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed",
+            "x": true
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 42,
+        "stored": 1,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "the_same_seq_again": {
+      "_note": "The first answer was lost: the same batch, only sent_at is new.",
+      "after": "plain",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570005123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 42,
+        "stored": 1,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "the_same_line_after_a_restart": {
+      "_note": "A new stream starts at 1. The line that was not known to be taken is sent again, the same to the last digit.",
+      "after": "plain",
+      "request": {
+        "v": 1,
+        "stream": "0b8f0c52-7a5e-4a0f-8d0a-6f8f5f4f1d21",
+        "seq": 1,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 1,
+        "stored": 1,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "a_number_skipped": {
+      "_note": "43 was refused as unreadable and dropped: the next one is 44.",
+      "after": "plain",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 44,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 44,
+        "stored": 1,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "another_version": {
+      "request": {
+        "v": 2,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "unreadable"
+      },
+      "agent": "drops this batch, reports a hole, goes on. Never the same bytes again"
+    },
+    "the_hole_of_a_refused_batch": {
+      "_note": "42 was answered 400: the next batch says what it held, from its first line's `t` to its last one's.",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 43,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000130,
+            "u": "nginx.service",
+            "p": 4,
+            "i": "nginx",
+            "pid": 812,
+            "m": "while reading response header from upstream"
+          }
+        ],
+        "holes": [
+          {
+            "from": 1798569995000123,
+            "to": 1798570000000123,
+            "why": "refused"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 43,
+        "stored": 1,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "unknown_key": {
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 401,
+      "answer": null,
+      "agent": "stops until a /collect succeeds, keeps its cursor"
+    },
+    "switched_off": {
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 403,
+      "answer": {
+        "error": "off"
+      },
+      "agent": "stops, deletes its cursor, until the switch comes on again"
+    },
+    "agent_too_old": {
+      "status": 403,
+      "answer": {
+        "error": "agent"
+      },
+      "agent": "stops, keeps its cursor, until it is updated"
+    },
+    "too_large": {
+      "body_bytes": 6000001,
+      "status": 413,
+      "answer": null,
+      "agent": "cuts the batch in two, down to one line, which is then dropped as a hole"
+    },
+    "one_line_too_large": {
+      "_note": "A batch of one line, whose `t` is 1798570000000123.",
+      "body_bytes": 6000001,
+      "status": 413,
+      "answer": null,
+      "agent": "drops this line, reports a hole, goes on"
+    },
+    "the_hole_of_a_line_too_large": {
+      "_note": "One line: the hole begins and ends at its `t`.",
+      "after": "one_line_too_large",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 43,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [],
+        "holes": [
+          {
+            "from": 1798570000000123,
+            "to": 1798570000000123,
+            "why": "refused"
+          }
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "seq": 43,
+        "stored": 0,
+        "left_out": {
+          "unit": 0,
+          "empty": 0
+        },
+        "wait_s": 15
+      }
+    },
+    "over_the_rate": {
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 429,
+      "answer": {
+        "error": "rate"
+      },
+      "answer_headers": {
+        "Retry-After": "20"
+      },
+      "agent": "waits Retry-After. The lines wait in the journal"
+    },
+    "over_the_day": {
+      "_note": "The agent reports no hole for that time.",
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 429,
+      "answer": {
+        "error": "day"
+      },
+      "answer_headers": {
+        "Retry-After": "18800"
+      },
+      "agent": "waits Retry-After, then starts again from the present"
+    },
+    "not_now": {
+      "request": {
+        "v": 1,
+        "stream": "6f1c2a0e-3b7d-4c55-9a57-2f8f1a0f3c11",
+        "seq": 42,
+        "source": "journal",
+        "sent_at": 1798570000123,
+        "masking": 3,
+        "lines": [
+          {
+            "t": 1798570000000123,
+            "u": "nginx.service",
+            "p": 3,
+            "i": "nginx",
+            "pid": 812,
+            "m": "connect() failed"
+          }
+        ]
+      },
+      "status": 503,
+      "answer": null,
+      "agent": "tries the same batch again, same stream and seq, after limits.retry_s"
+    }
+  }
+}

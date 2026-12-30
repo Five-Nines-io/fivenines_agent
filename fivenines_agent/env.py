@@ -30,6 +30,11 @@ def remote_shell_domain():
   from the server."""
   return os.environ.get('REMOTE_SHELL_DOMAIN', 'fivenines.io')
 
+def log_lines_domain():
+  """The domain that the address of the journal's lines must be under
+  (log_lines.py). Read as the one above, never from the server."""
+  return os.environ.get('LOG_LINES_DOMAIN', 'fivenines.io')
+
 def config_dir():
   env_dir = os.environ.get('CONFIG_DIR')
   if env_dir:

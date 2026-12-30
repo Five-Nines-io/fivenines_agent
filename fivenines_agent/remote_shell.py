@@ -62,15 +62,16 @@ LABEL_MAX = 64
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DNS_NAME = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
-_RELAY = re.compile(r"wss://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?")
+_HOST = re.compile(r"([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?")
 _TOKEN = re.compile(r"[A-Za-z0-9._-]{1,4096}")
 _REASON = re.compile(r"[a-z0-9_]{1,64}")
 _KEY_HASH = re.compile(r"[A-Za-z0-9_-]{43}")
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 DEFAULT_DOMAIN = "fivenines.io"
-# The relay's name there, and room for another one beside it.
-_OUR_RELAY = re.compile(r"relay(?:-[a-z0-9-]{0,56}[a-z0-9])?\.fivenines\.io")
+# After one of our names: room for others beside it.
+ANOTHER = r"(?:-[a-z0-9-]{0,56}[a-z0-9])?"
+_OUR_RELAYS = rf"relay{ANOTHER}"
 
 # How many ids of one configuration are looked at.
 MAX_OPEN = 10
@@ -94,36 +95,44 @@ class Refused(ValueError):
     """A value that is not what the contract says. Its message never quotes it."""
 
 
-def read_relay(value, domain):
-    """(host, port) of a relay's address: `wss://` and one of the relay's names
-    under *domain*, nothing else.
+def read_host(value, what, scheme, path, ours, domain):
+    """(host, port) of an address that the server gives, which is *scheme*, one
+    of the names allowed under *domain*, and *path*, nothing else.
 
-    On our domain that is relay.fivenines.io or relay-<something>, not any name:
-    a forgotten one, with a certificate that is valid, must not be enough to
-    receive a token. So the server cannot name a host of its choice either. What
-    a name answers is up to whoever holds it in DNS: a private address gets a
-    TLS hello from here, and never the token, which waits for the certificate.
+    On our domain those are the ones that *ours* matches, not any name: a
+    forgotten one, with a certificate that is valid, must not be enough to
+    receive a token. So the server cannot name a host of its choice either.
+    What a name answers is up to whoever holds it in DNS: a private address gets
+    a TLS hello from here, and never the token, which waits for the certificate.
 
-    REMOTE_SHELL_DOMAIN names another domain instead: the relay may then be any
-    name under it, or that very name, and have a port. It is a setting, not a
-    barrier: the agent's own account can write it (.env).
+    The agent's environment can name another domain instead: the host may then be
+    any name under it, or that very name, and have a port. It is a setting, not
+    a barrier: the agent's own account can write it (.env).
     """
     if not isinstance(value, str):
-        raise Refused("relay is not a string")
-    match = _RELAY.fullmatch(value)
+        raise Refused(f"{what} is not a string")
+    match = None
+    if value.startswith(scheme) and value.endswith(path):
+        match = _HOST.fullmatch(value[len(scheme) : len(value) - len(path)])
     if match is None or _DNS_NAME.fullmatch(match[1]) is None:
-        raise Refused("relay is not wss:// and a DNS name")
+        raise Refused(f"{what} is not {scheme} and a DNS name{path and ' and '}{path}")
     host, port = match[1], int(match[2] or 443)
     own = domain != DEFAULT_DOMAIN
     if own:
         allowed = host == domain or host.endswith("." + domain)
     else:
-        allowed = _OUR_RELAY.fullmatch(host) is not None
+        allowed = re.fullmatch(rf"(?:{ours})\.fivenines\.io", host) is not None
     if not allowed:
-        raise Refused("relay is not a name this machine allows")
+        raise Refused(f"{what} is not a name this machine allows")
     if port > 65535 or (match[2] and not own):
-        raise Refused("relay names a port")
+        raise Refused(f"{what} names a port")
     return host, port
+
+
+def read_relay(value, domain):
+    """(host, port) of a relay's address: relay.fivenines.io or
+    relay-<something>. REMOTE_SHELL_DOMAIN names another domain."""
+    return read_host(value, "relay", "wss://", "", _OUR_RELAYS, domain)
 
 
 def read_settings(section, domain):

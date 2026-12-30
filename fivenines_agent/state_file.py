@@ -3,7 +3,8 @@
 Every file the agent writes in its config directory (TOKEN, MACHINE_ID,
 last_capture_id, image_inventory_done, sudo_refusals, dpkg_log_cursor,
 dnf_events_cursor, windows_update_events_cursor, apk_events_state,
-update_request, progress, acked) goes through `replace_file`:
+log_lines_cursor, update_request, progress, acked) goes through
+`replace_file`:
 
 - the data is written to a temp file in the SAME directory, created for this
   write (0600 from creation), then `os.replace`d onto the file, so a crash, a
@@ -25,7 +26,7 @@ update_request, progress, acked) goes through `replace_file`:
 The temp file's name is the caller's: `temp_name` for a fixed one
 (`image_inventory_done.tmp`, `dpkg_log_cursor.tmp`,
 `dnf_events_cursor.tmp`, `apk_events_state.tmp`,
-`windows_update_events_cursor.tmp`), else
+`windows_update_events_cursor.tmp`, `log_lines_cursor.tmp`), else
 `<temp_prefix>XXXXXXXX` (8 random hex digits), by default `.<name>.fivenines-tmp.XXXXXXXX`. The
 uninstallers remove exactly those names (USER_CONFIG_FILES and the cleanup
 globs in fivenines_setup.sh and fivenines_uninstall_user.sh), so a new

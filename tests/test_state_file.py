@@ -15,6 +15,7 @@ from fivenines_agent import (
     apk_events,
     dnf_events,
     dpkg_events,
+    log_lines,
     machine_id,
     state_file,
     sudo_refusals,
@@ -66,6 +67,18 @@ def _torn_fdopen(real_fdopen):
         return Torn()
 
     return fdopen
+
+
+def log_lines_thread(tmp_path):
+    return log_lines.LogLines(
+        None, lambda: "t", str(tmp_path / log_lines.CURSOR_FILE), lambda: False
+    )
+
+
+def log_lines_kept(tmp_path, lines=None):
+    lines = lines or log_lines_thread(tmp_path)
+    lines._kept = log_lines.Place("s=1", 1)
+    lines._save()
 
 
 # --- the writers (#394, #389) ---
@@ -120,6 +133,7 @@ def test_every_writer_survives_a_refused_fchmod(tmp_path, monkeypatch):
     images = ImageInventoryCoordinator(str(tmp_path / "image_inventory_done"))
     images._done.append("sha256:abc")
     sync = make_synchronizer()
+    lines = log_lines_thread(tmp_path)  # it holds a pipe for as long as it lives
     before = _open_fds()
     for _ in range(3):
         with patch(
@@ -135,6 +149,7 @@ def test_every_writer_survives_a_refused_fchmod(tmp_path, monkeypatch):
             with patch.object(sudo_refusals, "dry_run", return_value=False):
                 sudo_refusals._save_state({("wg",): ("fp", 1.0, "refused")})
         assert machine_id._persist_id(str(tmp_path / "MACHINE_ID"), "id")
+        log_lines_kept(tmp_path, lines)
     assert _open_fds() == before
     assert (tmp_path / "TOKEN").read_text() == "new-token-123"
     assert (tmp_path / "last_capture_id").read_text() == "cap-1"
@@ -151,6 +166,7 @@ def test_every_writer_survives_a_refused_fchmod(tmp_path, monkeypatch):
         "dpkg_log_cursor",
         "image_inventory_done",
         "last_capture_id",
+        "log_lines_cursor",
         "sudo_refusals",
     ]
 
@@ -182,6 +198,7 @@ def test_each_writer_keeps_the_temp_name_the_uninstallers_remove(tmp_path, monke
         with patch.object(sudo_refusals, "dry_run", return_value=False):
             sudo_refusals._save_state({})
     machine_id._persist_id(str(tmp_path / "MACHINE_ID"), "id")
+    log_lines_kept(tmp_path)
     patterns = [
         r"\.TOKEN\.fivenines-tmp\.[a-z0-9_]{8}",
         r"\.last_capture_id\.fivenines-tmp\.[a-z0-9_]{8}",
@@ -192,6 +209,7 @@ def test_each_writer_keeps_the_temp_name_the_uninstallers_remove(tmp_path, monke
         r"apk_events_state\.tmp",
         r"sudo_refusals\.[a-z0-9_]{8}",
         r"\.MACHINE_ID\.fivenines-tmp\.[a-z0-9_]{8}",
+        r"log_lines_cursor\.tmp",
     ]
     assert len(seen) == len(patterns)
     for name, pattern in zip(seen, patterns):
