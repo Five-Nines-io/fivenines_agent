@@ -584,7 +584,7 @@ def test_log_signals_only_scan_allowed_units(config_dir, asked):
 def test_capture_entries_refuses_a_denied_unit_without_spawning_journalctl(config_dir):
     """The choke point: no future caller can read a journal the host forbids."""
     write_allowlist(config_dir, "nginx.service\n")
-    with patch("fivenines_agent.logs.subprocess.run") as mock_run:
+    with patch("fivenines_agent.journalctl.subprocess.Popen") as mock_run:
         assert logs._capture_entries("mysql.service", 0, 10) is None
     mock_run.assert_not_called()
 

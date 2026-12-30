@@ -5,14 +5,13 @@ arguments that log_signals gives it. The last part runs programs.
 """
 
 import json
-import os
-import stat
 import time
 
 import pytest
 
 from fivenines_agent import journal_policy, log_signals, logs
-from fivenines_agent.log_signals import OutOfTime, Unread, collect_log_signals
+from fivenines_agent.journalctl import OutOfTime, Unread
+from fivenines_agent.log_signals import collect_log_signals
 
 NOW = 1_000_060.25  # the window begins at 1_000_000
 START = 1_000_000
@@ -101,7 +100,6 @@ def told(monkeypatch):
     lines = []
     monkeypatch.setattr(log_signals, "log", lambda text, level: lines.append(text))
     monkeypatch.setattr(log_signals, "_said", set())
-    monkeypatch.setattr(log_signals, "_stuck", None)
     return lines
 
 
@@ -648,103 +646,6 @@ def test_nothing_is_run_when_all_are_refused(journal, allow):
 
 
 # --- journalctl itself ---
-
-
-@pytest.fixture
-def program(tmp_path, monkeypatch):
-    """Puts a program of ours in place of journalctl."""
-
-    def put(text):
-        path = tmp_path / "journalctl"
-        path.write_text("#!/bin/sh\n" + text)
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
-
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    return put
-
-
-def lines(deadline=5, *args):
-    return list(log_signals._run(args, time.monotonic() + deadline))
-
-
-def test_the_lines_of_a_program(program):
-    program('echo "$LC_ALL $*"; printf "two\\nthree"')
-    asked = b"C --no-pager -q -o json -p 4"
-    # A last line without its end was cut.
-    assert lines(5, "-p", "4") == [asked, b"two"]
-
-
-def test_a_line_too_long_is_left_out(program, monkeypatch):
-    monkeypatch.setattr(log_signals, "PIECE_BYTES", 16)
-    monkeypatch.setattr(log_signals, "LINE_MAX_BYTES", 40)
-    program("echo one; printf '%0100d\\n' 7; echo two")
-    assert [line for line in lines() if line] == [b"one", b"two"]
-
-
-def test_a_program_that_fails(program, monkeypatch, tmp_path):
-    program("echo one; exit 3")
-    with pytest.raises(Unread, match="^journalctl ended with 3$"):
-        lines()
-    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
-    with pytest.raises(Unread, match="^journalctl: FileNotFoundError$"):
-        lines()
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["exec sleep 60", "while :; do echo line; done", "exec >&-; exec sleep 60"],
-    ids=["silent", "endless", "its output closed"],
-)
-def test_a_program_that_does_not_end(program, monkeypatch, text):
-    monkeypatch.setattr(log_signals, "KILL_WAIT", 0.3)
-    children = []
-    real = log_signals.subprocess.Popen
-    monkeypatch.setattr(
-        log_signals.subprocess,
-        "Popen",
-        lambda *a, **k: children.append(real(*a, **k)) or children[-1],
-    )
-    program(text)
-    before = time.monotonic()
-    with pytest.raises(OutOfTime):
-        lines(0.3)
-    assert time.monotonic() - before < 3
-    assert children[0].returncode is not None and log_signals._stuck is None
-
-
-def test_the_time_of_the_reader_counts(program):
-    """Though all the lines came at once."""
-    program("printf 'line\\n%.0s' $(seq 200)")
-    read = []
-    with pytest.raises(OutOfTime):
-        for line in log_signals._run([], time.monotonic() + 0.3):
-            read.append(line)
-            time.sleep(0.02)
-    assert len(read) < 50
-
-
-def test_one_that_is_left_kills_it(program):
-    program("while :; do echo line; done")
-    reader = log_signals._run([], time.monotonic() + 5)
-    assert next(reader) == b"line"
-    reader.close()
-    assert log_signals._stuck is None
-
-
-def test_none_is_started_beside_one_that_the_kernel_holds(program, monkeypatch):
-    program("exec sleep 60")
-    monkeypatch.setattr(log_signals, "KILL_WAIT", 0.05)
-    real = log_signals.subprocess.Popen.kill
-    monkeypatch.setattr(log_signals.subprocess.Popen, "kill", lambda child: None)
-    with pytest.raises(OutOfTime):
-        lines(0.05)
-    held = log_signals._stuck
-    with pytest.raises(Unread, match="an earlier journalctl does not end"):
-        lines()
-    real(held)
-    held.wait(5)
-    program("echo one")
-    assert lines() == [b"one"] and log_signals._stuck is None
 
 
 def test_a_journalctl_that_knows_no_fields(program):

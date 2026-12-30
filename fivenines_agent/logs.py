@@ -1,17 +1,16 @@
 """Incident log capture (Brique A): retroactive journald slice -> enriched digest.
 
 The LogUploader thread calls build_capture_bundle(job) per capture command. It
-runs a bounded `journalctl` slice (WITH a subprocess timeout - a wedged journalctl
-would otherwise hang the worker - and get_clean_env() to avoid the PyInstaller
-LD_LIBRARY_PATH conflicts), then turns it into an LLM-oriented enriched digest:
+reads a bounded `journalctl` slice, the last lines of the window, for no longer than
+_CAPTURE_TIMEOUT (journalctl.py), then turns it into an LLM-oriented enriched digest:
 per-severity counts plus, per error fingerprint, a redacted representative excerpt.
 
 V1 posture is "digest": raw lines never leave the box, only redacted excerpts.
 Raw opt-in is a follow-up. Redaction is best-effort (it will miss novel secret
 formats); the digest default is the mitigation.
 
-    journalctl -u <unit> --since @<epoch> -o json   (timeout, clean env)
-          |  entries [{priority, message}]
+    journalctl -r -u <unit> --since @<epoch> -o json   (timeout, clean env)
+          |  put back in the order of time, entries [{priority, message}]
           v
     build_digest: counts by severity + group by fingerprint(masked) + redact excerpt
           |
@@ -24,28 +23,33 @@ import binascii
 import hashlib
 import json
 import re
-import subprocess
+import time
 from array import array
-from itertools import compress
+from contextlib import closing
+from itertools import compress, islice
 from typing import NamedTuple
 from urllib.parse import quote, unquote
 
 from fivenines_agent import journal_policy
 from fivenines_agent.debug import log
-from fivenines_agent.subprocess_utils import get_clean_env
+from fivenines_agent.journalctl import Journalctl, OutOfTime
 
 _CAPTURE_TIMEOUT = 30  # seconds; matches packages.py (timeout-the-data-path)
 _DEFAULT_LINES = 1000
 # Hard agent-side ceiling on captured lines, independent of the backend-supplied
-# `lines`. journalctl buffers the whole slice in RAM before any digest
-# truncation, so an unbounded backend value (a huge -n over an ancient --since)
-# would be a one-request OOM. The backend is trusted-but-verify: enforce our own
-# resource bound regardless of what it asks for.
+# `lines`. The whole slice is held in RAM before any digest truncation, so an
+# unbounded backend value (over an ancient --since) would be a one-request OOM.
+# The backend is trusted-but-verify: enforce our own resource bound regardless
+# of what it asks for.
 _MAX_CAPTURE_LINES = 10000
+# Read before those: a private key, or a trace, can begin there.
+_LINES_BEFORE = 200
 _MAX_FINGERPRINTS = 50
 MAX_EXCERPT = 500
 # Raise it when the rules change what is masked.
 REDACTION_VERSION = 3
+
+_journalctl = Journalctl()
 
 SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
@@ -1430,9 +1434,18 @@ def entry_message(entry):
     return message if isinstance(message, str) else ""
 
 
+def json_entry(line):
+    try:
+        entry = json.loads(line)
+    except (ValueError, TypeError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
 def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
-    """Run a bounded journalctl slice. Returns a list of entries on success
-    (possibly empty), or None on failure (timeout / non-zero exit / error)."""
+    """The last *lines* lines that *unit* wrote since *since*, in their order,
+    traces put together. Returns (entries, None), or (entries, how many lines
+    they are) when older ones were left out; None when it cannot be read."""
     # Last line of defence for the operator's local allowlist. Its caller
     # already filters, so reaching this is either a new code path or a bug --
     # and this is the one place a capture spawns journalctl, so enforcing here
@@ -1440,42 +1453,37 @@ def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
     if not journal_policy.unit_allowed(unit):
         log(f"journal allowlist: refusing to read {unit!r}", "debug")
         return None
-    # Clamp lines to a hard agent ceiling: `lines` is backend-supplied and
-    # journalctl buffers the whole slice in RAM, so an unbounded value is an OOM
-    # DoS. A non-numeric value falls back to the default rather than raising.
+    # Clamp lines to a hard agent ceiling: `lines` is backend-supplied and the
+    # slice is held in RAM, so an unbounded value is an OOM DoS. One that is no
+    # number of lines falls back to the default rather than raising.
     try:
         capped_lines = min(int(lines), _MAX_CAPTURE_LINES)
     except (TypeError, ValueError):
         capped_lines = _DEFAULT_LINES
-    cmd = ["journalctl", "-u", str(unit), "-o", "json", "-n", str(capped_lines)]
+    if capped_lines < 1:
+        capped_lines = _DEFAULT_LINES
+    # From the last line back, and left once there are enough. Not by -n, whose
+    # lines are not the same ones in each systemd: with --since, the first of
+    # the window (252) or the last (254); with -r too, neither (219, 237).
+    args = ["-r", "-u", str(unit)]
     since_arg = _since_arg(since)
     if since_arg is not None:
-        cmd += ["--since", since_arg]
+        args += ["--since", since_arg]
+    most = capped_lines + _LINES_BEFORE + 1
     try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, env=get_clean_env()
-        )
-    except subprocess.TimeoutExpired:
+        with closing(_journalctl.lines(args, time.monotonic() + timeout)) as given:
+            read = list(islice(given, most))
+    except OutOfTime:
         log(f"journalctl capture timed out for {unit!r}", "error")
         return None
     except Exception as e:
         log(f"journalctl capture failed for {unit!r}: {e}", "error")
         return None
-    if result.returncode != 0:
-        log(f"journalctl capture rc={result.returncode}: {result.stderr}", "error")
-        return None
     entries = []
     keys = KeyLines()
-    for line in result.stdout.splitlines():
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(obj, dict):
-            continue
-        message = entry_message(obj)
+    for line in reversed(read):
+        obj = json_entry(line)
+        message = entry_message(obj) if obj else ""
         if not message:
             continue
         entry = {"priority": obj.get("PRIORITY"), "message": message}
@@ -1484,8 +1492,21 @@ def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
         if hidden:
             entry["hidden"] = hidden
         entries.append(entry)
+    first = _first_kept(entries, len(entries) - capped_lines)
+    kept = entries[first:]
     # Multiline assembly BEFORE any fingerprinting.
-    return assemble_multiline(entries)
+    is_cut = first > 0 or len(read) == most
+    return assemble_multiline(kept), len(kept) if is_cut else None
+
+
+def _first_kept(entries, at):
+    """Where the trace begins that the entry *at* is a part of, *at* for one
+    that begins there: a piece of a trace would be another error."""
+    assembler, first = Assembler(), 0
+    for n, entry in enumerate(entries[: max(at, 0) + 1]):
+        if assembler.add(entry) is not None:
+            first = n
+    return first
 
 
 def build_capture_bundle(job, _entries_fn=_capture_entries):
@@ -1496,11 +1517,15 @@ def build_capture_bundle(job, _entries_fn=_capture_entries):
     digest) so the capture_id ack closes the loop.
     """
     unit = job.get("unit")
-    entries = _entries_fn(unit, job.get("since"), job.get("lines") or _DEFAULT_LINES)
-    if entries is None:
+    read = _entries_fn(unit, job.get("since"), job.get("lines") or _DEFAULT_LINES)
+    if read is None:
         log(f"build_capture_bundle: capture failed for {unit!r}, no bundle", "error")
         return None
+    entries, last_lines = read
     digest, truncated = build_digest(entries)
+    if last_lines is not None:
+        # The window had more lines: the digest is of the last ones alone.
+        digest["last_lines"] = last_lines
     return {
         "capture_id": job.get("capture_id"),
         "unit": unit,

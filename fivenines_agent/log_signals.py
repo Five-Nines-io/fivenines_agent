@@ -20,9 +20,6 @@ was not read is not in `units`; a silent one is, with two zeros.
 """
 
 import json
-import os
-import select
-import subprocess
 import sys
 import time
 from collections import Counter
@@ -30,6 +27,7 @@ from contextlib import closing
 
 from fivenines_agent import journal_policy
 from fivenines_agent.debug import log
+from fivenines_agent.journalctl import Journalctl, OutOfTime, Unread
 from fivenines_agent.logs import (
     MAX_EXCERPT,
     SEVERITY_RANK,
@@ -38,20 +36,17 @@ from fivenines_agent.logs import (
     entry_message,
     fingerprint,
     journal_source,
+    json_entry,
     redact_excerpt,
     severity_from_priority,
 )
-from fivenines_agent.subprocess_utils import get_clean_env
 
 DEFAULT_WINDOW = 60  # seconds, when the server sends none that can be used
 READ_SECONDS = 3  # for each of the two
 SAMPLE_SECONDS = 1  # to mask the samples, once all is read
-KILL_WAIT = 1
 SERVICE_LINES = 5000  # of one service, in the second read
 SERVICE_HELD = 2_000_000  # bytes of its text, so that one leaves room to others
 HELD_MAX = 32_000_000
-LINE_MAX_BYTES = 1_000_000  # as journalctl writes it; a longer one is not read
-PIECE_BYTES = 65536
 TOP_FINGERPRINTS = 20  # of one service
 SAMPLES_MAX_BYTES = 256 * 1024  # of all of them, as JSON
 
@@ -64,16 +59,8 @@ _COUNTED = f"PRIORITY,{_OWNER}"
 _READ = f"MESSAGE,SYSLOG_IDENTIFIER,CONTAINER_ID,{_COUNTED}"
 _COREDUMP = "fc2e22bc6ee647b6b90729ab34a250b1"  # the MESSAGE_ID of a crash
 
-_stuck = None  # a journalctl that was killed and has not ended
+_run = Journalctl().lines
 _said: set = set()  # what the log was told and still holds
-
-
-class Unread(Exception):
-    """The journal cannot be read. Its text quotes nothing of an entry."""
-
-
-class OutOfTime(Exception):
-    pass
 
 
 def _say_once(what, message):
@@ -173,71 +160,6 @@ def _values(entry, field):
     return [value for value in values if isinstance(value, str)]
 
 
-def _run(args, deadline):
-    """The lines that journalctl writes."""
-    global _stuck
-    if _stuck is not None and _stuck.poll() is None:
-        raise Unread("an earlier journalctl does not end")
-    _stuck = None
-    command = ["journalctl", "--no-pager", "-q", "-o", "json", *args]
-    try:
-        child = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=get_clean_env(),
-        )
-    except OSError as e:
-        raise Unread(f"journalctl: {type(e).__name__}") from e
-    try:
-        yield from _split(child.stdout, deadline)
-        code = child.wait(max(0, deadline - time.monotonic()) + KILL_WAIT)
-        if code:
-            raise Unread(f"journalctl ended with {code}")
-    except subprocess.TimeoutExpired as e:
-        raise OutOfTime from e
-    finally:
-        child.stdout.close()
-        if child.poll() is None:
-            child.kill()
-            try:
-                child.wait(KILL_WAIT)
-            except subprocess.TimeoutExpired:
-                _stuck = child
-
-
-def _split(pipe, deadline):
-    ready = select.poll()
-    ready.register(pipe, select.POLLIN)
-    parts, size = [], 0
-    while True:
-        left = deadline - time.monotonic()
-        if left <= 0 or not ready.poll(left * 1000):
-            raise OutOfTime
-        piece = os.read(pipe.fileno(), PIECE_BYTES)
-        if not piece:
-            return
-        first, *others = piece.split(b"\n")
-        size += len(first)
-        parts = [*parts, first] if size <= LINE_MAX_BYTES else []
-        if others:
-            for line in (b"".join(parts), *others[:-1]):
-                yield line
-                # Its reader takes time too.
-                if time.monotonic() > deadline:
-                    raise OutOfTime
-            parts, size = [others[-1]], len(others[-1])
-
-
-def _entry(line):
-    try:
-        entry = json.loads(line)
-    except ValueError:
-        return None
-    return entry if isinstance(entry, dict) else None
-
-
 def _entries(args, units, fields, deadline):
     """The entries of *units*, those that this machine lets the agent read."""
     allowed = [unit for unit in units if journal_policy.unit_allowed(unit)]
@@ -251,7 +173,7 @@ def _entries(args, units, fields, deadline):
             with closing(_run([*more, *args], deadline)) as lines:
                 for line in lines:
                     given = True
-                    entry = _entry(line)
+                    entry = json_entry(line)
                     if entry:
                         yield entry
             return

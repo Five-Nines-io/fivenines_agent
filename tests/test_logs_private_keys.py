@@ -3,7 +3,6 @@
 Every key here is made by the test: none is written in the repository."""
 
 import json
-from unittest.mock import MagicMock
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -11,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
 from fivenines_agent import log_signals, logs, systemd
 from fivenines_agent.logs import KeyLines, redact
+from tests.fake_journalctl import FakeJournalctl
 from tests.linear_time import LIMIT, growth
 
 PEM = serialization.Encoding.PEM
@@ -248,14 +248,9 @@ def test_a_capture_holds_no_line_of_a_key(pems, monkeypatch):
         for line in pem.splitlines():
             entries.append({"_PID": "7", "MESSAGE": line, **fields})
             entries.append({"_PID": "8", "MESSAGE": "ready", **fields})
-        stdout = "\n".join(map(json.dumps, entries))
-        monkeypatch.setattr(
-            logs.subprocess,
-            "run",
-            lambda *a, **k: MagicMock(returncode=0, stdout=stdout, stderr=""),
-        )
+        monkeypatch.setattr(logs, "_journalctl", FakeJournalctl(entries))
         bundle = logs.build_capture_bundle({"unit": "a.service", "capture_id": "c"})
-        given = [line.encode() for line in stdout.splitlines()]
+        given = [json.dumps(entry).encode() for entry in entries]
         monkeypatch.setattr(
             log_signals, "_run", lambda *a, given=given: (x for x in given)
         )
@@ -305,13 +300,8 @@ def test_an_indented_key_joined_to_the_line_before_it(pems, monkeypatch):
         lines = ["Traceback (most recent call last):", '  data = """']
         lines += ["  " + line for line in pem.splitlines()] + ["ValueError: bad"]
         entries = [{"_PID": "7", "PRIORITY": "3", "MESSAGE": line} for line in lines]
-        stdout = "\n".join(map(json.dumps, entries))
-        monkeypatch.setattr(
-            logs.subprocess,
-            "run",
-            lambda *a, **k: MagicMock(returncode=0, stdout=stdout, stderr=""),
-        )
-        (entry,) = logs._capture_entries("a.service", None, 100)
+        monkeypatch.setattr(logs, "_journalctl", FakeJournalctl(entries))
+        (entry,), _ = logs._capture_entries("a.service", None, 100)
         out = redact(entry["message"], entry["hidden"])
         assert not _shows(out, pem)
         assert out.startswith("Traceback") and out.endswith("ValueError: bad")
@@ -323,13 +313,8 @@ def test_the_first_line_of_a_joined_entry_can_be_a_key(pems, monkeypatch):
     first, *body, _ = pems[1].splitlines()
     lines = [first, body[-1], "  at frame 1"]
     entries = [{"_PID": "7", "PRIORITY": "3", "MESSAGE": line} for line in lines]
-    stdout = "\n".join(map(json.dumps, entries))
-    monkeypatch.setattr(
-        logs.subprocess,
-        "run",
-        lambda *a, **k: MagicMock(returncode=0, stdout=stdout, stderr=""),
-    )
-    entries = logs._capture_entries("a.service", None, 100)
+    monkeypatch.setattr(logs, "_journalctl", FakeJournalctl(entries))
+    entries, _ = logs._capture_entries("a.service", None, 100)
     assert body[-1] not in redact(entries[1]["message"], entries[1]["hidden"])
 
 
@@ -339,13 +324,8 @@ def test_programs_without_a_pid_are_told_by_their_name(monkeypatch):
         {"SYSLOG_IDENTIFIER": "worker", "MESSAGE": "ready"},
         {"SYSLOG_IDENTIFIER": "web", "MESSAGE": "ab12"},
     ]
-    stdout = "\n".join(map(json.dumps, entries))
-    monkeypatch.setattr(
-        logs.subprocess,
-        "run",
-        lambda *a, **k: MagicMock(returncode=0, stdout=stdout, stderr=""),
-    )
-    read = logs._capture_entries("a.service", None, 100)
+    monkeypatch.setattr(logs, "_journalctl", FakeJournalctl(entries))
+    read, _ = logs._capture_entries("a.service", None, 100)
     out = [redact(entry["message"], entry.get("hidden")) for entry in read]
     assert out[1:] == ["ready", "[REDACTED]"]
 
