@@ -373,7 +373,8 @@ def test_start_check_imports_fails_when_a_lazy_module_cannot_be_imported(
 def test_check_imports_in_a_fresh_interpreter_leaves_no_package_module_out():
     """check_imports() must load every module the agent imports only inside a
     function: after --check-imports, no fivenines_agent module may be left
-    unloaded, or a missing hidden import there would pass the smoke check.
+    unloaded, or a missing hidden import there would pass the smoke check. Nor
+    may the client libraries that every build bundles.
 
     `cluster` is the Kubernetes agent, another program: nothing of it is ever
     loaded here."""
@@ -386,6 +387,7 @@ def test_check_imports_in_a_fresh_interpreter_leaves_no_package_module_out():
         "names = ['fivenines_agent.' + m.name for m in pkgutil.iter_modules(fivenines_agent.__path__)]\n"
         # Windows has no remote shell, nor the library it needs.
         "names = [n for n in names if sys.platform != 'win32' or not n.startswith('fivenines_agent.remote_shell_')]\n"
+        "names += ['docker', 'paho.mqtt.client', 'pg8000.dbapi', 'requests']\n"
         "print(sorted(n for n in names if n not in sys.modules))\n"
     )
     result = subprocess.run(

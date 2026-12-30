@@ -25,6 +25,7 @@ contract. ``read_capped_body`` closes the response on every path; the caller of
 ``iter_capped_body`` closes it itself.
 """
 
+import sys
 import time
 
 # Matches the chunk size the pre-existing readers use (_RECV_CHUNK_BYTES in
@@ -52,9 +53,11 @@ def iter_capped_body(response, max_bytes, timeout_s):
     handling. The caller closes the response: a generator nobody started, or
     one left half-way, would not.
     """
-    import requests
-
-    if isinstance(response, requests.Response):
+    # Not imported here: a node_exporter page, read here too, needs nothing of
+    # requests. Without the class (not loaded, or being loaded by another
+    # thread), the response is none of its own.
+    a_response = getattr(sys.modules.get("requests"), "Response", None)
+    if a_response is not None and isinstance(response, a_response):
         # iter_content waits for a whole chunk, or for the end of the body,
         # however slowly it comes: read1 gives what has arrived. A gzip body
         # still gives nothing before its first text (some 50 bytes in).
