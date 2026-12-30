@@ -37,7 +37,14 @@ import requests
 from fivenines_agent.machine_identity import BOOT_PREFIX, MACHINE_PREFIX, digest_of
 from tests import kubernetes_api, kubernetes_stub
 from tests.kubernetes_chart import GOES_ON
-from tests.test_kubernetes_chart import AGENT, KEY_FILES, NAMESPACE, ROOT, image_of
+from tests.test_kubernetes_chart import (
+    AGENT,
+    KEY_FILES,
+    NAMESPACE,
+    ROOT,
+    image_of,
+    objects,
+)
 
 KEY = "example-key-planted"
 CONTROL_PLANE = "node-role.kubernetes.io/control-plane"
@@ -365,13 +372,43 @@ def part_helm(world, say):
             the_pod_waits(f"references non-existent secret key: {missing}")
     assert world.push(patience=300)["cluster"]["uid"] == uid
     assert the_secret() != secret and world.enrolled() == 2
-    look = "import os; print(*os.listdir('/etc/fivenines/key'))"
+    look = (
+        "import os; top = '/etc/fivenines/key/..data'; "
+        "print(*(os.path.relpath(os.path.join(directory, name), top) "
+        "for directory, _, names in os.walk(top) for name in names))"
+    )
     pod = ["-n", NAMESPACE, "exec", f"deployment/{AGENT}", "--"]
     seen = kubectl(*pod, "python3.11", "-c", look).split()
     # Not `other`: the rest of that Secret is not the agent's to read.
-    assert sorted(name for name in seen if not name.startswith("..")) == KEY_FILES
+    assert sorted(seen) == sorted([*KEY_FILES, "authority/api-url"])
     uninstall()
     forget()
+
+
+def _the_keys_volume():
+    pod = get("deployment", AGENT)["spec"]["template"]["spec"]
+    [volume] = [it for it in pod["volumes"] if it["name"] == "key"]
+    return volume
+
+
+def _as_1_25_2(manifest):
+    """This manifest, with the volume of the key as that version had it."""
+    found = list(objects(manifest.read_text(encoding="utf-8")).values())
+    [deployment] = [it for it in found if it["kind"] == "Deployment"]
+    volumes = deployment["spec"]["template"]["spec"]["volumes"]
+    [volume] = [it for it in volumes if it["name"] == "key"]
+    fields = [{"key": name, "path": name} for name in ("key", "api-url")]
+    del volume["projected"]
+    volume["secret"] = {"secretName": "fivenines-key", "items": fields}
+    return json.dumps({"apiVersion": "v1", "kind": "List", "items": found})
+
+
+def _what_both_secrets_hold():
+    fields = {
+        "fivenines-key": ("key", "api-url", "ca.crt"),
+        AGENT: ("secret", "api-url"),
+    }
+    return [get("secret", name)["data"][it] for name in fields for it in fields[name]]
 
 
 def part_manifest(world, say):
@@ -380,21 +417,10 @@ def part_manifest(world, say):
 
     # As the manifest says it.
     apply()
-    authorities = ["create", "configmap", "authorities"]
-    kubectl("-n", NAMESPACE, *authorities, f"--from-file=ca.crt={world.ca}")
-    path = "/etc/fivenines/ca"
-    container = {
-        "name": "agent",
-        "env": [{"name": "API_CA_FILE", "value": f"{path}/ca.crt"}],
-        "volumeMounts": [{"name": "authorities", "mountPath": path}],
-    }
-    volume = {"name": "authorities", "configMap": {"name": "authorities"}}
-    pod = {"containers": [container], "volumes": [volume]}
-    patch = json.dumps({"spec": {"template": {"spec": pod}}})
-    kubectl("-n", NAMESPACE, "patch", f"deployment/{AGENT}", "-p", patch)
     the_pod_waits('secret "fivenines-key" not found')
     assert world.calls() == [], "it spoke without a key"
     literals = [f"--from-literal=api-url={world.url}", f"--from-literal=key={KEY}"]
+    literals.append(f"--from-file=ca.crt={world.ca}")
     kubectl("-n", NAMESPACE, "create", "secret", "generic", "fivenines-key", *literals)
     # Kubernetes looks for a missing one less and less often, at worst every two
     # minutes.
@@ -403,6 +429,15 @@ def part_manifest(world, say):
     assert first["agent"]["chart_version"] is None
     secret = the_secret()
     assert secret in world.stub.secrets()
+
+    # Over the manifest of 1.25.2, whose volume was that Secret itself, this one
+    # changes the volume and nothing of what the two Secrets hold.
+    kept = _what_both_secrets_hold()
+    kubectl("apply", "-f", "-", input=_as_1_25_2(world.manifest))
+    assert "secret" in _the_keys_volume()
+    apply()
+    assert "projected" in _the_keys_volume() and "secret" not in _the_keys_volume()
+    assert _what_both_secrets_hold() == kept
 
     # A pod that restarts finds it: nothing was emptied, however it is applied.
     for options in ([], ["--server-side"], ["--server-side", "--force-conflicts"], []):

@@ -34,6 +34,7 @@ from tests.test_kubernetes_chart import (
     OURS,
     ROOT,
     image_of,
+    key_sources,
     objects,
 )
 
@@ -163,16 +164,22 @@ def environ_of(found):
     return {v["name"]: v.get("value") for v in agent["env"] if v["name"] != "NODE_NAME"}
 
 
+def key_secret_of(found):
+    """The Secret that holds the key, which the pod reads whole or not at all."""
+    sources = pod_of(found)["volumes"][0]["projected"]["sources"]
+    name = sources[0]["secret"]["name"]
+    assert sources == key_sources(name)
+    return name
+
+
 def address_of(found):
     """The address the agent reports to. It is nowhere but beside the key, in the
     Secret that the pod waits for, both read at once: an agent that starts
     without its address, or with another's, gives the key to another server."""
-    key = pod_of(found)["volumes"][0]["secret"]
-    fields = [{"key": name, "path": name} for name in ("key", "api-url")]
-    assert key == {"secretName": key["secretName"], "items": fields}
+    name = key_secret_of(found)
     [agent] = pod_of(found)["containers"]
     [url] = [v for v in agent["env"] if v["name"] == "API_URL"]
-    said = {"name": key["secretName"], "key": "api-url"}
+    said = {"name": name, "key": "api-url"}
     assert url == {"name": "API_URL", "valueFrom": {"secretKeyRef": said}}
     if ("Secret", said["name"]) not in found:
         return None  # it is in a Secret of a person's
@@ -205,7 +212,7 @@ def check_the_two_secrets():
 
     found = render(existingKeySecret="shop-key")
     assert ("Secret", "fivenines-key") not in found
-    assert pod_of(found)["volumes"][0]["secret"]["secretName"] == "shop-key"
+    assert key_secret_of(found) == "shop-key"
     assert pod_of(found)["volumes"][1]["secret"]["secretName"] == AGENT
 
 
@@ -384,7 +391,7 @@ def check_the_key_gives_way_to_a_secret_of_ones_own():
     found = objects(release["manifest"])
     assert address_of(found) is None
     assert ("Secret", "fivenines-key") not in found
-    assert pod_of(found)["volumes"][0]["secret"]["secretName"] == "shop-key"
+    assert key_secret_of(found) == "shop-key"
     assert KEY not in json.dumps(release["config"])
 
 
@@ -626,7 +633,7 @@ def check_a_name_that_yaml_reads_as_something_else():
             places += [who["namespace"] for who in found[kind, AGENT]["subjects"]]
         pod = pod_of(found)
         places += [pod["priorityClassName"]]
-        places += [pod["volumes"][0]["secret"]["secretName"]]
+        places += [key_secret_of(found)]
         address_of(found)
         assert set(places) == {name}, places
         image = {"repository": name, "digest": "none"}
