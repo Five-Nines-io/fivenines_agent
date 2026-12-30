@@ -552,6 +552,8 @@ def _greedy(image):
         "command": ["python3.11", "-c", code],
         "resources": {"limits": {"memory": "64Mi"}},
         "volumeMounts": [{"name": "x", "mountPath": "/run/x"}],
+        # What it printed goes with its end, for _explain().
+        "terminationMessagePolicy": "FallbackToLogsOnError",
     }
     return {
         "apiVersion": "v1",
@@ -565,6 +567,32 @@ def _greedy(image):
     }
 
 
+def _killed(image, tries=4):
+    """How Kubernetes tells the end of a container that it calls OOMKilled.
+
+    containerd can miss that the memory ran out
+    (https://github.com/containerd/containerd/issues/8893). Kubernetes then says
+    "Error" with the same code, 137, and so does the agent: only another pod
+    can be called OOMKilled."""
+
+    def end():
+        status = (get("pod", "greedy", "default") or {}).get("status", {})
+        for container in status.get("containerStatuses", []):
+            return container.get("lastState", {}).get("terminated")
+
+    for again in range(tries):
+        if again:
+            kubectl("-n", "default", "delete", "pod", "greedy", "--grace-period=1")
+        kubectl("apply", "-f", "-", input=json.dumps(_greedy(image)))
+        ended = until("the end of greedy", end)
+        assert ended["exitCode"] == 137, ended
+        if ended["reason"] == "OOMKilled":
+            return ended
+        print("a kill that Kubernetes did not call OOMKilled:", ended, file=sys.stderr)
+    # The last one stays, for _explain().
+    raise AssertionError(f"{tries} kills, and none that Kubernetes calls OOMKilled")
+
+
 def part_trouble(world, say):
     # Not on the node that goes.
     helm(["install"], world, nodeSelector={CONTROL_PLANE: ""})
@@ -574,13 +602,11 @@ def part_trouble(world, say):
         rows = [row for row in body[section]["items"] if row["name"] == name]
         return rows[0] if rows else {}
 
-    kubectl("apply", "-f", "-", input=json.dumps(_greedy(world.image)))
+    end = _killed(world.image)
     push = world.push(
         "the kill", lambda body: row(body, "pods", "greedy").get("last_oom")
     )
     pod = row(push, "pods", "greedy")
-    killed = get("pod", "greedy", "default")["status"]["containerStatuses"][0]
-    end = killed["lastState"]["terminated"]
     assert pod["last_oom"] == {"container": "greedy", "finished_at": end["finishedAt"]}
     problem = pod["problem"]
     # Not ready again yet, or ready again.
@@ -626,6 +652,8 @@ def _explain(world):
         ["logs", f"deployment/{AGENT}", "--tail=50", "--previous"],
     ):
         kubectl("-n", NAMESPACE, *args, check=False, stdout=sys.stderr)
+    # greedy, when it is there.
+    kubectl("-n", "default", "describe", "pods", check=False, stdout=sys.stderr)
 
 
 def main():
