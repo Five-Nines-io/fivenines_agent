@@ -845,12 +845,13 @@ field: `HOST[:PORT]`, or `https://HOST[:PORT]`. One the agent cannot use stops
 the installation, with nothing installed. The package writes it as `API_URL`
 in the agent's `.env`, below, before the token, so the agent reports to that
 server from its first start. An upgrade asks nothing and changes neither, and
-a field left empty leaves the `.env` of an earlier installation as it is. When
-the server's certificate comes from an authority of your own, copy that
-authority's file to `/var/packages/fivenines-agent/etc/`, name it there in an
-`API_CA_FILE` line, then restart the package: until then the agent refuses the
-certificate and sends nothing. The package itself, a new version included, is
-the one you upload: DSM does not fetch it from your server.
+a field left empty leaves the `.env` of an earlier installation, and the
+address in it, as it is. When the server's certificate comes from an authority
+the NAS does not trust, copy that authority's file to
+`/var/packages/fivenines-agent/etc/`, name it in an `API_CA_FILE` line of that
+`.env`, then restart the package: until then the agent refuses the certificate
+and sends nothing. The package itself, a new version included, is the one you
+upload: DSM does not fetch it from your server.
 
 #### By hand: `.env`
 

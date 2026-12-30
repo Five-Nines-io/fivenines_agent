@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 
 import pytest
+from dotenv import dotenv_values
 
 # Synology SPK builder is a bash script that calls Linux-only tooling
 # (tar, file, gzip in a Linux-shaped layout). Skip on Windows where
@@ -281,11 +282,51 @@ def test_an_address_takes_the_place_of_the_one_there(package):
         SYNOPKG_WZF_wizard_server="new.example.internal",
     )
     assert env.read_text() == (
-        "API_URL=https://new.example.internal\n"
         "API_CA_FILE='/var/packages/x/ca.pem'\n"
+        ' export "API_URL" = other.example.internal\n'
         "LOG_LEVEL=debug\n"
+        "API_URL=https://new.example.internal\n"
     )
     assert _mode(env) == 0o600
+
+
+# Value: protects=the wizard's address is the one the agent reads, whatever an
+# earlier .env holds; fails_when=postinst writes it above the other lines;
+# existing=test_an_address_takes_the_place_of_the_one_there reads the text of
+# one file, not what python-dotenv makes of it; missed=no.
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "API_URL\u00a0=old.corp\n",
+        "LOG_LEVEL=debug\rAPI_URL=old.corp\r",
+        "NOTE='never closed\nAPI_URL=old.corp\n",
+        "'API_URL'=old.corp",
+        "API_URL\n",
+    ],
+)
+def test_the_agent_reads_the_address_of_the_wizard(package, earlier):
+    package.etc.mkdir()
+    env = package.etc / ".env"
+    env.write_bytes(earlier.encode())
+    _install(
+        package,
+        SYNOPKG_WZF_wizard_token="made-up",
+        SYNOPKG_WZF_wizard_server="new.corp",
+    )
+    assert dotenv_values(env)["API_URL"] == "https://new.corp"
+
+
+def test_the_other_settings_stay(package):
+    package.etc.mkdir()
+    env = package.etc / ".env"
+    kept = "'API_URL:backup'=old.corp\nNOTE='two\nAPI_URL is optional'\n"
+    env.write_text(kept)
+    _install(
+        package,
+        SYNOPKG_WZF_wizard_token="made-up",
+        SYNOPKG_WZF_wizard_server="new.corp",
+    )
+    assert env.read_text() == kept + "API_URL=https://new.corp\n"
 
 
 def test_an_upgrade_changes_neither_file(package):
@@ -297,22 +338,41 @@ def test_an_upgrade_changes_neither_file(package):
     assert (package.etc / "TOKEN").read_text() == "the host's own\n"
 
 
-@pytest.mark.parametrize("missing", ["mktemp", "awk", "mv"])
-def test_no_token_without_the_address_it_goes_with(package, tmp_path, missing):
-    """A write of the address that fails leaves no token, so no agent starts
-    and sends it to another server."""
-    package.etc.mkdir()
-    (package.etc / ".env").write_text(OLD_ENV, encoding="utf-8")
+def _tools(tmp_path, **replaced):
+    """A PATH with what the scripts call, *replaced* being shell bodies."""
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name in ("bash", "mkdir", "sed", "awk", "mktemp", "mv", "rm", "chmod", "chown"):
-        (tools / name).symlink_to(shutil.which(name))
-    (tools / missing).unlink()
-    (tools / missing).write_text("#!/bin/bash\nexit 1\n")
-    (tools / missing).chmod(0o755)
+    for name in ("bash", "mkdir", "awk", "mktemp", "mv", "rm", "chmod", "chown"):
+        if name not in replaced:
+            (tools / name).symlink_to(shutil.which(name))
+    for name, body in replaced.items():
+        (tools / name).write_text(f"#!{shutil.which('bash')}\n{body}\n")
+        (tools / name).chmod(0o755)
+    return str(tools)
+
+
+# The awk that rewrites .env alone: the one that reads the address answers.
+REWRITE_FAILS = f'[ ! -f "${{!#}}" ] || exit 1; exec {shutil.which("awk")} "$@"'
+
+
+@pytest.mark.parametrize(
+    "replaced",
+    [
+        {"mktemp": "exit 1"},
+        {"awk": "exit 1"},
+        {"awk": REWRITE_FAILS},
+        {"mv": "exit 1"},
+    ],
+)
+def test_no_token_without_the_address_it_goes_with(package, tmp_path, replaced):
+    """A write of the address that fails leaves no token, an earlier one
+    included, so no agent starts and sends it to another server."""
+    package.etc.mkdir()
+    (package.etc / ".env").write_text(OLD_ENV, encoding="utf-8")
+    (package.etc / "TOKEN").write_text("the earlier one\n")
     code, said = package(
         "postinst",
-        PATH=str(tools),
+        PATH=_tools(tmp_path, **replaced),
         SYNOPKG_WZF_wizard_token="made-up",
         SYNOPKG_WZF_wizard_server="new.example.internal",
     )
@@ -320,3 +380,23 @@ def test_no_token_without_the_address_it_goes_with(package, tmp_path, missing):
     assert said.startswith("The address of the server could not be written")
     assert [p.name for p in package.etc.iterdir()] == [".env"]
     assert (package.etc / ".env").read_text(encoding="utf-8") == OLD_ENV
+
+
+def test_a_directory_in_place_of_env_stops_the_installation(package):
+    (package.etc / ".env").mkdir(parents=True)
+    code, said = package(
+        "postinst",
+        SYNOPKG_WZF_wizard_token="made-up",
+        SYNOPKG_WZF_wizard_server="new.corp",
+    )
+    assert code == 1
+    assert said.startswith("The address of the server could not be written")
+    assert [p.name for p in package.etc.iterdir()] == [".env"]
+    assert list((package.etc / ".env").iterdir()) == []
+
+
+def test_a_token_that_cannot_be_written_stops_the_installation(package):
+    (package.etc / "TOKEN").mkdir(parents=True)
+    code, said = package("postinst", SYNOPKG_WZF_wizard_token="made-up")
+    assert code == 1
+    assert said.startswith("The token could not be written")

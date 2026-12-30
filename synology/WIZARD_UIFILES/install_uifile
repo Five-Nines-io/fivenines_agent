@@ -10,7 +10,7 @@
         }]
     }, {
         "type": "textfield",
-        "desc": "Only for a Fivenines server of your own, its address (name or IP address, with its port if it has one). Leave empty for fivenines.io:",
+        "desc": "Only for a Fivenines server of your own, its address (name or IP address, with its port if it has one). Leave empty for fivenines.io, or to keep the address set earlier:",
         "subitems": [{
             "key": "wizard_server",
             "defaultValue": "",

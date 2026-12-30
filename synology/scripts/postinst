@@ -4,21 +4,31 @@ mkdir -p "${CONFIG_DIR}"
 # Handle DSM 7 (SYNOPKG_WZF_ prefix) and fallback to DSM 6
 TOKEN="${SYNOPKG_WZF_wizard_token:-$wizard_token}"
 SERVER="${SYNOPKG_WZF_wizard_server:-$wizard_server}"
-SERVER=$(printf '%s' "${SERVER}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+SERVER="${SERVER#"${SERVER%%[![:space:]]*}"}"
+SERVER="${SERVER%"${SERVER##*[![:space:]]}"}"
 
 #{{server_url}}
 
-# The agent's .env with API_URL first, then every other line of the .env that
-# an earlier installation left. A copy put in place whole: 0600 from the start
-# (mktemp), and never half a file.
+stop_here() {
+    echo "The $1 could not be written in ${CONFIG_DIR}. Uninstall the package, then install it again." \
+        >> "${SYNOPKG_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+# The agent's .env: the lines of the one an earlier installation left, but its
+# address, then API_URL last, where nothing written above can take its place.
+# A copy put in place whole: 0600 from the start (mktemp), never half a file.
 write_server() {
     url=$(server_url "${SERVER}") || return 1
+    if [ -e "${CONFIG_DIR}/.env" ] && [ ! -f "${CONFIG_DIR}/.env" ]; then
+        return 1
+    fi
     new=$(mktemp "${CONFIG_DIR}/.env.XXXXXX") || return 1
-    if printf 'API_URL=%s\n' "${url}" > "${new}" \
-        && { [ ! -f "${CONFIG_DIR}/.env" ] || LC_ALL=C awk '
+    if { [ ! -f "${CONFIG_DIR}/.env" ] || LC_ALL=C awk '
             NR == 1 { sub(/^\357\273\277/, "") }
-            /^[ \t]*(export[ \t]+)?["\047]?API_URL["\047]?([ \t\r=:]|$)/ { next }
-            { print }' "${CONFIG_DIR}/.env" >> "${new}"; } \
+            /^[ \t]*(export[ \t]+)?API_URL[ \t]*=/ { next }
+            { print }' "${CONFIG_DIR}/.env" > "${new}"; } \
+        && printf 'API_URL=%s\n' "${url}" >> "${new}" \
         && mv -f "${new}" "${CONFIG_DIR}/.env"; then
         return 0
     fi
@@ -26,14 +36,19 @@ write_server() {
     return 1
 }
 
-# Before the token: without one the agent does not start, so the token of one
-# server is never sent to another.
-if [ -n "${SERVER}" ] && ! write_server; then
-    echo "The address of the server could not be written in ${CONFIG_DIR}/.env. Uninstall the package, then install it again." \
-        >> "${SYNOPKG_TEMP_LOGFILE:-/dev/stderr}"
-    exit 1
+write_token() {
+    (umask 077; printf '%s\n' "${TOKEN}" > "${CONFIG_DIR}/TOKEN") 2> /dev/null
+}
+
+# A token goes with one server, and the agent does not start without one: the
+# earlier token goes first, the new one comes once the address is in place.
+if [ -n "${SERVER}" ]; then
+    rm -f "${CONFIG_DIR}/TOKEN" || stop_here "address of the server"
+    write_server || stop_here "address of the server"
 fi
-[ -n "${TOKEN}" ] && (umask 077; echo "${TOKEN}" > "${CONFIG_DIR}/TOKEN")
+if [ -n "${TOKEN}" ]; then
+    write_token || stop_here "token"
+fi
 chmod 600 "${CONFIG_DIR}/TOKEN" 2>/dev/null || true
 chown -R sc-fivenines-agent:fivenines-agent "${CONFIG_DIR}" 2>/dev/null || true
 exit 0

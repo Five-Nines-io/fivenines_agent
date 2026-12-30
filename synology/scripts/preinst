@@ -2,7 +2,8 @@
 # DSM installs nothing when this ends with an error, and shows what is in
 # SYNOPKG_TEMP_LOGFILE. An upgrade asks no question: SERVER is then empty.
 SERVER="${SYNOPKG_WZF_wizard_server:-$wizard_server}"
-SERVER=$(printf '%s' "${SERVER}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+SERVER="${SERVER#"${SERVER%%[![:space:]]*}"}"
+SERVER="${SERVER%"${SERVER##*[![:space:]]}"}"
 
 #{{server_url}}
 
