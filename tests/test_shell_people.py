@@ -1324,7 +1324,8 @@ def test_one_key_of_two(fake, systemd, shell):
     status, said = shell("remove", shown(NEW), "--yes")
     assert status == 0 and "stays: this person has another key" in said
     assert "shell-seb with that key stays too. If that key was lost" in said
-    ways = [one.strip() for one in said.splitlines() if one.startswith("    sudo")]
+    way = f"    {root.LINK} "
+    ways = [one.strip() for one in said.splitlines() if one.startswith(way)]
     assert ways == [f"{root.LINK} remove seb", f"{root.LINK} allow '{lines[0]}'"]
     assert said.endswith("Done.\n")
     assert keys(fake) == ["# whose", lines[0]] and still(systemd) == ["7001"]

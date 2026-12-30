@@ -4229,7 +4229,7 @@ say_unused_words() {
   command -v sudo > /dev/null 2>&1 || suw_sudo=""
   if [ -f "$AGENT_DIR/shell/fivenines-shell.socket" ]; then
     print_warning "The command that follows the token was not run: the key was not added. Run it by itself:"
-  else # as in allow_shell_key
+  else # an older binary could take these words for a start of the agent, as root
     print_warning "The command that follows the token was not run: the key was not added, and this release has no remote shell. Once an update brings it, run:"
   fi
   echo "  $suw_sudo/opt/fivenines/fivenines_agent shell allow '$SHELL_COMMAND_KEY'$SHELL_COMMAND_SUDO"

@@ -3470,7 +3470,7 @@ accounts-not-closed|1|0"
   #   fails_when=the list alone decides, or what the uninstall before left goes with the rest;
   #   why_new=a list that can be read counted for accounts that are closed; seam=as above, usermod fails; no_claim=why it fails
   check "fivenines_uninstall.sh leaves its trace while an account is not locked, and says so" \
-    "$(MOVE_ONLY_LIST=1 MOVE_NOT_CLOSED=1 MOVE_NO_LOCK=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(ls -A "$MOVE/u-shell")|$(grep -c '^The account shell-seb stays, and could not be locked' "$MOVE/out")|$(grep -c 'stays, locked' "$MOVE/out")" \
+    "$(MOVE_ONLY_LIST=1 MOVE_NOT_CLOSED=1 MOVE_NO_LOCK=1 MOVE_SHELL=none system_uninstall | cut -d'|' -f1)|$(ls -A "$MOVE/u-shell")|$(grep -c '^The account shell-seb stays, and could not be locked' "$MOVE/out")|$(grep -c '^The account shell-seb stays, locked' "$MOVE/out")" \
     "1|accounts
 accounts-not-closed|1|0"
   # Value: protects=root runs the live release only when every file it loads is root's alone, and says why it does not;
