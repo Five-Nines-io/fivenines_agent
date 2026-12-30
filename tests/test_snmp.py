@@ -1092,46 +1092,21 @@ class TestWholeVarbinds:
         }
 
     @pytest.mark.parametrize(
-        "recorded, names",
+        "recorded",
         [
-            (
-                RECORDED_ALIASES,
-                {
-                    1: '\\"DMZ\\" uplink',
-                    2: 'uplink to \\"core\\',
-                    3: "C:\\\\lab\\\\",
-                    4: "",
-                    5: "plain",
-                    6: "first",
-                    7: '\\"quoted\\',
-                    8: '\\"open',
-                },
-            ),
-            (
-                RECORDED_HINTED_ALIASES,
-                {
-                    1: 'DMZ" uplink',
-                    2: 'uplink to "core',
-                    3: "C:\\lab\\",
-                    4: "",
-                    5: "plain",
-                    6: "first",
-                    7: "quoted",
-                    8: "open",
-                },
-            ),
-            (
-                RECORDED_SYSTEM.replace(".2.1.1.1.0 =", ".2.1.31.1.1.1.18.1 ="),
-                {1: "53 77 69 74 63 68 20 C3 A9 74 61 67 65 20 32 2C"},
-            ),
+            RECORDED_ALIASES,
+            RECORDED_HINTED_ALIASES,
+            RECORDED_SYSTEM.replace(".2.1.1.1.0 =", ".2.1.31.1.1.1.18.1 ="),
         ],
         ids=["quoted", "hinted", "hexadecimal"],
     )
-    def test_the_name_of_a_port_is_sent_as_it_always_was(self, recorded, names):
-        """The server follows a port by its name. The recorded answers, given
-        as ifName's: net-snmp prints a string the same in every column."""
-        output = recorded.replace("31.1.1.1.18.", "31.1.1.1.1.")
-        assert _names_of(output) == names
+    def test_the_name_of_a_port_is_sent_as_the_device_holds_it(self, recorded):
+        """As an alias is. The recorded answers, given as ifName's: net-snmp
+        prints a string the same in every column. The server reads the
+        spelling sent before as the same name: the port keeps its history."""
+        assert _names_of(recorded.replace("31.1.1.1.18.", "31.1.1.1.1.")) == (
+            _aliases_of(recorded)
+        )
 
     def test_a_custom_string_is_whole(self):
         output = (
