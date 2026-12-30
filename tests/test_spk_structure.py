@@ -329,6 +329,21 @@ def test_the_other_settings_stay(package):
     assert env.read_text() == kept + "API_URL=https://new.corp\n"
 
 
+def test_a_setting_on_the_line_of_the_earlier_address_stays(package):
+    """Lines that a carriage return alone ends are one line to awk."""
+    package.etc.mkdir()
+    env = package.etc / ".env"
+    env.write_bytes(b"API_URL=old.corp\rLOG_LEVEL=debug\r\nAPI_URL=old.corp\r\n")
+    _install(
+        package,
+        SYNOPKG_WZF_wizard_token="made-up",
+        SYNOPKG_WZF_wizard_server="new.corp",
+    )
+    assert env.read_bytes().count(b"API_URL") == 2
+    values = dotenv_values(env)
+    assert (values["LOG_LEVEL"], values["API_URL"]) == ("debug", "https://new.corp")
+
+
 def test_an_upgrade_changes_neither_file(package):
     package.etc.mkdir()
     (package.etc / ".env").write_text(OLD_ENV, encoding="utf-8")

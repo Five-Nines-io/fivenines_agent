@@ -26,7 +26,7 @@ write_server() {
     new=$(mktemp "${CONFIG_DIR}/.env.XXXXXX") || return 1
     if { [ ! -f "${CONFIG_DIR}/.env" ] || LC_ALL=C awk '
             NR == 1 { sub(/^\357\273\277/, "") }
-            /^[ \t]*(export[ \t]+)?API_URL[ \t]*=/ { next }
+            /^[ \t]*(export[ \t]+)?API_URL[ \t]*=[^\r]*\r?$/ { next }
             { print }' "${CONFIG_DIR}/.env" > "${new}"; } \
         && printf 'API_URL=%s\n' "${url}" >> "${new}" \
         && mv -f "${new}" "${CONFIG_DIR}/.env"; then
