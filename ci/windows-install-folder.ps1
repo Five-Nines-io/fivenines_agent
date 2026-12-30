@@ -100,6 +100,15 @@ function Get-AgentProcesses {
     return (@(Get-Process -Name "fivenines-agent-service", "fivenines-agent-windows-amd64" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id } | Sort-Object) -join ",")
 }
 
+# The agent the last msiexec replaced was stopped, and none of its processes is
+# left. The count the installer prints right after its own wait is not compared:
+# it can still hold a process that is ending (1 instead of 0 in 2 of 396 stops
+# read, the program's file removed within half a second).
+function Assert-OldAgentStopped {
+    $left = @(Get-CimInstance Win32_Process -Filter "Name = 'fivenines-agent-service.exe' OR Name = 'fivenines-agent-windows-amd64.exe'" | Where-Object { $_.CreationDate -lt $script:Began })
+    Assert "the old agent was stopped" ($script:Said.Contains("fivenines-agent: Stopped, processes left: ") -and $left.Count -eq 0)
+}
+
 # The agent the last msiexec started runs: one process, for 10 seconds
 # (windows-agent-running.ps1). What it wrote goes to the logs, not to the output.
 function Wait-Agent {
@@ -368,7 +377,7 @@ try {
         $code = Install $Next $folder
         Assert "the upgrade succeeds" ($code -eq 0) "(exit $code)"
         if ($code -eq 0) {
-            Assert "the old agent was stopped" ($script:Said.Contains("fivenines-agent: Stopped, processes left: 0"))
+            Assert-OldAgentStopped
             Assert-Ready $folder
             Assert "the updater's task is registered" ((Get-Tasks) -eq "fivenines-agent-updater")
             Assert "nothing was left beside it" (@(Get-ChildItem "C:\" -Filter "fn same.previous-*").Count -eq 0)
@@ -403,7 +412,7 @@ try {
         Start-Case "a change of version that does not name the folder"
         $code = Invoke-Package "/i" $Package "TOKEN=ci-folder-token ALLOWDOWNGRADE=1"
         Assert "the change of version succeeds" ($code -eq 0) "(exit $code)"
-        Assert "the old agent was stopped" ($script:Said.Contains("fivenines-agent: Stopped, processes left: 0"))
+        Assert-OldAgentStopped
         Assert "the folder is not prepared" (-not $script:Said.Contains($Ready))
         Assert "the service runs from the default folder" ((Get-ServiceFolder) -eq $Default)
         Assert "the installer's scripts are there" ((Get-Scripts $Default) -eq ($Scripts -join ","))
