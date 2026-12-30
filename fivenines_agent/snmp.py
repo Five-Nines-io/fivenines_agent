@@ -92,9 +92,6 @@ IFXTABLE_COLUMNS = {
     "18": ("meta", "if_alias", str),
 }
 
-# How a line of an ifName cell starts, its leading dot off.
-_IF_NAME = IF_XTABLE_PREFIX + ".1."
-
 # What net-snmp prints before the value when a device answers with another
 # type than the MIB declares (snmplib/mib.c).
 _WRONG_TYPE = re.compile(r"^Wrong Type \(should be [^)]*\): ")
@@ -851,17 +848,6 @@ def _poll_answers(stdout):
         lines = [varbind.splitlines()[0] for varbind in varbinds]
     parsed = (_parse_snmp_line(line, _device_text) for line in lines)
     return [answer for answer in parsed if answer]
-
-
-def _port_names(stdout):
-    """An ifXTable walk's ifName cells, {oid: name}, each as the poll has
-    always sent it: the last line that reads as the cell, one inside another
-    string included, the quotes at its ends off and net-snmp's escapes kept.
-    The server follows a port by its name, so another spelling of it is
-    another port there: it is changed on that side first."""
-    lines = (line.strip().lstrip(".") for line in stdout.splitlines())
-    parsed = (_parse_snmp_line(line) for line in lines if line.startswith(_IF_NAME))
-    return {oid: name for oid, name in filter(None, parsed) if name is not None}
 
 
 def _index_key(index):
@@ -2078,7 +2064,6 @@ class SNMPCollector:
             bool: True if HC counters are supported (no noSuch seen).
         """
         hc_supported = True
-        names = _port_names(stdout)
         for oid, val in _poll_answers(stdout):
             if val is None:
                 hc_supported = False
@@ -2097,8 +2082,6 @@ class SNMPCollector:
             if column not in columns:
                 continue
             bucket, field_name, converter = columns[column]
-            if field_name == "if_name":
-                val = names[oid]
             try:
                 value = converter(val)
             except (ValueError, TypeError):

@@ -44,6 +44,8 @@ _TUNNEL_TYPES = {"512", "768", "769", "776", "778", "823", "65534"}
 _TUNNEL_DEVTYPES = {"vxlan", "geneve"}
 # And for these only the kernel's own name of the kind does.
 _TUNNEL_KINDS = {"gretap", "ip6gretap", "erspan", "ip6erspan"}
+# The pairs whose other end is a container's (netkit is Cilium's).
+_PAIR_KINDS = {"veth", "netkit"}
 
 # What Docker, Calico, Cilium, the AWS and Google CNIs and systemd-nspawn call
 # the host's end of a container's veth. Some of these carry an address.
@@ -65,6 +67,8 @@ _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 _next_read = 0.0
 # The thread of a read that outlived READ_TIMEOUT: none starts beside it.
 _stalled_worker = None
+# Whether the absence of /sys/class/net was said: once, not at every read.
+_no_sysfs_said = False
 
 
 def network_interfaces():
@@ -259,7 +263,19 @@ def _outgoing_address(family, address):
 
 
 def _linux_rows(snics):
-    """(the rows of the machine's own interfaces, how many are a guest's)."""
+    """(the rows of the machine's own interfaces, how many are a guest's).
+
+    No row without /sys/class/net: psutil alone does not tell what is a guest's.
+    """
+    global _no_sysfs_said
+    try:
+        names = sorted(os.listdir(network.SYS_CLASS_NET))
+    except FileNotFoundError as error:
+        log(f"network_interfaces: {error}", "debug" if _no_sysfs_said else "error")
+        _no_sysfs_said = True
+        return [], 0
+    _no_sysfs_said = False
+
     by_name = {}
     for label, found in snics.items():
         # An alias of old (eth0:1) is one more address of its interface.
@@ -268,7 +284,7 @@ def _linux_rows(snics):
     routes = _default_routes(_outgoing_index, errno.EOPNOTSUPP)
 
     rows, guests, kinds, masters = [], 0, {}, {}
-    for name in sorted(os.listdir(network.SYS_CLASS_NET)):
+    for name in names:
         path = os.path.join(network.SYS_CLASS_NET, name)
         try:
             entries = set(os.listdir(path))
@@ -367,7 +383,15 @@ class _Link:
         # A veth. Inside a container the machine's own eth0 is one too, and has
         # an address.
         is_veth = self.is_linked and self.iflink != 0
-        return self.name.startswith(_ENGINE_NAMES) or (is_veth and not self.addresses)
+        named = self.name.startswith(_ENGINE_NAMES)
+        if not self.addresses:
+            return named or is_veth
+        if not named:
+            return False
+        # An interface somebody made can be called ve-backup: the kernel tells
+        # it from a veth whose two ends have one index. Without its answer, the
+        # name stands.
+        return is_veth or _kernel_kind(self.index) in _PAIR_KINDS | {None}
 
     def is_leftover(self):
         """True for a loopback with nothing of its own, and for what a kernel

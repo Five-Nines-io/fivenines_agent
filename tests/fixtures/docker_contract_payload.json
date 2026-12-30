@@ -1,13 +1,13 @@
 {
-  "description": "Shared Docker container-state contract fixture between fivenines-agent and fivenines-server (server issue #492). Source of truth: fivenines-agent tests/fixtures/docker_contract_payload.json, asserted end-to-end by tests/test_docker.py::test_contract_fixture_scenarios (only the Docker SDK -- containers.list / container.reload / container.stats / images.get -- is mocked). For each scenario, 'sdk' is the agent-side mock input (per-container inspect attrs + stats samples + the image objects images.get returns) and documents how the payload arises; the server ignores it. 'payload' is the exact value the agent emits under data['docker'] -- the artifact the server's DockerContainer ingester must parse. The server's spec posts each 'payload' under data['docker'] and asserts ingestion; copy this file byte-identical into the server's spec/fixtures/. Change only in lockstep. Contract highlights: (a) the identity+state block is UNCONDITIONAL -- present for every container, any status, from its first sighting; (b) stats keys (cpu/memory/block/networks) appear ONLY for a running container that has a prior stats sample (CPU-delta warm-up), so a running container's first tick is state-only too; (c) the raw blkio_stats dict is DROPPED and replaced by the clean cumulative counters block_read_bytes/block_write_bytes (the server never read blkio_stats, so removal is safe in both deploy orders); (d) collection failure emits data['docker']=null (never {}), and {'containers': {}} means GENUINELY zero containers (prune-safe).",
+  "description": "Shared Docker container-state contract fixture between fivenines-agent and fivenines-server (server issue #492). Source of truth: fivenines-agent tests/fixtures/docker_contract_payload.json, asserted end-to-end by tests/test_docker.py::test_contract_fixture_scenarios (only the Docker SDK -- containers.list / container.reload / container.stats / images.get -- is mocked). For each scenario, 'sdk' is the agent-side mock input (per-container inspect attrs + stats samples + the image objects images.get returns) and documents how the payload arises; the server ignores it. 'payload' is the exact value the agent emits under data['docker'] -- the artifact the server's DockerContainer ingester must parse. The server's spec posts each 'payload' under data['docker'] and asserts ingestion; copy this file byte-identical into the server's spec/fixtures/. Change only in lockstep. Contract highlights: (a) the identity+state block is UNCONDITIONAL -- present for every container, any status, from its first sighting; (b) stats keys (cpu/memory/block/networks) appear ONLY for a running container that has a prior stats sample (CPU-delta warm-up), so a running container's first tick is state-only too; (c) the raw blkio_stats dict is DROPPED and replaced by the clean cumulative counters block_read_bytes/block_write_bytes (the server never read blkio_stats, so removal is safe in both deploy orders); (d) collection failure emits data['docker']=null (never {}), and {'containers': {}} means GENUINELY zero containers (prune-safe); (e) 'unread' (absent when there is none, and from every agent up to 1.25.2) names the containers Docker listed that 'containers' does not describe: they still exist, so the server never removes their rows, an empty 'containers' beside it is not 'zero containers', and with 'unread_truncated': true it removes no row at all on that report.",
   "agent_min_version": "1.11.2",
   "_agent_min_version_note": "1.11.0 was taken by the Redis/Valkey deepening (server #491), 1.11.1 by log monitoring V1; container-state monitoring ships in 1.11.2. The server's FEATURES_SUPPORTED_VERSIONS[\"docker_states\"] must match this exactly.",
   "error_path_audit": {
     "connect_failure": "get_docker_client returns None (daemon down / socket refused) -> docker_metrics returns None -> data['docker'] is null. The server must never prune on null.",
     "list_failure": "client.containers.list(all=True, sparse=True) raising -> docker_metrics returns None -> data['docker'] is null. Same never-prune contract as connect failure.",
-    "per_container_inspect_or_stats_failure": "container.reload() (the inspect) or container.stats() raising, or a NotFound race (container removed between list and inspect), skips ONLY that container; its siblings are still emitted. A skipped container is simply absent from this tick's payload (the server's freshness window handles a transient absence).",
+    "per_container_inspect_or_stats_failure": "container.reload() (the inspect) answered with an error, or an answer that cannot be used: ONLY that container is unread. It is not in 'containers' but in 'unread', {<full id>: <name or null>}, and the server must not remove its row (scenarios one_container_unread, containers_past_the_cap); when no container could be read, data['docker'] is null. container.stats() answered with an error, or without a figure: the state block ships without that figure. A NotFound (the container was removed between the list and its read) is a removal: in neither key. A transport failure (a read timeout, a daemon that dies) on any container -> data['docker'] is null.",
     "image_metadata_failure": "client.images.get(image_id) raising (image deleted mid-tick) yields image_tags=[] and image_repo_digests=[] for that entry; the container entry itself survives with its full state block (image still carries Config.Image, image_id still carries attrs.Image).",
-    "previous_stats_pruning": "the module-level previous_stats warm-up cache is pruned every tick to the set of containers seen this tick, so removed containers do not leak; a restarted container keeps the same id (warm-up preserved) while a recreated container gets a new id (warm-up restarts)."
+    "previous_stats_pruning": "the module-level previous_stats warm-up cache is pruned every tick to the containers Docker listed this tick, the unread ones included, so removed containers do not leak; a restarted container keeps the same id (warm-up preserved) while a recreated container gets a new id (warm-up restarts)."
   },
   "scenarios": {
     "running_healthy": {
@@ -619,6 +619,435 @@
       "description": "Docker daemon unreachable (socket refused / daemon down): get_docker_client returns None, so docker_metrics returns None -> data['docker'] is null. The server must NEVER prune on this (a daemon hiccup is not 'all containers removed'). This is the behavior change from the pre-1.11.0 collector, which returned {'containers': {}} on failure -- indistinguishable from a genuinely empty host.",
       "sdk": {"connect_error": true},
       "payload": null
+    },
+    "running_without_memory_figures": {
+      "description": "Running container, second tick, on a host whose kernel does not account containers' memory: Docker answers memory_stats {}. The memory keys are ABSENT (never null, never 0); the state and every other figure ship, on every tick. Agents up to 1.25.2 left the whole container out of one report in two.",
+      "sdk": {
+        "containers": [
+          {
+            "id": "1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f7081",
+            "attrs": {
+              "Name": "/web-1",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "running",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "0001-01-01T00:00:00Z",
+                "Health": {"Status": "healthy"}
+              }
+            },
+            "previous_stats": {
+              "cpu_stats": {
+                "cpu_usage": {"total_usage": 1000000000, "usage_in_kernelmode": 200000000, "usage_in_usermode": 800000000},
+                "system_cpu_usage": 10000000000
+              }
+            },
+            "stats": {
+              "cpu_stats": {
+                "cpu_usage": {"total_usage": 1250000000, "usage_in_kernelmode": 250000000, "usage_in_usermode": 1000000000},
+                "system_cpu_usage": 12000000000,
+                "online_cpus": 4,
+                "throttling_data": {"periods": 10, "throttled_periods": 2, "throttled_time": 500}
+              },
+              "memory_stats": {},
+              "blkio_stats": {
+                "io_service_bytes_recursive": [
+                  {"major": 259, "minor": 0, "op": "read", "value": 100000000},
+                  {"major": 259, "minor": 0, "op": "write", "value": 900000000},
+                  {"major": 259, "minor": 0, "op": "read", "value": 23456789},
+                  {"major": 259, "minor": 0, "op": "write", "value": 87654321}
+                ]
+              },
+              "pids_stats": {"current": 42, "limit": 4096},
+              "networks": {
+                "eth0": {
+                  "rx_bytes": 1024,
+                  "tx_bytes": 2048,
+                  "rx_packets": 10,
+                  "tx_packets": 12,
+                  "rx_errors": 0,
+                  "tx_errors": 0,
+                  "rx_dropped": 0,
+                  "tx_dropped": 0
+                }
+              }
+            }
+          }
+        ],
+        "images": {
+          "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718": {
+            "tags": ["nginx:1.27"],
+            "repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"]
+          }
+        }
+      },
+      "payload": {
+        "containers": {
+          "1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f7081": {
+            "name": "web-1",
+            "image": "nginx:1.27",
+            "image_id": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+            "image_tags": ["nginx:1.27"],
+            "image_repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"],
+            "status": "running",
+            "exit_code": 0,
+            "oom_killed": false,
+            "restart_count": 0,
+            "started_at": "2026-07-15T09:12:33.123456789Z",
+            "finished_at": null,
+            "health": "healthy",
+            "cpu_percent": 12.5,
+            "pids_stats": {"current": 42, "limit": 4096},
+            "cpu_throttling": {"periods": 10, "throttled_periods": 2, "throttled_time": 500},
+            "online_cpus": 4,
+            "cpu_kernelmode_percent": 2.5,
+            "cpu_usermode_percent": 10.0,
+            "block_read_bytes": 123456789,
+            "block_write_bytes": 987654321,
+            "networks": {
+              "eth0": {
+                "rx_bytes": 1024,
+                "tx_bytes": 2048,
+                "rx_packets": 10,
+                "tx_packets": 12,
+                "rx_errors": 0,
+                "tx_errors": 0,
+                "rx_dropped": 0,
+                "tx_dropped": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "stopped_between_the_reads": {
+      "description": "The container stops after its inspect: the state still says running, and Docker answers the stats with zeros and no system_cpu_usage. The state ships without CPU nor memory figures; the next tick reads it exited.",
+      "sdk": {
+        "containers": [
+          {
+            "id": "1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f7081",
+            "attrs": {
+              "Name": "/web-1",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "running",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "0001-01-01T00:00:00Z",
+                "Health": {"Status": "healthy"}
+              }
+            },
+            "previous_stats": {
+              "cpu_stats": {
+                "cpu_usage": {"total_usage": 1000000000, "usage_in_kernelmode": 200000000, "usage_in_usermode": 800000000},
+                "system_cpu_usage": 10000000000
+              }
+            },
+            "stats": {
+              "cpu_stats": {
+                "cpu_usage": {"total_usage": 0, "usage_in_kernelmode": 0, "usage_in_usermode": 0},
+                "throttling_data": {"periods": 0, "throttled_periods": 0, "throttled_time": 0}
+              },
+              "memory_stats": {},
+              "blkio_stats": {"io_service_bytes_recursive": null},
+              "pids_stats": {}
+            }
+          }
+        ],
+        "images": {
+          "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718": {
+            "tags": ["nginx:1.27"],
+            "repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"]
+          }
+        }
+      },
+      "payload": {
+        "containers": {
+          "1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f7081": {
+            "name": "web-1",
+            "image": "nginx:1.27",
+            "image_id": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+            "image_tags": ["nginx:1.27"],
+            "image_repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"],
+            "status": "running",
+            "exit_code": 0,
+            "oom_killed": false,
+            "restart_count": 0,
+            "started_at": "2026-07-15T09:12:33.123456789Z",
+            "finished_at": null,
+            "health": "healthy",
+            "pids_stats": {},
+            "cpu_throttling": {"periods": 0, "throttled_periods": 0, "throttled_time": 0},
+            "online_cpus": null
+          }
+        }
+      }
+    },
+    "one_container_unread": {
+      "description": "Docker answers an error for two of the three containers it listed. They are in 'unread', full id -> the name the list gave (null when it gave none), and NOT in 'containers': they still exist, so the server keeps their rows and their alerts as they are. A container gone between the list and its read is in neither.",
+      "sdk": {
+        "containers": [
+          {
+            "id": "b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8",
+            "list_attrs": {"Names": ["/billing/db", "/db-1"]},
+            "inspect_error": "500 Server Error"
+          },
+          {
+            "id": "c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8",
+            "list_attrs": {"Names": ["/job-2"], "State": "exited", "Created": 0},
+            "attrs": {
+              "Name": "/job-2",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "exited",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "2026-07-15T10:12:33.123456789Z"
+              }
+            }
+          },
+          {
+            "id": "d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8",
+            "list_attrs": {"Names": []},
+            "inspect_error": "500 Server Error"
+          }
+        ],
+        "images": {
+          "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718": {
+            "tags": ["nginx:1.27"],
+            "repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"]
+          }
+        }
+      },
+      "payload": {
+        "containers": {
+          "c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8": {
+            "name": "job-2",
+            "image": "nginx:1.27",
+            "image_id": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+            "image_tags": ["nginx:1.27"],
+            "image_repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"],
+            "status": "exited",
+            "exit_code": 0,
+            "oom_killed": false,
+            "restart_count": 0,
+            "started_at": "2026-07-15T09:12:33.123456789Z",
+            "finished_at": "2026-07-15T10:12:33.123456789Z",
+            "health": null
+          }
+        },
+        "unread": {
+          "b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8": "db-1",
+          "d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8": null
+        }
+      }
+    },
+    "no_container_read": {
+      "description": "Docker answers an error for every container it listed: data['docker'] is null, a collection failure, like daemon_unreachable.",
+      "sdk": {
+        "containers": [
+          {
+            "id": "b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8",
+            "list_attrs": {"Names": ["/db-1"]},
+            "inspect_error": "500 Server Error"
+          },
+          {
+            "id": "c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8",
+            "list_attrs": {"Names": ["/web-1"]},
+            "inspect_error": "500 Server Error"
+          }
+        ],
+        "images": {
+          "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718": {
+            "tags": ["nginx:1.27"],
+            "repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"]
+          }
+        }
+      },
+      "payload": null
+    },
+    "containers_past_the_cap": {
+      "description": "More containers than the agent reads (500; 'max_containers' brings it to 1 here): the ones left out are 'unread', and the server keeps their rows.",
+      "sdk": {
+        "max_containers": 1,
+        "containers": [
+          {
+            "id": "b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8",
+            "list_attrs": {"Names": ["/job-1"], "State": "exited", "Created": 3},
+            "attrs": {
+              "Name": "/job-1",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "exited",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "2026-07-15T10:12:33.123456789Z"
+              }
+            }
+          },
+          {
+            "id": "c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8",
+            "list_attrs": {"Names": ["/job-2"], "State": "exited", "Created": 2},
+            "attrs": {
+              "Name": "/job-2",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "exited",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "2026-07-15T10:12:33.123456789Z"
+              }
+            }
+          },
+          {
+            "id": "d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8",
+            "list_attrs": {"Names": ["/job-3"], "State": "exited", "Created": 1},
+            "attrs": {
+              "Name": "/job-3",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "exited",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "2026-07-15T10:12:33.123456789Z"
+              }
+            }
+          }
+        ],
+        "images": {
+          "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718": {
+            "tags": ["nginx:1.27"],
+            "repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"]
+          }
+        }
+      },
+      "payload": {
+        "containers": {
+          "b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8": {
+            "name": "job-1",
+            "image": "nginx:1.27",
+            "image_id": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+            "image_tags": ["nginx:1.27"],
+            "image_repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"],
+            "status": "exited",
+            "exit_code": 0,
+            "oom_killed": false,
+            "restart_count": 0,
+            "started_at": "2026-07-15T09:12:33.123456789Z",
+            "finished_at": "2026-07-15T10:12:33.123456789Z",
+            "health": null
+          }
+        },
+        "unread": {
+          "c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8": "job-2",
+          "d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8": "job-3"
+        }
+      }
+    },
+    "unread_truncated": {
+      "description": "More unread containers than the agent names (500; 'max_unread' brings it to 1 here): 'unread_truncated' is true, and the server removes NO row on this report, since one it does not find may be an unnamed one. The key is absent otherwise, never false.",
+      "sdk": {
+        "max_containers": 1,
+        "max_unread": 1,
+        "containers": [
+          {
+            "id": "b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8",
+            "list_attrs": {"Names": ["/job-1"], "State": "exited", "Created": 3},
+            "attrs": {
+              "Name": "/job-1",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "exited",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "2026-07-15T10:12:33.123456789Z"
+              }
+            }
+          },
+          {
+            "id": "c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8",
+            "list_attrs": {"Names": ["/job-2"], "State": "exited", "Created": 2},
+            "attrs": {
+              "Name": "/job-2",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "exited",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "2026-07-15T10:12:33.123456789Z"
+              }
+            }
+          },
+          {
+            "id": "d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8d1d2d3d4d5d6d7d8",
+            "list_attrs": {"Names": ["/job-3"], "State": "exited", "Created": 1},
+            "attrs": {
+              "Name": "/job-3",
+              "Image": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+              "RestartCount": 0,
+              "Config": {"Image": "nginx:1.27"},
+              "State": {
+                "Status": "exited",
+                "ExitCode": 0,
+                "OOMKilled": false,
+                "StartedAt": "2026-07-15T09:12:33.123456789Z",
+                "FinishedAt": "2026-07-15T10:12:33.123456789Z"
+              }
+            }
+          }
+        ],
+        "images": {
+          "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718": {
+            "tags": ["nginx:1.27"],
+            "repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"]
+          }
+        }
+      },
+      "payload": {
+        "containers": {
+          "b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8b1b2b3b4b5b6b7b8": {
+            "name": "job-1",
+            "image": "nginx:1.27",
+            "image_id": "sha256:a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718",
+            "image_tags": ["nginx:1.27"],
+            "image_repo_digests": ["nginx@sha256:aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222aaaa1111bbbb2222"],
+            "status": "exited",
+            "exit_code": 0,
+            "oom_killed": false,
+            "restart_count": 0,
+            "started_at": "2026-07-15T09:12:33.123456789Z",
+            "finished_at": "2026-07-15T10:12:33.123456789Z",
+            "health": null
+          }
+        },
+        "unread": {"c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8c1c2c3c4c5c6c7c8": "job-2"},
+        "unread_truncated": true
+      }
     }
   }
 }

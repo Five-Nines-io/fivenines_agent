@@ -1,8 +1,9 @@
-"""Every reason the Linux updater writes is named by the agent_update contract.
+"""Every reason an updater writes is named by the agent_update contract.
 
-The server's rollout gate reads last.reason (which reasons count as release
-failures), so a reason the updater writes must be in the vocabulary the
-shared fixture documents (payload_contract.last).
+The server reads last.reason: its rollout gate decides which reasons count as
+release failures, and the host's page has a sentence for each. So a reason an
+updater writes must be in the vocabulary the shared fixture documents
+(payload_contract.last), and the fixture's `reasons` lists each updater's.
 """
 
 import json
@@ -21,7 +22,12 @@ with open(os.path.join(_ROOT, "fivenines_updater.sh")) as _f:
 with open(
     os.path.join(_ROOT, "tests", "fixtures", "agent_update_contract_payload.json")
 ) as _f:
-    CONTRACT = json.load(_f)["payload_contract"]["last"]
+    _FIXTURE = json.load(_f)
+CONTRACT = _FIXTURE["payload_contract"]["last"]
+REASONS = _FIXTURE["reasons"]
+
+with open(os.path.join(_ROOT, "fivenines_updater.ps1"), encoding="utf-8-sig") as _f:
+    WINDOWS_UPDATER = _f.read()
 
 # A case arm (`answer) J_REASON=api_error ;;`) ends with ;;, so an
 # assignment may be followed by it.
@@ -29,7 +35,7 @@ _PATTERNS = [
     r'FAIL_REASON="?([a-z][a-z_]*)"?(?: ;;)?$',
     r'J_REASON="?([a-z][a-z_]*)"?(?: ;;)?$',
     r'refuse "\$TARGET" "\$hr_live" ([a-z][a-z_]*)$',
-    r'last_record "\$J_TARGET" "\$J_FROM" failed ([a-z][a-z_]*)$',
+    r"last_record .+ failed ([a-z][a-z_]*)(?: \|\| true)?$",
 ]
 
 
@@ -99,3 +105,61 @@ def test_only_the_binary_s_own_exit_status_is_held_against_it():
 def test_every_reason_the_updater_writes_is_in_the_contract():
     named = set(re.findall(r"[a-z][a-z_]+", CONTRACT))
     assert _updater_reasons() - named == set()
+
+
+def _windows_calls(function):
+    """The arguments of each call of `function`, its definition aside."""
+    return [
+        line.split(function, 1)[1].strip()
+        for line in WINDOWS_UPDATER.splitlines()
+        if re.search(r"(?<!function )\b" + function + r" \S", line)
+    ]
+
+
+def _windows_reasons():
+    """The words the Windows updater can write, and the reasons it writes that
+    are no word of the script (a variable)."""
+    given = re.findall(
+        r'New-UpdaterFailure "[a-z_]+" ("[a-z_]+"|\$\w+)', WINDOWS_UPDATER
+    )
+    assert len(given) == WINDOWS_UPDATER.count("(New-UpdaterFailure ")
+    # Its last argument.
+    given += [
+        call.split("}", 1)[0].split()[-1] for call in _windows_calls("Set-LastOutcome")
+    ]
+    # Its third argument.
+    given += [
+        re.split(r"[ }]+", call)[2] for call in _windows_calls("Complete-Transaction")
+    ]
+    for call in _windows_calls("Invoke-Rollback"):
+        given += re.findall(r'(?<!\[)"[a-z_]+"', call) or [call.split()[1]]
+    # The reason of an exception of nobody's making.
+    unforeseen = r'\$reason = if \(.+\) \{ ("\w+") \} else \{ ("\w+") \}\n'
+    given += re.findall(unforeseen, WINDOWS_UPDATER)[0]
+    words = {reason.strip('"') for reason in given if re.match(r'"[a-z_]+"$', reason)}
+    return words, {reason for reason in given if not re.match(r'"[a-z_]+"$', reason)}
+
+
+def test_the_contract_lists_every_reason_of_the_linux_updater():
+    # Value: protects=the server's page having a sentence for each reason;
+    # fails_when=a reason is added to the script or taken out of it, not to or
+    # from the list; seam=none (static); no_claim=the sentence, the server's
+    assert sorted(_updater_reasons()) == REASONS["fivenines_updater.sh"]
+
+
+def test_the_contract_lists_every_reason_of_the_windows_updater():
+    # Value: protects=as above, for Windows; fails_when=a word is added or
+    # taken out, or a reason comes from a variable this test does not know
+    # (each known one holds a word read above, or none); seam=none (static);
+    # no_claim=the sentence, the server's
+    words, variables = _windows_reasons()
+    assert sorted(words) == REASONS["fivenines_updater.ps1"]
+    assert variables == {'""', "$reason", "$Reason", '$journal["reason"]'}
+
+
+def test_every_reason_listed_is_explained():
+    named = set(re.findall(r"[a-z][a-z_]+", CONTRACT))
+    listed = {
+        word for key, words in REASONS.items() if key != "description" for word in words
+    }
+    assert listed - named == set()

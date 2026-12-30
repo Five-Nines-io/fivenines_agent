@@ -1,28 +1,38 @@
 """Docker container-state + metrics collector.
 
-Emits ``data["docker"] = {"containers": {<full-64-hex-id>: {...}}}``.
+Emits ``data["docker"] = {"containers": {<full-64-hex-id>: {...}}}``, plus
+``unread`` when Docker listed containers that are not in it (below).
 
 Every container -- any status, from its FIRST sighting -- ships an unconditional
 identity + state block (name, image, status, exit_code, oom_killed,
 restart_count, started_at/finished_at, health). Running containers additionally
 ship resource stats (CPU/memory/block-I/O/networks), but only once a previous
 stats sample exists (CPU percent needs a delta), so a running container's first
-tick is state-only too. This is the contract the fivenines-server DockerContainer
+tick is state-only too. A figure Docker does not give is left out, never the
+container. This is the contract the fivenines-server DockerContainer
 ingester relies on; see tests/fixtures/docker_contract_payload.json.
 
 Failure vs empty are distinct signals:
 
 - ``docker_metrics`` returns ``{"containers": {...}}`` on success. ``{}`` means
   GENUINELY zero containers -- the server may prune every row for the host.
+- ``unread``, beside ``containers``: ``{<full id>: <name or None>}``, the
+  containers Docker listed that this report does not describe (Docker answered
+  an error for that one, or it is past ``_MAX_CONTAINERS``). They still exist:
+  the server must not prune them. The key is absent when there is none. Past
+  ``_MAX_UNREAD`` of them, ``unread_truncated`` is true and the server must
+  prune nothing on that report. A container removed between the list and its
+  read is in neither: it is gone.
 - ``docker_metrics`` returns ``None`` (JSON ``"docker": null``) when collection
-  fails (daemon unreachable, connect error, container-list error). The server
-  must never prune on this -- a daemon hiccup is not "all containers removed".
+  fails (daemon unreachable, connect error, container-list error, not one
+  container read). The server must never prune on this -- a daemon hiccup is not "all containers removed".
 
 Known limitation: a container that starts and exits (or is ``--rm``'d) entirely
 between two ticks is never observed. Capturing those needs the Docker events
 API, which is a later phase.
 """
 
+import itertools
 import os
 import threading
 import time
@@ -98,6 +108,9 @@ def invalidate_docker_client():
 # graveyard of exited containers.
 _MAX_CONTAINERS = 500
 
+# The most containers `unread` names; past it, `unread_truncated`.
+_MAX_UNREAD = 500
+
 # Docker serializes the Go zero time for a never-set State timestamp as this
 # exact string (a "created" container has never started/finished). Normalized
 # to null so the server does not read it as a real 1-CE date.
@@ -107,6 +120,9 @@ _ZERO_TIMESTAMP = "0001-01-01T00:00:00Z"
 # every tick to the set of containers actually seen, so removed containers do
 # not leak entries.
 previous_stats = {}
+
+# The containers whose last read failed, in whole or for their stats (_say_failing).
+_failing = set()
 
 # Process-once guard for the container-cap warning (avoids per-tick log spam on
 # a host that is chronically over the cap).
@@ -205,6 +221,17 @@ def _clean_name(name):
     return name.lstrip("/")
 
 
+def _listed_name(attrs):
+    """The name Docker's LIST gives a container, or None. ``Names`` also holds
+    the aliases of legacy links ("/other/alias"): never the container's own."""
+    names = attrs.get("Names") if isinstance(attrs, dict) else None
+    for name in names if isinstance(names, list) else ():
+        own = name.lstrip("/") if isinstance(name, str) else ""
+        if own and "/" not in own:
+            return own
+    return None
+
+
 def _normalize_timestamp(value):
     """Pass a Docker RFC3339 timestamp through untouched, mapping the Go
     zero-value (and any empty value) to None."""
@@ -290,21 +317,40 @@ def _block_io(stats):
     return read, write
 
 
+# Each figure of the stats block that is computed: from this sample and the prior one.
+_FIGURES = {
+    "cpu_percent": lambda stats, prev: calculate_cpu_percent(stats, prev),
+    "memory_percent": lambda stats, prev: calculate_memory_percent(stats),
+    "memory_usage": lambda stats, prev: calculate_memory_usage(stats),
+    "memory_limit": lambda stats, prev: stats["memory_stats"]["limit"],
+    "cpu_kernelmode_percent": lambda stats, prev: _cpu_usage_percent(
+        stats, prev, "usage_in_kernelmode"
+    ),
+    "cpu_usermode_percent": lambda stats, prev: _cpu_usage_percent(
+        stats, prev, "usage_in_usermode"
+    ),
+}
+
+
 def _computed_stats(stats, prev):
-    """The running-container stats block, computed against the prior sample."""
+    """The running-container stats block, computed against the prior sample.
+
+    A figure Docker gave no number for is left out: ``memory_stats`` has no
+    ``usage`` nor ``limit`` on a host whose kernel does not account containers'
+    memory, and a container that stopped after its inspect answers without
+    ``system_cpu_usage``.
+    """
+    cpu_stats = stats.get("cpu_stats") or {}
     data = {
-        "cpu_percent": calculate_cpu_percent(stats, prev),
-        "memory_percent": calculate_memory_percent(stats),
-        "memory_usage": calculate_memory_usage(stats),
-        "memory_limit": stats["memory_stats"].get("limit"),
         "pids_stats": stats.get("pids_stats", {}),
-        "cpu_throttling": stats["cpu_stats"].get("throttling_data", {}),
-        "online_cpus": stats["cpu_stats"].get("online_cpus"),
-        "cpu_kernelmode_percent": _cpu_usage_percent(
-            stats, prev, "usage_in_kernelmode"
-        ),
-        "cpu_usermode_percent": _cpu_usage_percent(stats, prev, "usage_in_usermode"),
+        "cpu_throttling": cpu_stats.get("throttling_data", {}),
+        "online_cpus": cpu_stats.get("online_cpus"),
     }
+    for key, figure in _FIGURES.items():
+        try:
+            data[key] = figure(stats, prev)
+        except (AttributeError, KeyError, TypeError, ZeroDivisionError):
+            continue
 
     block = _block_io(stats)
     if block is not None:
@@ -327,11 +373,30 @@ def _merge_stats(entry, container):
     previous_stats[container.id] = stats
 
 
+def _say_failing(cid, message):
+    """Log what one container's read failed on: an error once, then debug until
+    it is read whole again. One Docker cannot describe stays so for months."""
+    log(message, "debug" if cid in _failing else "error")
+    _failing.add(cid)
+
+
+def _of_one_container(error):
+    """Whether an error is about ONE container: Docker answered it, or its
+    answer cannot be used. An answer of docker-py's (APIError) and one that is
+    not JSON are RequestExceptions too; the others are transport failures (a
+    read timeout, a daemon that dies), the daemon's own."""
+    its_own = (docker.errors.APIError, requests.exceptions.InvalidJSONError)
+    return isinstance(error, its_own) or not isinstance(
+        error, requests.exceptions.RequestException
+    )
+
+
 def _build_entry(container, client, cache):
     """Build one container's payload entry from its full inspect attrs.
 
     The identity + state block is unconditional; stats are added only for a
     running container (and only when a prior sample exists, inside _merge_stats).
+    Stats that cannot be read leave the state block alone.
     """
     attrs = container.attrs or {}
     state = attrs.get("State") or {}
@@ -351,18 +416,30 @@ def _build_entry(container, client, cache):
     }
 
     if status == "running":
-        _merge_stats(entry, container)
+        try:
+            _merge_stats(entry, container)
+        except Exception as e:
+            # NotFound: removed since its inspect, the caller's to say.
+            if isinstance(e, docker.errors.NotFound) or not _of_one_container(e):
+                raise
+            _say_failing(
+                container.id,
+                f"Docker container {container.id}: stats not read, its state is "
+                f"sent without them: {log_safe(e)}",
+            )
+            return entry
 
+    _failing.discard(container.id)
     return entry
 
 
 def _cap_containers(containers):
-    """Cap the container list to _MAX_CONTAINERS, always keeping running
-    containers first, then the newest non-running ones. Logs once per process
+    """The containers to read, at most _MAX_CONTAINERS (running ones first, then
+    the newest non-running ones), and the ones left out. Logs once per process
     when the cap actually bites."""
     global _cap_logged
     if len(containers) <= _MAX_CONTAINERS:
-        return containers
+        return containers, []
 
     def created(container):
         return (container.attrs or {}).get("Created") or 0
@@ -373,7 +450,8 @@ def _cap_containers(containers):
         key=created,
         reverse=True,
     )
-    capped = (running + others)[:_MAX_CONTAINERS]
+    ranked = running + others
+    capped = ranked[:_MAX_CONTAINERS]
 
     if not _cap_logged:
         log(
@@ -384,23 +462,28 @@ def _cap_containers(containers):
         )
         _cap_logged = True
 
-    return capped
+    return capped, ranked[_MAX_CONTAINERS:]
 
 
-def _prune_previous_stats(seen_ids):
-    """Drop warm-up samples for containers not seen this tick (fixes the leak
-    of removed containers, and restarts warm-up for recreated ids)."""
+def _prune_previous_stats(listed_ids):
+    """Drop warm-up samples for containers Docker no longer lists (fixes the leak
+    of removed containers, and restarts warm-up for recreated ids), and what
+    _say_failing keeps of them. At every listing: a pass that fails later must
+    not keep the ones of containers long gone."""
+    _failing.intersection_update(listed_ids)
     for cid in list(previous_stats.keys()):
-        if cid not in seen_ids:
+        if cid not in listed_ids:
             del previous_stats[cid]
 
 
-def docker_containers(socket_url=None):
+def _read_containers(socket_url=None):
     """Collect every container's state (+ running stats).
 
-    Returns a dict keyed by full container id on success ({} means genuinely
-    zero containers), or None when the daemon is unreachable / the container
-    listing fails -- the signal the server must never prune on.
+    Returns two dicts keyed by full container id on success: the entries, and
+    the name (or None) of each container listed but not read. Both empty means
+    genuinely zero containers. None when the daemon is unreachable, the listing
+    fails or no container could be read -- the signal the server must never
+    prune on.
     """
     client = get_docker_client(socket_url)
     if client is None:
@@ -418,11 +501,12 @@ def docker_containers(socket_url=None):
         invalidate_docker_client()
         return None
 
-    containers = _cap_containers(containers)
+    _prune_previous_stats({container.id for container in containers})
+    containers, left_out = _cap_containers(containers)
 
     deadline = time.monotonic() + COLLECT_DEADLINE
     entries = {}
-    seen_ids = set()
+    unread = {}
     image_cache = {}
     for container in containers:
         if time.monotonic() > deadline:
@@ -437,6 +521,8 @@ def docker_containers(socket_url=None):
             )
             return None
         cid = container.id
+        # The list's own fields, its name among them: reload() replaces them.
+        listed = container.attrs
         try:
             container.reload()
             if time.monotonic() > deadline:
@@ -455,12 +541,17 @@ def docker_containers(socket_url=None):
         except docker.errors.NotFound:
             log(f"Docker container {cid} vanished during collection, skipping", "debug")
             continue
-        except requests.exceptions.RequestException as e:
+        except Exception as e:
+            if _of_one_container(e):
+                # Per-item isolation: say it is there but unread, keep the rest.
+                _say_failing(
+                    cid, f"Error collecting Docker container {cid}: {log_safe(e)}"
+                )
+                unread[cid] = _listed_name(listed)
+                continue
             # Transport-level failure (read timeout on a wedged container, the
             # daemon dying mid-pass): the daemon side is sick, not this one
-            # container. Skipping it would ship a PARTIAL map -- the server
-            # prunes containers missing from a dict payload, so a live-but-
-            # wedged container would read as removed and lose its alert state.
+            # container, and the next ones would wait as long.
             # Same contract as the deadline bail above: None, never partial.
             # With the old 60s per-call default this path effectively never
             # fired (the call blocked into the watchdog instead); the tighter
@@ -472,23 +563,23 @@ def docker_containers(socket_url=None):
             )
             invalidate_docker_client()
             return None
-        except Exception as e:
-            # Daemon answered but this one entry is unusable (malformed
-            # payload, a daemon-side per-container error). Per-item isolation:
-            # skip it, keep the rest.
-            log(f"Error collecting Docker container {cid}: {log_safe(e)}", "error")
-            continue
         entries[cid] = entry
-        seen_ids.add(cid)
 
-    _prune_previous_stats(seen_ids)
-    return entries
+    if unread and not entries:
+        # Not one was read, each said above: Docker's failure, not theirs.
+        return None
+
+    for container in left_out:
+        unread[container.id] = _listed_name(container.attrs)
+
+    return entries, unread
 
 
 def _cpu_usage_percent(stats, previous_stats, key):
-    cpu_delta = stats["cpu_stats"]["cpu_usage"].get(key, 0) - previous_stats[
-        "cpu_stats"
-    ]["cpu_usage"].get(key, 0)
+    cpu_delta = (
+        stats["cpu_stats"]["cpu_usage"][key]
+        - previous_stats["cpu_stats"]["cpu_usage"][key]
+    )
     system_delta = (
         stats["cpu_stats"]["system_cpu_usage"]
         - previous_stats["cpu_stats"]["system_cpu_usage"]
@@ -555,7 +646,13 @@ def docker_metrics(socket_url=None, **_kwargs):
     # systemd.py / ceph.py precedent; docker.py was the odd one out. The image
     # inventory feature deliberately uses a TOP-LEVEL config key instead of
     # nesting here, but this guard closes the trap regardless.
-    containers = docker_containers(socket_url)
-    if containers is None:
+    read = _read_containers(socket_url)
+    if read is None:
         return None
-    return {"containers": containers}
+    containers, unread = read
+    block = {"containers": containers}
+    if unread:
+        block["unread"] = dict(itertools.islice(unread.items(), _MAX_UNREAD))
+    if len(unread) > _MAX_UNREAD:
+        block["unread_truncated"] = True
+    return block

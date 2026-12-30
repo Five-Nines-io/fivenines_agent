@@ -38,6 +38,7 @@ from fivenines_agent.disk_health_windows import (
     DEFAULT_BOUNDS,
     Bounds,
     _last_confirmed,
+    _reset_backoff,
     disk_health_windows,
 )
 
@@ -49,6 +50,7 @@ UNHURRIED = Bounds(
     msft_disk_skip_after_ms=90_000,
     reliability_budget_ms=90_000,
     operation_seconds=30,
+    reliability_seconds=180,
 )
 # What the collector does once MSFT_PhysicalDisk used its whole budget.
 SKIPPING = UNHURRIED._replace(msft_disk_skip_after_ms=0)
@@ -86,6 +88,7 @@ def _disks_with_counters():
 
 
 def _collect(label, bounds):
+    _reset_backoff()  # a read cut before must not make this one wait
     started = time.monotonic()
     rows = disk_health_windows(bounds)
     elapsed = time.monotonic() - started

@@ -443,6 +443,40 @@ def test_off(fake, systemd, shell):
     assert not any(line.startswith("stop fivenines-shell@") for line in systemd.said)
 
 
+def test_off_does_not_count_a_question_of_the_agent(fake, systemd, shell):
+    """The agent asks how things are as soon as `off` has written its mark."""
+    systemd.runs("0-1-0", "SIGTERM", asks=True)
+    assert "Sessions ended: 0. The keys stay." in shell("off")[1]
+    systemd.runs("0-1-0", "SIGTERM", asks=True)
+    systemd.runs("1-2-0", "SIGTERM")
+    status, said = shell("off")
+    assert status == 0 and "Sessions ended: 1. The keys stay." in said
+    assert not list((systemd.here / "runs").iterdir())  # and it ends it all the same
+
+
+def test_which_of_them_are_sessions(fake, systemd, monkeypatch):
+    """Those whose program has a place, by the kernel's word: whoever is in the unit."""
+    in_unit = (
+        "0::/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@{}.service\n"
+    )
+    rows = {"5": in_unit.format("3-5-998"), "6": "0::/\n"}
+
+    def read(path, how):
+        if text := rows.get(path.split("/")[2]):
+            return io.BytesIO(text.encode())
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(units, "open", read, raising=False)
+    assert systemd.sessions(fake.machine) == set()
+    places_ = Places(fake.machine.run, fake.top, os.getuid())
+    held = [places_.take(9, pid, "a key") for pid in (5, 6, 7)]  # 7 ended meanwhile
+    assert systemd.sessions(fake.machine) == {"fivenines-shell@3-5-998.service"}
+    held[0].leave()
+    assert systemd.sessions(fake.machine) == set()
+    os.rename(fake.path("run"), fake.path("run-before"))  # never on
+    assert systemd.sessions(fake.machine) == set()
+
+
 def test_off_typed_in_a_session(fake, systemd, shell, monkeypatch):
     """That one ends all that it started, `off` too. So it is told when the others are
     gone and all is said, whatever its name is."""

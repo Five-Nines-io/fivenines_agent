@@ -153,7 +153,7 @@ class _Done(NamedTuple):
     """What became of the steps of `off`."""
 
     wrong: list[str]  # the steps that failed
-    many: int  # the sessions there were
+    ended: int  # the sessions, and no question of the agent
     stay: list[str]  # those that do not end
     taken: list[dict[str, int]]  # what a session left, that does not end
 
@@ -170,12 +170,16 @@ def _off(machine: Machine, ours: str | None) -> _Done:
             return otherwise
 
     tries(lambda: write(machine, "off", b""))
-    many, stay = 0, []
+    ended = 0
+    stay: list[str] = []
     if os.path.isdir(machine.booted):  # else nothing ever listened
         tries(units.stop_listening)
-        many, stay = tries(lambda: units.end_sessions(but=ours), (0, []))
+        there = tries(lambda: units.sessions(machine), set()) - {ours}
+        if found := tries(lambda: units.end_sessions(but=ours)):
+            stay = found[1]
+            ended = len(there - {*stay})
     taken = tries(lambda: _end_what_is_left(machine), [])
-    return _Done(wrong, many, stay, taken)
+    return _Done(wrong, ended, stay, taken)
 
 
 def off(machine: Machine, given: argparse.Namespace) -> int:
@@ -209,12 +213,12 @@ def off(machine: Machine, given: argparse.Namespace) -> int:
 
         why = lock(0.0)
         done = _off(machine, ours)
-        ended = done.many - len(done.stay)
+        ended = done.ended
         if why:
             why = lock(BUSY_LIMIT)
             if not why:
                 done = _off(machine, ours)
-                ended += done.many - len(done.stay)
+                ended += done.ended
     busy = isinstance(why, Refusal)
     wrong = [*unknown, *([str(why)] if why and not busy else []), *done.wrong]
     for text in dict.fromkeys(wrong):

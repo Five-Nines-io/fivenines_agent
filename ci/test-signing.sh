@@ -3998,7 +3998,8 @@ sed -n '/^write_sudoers_rules()/,/^}/p' "$ROOT/fivenines_common.sh" \
 # Runs the rewritten write_sudoers_rules, mdadm and nvme the only tools found,
 # no tool at all with $1 none, or all five with $1 all; under sudo with $2
 # empty, sudo-rs with $2 rs; a visudo that accepts everything with $3 empty,
-# or, with $3 notag, rejects what sudo-rs's rejects (NOLOG_OUTPUT, requiretty).
+# or, with $3 notag, rejects what sudo-rs's rejects (NOLOG_OUTPUT, requiretty,
+# pam_session), or, with $3 old, accepts pam_session with a warning naming it.
 md_rules_run() {
   _md_tools=${1:-}
   _md_flavor=${2:-}
@@ -4024,8 +4025,13 @@ md_rules_run() {
     # visudo -cf FILE.
     # shellcheck disable=SC2317,SC2329
     visudo() {
+      if [ "$_md_visudo" = old ]; then
+        ! grep -q pam_session "$2" || echo "visudo: unknown defaults entry \`pam_session'" >&2
+        echo "$2: parsed OK"
+        return 0
+      fi
       [ "$_md_visudo" = notag ] || return 0
-      ! grep -qe 'NOLOG_OUTPUT' -e 'requiretty' "$2"
+      ! grep -qe 'NOLOG_OUTPUT' -e 'requiretty' -e 'pam_session' "$2"
     }
     # shellcheck disable=SC2317,SC2329
     chown() { return 0; }
@@ -4044,6 +4050,19 @@ check "--with-sudoers gives every command of the account root's HOME, before its
 #   why_new=no test image sets requiretty; no_claim=that sudo honours it (ci/test-sudo-mail.sh checks it on real sudo)
 check "--with-sudoers lets the account's commands run with no terminal, before its rules" \
   "$(grep -v '^#' "$SUD/sudoers.d/fivenines" 2>/dev/null | sed -n 2p)" "Defaults:fivenines !requiretty"
+# Value: protects=a command of the account logs its one line, not a session's start and end beside it;
+#   fails_when=the !pam_session line is dropped, or written after the rules; seam=as above;
+#   why_new=a new line of the file; no_claim=what sudo and PAM then log (ci/test-sudo-mail.sh runs the commands under it)
+check "--with-sudoers opens no PAM session for the account's commands, before its rules" \
+  "$(grep -v '^#' "$SUD/sudoers.d/fivenines" 2>/dev/null | sed -n 3p)" "Defaults:fivenines !pam_session"
+# Value: protects=no sudo command of the account prints a warning on a host whose sudo has no pam_session, should its visudo accept the line and only warn (sudo 1.8.6's refuses it);
+#   fails_when=visudo's exit status alone decides, or the other two lines go with it; seam=as above;
+#   why_new=no test image has a sudo without the setting; no_claim=what such a sudo's visudo says
+md_rules_run "" "" old
+check "--with-sudoers leaves out a setting visudo accepts with a warning, and that one alone" \
+  "$(grep '^Defaults' "$SUD/sudoers.d/fivenines" 2>/dev/null | tr '\n' '|')$(grep -c "visudo rejects 'Defaults:fivenines !pam_session'" "$SUD/out")" \
+  "Defaults:fivenines always_set_home|Defaults:fivenines !requiretty|1"
+md_rules_run
 # Value: protects=every listed array gets its exact --detail entry, md0 included, which is all sudo-rs can match (no [0-9] class);
 #   fails_when=md0-md999 names are skipped again because the [0-9] patterns cover them on classic sudo;
 #   why_new=sudo-rs ignores the patterns; seam=as above; no_claim=what sudo-rs matches (ci/test-sudo-mail.sh)

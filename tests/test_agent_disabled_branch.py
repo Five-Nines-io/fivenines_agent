@@ -18,6 +18,9 @@ sys.modules.setdefault("libvirt", MagicMock())
 
 import fivenines_agent.agent as agent_module  # noqa: E402
 from fivenines_agent.agent import Agent  # noqa: E402
+from fivenines_agent.mqtt import (  # noqa: E402  # diff-guard-ok: libvirt is stubbed before the agent import
+    mqtt_metrics,
+)
 
 
 def make_agent(config):
@@ -107,3 +110,34 @@ def test_a_disabled_host_forgets_its_network_devices(mock_dr, log):
     forget.assert_called_once_with()
     assert log.call_args_list.count(call("SNMP state reset failed: boom", "error")) == 1
     assert len(queued_get_config_calls(agent.queue)) == 1
+
+
+@patch("fivenines_agent.agent.dry_run", return_value=False)
+def test_a_disabled_host_closes_its_broker_connections(mock_dr):
+    """Value: protects=a host switched off reads no topic any more, and reads
+    them again once it is back; fails_when=the connections opened by an
+    earlier round outlive the disabled pass, or the next round opens none;
+    why_new=no pass of a disabled host reached the MQTT collector; seam=paho's
+    client; no_claim=what the server says of the topics meanwhile."""
+    broker = {
+        "broker_id": "b-1",
+        "host": "broker.example",
+        "monitors": [{"id": "m-1", "topic_filter": "site/+/state"}],
+    }
+    with patch("fivenines_agent.mqtt.mqtt_client.Client") as client:
+        mqtt_metrics([broker])
+        opened = client.return_value
+        opened.loop_start.assert_called_once_with()
+        opened.loop_stop.assert_not_called()
+
+        config = {"enabled": False, "mqtt": [broker]}
+        agent = make_agent(config)
+        # Not the exit's own shutdown: it closes them too.
+        with patch.object(agent, "_cleanup", side_effect=SystemExit):
+            run_one_tick(agent, config)
+        opened.disconnect.assert_called_once_with()
+        opened.loop_stop.assert_called_once_with()
+
+        assert list(mqtt_metrics([broker])["brokers"]) == ["b-1"]
+        assert client.call_count == 2
+        mqtt_metrics(None)

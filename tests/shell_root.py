@@ -44,6 +44,9 @@ class Systemd:
         for each in (units, report):  # of the machine that runs the tests
             monkeypatch.setattr(each, "gives_a_number", lambda: True)
         self.fake, self.here = fake, pathlib.Path(fake.path("bin"))
+        self.sessions = units.sessions  # the real one, for its own test
+        monkeypatch.setattr(units, "sessions", self._have_a_place)
+        self.questions = set()
         (self.here / "runs").mkdir(parents=True)
         self.tool("systemctl", SYSTEMCTL)
         self.tool("systemd-detect-virt", "#!/bin/sh\necho none\nexit 1\n")
@@ -70,8 +73,16 @@ class Systemd:
     def agent(self, state, user, group=""):
         self.show("fivenines-agent.service", LoadState=state, User=user, Group=group)
 
-    def runs(self, name, ends_with):
-        (self.here / "runs" / f"fivenines-shell@{name}.service").write_text(ends_with)
+    def runs(self, name, ends_with, asks=False):
+        """A session, or the agent that `asks` how things are: it has no place."""
+        unit = f"fivenines-shell@{name}.service"
+        (self.here / "runs" / unit).write_text(ends_with)
+        if asks:
+            self.questions.add(unit)
+
+    def _have_a_place(self, machine):
+        there = {one.name for one in (self.here / "runs").iterdir()}
+        return there - self.questions
 
     def fails(self, word):
         (self.here / f"fails-{word}").touch()

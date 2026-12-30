@@ -1201,8 +1201,8 @@ fi
 # --with-sudoers, against this image's real visudo.
 #
 # Under sudo-rs (Ubuntu's default sudo since 25.10) the installer writes no
-# `Defaults:fivenines !requiretty` line (sudo-rs has no requiretty, and its
-# visudo refuses the line), and the wg rule goes without NOLOG_OUTPUT when its
+# `Defaults:fivenines !requiretty` nor `!pam_session` line (sudo-rs has neither
+# setting, and its visudo refuses the line), and the wg rule goes without NOLOG_OUTPUT when its
 # visudo refuses the tag (sudo-rs has no I/O log). Told apart here by sudo's
 # own first line, not by the installer's sudo_is_sudo_rs, which is under test.
 if sudo --version 2>/dev/null | head -n 1 | grep -q '^sudo-rs'; then
@@ -1223,6 +1223,7 @@ elif [ "$(head -n 1 "$SUDOERS_FILE" 2>/dev/null)" = "# Managed by the fivenines 
   && grep -qxE 'fivenines ALL=\(ALL\) NOPASSWD: (/usr)?/s?bin/smartctl' "$SUDOERS_FILE" \
   && grep -qxE "fivenines ALL=\\(root\\) ${WG_TAGS} (/usr)?/s?bin/wg show all dump" "$SUDOERS_FILE" \
   && [ "$(grep -cx 'Defaults:fivenines !requiretty' "$SUDOERS_FILE")" = "$REQUIRETTY_LINES" ] \
+  && [ "$(grep -cx 'Defaults:fivenines !pam_session' "$SUDOERS_FILE")" = "$REQUIRETTY_LINES" ] \
   && [ "$(stat -c '%U %a' "$SUDOERS_FILE" 2>/dev/null)" = "root 440" ] \
   && visudo -c > /dev/null 2>&1; then
   record_result "with-sudoers" "PASS" "rules written for ${SUDO_FLAVOR}, visudo -c clean"

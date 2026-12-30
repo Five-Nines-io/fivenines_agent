@@ -11,21 +11,35 @@ Each disk also carries ``DiskNumber``, the N of the ``PhysicalDriveN`` key its
 ``io`` row is reported under (psutil's ``disk_io_counters(perdisk=True)``), so
 the server can tell which ``io`` row an attached VHD/VHDX disk (``BusType``
 15, File Backed Virtual) is. The number is ``MSFT_Disk.Number``, read in the
-same PowerShell process as ``MSFT_PhysicalDisk`` so the 5s bound still covers
+same PowerShell process as ``MSFT_PhysicalDisk`` so its bound still covers
 both. ``MSFT_Disk.Location`` is never read: for a profile container it is a
 file path holding a user name.
 """
 
 import json
 import subprocess
+import time
 from typing import NamedTuple
 
 from fivenines_agent.debug import debug, log
 from fivenines_agent.env import is_windows
 from fivenines_agent.subprocess_utils import get_clean_env
 
-# Hard timeout matching the existing smartctl/mdadm subprocess pattern.
-WMI_TIMEOUT_SECONDS = 5
+# The disks' own read. A cold or busy Storage provider answers late (the first
+# read after a boot, a slow host: over 5s in 4 of 50 runs on GitHub's Windows
+# machines, #479), and a read cut short costs every disk.
+WMI_TIMEOUT_SECONDS = 15
+
+# The wait after a read cut at that bound, from its end: the first, then the one
+# after each further cut read in a row (qemu.py's numbers). The disks read null
+# meanwhile. A provider that never answers holds the collection loop 15s every
+# third minute; one that answers just in time, that long at every tick, and up
+# to RELIABILITY_TIMEOUT_SECONDS more.
+FIRST_WAIT_SECONDS = 60
+NEXT_WAIT_SECONDS = 120
+
+# The reliability walk's process, which runs once the disks were read.
+RELIABILITY_TIMEOUT_SECONDS = 5
 
 # One process, two classes. MSFT_PhysicalDisk failing is the collector failing
 # (Stop turns it into a non-zero exit). MSFT_Disk must never cost the rows:
@@ -37,7 +51,7 @@ WMI_TIMEOUT_SECONDS = 5
 # rows are sent; MSFT_Disk.Location is never requested. Both lists are built
 # with @() so a single row stays a list, but the parser accepts the collapsed
 # form too.
-MSFT_DISK_SKIP_AFTER_MS = 2500
+MSFT_DISK_SKIP_AFTER_MS = 9000
 
 # The reliability walk stops after this much of its own process (see
 # _reliability_query).
@@ -57,9 +71,32 @@ class Bounds(NamedTuple):
     msft_disk_skip_after_ms: int = MSFT_DISK_SKIP_AFTER_MS
     reliability_budget_ms: int = RELIABILITY_BUDGET_MS
     operation_seconds: int = OPERATION_TIMEOUT_SECONDS
+    reliability_seconds: int = RELIABILITY_TIMEOUT_SECONDS
 
 
 DEFAULT_BOUNDS = Bounds()
+
+# Whether the last read of the disks was cut, and when the next one may start.
+_was_cut = False
+_next_read = 0.0
+
+
+def _back_off(seconds):
+    """The wait after a read of the disks cut at `seconds`, said once a streak."""
+    global _was_cut, _next_read
+    wait = NEXT_WAIT_SECONDS if _was_cut else FIRST_WAIT_SECONDS
+    log(
+        f"disk_health_windows: the disks were not read within {seconds}s, "
+        f"next try in {wait}s",
+        "debug" if _was_cut else "error",
+    )
+    _was_cut = True
+    _next_read = time.monotonic() + wait
+
+
+def _reset_backoff():
+    global _was_cut, _next_read
+    _was_cut, _next_read = False, 0.0
 
 
 def _physical_disk_query(bounds):
@@ -97,7 +134,7 @@ _COUNTER_FIELDS = (
 # Each counter is emitted next to its disk's ObjectId, the join key. Image disks
 # (BusType 15) are skipped: a session host attaches dozens and they carry no
 # counters worth reading. The walk stops after RELIABILITY_BUDGET_MS and each
-# association call has a 1s operation timeout, so it ends inside the 5s bound
+# association call has a 1s operation timeout, so it ends inside its 5s bound
 # with what it has; one disk's failure skips that disk only. A non-administrator
 # (the MSI's service account) is refused the counters by the provider: the
 # association returns nothing and no row carries reliability.
@@ -124,7 +161,8 @@ def _run_powershell(query, timeout):
     """Run a PowerShell command with a hard timeout; return parsed JSON or None.
 
     Returns the parsed JSON as is ([] for an empty output). Returns None on
-    timeout, non-zero exit, PowerShell-not-found, or unparseable output.
+    non-zero exit, PowerShell-not-found, or unparseable output. Raises
+    subprocess.TimeoutExpired at the timeout.
     """
     try:
         result = subprocess.run(
@@ -133,12 +171,6 @@ def _run_powershell(query, timeout):
             timeout=timeout,
             env=get_clean_env(),
         )
-    except subprocess.TimeoutExpired:
-        log(
-            f"disk_health_windows: PowerShell timed out after {timeout}s",
-            "debug",
-        )
-        return None
     except (FileNotFoundError, OSError) as e:
         log(f"disk_health_windows: PowerShell not found: {e}", "debug")
         return None
@@ -240,16 +272,22 @@ def _counters_by_object_id(pairs):
 def disk_health_windows(bounds=DEFAULT_BOUNDS):
     """Collect Windows disk health + reliability counters.
 
-    Returns None on non-Windows hosts and on a hard WMI failure. On success,
+    Returns None on non-Windows hosts, on a hard WMI failure, and between two
+    reads of a provider too slow to answer (see FIRST_WAIT_SECONDS). On success,
     returns a list of dicts (one per physical disk) with MSFT_PhysicalDisk
     fields plus ``DiskNumber`` (int, or None when it cannot be confirmed),
     augmented by a ``reliability`` sub-dict, the disk's
     MSFT_StorageReliabilityCounter row, when one was read for its ObjectId.
     """
-    if not is_windows():
+    if not is_windows() or time.monotonic() < _next_read:
         return None
 
-    result = _run_powershell(_physical_disk_query(bounds), bounds.process_seconds)
+    try:
+        result = _run_powershell(_physical_disk_query(bounds), bounds.process_seconds)
+    except subprocess.TimeoutExpired:
+        _back_off(bounds.process_seconds)
+        return None
+    _reset_backoff()
     if not isinstance(result, dict):
         if result is not None:
             log("disk_health_windows: unexpected JSON shape", "debug")
@@ -263,9 +301,12 @@ def disk_health_windows(bounds=DEFAULT_BOUNDS):
         _last_confirmed.clear()
         _last_confirmed.update(_confirmed_numbers(disk_rows))
 
-    counter_by_object_id = _counters_by_object_id(
-        _rows(_run_powershell(_reliability_query(bounds), bounds.process_seconds)) or []
-    )
+    try:
+        pairs = _run_powershell(_reliability_query(bounds), bounds.reliability_seconds)
+    except subprocess.TimeoutExpired:
+        log("disk_health_windows: the reliability counters were cut short", "debug")
+        pairs = None
+    counter_by_object_id = _counters_by_object_id(_rows(pairs) or [])
 
     for disk in disks:
         if not isinstance(disk, dict):
