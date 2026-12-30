@@ -44,10 +44,12 @@ The SPK is written to `./dist/synology/fivenines-agent-<version>-<arch>.spk`.
 1. Open Synology Package Center
 2. Click **Manual Install**
 3. Upload the `.spk` file
-4. Follow the wizard -- enter your fivenines.io API token when prompted
+4. Follow the wizard -- enter your API token and, only for a Fivenines server
+   of your own, its address
 5. The agent starts automatically after installation
 
-The token is stored at `/var/packages/fivenines-agent/etc/TOKEN`.
+The token is stored at `/var/packages/fivenines-agent/etc/TOKEN`, and the
+address as `API_URL` in `/var/packages/fivenines-agent/etc/.env`.
 
 ## File Structure
 
@@ -57,12 +59,13 @@ synology/
   build_spk.sh             Assembles the SPK from a built binary
   scripts/
     start-stop-status      DSM service lifecycle script
-    postinst               Writes wizard token to config file
+    preinst                Refuses a server address the agent cannot use
+    postinst               Writes the wizard's address and token to the config files
   conf/
     privilege              DSM 7 privilege declaration (runs as package user)
     logrotate.conf         Log rotation config (installed to /etc/logrotate.d/)
   WIZARD_UIFILES/
-    install_uifile         Token input UI shown during Package Center install
+    install_uifile         The two questions of the Package Center install: token, server address
 ```
 
 ## Notes

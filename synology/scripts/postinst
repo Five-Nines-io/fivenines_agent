@@ -3,6 +3,36 @@ CONFIG_DIR="/var/packages/fivenines-agent/etc"
 mkdir -p "${CONFIG_DIR}"
 # Handle DSM 7 (SYNOPKG_WZF_ prefix) and fallback to DSM 6
 TOKEN="${SYNOPKG_WZF_wizard_token:-$wizard_token}"
+SERVER="${SYNOPKG_WZF_wizard_server:-$wizard_server}"
+SERVER=$(printf '%s' "${SERVER}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+
+#{{server_url}}
+
+# The agent's .env with API_URL first, then every other line of the .env that
+# an earlier installation left. A copy put in place whole: 0600 from the start
+# (mktemp), and never half a file.
+write_server() {
+    url=$(server_url "${SERVER}") || return 1
+    new=$(mktemp "${CONFIG_DIR}/.env.XXXXXX") || return 1
+    if printf 'API_URL=%s\n' "${url}" > "${new}" \
+        && { [ ! -f "${CONFIG_DIR}/.env" ] || LC_ALL=C awk '
+            NR == 1 { sub(/^\357\273\277/, "") }
+            /^[ \t]*(export[ \t]+)?["\047]?API_URL["\047]?([ \t\r=:]|$)/ { next }
+            { print }' "${CONFIG_DIR}/.env" >> "${new}"; } \
+        && mv -f "${new}" "${CONFIG_DIR}/.env"; then
+        return 0
+    fi
+    rm -f "${new}"
+    return 1
+}
+
+# Before the token: without one the agent does not start, so the token of one
+# server is never sent to another.
+if [ -n "${SERVER}" ] && ! write_server; then
+    echo "The address of the server could not be written in ${CONFIG_DIR}/.env. Uninstall the package, then install it again." \
+        >> "${SYNOPKG_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+fi
 [ -n "${TOKEN}" ] && (umask 077; echo "${TOKEN}" > "${CONFIG_DIR}/TOKEN")
 chmod 600 "${CONFIG_DIR}/TOKEN" 2>/dev/null || true
 chown -R sc-fivenines-agent:fivenines-agent "${CONFIG_DIR}" 2>/dev/null || true
