@@ -30,6 +30,10 @@ MICROSOFT_KEY = "microsoft"
 UNPARSED_WSUS_KEY = "wsus"
 
 
+# 100 ns intervals between 1601-01-01 and 1970-01-01 (a FILETIME's epoch).
+FILETIME_EPOCH = 116444736000000000
+
+
 def _guid(value):
     match = _GUID.match(value.strip()) if isinstance(value, str) else None
     return match.group(1).lower() if match else None

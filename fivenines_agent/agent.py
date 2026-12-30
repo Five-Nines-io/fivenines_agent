@@ -262,6 +262,9 @@ _DRY_RUN_CONFIG = {
     # (WIN.3) and the helper's sections: its snapshot when one is there,
     # `helper.status` absent otherwise (the dry run never runs the helper).
     "windows_update_pending": True,
+    # And the last updates Windows installed or failed to (no cursor read or
+    # written).
+    "windows_update_events": True,
 }
 
 

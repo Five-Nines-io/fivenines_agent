@@ -2788,6 +2788,153 @@ jobs:
           [System.IO.File]::WriteAllText((Join-Path $config "TOKEN"), $originalToken)
           Start-Service -Name $service
 
+      # Value: protects=the installed agent, as its own account, reads what Windows installed from the System log by the names the provider gives the fields, starts again from its cursor after a restart, and answers on a full log within its bound; fails_when=the account cannot open the log, a field is declared under another name, a query is refused, an entry already stored is sent again, or the read outlives its bound; why_new=the tests answer the reader's queries themselves, never Windows' event log; seam=ci/windows_mock_api.py; no_claim=an update Windows itself failed to install (the entry 20 is written here, through the provider's own template)
+      - name: The installed agent reads the history of the updates, timed on a full log
+        shell: pwsh
+        timeout-minutes: 35
+        run: |
+          $ErrorActionPreference = "Stop"
+          $service = "fivenines-agent"
+          $provider = "Microsoft-Windows-WindowsUpdateClient"
+          $source = "fivenines-agent-ci"
+          $config = Join-Path $env:ProgramData "fivenines_agent"
+          $cursor = Join-Path $config "windows_update_events_cursor"
+          $state = Join-Path $env:RUNNER_TEMP "mock-api-history"
+          New-Item -ItemType Directory -Path $state -Force | Out-Null
+          $updateId = "6d1f0c5e-2b7a-4b1c-9a53-0e4e6f3b7a11"
+          $serviceId = "9482f4b4-e343-43b6-b170-9a65bc822c77"
+
+          # The entries as the provider declares them: the fields the agent
+          # reads by name must be there under these names.
+          $declared = @{}
+          foreach ($entry in (Get-WinEvent -ListProvider $provider).Events) {
+            if ($entry.Id -notin 19, 20 -or $entry.LogLink.LogName -ne "System") { continue }
+            $fields = @(([xml]$entry.Template).template.data | ForEach-Object { $_.name })
+            Write-Host "entry $($entry.Id), version $($entry.Version): $($fields -join ', ')"
+            $declared[[int]$entry.Id] = @{ Version = $entry.Version; Fields = $fields }
+          }
+          foreach ($expected in @("19 updateTitle", "19 updateGuid", "19 updateRevisionNumber", "20 updateTitle", "20 updateGuid", "20 updateRevisionNumber", "20 errorCode")) {
+            $id, $field = $expected.Split(" ")
+            if (-not $declared[[int]$id] -or $declared[[int]$id].Fields -notcontains $field) { throw "entry $id does not declare $field" }
+          }
+          # One entry of the provider, its fields in the order it declares.
+          function Write-UpdateEntry([int]$Id, [string]$Title) {
+            $payload = @(foreach ($field in $declared[$Id].Fields) {
+              switch ($field) {
+                "updateTitle" { $Title }
+                "updateGuid" { [guid]$updateId }
+                "updateRevisionNumber" { [uint32]201 }
+                "serviceGuid" { [guid]$serviceId }
+                "errorCode" { [Convert]::ToUInt32("800F0922", 16) }
+                default { throw "entry $Id declares a field this step does not know: $field" }
+              }
+            })
+            New-WinEvent -ProviderName $provider -Id $Id -Version $declared[$Id].Version -Payload $payload
+          }
+          function Write-LogSize($Label) {
+            $log = Get-WinEvent -ListLog System
+            Write-Host "[$Label] System log: $($log.RecordCount) entries, $($log.FileSize) bytes of $($log.MaximumSizeInBytes), oldest record $($log.OldestRecordNumber)"
+            return $log
+          }
+          # The service started again: the first history it sends holds the
+          # pair of entries named $Title (nothing else under -Only), and the
+          # lines the agent wrote since that start say what the read took. A
+          # read that did not find its cursor's record is labelled so.
+          function Invoke-HistoryRead($Label, $Title, [switch]$Only) {
+            Stop-Service -Name $service
+            $logs = Join-Path $config "logs"
+            $before = @{}
+            Get-ChildItem -LiteralPath $logs -File | ForEach-Object { $before[$_.Name] = $_.Length }
+            $since = [double]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
+            Start-Service -Name $service
+            $deadline = (Get-Date).AddMinutes(6)
+            $requests = Join-Path $state "requests.jsonl"
+            $read = $null
+            do {
+              Start-Sleep -Seconds 5
+              if (Test-Path -LiteralPath $requests) {
+                $read = Get-Content -LiteralPath $requests | ForEach-Object { $_ | ConvertFrom-Json } |
+                  Where-Object { $_.t -ge $since -and $_.asked_history } | Select-Object -First 1
+              }
+            } until ($read -or (Get-Date) -gt $deadline)
+            # The answer reaches the agent, which then moves its cursor.
+            Start-Sleep -Seconds 5
+            # Stopped, so its log holds every line.
+            Stop-Service -Name $service
+            if (-not $read) { throw "[$Label] the agent sent no history" }
+            $lines = @(foreach ($file in Get-ChildItem -LiteralPath $logs -File) {
+              $from = if ($before.ContainsKey($file.Name)) { $before[$file.Name] } else { 0 }
+              if ($file.Length -lt $from) { throw "[$Label] $($file.Name) was rotated: its new lines cannot be told apart" }
+              $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+              [System.Text.Encoding]::UTF8.GetString($bytes, $from, $bytes.Length - $from) -split "\r?\n" |
+                Where-Object { $_ -match "windows_update: (history|the log no longer holds)" }
+            })
+            if ($lines -match "the log no longer holds") { $Label = $Label -replace "from the cursor", "whole log again" }
+            $lines | ForEach-Object { Write-Host "[$Label] the agent's log: $_" }
+            if ($null -eq $read.history) { throw "[$Label] the agent could not read the log" }
+            $took = @($lines | ForEach-Object { if ($_ -match "history: \d+ entries in (\d+) ms") { [int]$Matches[1] } })
+            if (-not $took.Count) { throw "[$Label] the agent's log does not say what the read took" }
+            Write-Host "[$Label] read in $($took -join ', ') ms"
+            if (($took | Measure-Object -Maximum).Maximum -gt 120000) { throw "[$Label] the read outlived its bound" }
+            Write-Host "[$Label] $(@($read.history).Count) entries sent, more waiting: $($read.history_cut)"
+            $found = @($read.history | Where-Object { $_.title -eq $Title })
+            $found | ForEach-Object { Write-Host "[$Label] $($_ | ConvertTo-Json -Compress)" }
+            $results = @($found | ForEach-Object { "$($_.result)/$($_.hresult)/$($_.update_id)/$($_.revision)/$($_.kb -join '+')" }) -join " "
+            if ($results -ne "succeeded//$updateId/201/KB5000001 failed/0x800F0922/$updateId/201/KB5000001") { throw "[$Label] unexpected entries: $results" }
+            if ($Only -and @($read.history).Count -ne 2) {
+              @($read.history) | ForEach-Object { Write-Host "[$Label] sent: $($_ | ConvertTo-Json -Compress)" }
+              throw "[$Label] the agent sent more than the entries logged since its cursor"
+            }
+            if (-not (Test-Path -LiteralPath $cursor)) { throw "[$Label] the agent kept no cursor" }
+            $kept = [long](Get-Content -LiteralPath $cursor -Raw | ConvertFrom-Json).record_id
+            $highest = [long]($read.history | Measure-Object -Property record_id -Maximum).Maximum
+            Write-Host "[$Label] cursor on record $kept, highest record sent $highest"
+            if ($kept -ne $highest) { throw "[$Label] the cursor did not move to the last entry sent" }
+          }
+
+          $token = [System.IO.File]::ReadAllText((Join-Path $config "TOKEN"))
+          Set-Content -LiteralPath (Join-Path $state "control.json") -Value '{"config": {"windows_update_events": true}}' -Encoding ASCII
+          $port = 18767
+          # The token the agent already has: nothing to swap.
+          $mock = Start-Process -FilePath python -ArgumentList @("ci/windows_mock_api.py", $port, "`"$state`"", $token.Trim()) -PassThru -NoNewWindow
+          try {
+            Set-Content -LiteralPath (Join-Path $config ".env") -Value @("API_URL=localhost:$port", "LOG_LEVEL=debug") -Encoding ASCII
+            $first = "CI R&D <first> update (KB5000001)"
+            Write-UpdateEntry 19 $first
+            Write-UpdateEntry 20 $first
+            $null = Write-LogSize "as the runner has it"
+            Invoke-HistoryRead "as the runner has it" $first
+            # What was logged while the service was stopped, and that alone.
+            $second = "CI R&D <second> update (KB5000001)"
+            Write-UpdateEntry 19 $second
+            Write-UpdateEntry 20 $second
+            Invoke-HistoryRead "restarted, from the cursor" $second -Only
+
+            # Ordinary entries until the log drops its oldest: it is full.
+            if (-not [System.Diagnostics.EventLog]::SourceExists($source)) { [System.Diagnostics.EventLog]::CreateEventSource($source, "System") }
+            $oldest = (Get-WinEvent -ListLog System).OldestRecordNumber
+            $message = "An ordinary entry. " * 15
+            $deadline = (Get-Date).AddMinutes(6)
+            do {
+              foreach ($n in 1..2000) { [System.Diagnostics.EventLog]::WriteEntry($source, $message, [System.Diagnostics.EventLogEntryType]::Information, 1000) }
+            } until ((Get-WinEvent -ListLog System).OldestRecordNumber -gt $oldest -or (Get-Date) -gt $deadline)
+            $last = "CI R&D <last> update (KB5000001)"
+            Write-UpdateEntry 19 $last
+            Write-UpdateEntry 20 $last
+            $log = Write-LogSize "full"
+            if ($log.OldestRecordNumber -le $oldest) { throw "the log did not fill in time" }
+            Invoke-HistoryRead "full, from the cursor" $last
+            # And the first read, which has no cursor (the service is stopped).
+            Remove-Item -LiteralPath $cursor -Force
+            Invoke-HistoryRead "full, a first read" $last
+          } finally {
+            Stop-Service -Name $service -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $config ".env"), $cursor -Force -ErrorAction SilentlyContinue
+            Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue
+            if ([System.Diagnostics.EventLog]::SourceExists($source)) { [System.Diagnostics.EventLog]::DeleteEventSource($source) }
+            Start-Service -Name $service
+          }
+
       # fivenines_update.ps1 -ServiceAccountPassword on the version already
       # installed: the MSI alone would run in maintenance mode, never reach
       # the account and report success. The bootstrap checks the account

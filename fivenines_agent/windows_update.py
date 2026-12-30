@@ -37,6 +37,7 @@ The contract is tests/fixtures/windows_update_contract_payload.json.
 
 import importlib
 import json
+import os
 import re
 import sys
 import time
@@ -47,18 +48,26 @@ from fivenines_agent import windows_update_common as common
 from fivenines_agent.apt_state import UNAVAILABLE_INTERVAL, AptStateWorker
 from fivenines_agent.bounded import WorkerTimeout, call_bounded
 from fivenines_agent.debug import log
+from fivenines_agent.env import config_dir
 from fivenines_agent.scrub import log_safe, scrub_str
 from fivenines_agent.windows_update_common import (
     _DEFAULT_PORTS,
     _GUID,
     _HOST,
     _IPV6,
+    FILETIME_EPOCH,
     POLICY,
     POLICY_AU,
     _guid,
     _hresult,
     _int,
     wu_server,
+)
+from fivenines_agent.windows_update_events import (
+    CURSOR_FILE,
+    SYSTEM_LOG,
+    UpdateHistory,
+    acknowledged,
 )
 
 
@@ -71,6 +80,8 @@ MANAGER = "windows_update"
 PENDING_KEY = "windows_update_pending"
 # The pending section's hash, compared as apt's `upgrade` is.
 PENDING_HASH_KEY = "apt_upgrade_hash"
+# The server reads what Windows installed (windows_update_events).
+EVENTS_KEY = "windows_update_events"
 
 # What the reader imports (py2exe_windows.ps1's --check-imports names them).
 PYWIN32_MODULES = (
@@ -90,6 +101,8 @@ PASS_TIMEOUT = 60
 QFE_TIMEOUT = 30
 # The capability probe: one registry open and one COM read.
 PROBE_TIMEOUT = 10
+# Before an entry of the log that did not render is asked for again.
+RENDER_RETRY = 0.5
 
 MAX_INSTALLED_KBS = 512
 # Service ids in the Operational log: Windows Update, Microsoft Update, a WSUS,
@@ -171,8 +184,6 @@ AUTOMATIC_WITHIN = 10
 
 # Windows' "never" for AutoUpdate.Results dates (W6).
 NEVER_YEAR = 1601
-# 100 ns intervals between 1601-01-01 and 1970-01-01 (a FILETIME's epoch).
-FILETIME_EPOCH = 116444736000000000
 
 _QFE_US_DATE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
 _QFE_FILETIME = re.compile(r"^[0-9A-Fa-f]{16}$")
@@ -195,6 +206,13 @@ def pending_requested(config):
     TOP-LEVEL `windows_update_pending` key, meaningful only beside
     `windows_update`; never nested, never splatted)."""
     return windows_update_requested(config) and bool(config.get(PENDING_KEY))
+
+
+def events_requested(config):
+    """True when the server also asked for what Windows installed (the
+    TOP-LEVEL `windows_update_events` key, meaningful only beside
+    `windows_update`; never nested, never splatted)."""
+    return windows_update_requested(config) and bool(config.get(EVENTS_KEY))
 
 
 def available():
@@ -977,6 +995,26 @@ class WindowsBackend:
                     records.append(record)
         return {"records": records, "truncated": scanned > limit or unparsed}
 
+    def system_log(self, query, newest_first=False):
+        """The System log's events `query` selects, oldest first unless
+        `newest_first`, each (event_record's answer, its XML), read as they
+        are asked for; (None, None) for one that _render gives up on, so that one
+        damaged event never hides the others."""
+        import win32evtlog
+
+        order = (
+            win32evtlog.EvtQueryReverseDirection
+            if newest_first
+            else win32evtlog.EvtQueryForwardDirection
+        )
+        found = win32evtlog.EvtQuery(
+            SYSTEM_LOG, win32evtlog.EvtQueryChannelPath | order, query
+        )
+        while batch := win32evtlog.EvtNext(found, 100):
+            for event in batch:
+                xml = _render(event)
+                yield event_record(xml), xml
+
     def qfe(self):
         import pythoncom
         import win32com.client
@@ -1045,6 +1083,21 @@ _XML_TIME = re.compile(r"<TimeCreated SystemTime=['\"]([^'\"]{1,40})['\"]")
 _XML_DATA = re.compile(r"<Data Name=['\"]([A-Za-z]{1,32})['\"]>([^<]{0,128})</Data>")
 
 
+def _render(event):
+    """An event's XML, asked a second time RENDER_RETRY later when the first
+    fails (a passing refusal must not lose an update); None when both do."""
+    import win32evtlog
+
+    try:
+        return win32evtlog.EvtRender(event, win32evtlog.EvtRenderEventXml)
+    except Exception:
+        time.sleep(RENDER_RETRY)
+    try:
+        return win32evtlog.EvtRender(event, win32evtlog.EvtRenderEventXml)
+    except Exception:
+        return None
+
+
 def event_record(xml):
     """An event's XML (EvtRender) as {record_id, event_id, time, data}: the
     XML Windows renders has a fixed shape, read with patterns (no parser over
@@ -1079,10 +1132,26 @@ def _pass(backend, pending):
         pythoncom.CoUninitialize()
 
 
-def read(backend=None, pending=False):
+def with_history(payload, events, truncated):
+    """The payload with what Windows installed (null when unread) and whether
+    more waits, both under its hash. The list has its own bound
+    (MAX_EVENTS_BYTES), apart from the body budget."""
+    section = {"history_events": events, "truncated": truncated}
+    return {
+        **payload,
+        "hash": apt_state.section_hash({"payload": payload["hash"], **section}),
+        "history_events": events,
+        "truncated": {**payload["truncated"], "history_events": truncated},
+    }
+
+
+def read(backend=None, pending=False, history=None):
     """One bounded pass: the full payload, or {status: error, reason:
     timeout} when it outlived PASS_TIMEOUT or an earlier abandoned one still
-    runs. `pending`: G3, the helper's sections too."""
+    runs. `pending`: G3, the helper's sections too. `history` (an
+    UpdateHistory): what Windows installed too, read once the pass has
+    answered and under its own bound, so nothing the log does can cost the
+    rest of the payload."""
     global _stalled_pass
     if _stalled_pass is not None and _stalled_pass.is_alive():
         log("windows_update: an earlier read still runs; not starting another", "error")
@@ -1090,21 +1159,32 @@ def read(backend=None, pending=False):
     _stalled_pass = None
     backend = backend if backend is not None else WindowsBackend()
     try:
-        return call_bounded(
+        payload = call_bounded(
             lambda: _pass(backend, pending), PASS_TIMEOUT, name="windows-update"
         )
     except WorkerTimeout as stalled:
         _stalled_pass = stalled.worker
         log(f"windows_update: the read did not finish within {PASS_TIMEOUT}s", "error")
         return _error("timeout")
+    if history is None:
+        return payload
+    return with_history(payload, *history.read(backend))
+
+
+def _asked_history(asked, history):
+    """read()'s `history` argument, only when the server asked for it."""
+    return {"history": history} if asked else {}
 
 
 def dry_run_payload(config=None):
     """--dry-run: one read, printed with the tick's data (the helper's
-    sections when the config carries G3)."""
+    sections when the config carries G3; the last entries of what Windows
+    installed when it carries `windows_update_events`, no cursor read or
+    written)."""
     if not available():
         return _unavailable()
-    return read(pending=pending_requested(config))
+    history = _asked_history(events_requested(config), UpdateHistory(newest=True))
+    return read(pending=pending_requested(config), **history)
 
 
 def probe_access(com=True):
@@ -1156,18 +1236,27 @@ class WindowsUpdateWorker(AptStateWorker):
         super().__init__(send_fn)
         self.name = "windows-update"
         self._pending = False
+        self._events = False
+        self._history = UpdateHistory(os.path.join(config_dir(), CURSOR_FILE))
 
     def update(self, config, journal_readable):
         enabled = windows_update_requested(config)
         pending = pending_requested(config)
+        events = events_requested(config)
         with self._lock:
             self._config = config
-            # A read now when the key appears, and when G3 appears beside
-            # it or goes (the helper's sections need not wait an hour, and
-            # a read made under a G3 since removed is posted by none).
-            newly = (enabled and not self._enabled) or pending != self._pending
+            # A read now when the key appears, and when G3 or the history's
+            # key appears beside it or goes (their sections need not wait an
+            # hour, and a read made under a key since removed is posted by
+            # none).
+            newly = (
+                (enabled and not self._enabled)
+                or pending != self._pending
+                or events != self._events
+            )
             self._enabled = enabled
             self._pending = pending
+            self._events = events
             if newly:
                 self._next_run = 0.0
                 self._wakes += 1
@@ -1191,20 +1280,34 @@ class WindowsUpdateWorker(AptStateWorker):
                 return None
             return _unavailable()
         self._unavailable_sent_at = None
-        asked = pending_requested(config)
-        payload = read(pending=asked)
+        asked = (pending_requested(config), events_requested(config))
+        payload = read(pending=asked[0], **_asked_history(asked[1], self._history))
         if self._switched_off():
             # Stopped, or switched off during the read: post nothing.
             return None
         with self._lock:
-            pending = self._pending
-        if pending != asked:
-            # G3 changed during the read: the wake it made reads again
-            # under the current config.
+            now_asked = (self._pending, self._events)
+        if now_asked != asked:
+            # G3 or the history's key changed during the read: the wake it
+            # made reads again under the current config.
             return None
         if payload["status"] != "ok":
             return payload
         return unchanged_message(payload, config)
+
+    def cycle(self, config, journal_readable):
+        self._history.more = False
+        return super().cycle(config, journal_readable)
+
+    def _draining(self):
+        return super()._draining() or self._history.more
+
+    def _acknowledge(self, message, response):
+        """Only a message that carried the history, answered
+        `history_events: "stored"`, moves its cursor."""
+        super()._acknowledge(message, response)
+        if "history_events" in message and acknowledged(response):
+            self._history.commit()
 
 
 def unchanged_message(payload, config):
@@ -1214,13 +1317,21 @@ def unchanged_message(payload, config):
     {hash, unchanged: true} when the server stores that one
     (`apt_upgrade_hash`). The payload hash covers pending by its hash only,
     so a pending section the server stores under another hash is sent
-    whole, never skipped by the payload-wide unchanged."""
+    whole, never skipped by the payload-wide unchanged. Nor is a history
+    with entries (the payload stored under that hash may have brought them to
+    a server that did not keep them), nor one that was cut (its cursor moves
+    on the server's answer, with or without entries)."""
     pending = payload.get("pending")
     stored = config.get(PENDING_HASH_KEY)
     pending_stored = not (
         isinstance(pending, dict) and stored and pending["hash"] != stored
     )
-    if payload["hash"] == config.get("apt_state_hash") and pending_stored:
+    if (
+        payload["hash"] == config.get("apt_state_hash")
+        and pending_stored
+        and not payload.get("history_events")
+        and not payload["truncated"].get("history_events")
+    ):
         return {"hash": payload["hash"], "unchanged": True, "manager": MANAGER}
     if isinstance(pending, dict) and stored and pending["hash"] == stored:
         return {**payload, "pending": {"hash": pending["hash"], "unchanged": True}}
