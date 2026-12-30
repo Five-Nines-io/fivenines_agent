@@ -34,6 +34,7 @@ _FIXTURE_PATH = os.path.join(
 @pytest.fixture(autouse=True)
 def _no_disk_read_before():
     dhw._last_confirmed.clear()
+    dhw._reset_backoff()
 
 
 def _completed(stdout="", stderr="", returncode=0):
@@ -111,12 +112,85 @@ def test_run_powershell_empty_output_returns_empty_list():
         assert _run_powershell("dummy", WMI_TIMEOUT_SECONDS) == []
 
 
-def test_run_powershell_timeout_returns_none():
-    def raise_timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(cmd="powershell", timeout=WMI_TIMEOUT_SECONDS)
+class _Clock:
+    """time.monotonic() for the collector: `now`, moved by the test."""
 
-    with patch.object(dhw.subprocess, "run", side_effect=raise_timeout):
-        assert _run_powershell("dummy", WMI_TIMEOUT_SECONDS) is None
+    now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+@pytest.fixture
+def slow_provider():
+    """A provider that answers no read of the disks, each one cut at its
+    bound: (clock, run)."""
+    clock = _Clock()
+
+    def cut(*args, timeout, **kwargs):
+        clock.now += timeout
+        raise subprocess.TimeoutExpired(cmd="powershell", timeout=timeout)
+
+    with patch.object(dhw, "is_windows", return_value=True), patch.object(
+        dhw, "time", clock
+    ), patch.object(dhw.subprocess, "run", side_effect=cut) as run:
+        yield clock, run
+
+
+# Value: protects=a provider that never answers holds the collection loop 15s every third minute, not at every tick, and is asked again;
+#   fails_when=a read cut at its bound is tried again at the next tick, or never again; why_new=the bound went from 5s to 15s (#479)
+def test_a_read_cut_at_its_bound_waits_before_the_next_one(slow_provider):
+    clock, run = slow_provider
+    started = []
+    for minute in range(12):
+        clock.now, before = 1000.0 + 60 * minute, run.call_count
+        assert disk_health_windows() is None
+        if run.call_count > before:
+            started.append(minute)
+    assert started == [0, 2, 5, 8, 11]
+
+
+def test_a_read_in_time_ends_the_wait(slow_provider):
+    clock, run = slow_provider
+    disk_health_windows()
+    clock.now += dhw.FIRST_WAIT_SECONDS
+    cut, run.side_effect = run.side_effect, None
+    run.return_value = _completed(stdout='{"PhysicalDisk": [], "Disk": []}')
+    assert [disk_health_windows(), disk_health_windows()] == [[], []]
+
+    # The next slow read is the first of a new streak: the short wait.
+    run.side_effect = cut
+    disk_health_windows()
+    clock.now += dhw.FIRST_WAIT_SECONDS
+    run.side_effect = None
+    assert disk_health_windows() == []
+
+
+def test_a_slow_provider_is_said_once(slow_provider):
+    clock, _ = slow_provider
+    with patch.object(dhw, "log") as log:
+        for _ in range(3):
+            disk_health_windows()
+            clock.now += dhw.NEXT_WAIT_SECONDS
+    said = [c.args for c in log.call_args_list if "not read within" in c.args[0]]
+    assert [level for _, level in said] == ["error", "debug", "debug"]
+    assert "not read within 15s, next try in 60s" in said[0][0]
+    assert "next try in 120s" in said[1][0]
+
+
+def test_reliability_counters_cut_short_cost_no_disk():
+    def fake_run(query, timeout):
+        if "MSFT_StorageReliabilityCounter" in query:
+            raise subprocess.TimeoutExpired(cmd="powershell", timeout=timeout)
+        return {"PhysicalDisk": [_pd("0", "u0")], "Disk": None}
+
+    with patch.object(dhw, "is_windows", return_value=True), patch.object(
+        dhw, "_run_powershell", side_effect=fake_run
+    ):
+        rows = disk_health_windows()
+        assert [row["SerialNumber"] for row in rows] == ["SN0"]
+        assert "reliability" not in rows[0]
+        assert disk_health_windows() is not None
 
 
 def test_run_powershell_missing_powershell_returns_none():
@@ -169,7 +243,7 @@ def test_query_never_reads_location():
 
 
 def test_query_reads_both_classes_in_one_process():
-    """One process for MSFT_PhysicalDisk and MSFT_Disk: the 5s bound covers
+    """One process for MSFT_PhysicalDisk and MSFT_Disk: its bound covers
     both, the tick's worst case stays two processes (this one, reliability)."""
     q = dhw._physical_disk_query(DEFAULT_BOUNDS)
     assert "-ClassName MSFT_PhysicalDisk" in q and "-ClassName MSFT_Disk " in q
@@ -180,7 +254,7 @@ def test_query_reads_both_classes_in_one_process():
 def test_query_never_lets_msft_disk_cost_the_rows():
     """MSFT_Disk is skipped once MSFT_PhysicalDisk has used the budget, asked
     for its two properties only, under a 1s operation timeout: a slow read
-    leaves Disk null rather than pushing the process past the 5s bound."""
+    leaves Disk null rather than pushing the process past its bound."""
     q = dhw._physical_disk_query(DEFAULT_BOUNDS)
     assert dhw.MSFT_DISK_SKIP_AFTER_MS < WMI_TIMEOUT_SECONDS * 1000
     assert f"if ($sw.ElapsedMilliseconds -lt {dhw.MSFT_DISK_SKIP_AFTER_MS})" in q
@@ -190,10 +264,11 @@ def test_query_never_lets_msft_disk_cost_the_rows():
 
 def test_default_bounds_are_the_agents():
     assert DEFAULT_BOUNDS == Bounds(
-        process_seconds=5,
-        msft_disk_skip_after_ms=2500,
-        reliability_budget_ms=2500,
+        process_seconds=15,
+        msft_disk_skip_after_ms=9000,
+        reliability_budget_ms=2500,  # pregate-literal: MSFT_DISK_SKIP_AFTER_MS=2500 another bound, unchanged
         operation_seconds=1,
+        reliability_seconds=5,
     )
 
 
@@ -211,9 +286,9 @@ def _run_calls(collect):
 def test_given_bounds_reach_both_processes():
     """Every bound is a parameter, so the Windows CI check can lift them all."""
     physical, reliability = _run_calls(
-        lambda: disk_health_windows(Bounds(71, 72, 73, 74))
+        lambda: disk_health_windows(Bounds(71, 72, 73, 74, 75))
     )
-    assert physical[1] == reliability[1] == 71
+    assert (physical[1], reliability[1]) == (71, 75)
     assert "if ($sw.ElapsedMilliseconds -lt 72)" in physical[0]
     assert "if ($sw.ElapsedMilliseconds -ge 73) { break }" in reliability[0]
     for query in (physical[0], reliability[0]):
@@ -228,7 +303,7 @@ def test_the_server_config_never_reaches_the_bounds(config):
     calls = _run_calls(lambda: collect_metrics({"disk_health": config}, {}, {}))
     assert calls == [
         (dhw._physical_disk_query(DEFAULT_BOUNDS), WMI_TIMEOUT_SECONDS),
-        (dhw._reliability_query(DEFAULT_BOUNDS), WMI_TIMEOUT_SECONDS),
+        (dhw._reliability_query(DEFAULT_BOUNDS), dhw.RELIABILITY_TIMEOUT_SECONDS),
     ]
 
 
@@ -448,7 +523,7 @@ def test_reliability_query_walks_the_association_per_disk():
     assert "Get-CimAssociatedInstance -InputObject $pd" in q
     assert "-ResultClassName MSFT_StorageReliabilityCounter -OperationTimeoutSec 1" in q
     assert "if ($pd.BusType -eq 15) { continue }" in q
-    assert dhw.RELIABILITY_BUDGET_MS < WMI_TIMEOUT_SECONDS * 1000
+    assert dhw.RELIABILITY_BUDGET_MS < dhw.RELIABILITY_TIMEOUT_SECONDS * 1000
     assert (
         f"if ($sw.ElapsedMilliseconds -ge {dhw.RELIABILITY_BUDGET_MS}) {{ break }}" in q
     )
