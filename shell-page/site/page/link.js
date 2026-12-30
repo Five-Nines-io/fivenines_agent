@@ -9,6 +9,7 @@ export const isPoint = (value) => fromBase64url(value)?.length === 65 && fromBas
 export const isCredential = (value) => typeof value === 'string' && value.length <= 1364 && fromBase64url(value) !== null
 export const isUuid = (value) => typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
 // The instance the person comes from, if the app says one: the way back is all it gives.
+// `fresh`: they come from "Add instance", so the command is for a machine that has no agent yet.
 const instanceOf = (machine) => isUuid(machine) ? machine : null
 const isState = (value) => typeof value === 'string' && /^[A-Za-z0-9_.=-]{1,1024}$/.test(value)
 
@@ -17,12 +18,12 @@ const plain = (value, most) => typeof value === 'string' ? [...value.replace(/[\
 
 // What each link must carry, and what is made of the rest.
 const LINKS = {
-  new: ({ state, email, organization, label, machine }) => isState(state) &&
-    { state, email: plain(email, 254), organization: plain(organization, 100), label: isLabel(label) ? label : '', machine: instanceOf(machine) },
+  new: ({ state, email, organization, label, machine, fresh }) => isState(state) &&
+    { state, email: plain(email, 254), organization: plain(organization, 100), label: isLabel(label) ? label : '', machine: instanceOf(machine), fresh: fresh === true },
   saved: ({ credential }) => isCredential(credential) && { credential },
   refused: ({ credential, code, state }) =>
     ({ code: String(code), credential: isCredential(credential) ? credential : null, state: isState(state) ? state : null }),
-  show: ({ credential, key, label, machine }) => isCredential(credential) && isPoint(key) && isLabel(label) && { credential, key, label, machine: instanceOf(machine) }
+  show: ({ credential, key, label, machine, fresh }) => isCredential(credential) && isPoint(key) && isLabel(label) && { credential, key, label, machine: instanceOf(machine), fresh: fresh === true }
 }
 
 const read = (value) => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fromBase64url(value)))

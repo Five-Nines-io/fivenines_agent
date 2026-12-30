@@ -49,11 +49,14 @@ A link may also name the instance the person comes from. It is an id or nothing,
 thing: the button that goes back to that instance's page in the app. Without it, and
 beside a command for a new machine, that button goes to the list of the instances.
 
+A link may also say that the person comes from "Add instance" (`fresh`, and only `true` counts).
+The card of the command then opens on a new machine; the person can choose the other one.
+
 The command that root runs is built from a key and a name that match their grammar, or not
 at all (`keyLine` in `site/page/keys.js`).
 
 The public half of the keys made in a browser is kept there, under the site's storage, with the
-name, the device and that instance. This page cannot read a passkey's private half. It stays in
+name, the device, that instance and that word. This page cannot read a passkey's private half. It stays in
 the device that made it or, when the passkey is synced, in each of the person's devices that have
 it.
 
