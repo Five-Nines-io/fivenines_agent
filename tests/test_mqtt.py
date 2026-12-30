@@ -20,6 +20,7 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
+import paho.mqtt.client as mqtt_client
 import pytest
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
@@ -60,7 +61,7 @@ class Harness:
 def h():
     harness = Harness()
     with patch.object(m, "_monotonic", harness.now), patch.object(
-        m.mqtt_client, "Client", side_effect=harness._make_client
+        mqtt_client, "Client", side_effect=harness._make_client
     ):
         yield harness
 
@@ -787,7 +788,7 @@ def test_a_connection_that_completes_after_the_stop_carries_no_credentials(
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(20)
         port = listener.getsockname()[1]
-        monkeypatch.setattr(m.mqtt_client.socket, "create_connection", slow_connect)
+        monkeypatch.setattr(mqtt_client.socket, "create_connection", slow_connect)
         mgr = m.MQTTManager()
         mgr.reconcile(
             [_broker("b1", host="127.0.0.1", port=port, username="u-1", password="p-1")]

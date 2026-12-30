@@ -37,11 +37,11 @@ import os
 import threading
 import time
 
-import docker
-import requests
-
 from fivenines_agent.debug import debug, log
 from fivenines_agent.scrub import log_safe
+
+# docker (docker-py) is imported in the functions that use it: hosts without
+# Docker never pay its memory.
 
 # The rootful socket docker-py falls back to when DOCKER_HOST is unset.
 DEFAULT_SOCKET_PATH = "/var/run/docker.sock"
@@ -176,6 +176,8 @@ def unix_socket_path(endpoint):
     raises ValueError (a port that is not a number or out of range, a broken
     IPv6 address): the caller must catch every exception.
     """
+    import docker
+
     base_url = docker.utils.parse_host(endpoint, docker.constants.IS_WINDOWS_PLATFORM)
     if not base_url.startswith("http+unix:"):
         return None
@@ -186,6 +188,8 @@ def unix_socket_path(endpoint):
 
 
 def get_docker_client(socket_url=None):
+    import docker
+
     key = _client_key(socket_url)
     cached = getattr(_local, "client", None)
     if cached is not None and getattr(_local, "client_key", None) == key:
@@ -385,6 +389,9 @@ def _of_one_container(error):
     answer cannot be used. An answer of docker-py's (APIError) and one that is
     not JSON are RequestExceptions too; the others are transport failures (a
     read timeout, a daemon that dies), the daemon's own."""
+    import docker
+    import requests
+
     its_own = (docker.errors.APIError, requests.exceptions.InvalidJSONError)
     return isinstance(error, its_own) or not isinstance(
         error, requests.exceptions.RequestException
@@ -398,6 +405,8 @@ def _build_entry(container, client, cache):
     running container (and only when a prior sample exists, inside _merge_stats).
     Stats that cannot be read leave the state block alone.
     """
+    import docker
+
     attrs = container.attrs or {}
     state = attrs.get("State") or {}
     config = attrs.get("Config") or {}
@@ -485,6 +494,8 @@ def _read_containers(socket_url=None):
     fails or no container could be read -- the signal the server must never
     prune on.
     """
+    import docker
+
     client = get_docker_client(socket_url)
     if client is None:
         return None
