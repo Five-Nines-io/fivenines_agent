@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fivenines_agent.shell import units
 from fivenines_agent.shell.files import open_lock, write_file
 from fivenines_agent.shell.forms import CURVE, fingerprint, machine_code, point_of
-from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.machine import SUDO, Machine
 from fivenines_agent.shell.processes import started_at
 from fivenines_agent.shell.settings import (
     read_identity,
@@ -24,8 +24,10 @@ from fivenines_agent.shell.settings import (
     write_identity,
 )
 
-LOG = "sudo journalctl _UID=0 -u 'fivenines-shell*'"
-LINK = "sudo /opt/fivenines/fivenines_agent shell"
+LOG = f"{SUDO}journalctl _UID=0 -u 'fivenines-shell*'"
+LINK = f"{SUDO}/opt/fivenines/fivenines_agent shell"
+# The updater runs once right after an installation or an update, for a few seconds.
+INSTALLER_LIMIT = 30.0
 
 
 def say(text: str = "") -> None:
@@ -101,6 +103,31 @@ def check_installer(machine: Machine) -> None:
         )
 
 
+def wait_for_installer(machine: Machine) -> None:
+    """Before the lock of our own commands, which the `off` of an uninstaller needs. The
+    release that is live at the end is the one this program comes from, or it is typed
+    again."""
+    seen, waits, until = None, False, time.monotonic() + INSTALLER_LIMIT
+    with contextlib.suppress(OSError):  # who called says what is wrong with it
+        seen = mark_of(machine)
+    while True:
+        try:
+            check_installer(machine)
+            break
+        except Refusal:
+            if time.monotonic() >= until:
+                raise
+        if not waits:
+            waits = True
+            say(
+                "An installer or an update is at work: waiting for its end, "
+                f"{INSTALLER_LIMIT:.0f} seconds at most."
+            )
+        time.sleep(0.2)
+    if waits and seen:
+        check_mark(machine, seen)
+
+
 class Mark(NamedTuple):
     """What an answer was given for, when it was asked."""
 
@@ -126,7 +153,9 @@ def check_mark(machine: Machine, seen: Mark) -> None:
     check_installer(machine)
     now = mark_of(machine)
     if now.program is None or now.program != seen.program:
-        raise Refusal("the agent was uninstalled or updated meanwhile")
+        raise Refusal(
+            "the agent was uninstalled or updated meanwhile: type the command again"
+        )
     if now.off != seen.off:
         raise Refusal("the shell was turned off meanwhile")
 

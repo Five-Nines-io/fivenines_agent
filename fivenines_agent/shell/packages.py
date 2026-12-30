@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 from typing import NamedTuple
 
-from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.machine import SUDO, Machine
 from fivenines_agent.shell.processes import (
     GONE,
     accounts_of,
@@ -209,9 +209,9 @@ def repair(path: str) -> str:
     """What to do when the one that held this lock was ended in its work."""
     if "/dpkg/" in path:
         return (
-            "`sudo dpkg --configure -a` finishes what was begun; if `sudo dpkg --audit` "
-            "still says that a package must be reinstalled: `sudo apt install "
-            "--reinstall PACKAGE`, or `sudo dpkg -i` with the same file"
+            f"`{SUDO}dpkg --configure -a` finishes what was begun; if `{SUDO}dpkg "
+            f"--audit` still says that a package must be reinstalled: `{SUDO}apt install "
+            f"--reinstall PACKAGE`, or `{SUDO}dpkg -i` with the same file"
         )
     return (
         "the same command again installs what is missing, but it does not run again the "

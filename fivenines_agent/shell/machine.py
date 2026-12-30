@@ -8,6 +8,7 @@ import grp
 import hashlib
 import os
 import pwd
+import shutil
 import socket
 import time
 from collections.abc import Callable
@@ -15,6 +16,15 @@ from dataclasses import dataclass
 
 from fivenines_agent.shell.files import Unusable, read_file, read_mark
 from fivenines_agent.shell.systems import CGROUP, OS_RELEASE, PVEVERSION
+
+
+def sudo_word(path: str = "/usr/sbin:/usr/bin:/sbin:/bin") -> str:
+    """What comes before a command that we print for root to type. A machine can have no
+    sudo (Proxmox VE, a Debian whose root has a password): root types the rest alone."""
+    return "sudo " if shutil.which("sudo", path=path) else ""
+
+
+SUDO = sudo_word()
 
 
 def log(text: str) -> None:

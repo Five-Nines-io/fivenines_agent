@@ -47,12 +47,16 @@ def test_no_installer_nor_update_turns_the_shell_on(script):
     """Only `shell on` and `shell allow` do, typed by root: they are what refuses a
     system that the shell was not played on. So an update of such a system, or one that
     left the list when it was upgraded, is refused by nothing. The installer runs
-    `shell allow` in one place, for the key that root gave with `--shell-key`."""
+    `shell allow` in one place, for the key that root gave with `--shell-key`, and
+    prints it in another, for root to type."""
     text = script.read_text()
     if script.name == "fivenines_setup.sh":
         text, taken = re.subn(r"(?ms)^allow_shell_key\(\) \{$.*?^\}$", "", text)
         given = 'if [ "$SHELL_KEY_COUNT" = "1" ]; then\n  allow_shell_key || exit 1\nfi'
         assert (taken, text.count("allow_shell_key"), text.count(given)) == (1, 1, 1)
+        printed = '\n  echo "  $suw_sudo/opt/fivenines/fivenines_agent shell allow '
+        assert text.count(printed) == 1
+        text = text.replace(printed, "\n")
     lines = [
         line
         for line in text.replace("\\\n", " ").splitlines()

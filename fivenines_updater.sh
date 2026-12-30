@@ -42,7 +42,8 @@
 #   fivenines_updater.sh --update-now [X] update now to X, or to the latest release
 #   fivenines_updater.sh --enable | --disable
 #                                         turn automatic updates on or off (the local veto)
-#   fivenines_updater.sh --status         print the status the agent reports
+#   fivenines_updater.sh --status         print the status the agent reports, with
+#                                         what --enable or --disable decided since
 #   fivenines_updater.sh --features       what this updater keeps, one name=value per line
 #   fivenines_updater.sh --min-version-refresh on | off
 #                                         read the latest release's MIN_VERSION once a day
@@ -4513,6 +4514,19 @@ refresh_status_enabled() {
     fi
 }
 
+# For --status: the file as the last run wrote it, but for its enabled line,
+# which says what --enable or --disable decided since. The agent goes on reading
+# the file, which the next run writes.
+print_status() {
+    if [ "$USER_MODE" = "1" ]; then
+        # As in refresh_status_enabled.
+        OWNER_UID=$(id -u) || return 0
+    fi
+    ps_on=1
+    updater_enabled || ps_on=0
+    sed "s/^enabled=.*/enabled=${ps_on}/" "${STATE_DIR}/status" 2> /dev/null || true
+}
+
 # ---------------------------------------------------------------------------
 # Preconditions: the paths this script runs from and writes to are root's
 # alone, up to /.
@@ -5353,7 +5367,7 @@ updater_main() {
             return 0
             ;;
         --status)
-            cat "${STATE_DIR}/status" 2> /dev/null
+            print_status
             return 0
             ;;
         --features)

@@ -471,7 +471,8 @@ The counter is 1 for the first chunk, then one more each time. The plaintext is 
   turned off, or our server ends the session with another word than these four: it ended it for
   the person, the instance is deleted, the plan ended, or the server that knows could not be asked. **Once a
   session has ended, a right that is taken away may not shorten these 600 seconds**; `off` and `remove` always end
-  what is still at work.
+  what is still at work. `remove` also ends whatever runs under the number of the account that it closes, inside a
+  container too: the shell gives its accounts numbers from 60706 to 61183.
   A question that it asks gets no answer after the `close`: it waits until the 600 seconds are over. One that is
   stopped before its end leaves what it was at work on: with dpkg, the package is unpacked and not configured, a file
   that the person had changed is as it was, and apt refuses all work until it is repaired: `sudo dpkg --configure -a`

@@ -140,7 +140,7 @@ for (const engine of ENGINES) {
     test('a printed file full of questions holds back no key, and ends nothing', async () => {
       const { page, machine } = await at()
       machine.acksFrames = false // it says every 50 ms what it holds, as over a real distance
-      const saying = setInterval(() => machine.page && machine.acknowledge(), 50)
+      const saying = setInterval(() => machine.page && machine.acknowledge(), 50).unref()
       machine.output('\x1b[c'.repeat(60_000)) // unheard, their answers would take 7 seconds to leave
       const waits = []
       while (machine.unacknowledged > 0 || waits.length < 5) {
@@ -150,9 +150,11 @@ for (const engine of ENGINES) {
         await machine.until(() => machine.count('typed') > typed)
         waits.push(performance.now() - from)
       }
-      // All is read and held by now: the prompt's own question has its answer.
+      // All is read by now, and said held first, which gives the answers their room back: the
+      // prompt's own question has its answer.
       const asked = machine.count('answer')
       assert.ok(asked > 0, 'the terminal answered nothing: this proves nothing')
+      machine.acknowledge()
       machine.output('\r\n$ \x1b[6n')
       await machine.until(() => machine.count('answer') > asked)
       clearInterval(saying)

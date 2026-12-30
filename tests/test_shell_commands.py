@@ -25,6 +25,7 @@ from fivenines_agent.shell import (
     commands,
     files,
     local,
+    machine,
     opening,
     processes,
     report,
@@ -715,10 +716,37 @@ def test_units_of_another_release(fake, systemd, shell):
     old = [units.SOCKET, units.SERVICE, units.CLEANER]
     assert report.report(fake.machine, print)["old_units"] == old
     said = shell("list")[1]
-    assert all(f"{name} is not the one of this release (`sudo" in said for name in old)
+    wrong = f"is not the one of this release (`{root.LINK} on` puts it right)"
+    assert all(f"{name} {wrong}" in said for name in old)
     os.rmdir(fake.path(f"etc/units/{units.SOCKET}"))
     assert shell("on")[0] == 0
     assert "of this release" not in shell("list")[1]
+
+
+def test_units_whose_file_is_gone(fake, systemd, shell):
+    """What listens goes on, until systemd reads its files again: said to root alone, and
+    only where a session could open."""
+    assert "is not there (`" not in shell("list")[1]  # nobody turned it on yet
+    shell("on")
+    os.unlink(fake.path(f"etc/units/{units.SERVICE}"))
+    assert report.report(fake.machine, print)["old_units"] == []
+    line = f"{units.SERVICE} is not there (`{root.LINK} on` puts it back)"
+    said = shell("list")[1]
+    assert line in said and said.count("is not there (`") == 1
+    shell("off")
+    assert line not in shell("list")[1]
+    assert shell("on")[0] == 0
+    assert "is not there (`" not in shell("list")[1]
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_the_word_before_a_command_of_root(tmp_path, there):
+    """A machine can have no sudo: what is printed there can be typed as it is."""
+    if there:
+        (tmp_path / "sudo").write_text("")
+        (tmp_path / "sudo").chmod(0o755)
+    assert machine.sudo_word(str(tmp_path)) == ("sudo " if there else "")
+    assert root.LINK == f"{machine.sudo_word()}/opt/fivenines/fivenines_agent shell"
 
 
 def test_list(fake, systemd, shell):
