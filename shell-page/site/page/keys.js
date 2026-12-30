@@ -112,14 +112,14 @@ export const signRequest = async (challenge, keys, signal) => {
 
 // The public half of the keys made in this browser. A browser that keeps nothing still makes
 // keys: their command is shown later, with the passkey. `machine`: the instance the person came
-// from when they made it, or null.
-export const keepKey = ({ credential, key, label, device, machine }) => {
-  try { localStorage.setItem(`key:${credential}`, JSON.stringify({ key, label, device, machine })) } catch { /* nothing is kept */ }
+// from when they made it, or null. `fresh`: they came from "Add instance".
+export const keepKey = ({ credential, key, label, device, machine, fresh }) => {
+  try { localStorage.setItem(`key:${credential}`, JSON.stringify({ key, label, device, machine, fresh })) } catch { /* nothing is kept */ }
 }
 export const keptKey = (credential) => {
   try {
-    const { key, label, device, machine } = JSON.parse(localStorage.getItem(`key:${credential}`))
-    return isCredential(credential) && isPoint(key) && isLabel(label) ? { credential, key, label, device: String(device ?? ''), machine: isUuid(machine) ? machine : null } : null
+    const { key, label, device, machine, fresh } = JSON.parse(localStorage.getItem(`key:${credential}`))
+    return isCredential(credential) && isPoint(key) && isLabel(label) ? { credential, key, label, device: String(device ?? ''), machine: isUuid(machine) ? machine : null, fresh: fresh === true } : null
   } catch { return null }
 }
 

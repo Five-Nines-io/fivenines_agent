@@ -38,6 +38,7 @@ export default {
       account: 'Konto auf den Maschinen',
       act: 'Meinen Befehl anzeigen',
       notSigned: ['Ihr Schlüssel hat nicht signiert', 'Es gibt noch keinen Befehl zu zeigen. Sie können es gleich noch einmal versuchen. Ihr Passwortmanager muss auf diesem Gerät aktuell sein: Eine alte Version zeigt den Eintrag ohne den Passkey.'],
+      notThisKey: (device) => ['Ein anderer Schlüssel hat geantwortet', device ? `Dieser Befehl gehört zu Ihrem Schlüssel „${device}“. Versuchen Sie es noch einmal und wählen Sie diesen.` : 'Dieser Befehl gehört zu einem anderen Ihrer Schlüssel. Versuchen Sie es noch einmal und wählen Sie diesen.'],
       none: 'Dieses Gerät hat noch keinen Schlüssel?',
       create: 'Schlüssel erstellen'
     },
@@ -48,6 +49,7 @@ export default {
       existing: 'Eine Maschine, die schon in Fivenines ist',
       fresh: 'Eine neue Maschine',
       run: 'Führen Sie dies als root auf der Maschine aus. Einmal pro Maschine.',
+      noSudo: 'Kein sudo auf der Maschine, wie bei Proxmox VE? Öffnen Sie dort eine root-Shell, lassen Sie das erste Wort weg und den Schalter unten aus.',
       addAtEnd: 'Öffnen Sie in der App „Instanz hinzufügen“ und kopieren Sie den Installationsbefehl. Bevor Sie ihn ausführen, fügen Sie dies am Ende an:',
       whole: 'Der ganze Befehl endet dann so:',
       giveSudo: (name) => `${name} sudo geben`,
@@ -118,6 +120,7 @@ export default {
     waits: (name) => [`${name ?? 'Die Maschine'} wartet noch `, ' auf Ihre Signatur.'],
     notRight: 'Nicht die richtige?',
     notSigned: ['Ihr Schlüssel hat nicht signiert', 'Es ist noch nichts geöffnet. Sie können es gleich noch einmal versuchen. Ihr Passwortmanager muss auf diesem Gerät aktuell sein: Eine alte Version zeigt den Eintrag ohne den Passkey.'],
+    notFinished: ['Ihr Schlüssel hat signiert, aber die Shell wurde nicht geöffnet', 'Es ist noch nichts geöffnet. Sie können es gleich noch einmal versuchen.'],
     notAllowed: (name, user) => [`Dieser Schlüssel ist auf ${name ?? 'dieser Maschine'} nicht zugelassen`, `Er gehört dort nicht zu den Schlüsseln von ${user}. Versuchen Sie es mit einem anderen, oder erstellen Sie einen Schlüssel in Fivenines: root fügt ihn mit dem Befehl hinzu, den Sie dann erhalten.`],
     stop: 'Halt',
     changed: {

@@ -170,7 +170,7 @@ for (const engine of ENGINES) {
     const said = (page) => page.$$eval('.said .banner', (all) => all.map((one) => [...one.querySelectorAll('b, span, code')].map(({ textContent }) => textContent)))
 
     test('a key that did not sign: the card says so, with the technical name, and the person tries again', async () => {
-      const cases = { closed: 'NotAllowedError', failed: 'UnknownError', unreadable: 'UnreadableAnswer', empty: 'UnreadableAnswer' }
+      const cases = { closed: 'NotAllowedError', failed: 'UnknownError', nothing: 'Error', unreadable: 'UnreadableAnswer', empty: 'UnreadableAnswer' }
       const { page, machine, open, sign } = await at({ clock: true })
       await open()
       await page.waitForSelector('.signed')
@@ -184,7 +184,7 @@ for (const engine of ENGINES) {
         assert.equal(machine.request, null)
       }
       // Said in the browser's console too: a name and the browser's own words, nothing else.
-      assert.deepEqual(page.said.filter((line) => line.includes('Error') || line.includes('Unreadable')), ['NotAllowedError closed', 'UnknownError the manager said no', 'UnreadableAnswer ', 'UnreadableAnswer '])
+      assert.deepEqual(page.said.filter((line) => line.includes('Error') || line.includes('Unreadable')), ['NotAllowedError closed', 'UnknownError the manager said no', 'Error ', 'UnreadableAnswer ', 'UnreadableAnswer '])
       await page.clock.runFor(7000)
       assert.deepEqual(await shown(), before)
       assert.notEqual(await page.textContent('.count'), count, 'the time left did not go on')
@@ -192,7 +192,25 @@ for (const engine of ENGINES) {
       await page.click('.said button:text-is("Try again")')
       await machine.until(() => machine.request)
       const challenges = await page.evaluate(() => passkeyAsked.map(({ challenge }) => [...new Uint8Array(challenge)].join()))
-      assert.deepEqual([challenges.length, new Set(challenges).size], [5, 5])
+      assert.deepEqual([challenges.length, new Set(challenges).size], [6, 6])
+      await page.context().close()
+    })
+
+    test('a key that signed, and a page that cannot go on: the card does not blame the key', async () => {
+      const { page, machine, open, sign } = await at({})
+      await open()
+      await page.waitForSelector('.signed')
+      await page.evaluate(() => {
+        globalThis.derive = SubtleCrypto.prototype.deriveBits
+        SubtleCrypto.prototype.deriveBits = async () => { throw Object.freeze(new DOMException('no', 'OperationError')) }
+      })
+      await sign()
+      await page.waitForSelector('.said code:text-is("OperationError")')
+      assert.deepEqual(await said(page), [['Your key signed, but the shell did not open', 'Nothing is open yet. You can try again now.', 'OperationError']])
+      assert.equal(machine.request, null)
+      await page.evaluate(() => { SubtleCrypto.prototype.deriveBits = derive })
+      await page.click('.said button:text-is("Try again")')
+      await machine.until(() => machine.request)
       await page.context().close()
     })
 

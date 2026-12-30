@@ -38,6 +38,7 @@ export default {
       account: 'Compte sur les machines',
       act: 'Afficher ma commande',
       notSigned: ["Votre clé n'a pas signé", "Il n'y a pas encore de commande à montrer. Vous pouvez réessayer tout de suite. Votre gestionnaire de mots de passe doit être à jour sur cet appareil : une ancienne version montre l'entrée sans la clé d'accès."],
+      notThisKey: (device) => ['Une autre clé a répondu', device ? `Cette commande est celle de votre clé « ${device} ». Réessayez et choisissez celle-là.` : "Cette commande est celle d'une autre de vos clés. Réessayez et choisissez celle-là."],
       none: "Cet appareil n'a pas encore de clé ?",
       create: 'En créer une'
     },
@@ -48,6 +49,7 @@ export default {
       existing: 'Une machine déjà dans Fivenines',
       fresh: 'Une nouvelle machine',
       run: 'Lancez ceci sur la machine, en root. Une fois par machine.',
+      noSudo: "Pas de sudo sur la machine, comme sur Proxmox VE ? Ouvrez-y un shell root, laissez de côté le premier mot, et ne touchez pas à l'interrupteur ci-dessous.",
       addAtEnd: "Dans l'application, ouvrez Ajouter une instance et copiez la commande d'installation. Avant de la lancer, ajoutez ceci à la fin :",
       whole: 'La commande entière se termine alors ainsi :',
       giveSudo: (name) => `Donner sudo à ${name}`,
@@ -118,6 +120,7 @@ export default {
     waits: (name) => [`${name ?? 'La machine'} attend votre signature encore `, '.'],
     notRight: "Ce n'est pas la bonne ?",
     notSigned: ["Votre clé n'a pas signé", "Rien n'est encore ouvert. Vous pouvez réessayer tout de suite. Votre gestionnaire de mots de passe doit être à jour sur cet appareil : une ancienne version montre l'entrée sans la clé d'accès."],
+    notFinished: ["Votre clé a signé, mais le shell ne s'est pas ouvert", "Rien n'est encore ouvert. Vous pouvez réessayer tout de suite."],
     notAllowed: (name, user) => [`Cette clé n'est pas autorisée sur ${name ?? 'cette machine'}`, `Elle ne fait pas partie des clés de ${user} là-bas. Réessayez avec une autre, ou créez une clé dans Fivenines : root l'ajoute avec la commande que vous obtenez alors.`],
     stop: 'Attention',
     changed: {

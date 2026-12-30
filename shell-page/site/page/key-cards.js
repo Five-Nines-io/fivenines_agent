@@ -1,7 +1,7 @@
 import { h } from './dom.js'
 import { facts, field, form, linkButton, showCard, submitButton } from './card.js'
 import { HOME, KEYS, keyCreated } from './addresses.js'
-import { cannotServe, createKey, holdsKey, keepKey, keptKey } from './keys.js'
+import { cannotServe, createKey, holdsKey, keepKey, keptKey, nameOf } from './keys.js'
 import { isLabel } from './link.js'
 import { showCommand } from './command-card.js'
 import { errorName, unsignedPlace } from './unsigned.js'
@@ -38,7 +38,7 @@ const account = (t, label) => t.key.create.account(`shell-${isLabel(label) ? lab
 
 // #new=: the passkey is made here, its public half goes to the app, which sends the tab back.
 const create = (t, link, signal) => {
-  const { state, email, organization, machine } = link
+  const { state, email, organization, machine, fresh } = link
   const words = t.key.create
   const label = field({ name: 'label', label: words.label, value: link.label, most: LABEL_MOST, hint: account(t, link.label), plain: true })
   const device = field({ name: 'device', label: words.device, value: link.device, most: DEVICE_MOST, hint: words.deviceHint })
@@ -58,7 +58,7 @@ const create = (t, link, signal) => {
         return cannotServe(error) ? unusable(t, KEYS, () => create(t, { ...link, ...typed }, signal), error) : unsigned.say(error, words.notMade)
       }
       if (signal.aborted) return
-      keepKey({ ...made, ...typed, machine })
+      keepKey({ ...made, ...typed, machine, fresh })
       return send(label, keyCreated({ state, ...made, ...typed }))
     },
     unsigned.element,
@@ -117,8 +117,8 @@ const saved = (t, { credential }) => {
 
 // #show=: the key comes from our server, so the passkey first proves that it is the person's.
 // It proves the key and not the name, which is an account on each machine: this browser's own
-// record of that key goes before the link's name. The way back is the link's alone: the instance
-// kept with the key is the one of the day it was made.
+// record of that key goes before the link's name. The way back and the kind of machine are the
+// link's alone: those kept with the key are the ones of the day it was made.
 const show = (t, link, signal) => {
   const words = t.key.show
   const kept = keptKey(link.credential)
@@ -132,10 +132,10 @@ const show = (t, link, signal) => {
         theirs = await holdsKey(link, signal)
       } catch (error) {
         if (signal.aborted) return
-        return cannotServe(error) ? unusable(t, KEYS, null, error) : unsigned.say(error, words.notSigned)
+        return cannotServe(error) ? unusable(t, KEYS, null, error) : unsigned.say(error, nameOf(error) === 'KeyNotAsked' ? words.notThisKey(ours.device) : words.notSigned)
       }
       if (signal.aborted) return
-      if (theirs) showCommand(t, { ...ours, machine: link.machine })
+      if (theirs) showCommand(t, { ...ours, machine: link.machine, fresh: link.fresh })
       else end(t, t.key.notYours, t.key.seeKeys, KEYS)
     }, unsigned.element, facts([[words.account, `shell-${ours.label}`]]), submitButton(words.act, { iconName: 'key' })),
     foot: [[words.none, ' ', h('a', { href: KEYS }, words.create)]]

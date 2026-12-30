@@ -123,6 +123,36 @@ for (const engine of ENGINES) {
       await page.context().close()
     })
 
+    test('whoever comes from "Add instance" reads what to add for a new machine, and nobody else', async () => {
+      const chosen = (page) => page.textContent('[role=tab][aria-selected=true]')
+      for (const [fresh, tab, start] of [[true, 'A new machine', '--shell-key '], [undefined, 'A machine already in Fivenines', 'sudo ']]) {
+        const page = await open('new', { ...NEW, fresh })
+        // A name refused on the way changes nothing of it.
+        await makeKey(page, ({ credential }) => ['refused', { credential, code: 'label_taken', state: 'state-2', locale: 'en' }])
+        await waitTitle(page, 'Choose another name')
+        browser.host.app.answer = ({ searchParams }) => link('saved', { credential: searchParams.get('credential'), locale: 'en' })
+        await page.fill('[name=label]', 'marc-d')
+        await page.click('[type=submit]')
+        await waitTitle(page, 'Your key is ready')
+        assert.equal(await chosen(page), tab)
+        assert.ok((await command(page)).startsWith(start))
+        await page.context().close()
+      }
+      // Shown again, the link decides, never the day the key was made.
+      const page = await open('new', { ...NEW, fresh: true })
+      const { credential, key } = await makeKey(page, ({ credential }) => ['saved', { credential, locale: 'en' }])
+      await waitTitle(page, 'Your key is ready')
+      for (const [fresh, tab] of [[undefined, 'A machine already in Fivenines'], [true, 'A new machine']]) {
+        await page.goto(`${SITE}/?${fresh}`)
+        await page.goto(link('show', { credential, key, label: 'marc', fresh, locale: 'en' }))
+        await waitTitle(page, 'Show your command')
+        await page.click('[type=submit]')
+        await waitTitle(page, 'Your key is ready')
+        assert.equal(await chosen(page), tab)
+      }
+      await page.context().close()
+    })
+
     test('an instance kept by the browser is checked again, and is not where a command shown again leads back', async () => {
       const page = await open('new', { ...NEW, machine: MACHINE })
       const { credential, key } = await makeKey(page, ({ credential }) => ['saved', { credential, locale: 'en' }])
@@ -508,7 +538,17 @@ for (const engine of ENGINES) {
       await page.evaluate(() => { globalThis.passkeyFault = 'other' })
       await page.click('.said button')
       await page.waitForSelector('.said code:text-is("KeyNotAsked")')
-      assert.deepEqual([await title(page), await said(page)], ['Show your command', [...silent, 'KeyNotAsked']])
+      // This browser has no record of the key asked for: it names none, whatever the link says.
+      assert.deepEqual([await title(page), await said(page)], ['Show your command', ['Another key answered', 'This command is for another of your keys. Try again and choose that one.', 'KeyNotAsked']])
+      // The browser that made it names it, as the person did.
+      await page.evaluate(([credential, key]) => localStorage.setItem(`key:${credential}`, JSON.stringify({ key, label: 'marc', device: 'MacBook' })), [credential, key])
+      await page.goto(`${SITE}/?another`)
+      await page.goto(link('show', { credential, key, label: 'marc', device: 'ThinkPad' }))
+      await waitTitle(page, 'Show your command')
+      await page.evaluate(() => { globalThis.passkeyFault = 'other' })
+      await page.click('[type=submit]')
+      await page.waitForSelector('.said code:text-is("KeyNotAsked")')
+      assert.deepEqual(await said(page), ['Another key answered', 'This command is for your key "MacBook". Try again and choose that one.', 'KeyNotAsked'])
       await page.evaluate(() => Object.defineProperty(navigator, 'credentials', { configurable: true, value: undefined }))
       await page.click('.button.primary')
       await waitTitle(page, 'This passkey cannot be used')
@@ -541,13 +581,13 @@ for (const engine of ENGINES) {
 
     test('the command follows the machine and the sudo chosen, and is copied whole', async () => {
       const page = await open('saved', { credential: 'AAAA' })
-      await page.evaluate(([key]) => localStorage.setItem('key:AAAA', JSON.stringify({ key, label: 'marc' })), [STRANGER])
+      await page.evaluate(([key]) => localStorage.setItem('key:AAAA', JSON.stringify({ key, label: 'marc', fresh: 'true' })), [STRANGER])
       await page.goto(`${SITE}/?again`)
       await page.goto(link('saved', { credential: 'AAAA', locale: 'en' }))
       await waitTitle(page, 'Your key is ready')
       const allow = `sudo /opt/fivenines/fivenines_agent shell allow '${line(STRANGER, 'marc')}'`
       const install = `--shell-key '${line(STRANGER, 'marc')}'`
-      const seen = async () => [await command(page), await page.locator('.banner b').count(), await page.locator('.note').isVisible(), await page.textContent('#sudo-line'), await page.textContent('.answer div span')]
+      const seen = async () => [await command(page), await page.locator('.banner b').count(), await page.locator('.note:has(code)').isVisible(), await page.textContent('#sudo-line'), await page.textContent('.answer div span')]
       const NOW = 'Off, it is an ordinary account: it can look around, not change the system.'
       const SUDO = 'It can then do everything root can, with every key you have on that machine.'
       const YES = 'The fingerprint of your key. Say yes only if it is this one:'
@@ -558,9 +598,13 @@ for (const engine of ENGINES) {
       assert.deepEqual(await seen(), [`${allow} --sudo`, 1, false, SUDO, YES])
       assert.match(await page.textContent('.banner span'), /If your passkey is synced, it is on your other devices too/)
 
+      const noSudo = page.getByText('No sudo on the machine, as on Proxmox VE? Open a root shell there, leave out the first word, and leave the switch below off.')
+      assert.equal(await noSudo.isVisible(), true)
+
       await page.focus('[role=tab][aria-selected=true]')
       await page.keyboard.press('ArrowRight')
       assert.equal(await page.evaluate(() => document.activeElement.textContent), 'A new machine')
+      assert.equal(await noSudo.isVisible(), false, 'what is added there does not start with sudo')
       assert.deepEqual(await seen(), [`${install} --shell-sudo`, 1, true, SUDO, MUST])
       assert.equal(await page.textContent('.note code'), "fivenines_setup.sh TOKEN --shell-key 'p256:... marc' --shell-sudo")
       await page.uncheck('#sudo')
