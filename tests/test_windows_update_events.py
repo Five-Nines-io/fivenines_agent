@@ -1016,8 +1016,9 @@ def test_a_cut_read_goes_on_at_the_drain_interval(monkeypatch, tmp_path):
     worker.run()
     # At once, then what is left, then an hour later.
     assert intervals[0] == 0.0
-    assert wu.PASS_TIMEOUT < 600 - 5 < intervals[1] <= 600
-    assert 3600 - 5 < intervals[2] <= 3600
+    # (t + 3600) - t can round to just above 3600 when the clock stood still.
+    assert wu.PASS_TIMEOUT < 600 - 5 < intervals[1] <= 600 + 1e-6
+    assert 3600 - 5 < intervals[2] <= 3600 + 1e-6
 
 
 # --- --dry-run ----------------------------------------------------------------------------------------
