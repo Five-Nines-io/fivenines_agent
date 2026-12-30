@@ -3999,7 +3999,7 @@ sed -n '/^write_sudoers_rules()/,/^}/p' "$ROOT/fivenines_common.sh" \
 # no tool at all with $1 none, or all five with $1 all; under sudo with $2
 # empty, sudo-rs with $2 rs; a visudo that accepts everything with $3 empty,
 # or, with $3 notag, rejects what sudo-rs's rejects (NOLOG_OUTPUT, requiretty,
-# pam_session), or, with $3 old, accepts pam_session with sudo 1.8.6's warning.
+# pam_session), or, with $3 old, accepts pam_session with a warning naming it.
 md_rules_run() {
   _md_tools=${1:-}
   _md_flavor=${2:-}
@@ -4055,9 +4055,9 @@ check "--with-sudoers lets the account's commands run with no terminal, before i
 #   why_new=a new line of the file; no_claim=what sudo and PAM then log (ci/test-sudo-mail.sh runs the commands under it)
 check "--with-sudoers opens no PAM session for the account's commands, before its rules" \
   "$(grep -v '^#' "$SUD/sudoers.d/fivenines" 2>/dev/null | sed -n 3p)" "Defaults:fivenines !pam_session"
-# Value: protects=no sudo command of the account prints a warning on a host whose sudo has no pam_session (1.8.6), where visudo accepts the line and only warns;
+# Value: protects=no sudo command of the account prints a warning on a host whose sudo has no pam_session, should its visudo accept the line and only warn (sudo 1.8.6's refuses it);
 #   fails_when=visudo's exit status alone decides, or the other two lines go with it; seam=as above;
-#   why_new=no test image has a sudo that old; no_claim=that sudo's own words
+#   why_new=no test image has a sudo without the setting; no_claim=what such a sudo's visudo says
 md_rules_run "" "" old
 check "--with-sudoers leaves out a setting visudo accepts with a warning, and that one alone" \
   "$(grep '^Defaults' "$SUD/sudoers.d/fivenines" 2>/dev/null | tr '\n' '|')$(grep -c "visudo rejects 'Defaults:fivenines !pam_session'" "$SUD/out")" \

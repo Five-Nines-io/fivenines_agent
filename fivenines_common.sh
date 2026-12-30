@@ -1607,8 +1607,9 @@ write_sudoers_rules() {
         IFS=$sudoers_ifs
         rm -f "$sudoers_one"
         printf '%s\n' "$sudoers_defaults" > "$sudoers_one" && chmod 440 "$sudoers_one"
-        # An old visudo (sudo 1.8.6) accepts a setting it does not have with a
-        # warning naming it, which sudo would then print at every command.
+        # visudo refuses a setting its sudo does not have (sudo 1.8.6 has no
+        # pam_session). One that only warned, naming it, counts as refused too:
+        # sudo would print that warning at every command.
         sudoers_setting=${sudoers_defaults##* }
         if sudoers_said=$(visudo -cf "$sudoers_one" 2>&1 > /dev/null) \
             && ! printf '%s\n' "$sudoers_said" | grep -qF "${sudoers_setting#!}"; then
