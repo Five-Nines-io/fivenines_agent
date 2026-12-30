@@ -9,7 +9,7 @@
 # Both images are pinned by digest; Dependabot proposes the next ones
 # (.github/dependabot.yml). The two are Debian 13: Python was linked to the
 # very OpenSSL and libc that the second one brings.
-FROM python:3.11.18-slim-trixie@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS build
+FROM python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS build
 
 WORKDIR /build
 COPY pyproject.toml poetry.lock kubernetes/image/prepare.py ./
