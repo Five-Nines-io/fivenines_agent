@@ -44,21 +44,49 @@ _MIN_CALL_SECONDS = 1
 # whatever the others do (slow, timing out, behind a stalled controller).
 _passes = {"identification": 0, "health": 0}
 
-# The health pass reads at most once in HEALTH_MIN_INTERVAL seconds, measured
-# from one pass's start to the next (main read it at most once a minute; the
-# server can push a 5s interval). It does not read in a tick whose
-# identification pass refreshed, from its probe on, a scan that timed out
-# included: the two would not fit under WatchdogSec=90 together (at most one
-# tick in ten minutes). In turn, the identification pass does not refresh
-# before a health pass has reached its reads since its last refresh that did
-# (_health_read): under an interval of 600s or more its cache expires every
-# tick, which would otherwise keep health from ever reading; it sends its
-# last entries meanwhile. Each pass keeps the turn until its own scan lists
-# disks, so neither starves the other whatever scans time out. A tick whose
-# health pass does not read sends [], which the server reads as a failed
-# report: it keeps every disk's verdict.
+# A disk's verdict, wear and temperature move slowly, and each smartctl is one
+# more command sudo writes in the host's journal: the health pass reads the
+# disks once in HEALTH_READ_INTERVAL seconds, measured from one pass's start to
+# the next (285, not 300: a tick a little early must not wait for the next one).
+# In between, the list it read last is sent again (_kept_health), so the server
+# has a value a minute as before; a list goes at most once in
+# HEALTH_MIN_INTERVAL seconds (the server can push a 5s interval). A pass is
+# kept only when nothing is missing from it (_whole), else the next turn reads
+# again, a minute later as before: its scan failed; READ_DEADLINE was spent
+# before the last disk; a disk's read failed; or a disk, or one of its figures
+# (an NVMe drive's come from nvme-cli), was read before and is not there. The
+# server opens an alert on a disk that says nothing but read errors for 15
+# minutes: with one failed read sent again for 5 of them, three such reads would
+# make an alert. What is missing from SETTLED_PASSES passes in a row (a USB
+# bridge that never answers) no longer counts.
+#
+# All of it is forgotten when the kernel's disks change (_disks_state, read
+# without sudo), so a disk added, removed or replaced is read at that tick, and
+# by a tick with the collector turned off (forget_kept_health).
+#
+# The health pass does not read in a tick whose identification pass refreshed,
+# from its probe on, a scan that timed out included: the two would not fit
+# under WatchdogSec=90 together (at most one tick in ten minutes). In turn,
+# the identification pass does not refresh before a health pass has reached its
+# reads since its last refresh that did (_health_read): under an interval of
+# 600s or more its cache expires every tick, which would otherwise keep health
+# from ever reading; it sends its last entries meanwhile. Each pass keeps the
+# turn until its own scan lists disks, so neither starves the other whatever
+# scans time out. A tick with nothing to send sends [], which the server reads
+# as a failed report: it keeps every disk's verdict.
 HEALTH_MIN_INTERVAL = 45
+HEALTH_READ_INTERVAL = 285
+SETTLED_PASSES = 20
 _last_health_start: list = [None]
+# The last pass kept: when it started, and what it read.
+_kept_health: list = [None, []]
+# Whether nothing was missing from the last pass (_whole).
+_whole_pass: list = [False]
+# The kernel's disks at the last turn, the figures read of each disk since they
+# are these, and how many passes in a row each was missing from.
+_last_disks: list = [None]
+_known_figures: dict = {}
+_missing_passes: dict = {}
 _identified: list = [False]
 _health_read: list = [True]
 _last_identification: list = [[]]
@@ -1195,7 +1223,7 @@ def list_storage_devices():
     each name once: a second line naming a disk already listed is dropped
     (two 3SNIC sssraid disks share one path, read without their option).
 
-    [] when the scan failed.
+    None when the scan failed.
     """
     devices = []
     names = set()
@@ -1213,7 +1241,9 @@ def list_storage_devices():
                 devices.append(device)
     except Exception as e:
         log(f"Error fetching storage devices: {e}", 'error')
-        return []
+        return None
+    if not devices and result.returncode != 0:
+        return None
     return devices
 
 def is_nvme_device(device):
@@ -1705,17 +1735,74 @@ def smart_storage_health():
     """
     Collect health info for all storage devices.
     Uses smartctl for all devices and enhances NVMe devices with nvme-cli when available.
-    Read at most once every HEALTH_MIN_INTERVAL seconds, and not in a tick
-    whose identification pass read the disks: [] then (see
-    HEALTH_MIN_INTERVAL).
+    Read once every HEALTH_READ_INTERVAL seconds, and not in a tick whose
+    identification pass read the disks; the last list read is sent again in
+    between, and [] when there is none to send (see HEALTH_MIN_INTERVAL).
     """
     identified, _identified[0] = _identified[0], False
     started = time.monotonic()
     last = _last_health_start[0]
-    if identified or (last is not None and started - last < HEALTH_MIN_INTERVAL):
+    if last is not None and started - last < HEALTH_MIN_INTERVAL:
+        return []
+    # Before the disks are read: one that comes meanwhile is one the next tick
+    # sees.
+    disks = _disks_state()
+    if disks != _last_disks[0]:
+        _last_disks[0] = disks
+        forget_kept_health()
+    kept_at, kept = _kept_health
+    if kept_at is not None and started - kept_at < HEALTH_READ_INTERVAL:
+        _last_health_start[0] = started
+        return kept
+    if identified:
         return []
     _last_health_start[0] = started
-    return _compute_storage_health()
+    entries = _compute_storage_health()
+    if _whole_pass[0]:
+        _kept_health[:] = [started, entries]
+    return entries
+
+
+def forget_kept_health():
+    """The collector is off in this tick: once it is on again the disks are
+    read, never answered with what they said before (a disk may have been
+    replaced meanwhile)."""
+    _kept_health[:] = [None, []]
+    _known_figures.clear()
+    _missing_passes.clear()
+
+
+def _whole(entries, complete):
+    """Whether nothing is missing from what a pass read (entries, as each path
+    of each disk gave them; complete: whether every read could be made), so that
+    it can be sent again for 5 minutes (see HEALTH_MIN_INTERVAL)."""
+    read = {
+        entry["device"]: {key for key, value in entry.items() if value is not None}
+        for entry in entries
+    }
+    missing = {(name, "") for name, figures in read.items() if "read_error" in figures}
+    for name, figures in _known_figures.items():
+        missing |= {(name, key) for key in figures - read.get(name, set())}
+    counts = {what: _missing_passes.get(what, 0) + 1 for what in missing}
+    _missing_passes.clear()
+    _missing_passes.update(counts)
+    for name, figures in read.items():
+        _known_figures.setdefault(name, set()).update(figures - {"read_error"})
+    return complete and all(count > SETTLED_PASSES for count in counts.values())
+
+
+def _disks_state():
+    """The disks the kernel has, each with the number sysfs gave it when it
+    came: a disk replaced under the same name has another. A disk behind a RAID
+    controller is not there. None when it cannot be read."""
+    try:
+        return {
+            name: os.lstat(f"/sys/block/{name}").st_ino
+            for name in os.listdir("/sys/block")
+            if name.startswith(("sd", "nvme"))
+        }
+    except OSError:
+        return None
 
 
 def _compute_storage_health():
@@ -1725,6 +1812,7 @@ def _compute_storage_health():
     # (which returns [] when smartctl is unusable).
     devices = list_storage_devices()
     if not devices:
+        _whole_pass[0] = devices is not None and _whole([], True)
         log("No storage devices found", 'error')
         return []
     # Only a health pass that reaches its reads lets identification refresh
@@ -1739,16 +1827,20 @@ def _compute_storage_health():
     if any(_NVME_CONTROLLER.fullmatch(dev.path) for dev in devices):
         nvme_probe()
     facts = {}
+    complete = [True]
 
     def read(device, deadline):
         found = {}
         entry = get_storage_info(device, nvme_probe, deadline, found)
+        if entry is None:
+            complete[0] = False
         if found:
             facts[device] = found
         return entry
 
     deadline: list = [None]
     entries = _read_pass("health", devices, read, deadline)
+    _whole_pass[0] = _whole(entries, complete[0] and _timeout(deadline) is not None)
     if not _jbod.active and not any(dev.smartctl_type is not None for dev in devices):
         # A host whose scan never listed a disk behind a controller: nothing
         # to merge, nothing remembered to keep current.
