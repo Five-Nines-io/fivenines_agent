@@ -8,19 +8,20 @@ import { fingerprint, keyLine } from './keys.js'
 const unbroken = (command) => command.split(/(--[a-z-]+)/).map((part) => part.startsWith('--') ? h('span', { class: 'unbroken' }, part) : part)
 
 // What root runs on a machine to let this key in. `sudo` starts off, on both kinds of machine.
-// `machine`: the instance the person comes from, or null.
-export const showCommand = async (t, { key, label, machine }) => {
+// `machine`: the instance the person comes from, or null. `fresh`: they come from "Add
+// instance", so the card opens on a new machine; the other tab is one press away.
+export const showCommand = async (t, { key, label, machine, fresh = false }) => {
   const words = t.key.command
   const line = keyLine({ key, label })
   const print = await fingerprint(key)
   const account = `shell-${label}`
   const command = () => fresh ? `--shell-key '${line}'${sudo.checked ? ' --shell-sudo' : ''}` : `sudo /opt/fivenines/fivenines_agent shell allow '${line}'${sudo.checked ? ' --sudo' : ''}`
-  let fresh = false
 
   const [existing, fromNew] = [words.existing, words.fresh].map((text, at) => h('button', { type: 'button', role: 'tab', id: `tab-${at}`, 'aria-controls': 'panel' }, text))
   const instruction = h('p', { class: 'say' })
   const code = h('code', {})
   const whole = h('p', { class: 'note' }, words.whole, h('br'), h('code', {}))
+  const noSudo = h('p', { class: 'note' }, words.noSudo)
   const sudo = h('input', { type: 'checkbox', role: 'switch', id: 'sudo', 'aria-label': words.giveSudo(account), 'aria-describedby': 'sudo-line' })
   const sudoLine = h('small', { id: 'sudo-line' })
   const warning = h('div', { class: 'said', role: 'status' })
@@ -40,6 +41,7 @@ export const showCommand = async (t, { key, label, machine }) => {
     instruction.textContent = fresh ? words.addAtEnd : words.run
     code.replaceChildren(...unbroken(command()))
     whole.hidden = !fresh
+    noSudo.hidden = fresh
     whole.lastChild.replaceChildren(...unbroken(`fivenines_setup.sh TOKEN --shell-key 'p256:... ${label}'${sudo.checked ? ' --shell-sudo' : ''}`))
     sudoLine.textContent = sudo.checked ? words.withSudo : fresh ? words.withoutSudo : words.withoutSudoNow(account)
     warning.replaceChildren(...(sudo.checked ? [banner('warn', 'warning', words.warning, words.warningWhy)] : []))
@@ -66,6 +68,7 @@ export const showCommand = async (t, { key, label, machine }) => {
     instruction,
     h('div', { class: 'command' }, code, copy.button),
     whole,
+    noSudo,
     h('label', { class: 'switch' }, sudo, h('span', {}, words.giveSudo(account), sudoLine)),
     warning,
     h('div', { class: 'answer' },

@@ -11,8 +11,10 @@ const credential = 'AAECAwQFBgcICQoLDA0ODw'
 
 test('a link says what its shape allows, and nothing else', () => {
   assert.deepEqual(link('new', { state: 'abc-1', email: 'marc@lark.example', organization: 'Larkfield', label: 'marc', locale: 'fr', extra: 1 }),
-    { kind: 'new', locale: 'fr', state: 'abc-1', email: 'marc@lark.example', organization: 'Larkfield', label: 'marc', machine: null })
-  assert.deepEqual(link('show', { credential, key, label: 'marc', device: 'x', email: 'x' }), { kind: 'show', locale: undefined, credential, key, label: 'marc', machine: null })
+    { kind: 'new', locale: 'fr', state: 'abc-1', email: 'marc@lark.example', organization: 'Larkfield', label: 'marc', machine: null, fresh: false })
+  assert.deepEqual(link('show', { credential, key, label: 'marc', device: 'x', email: 'x' }), { kind: 'show', locale: undefined, credential, key, label: 'marc', machine: null, fresh: false })
+  // Only the app's own `true` opens the card on a new machine.
+  assert.deepEqual([true, 'true', 1, undefined].map((fresh) => [link('show', { credential, key, label: 'marc', fresh }).fresh, link('new', { state: 'x', fresh }).fresh]), [[true, true], ...Array(3).fill([false, false])])
   assert.deepEqual(link('saved', { credential }), { kind: 'saved', locale: undefined, credential })
   assert.deepEqual(link('refused', { credential, code: 'label_taken', state: 'x' }), { kind: 'refused', locale: undefined, credential, code: 'label_taken', state: 'x' })
 })

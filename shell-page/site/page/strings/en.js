@@ -38,6 +38,7 @@ export default {
       account: 'Account on the machines',
       act: 'Show my command',
       notSigned: ['Your key did not sign', 'There is no command to show yet. You can try again now. Your password manager must be up to date on this device: an old version shows the entry without the passkey.'],
+      notThisKey: (device) => ['Another key answered', device ? `This command is for your key "${device}". Try again and choose that one.` : 'This command is for another of your keys. Try again and choose that one.'],
       none: 'This device does not hold a key yet?',
       create: 'Create one'
     },
@@ -48,6 +49,7 @@ export default {
       existing: 'A machine already in Fivenines',
       fresh: 'A new machine',
       run: 'Run this on the machine, as root. Once per machine.',
+      noSudo: 'No sudo on the machine, as on Proxmox VE? Open a root shell there, leave out the first word, and leave the switch below off.',
       addAtEnd: 'In the app, open Add instance and copy the install command. Before you run it, add this at its end:',
       whole: 'The whole command then ends like this:',
       giveSudo: (name) => `Give ${name} sudo`,
@@ -118,6 +120,7 @@ export default {
     waits: (name) => [`${name ?? 'The machine'} waits `, ' more for your signature.'],
     notRight: 'Not the right one?',
     notSigned: ['Your key did not sign', 'Nothing is open yet. You can try again now. Your password manager must be up to date on this device: an old version shows the entry without the passkey.'],
+    notFinished: ['Your key signed, but the shell did not open', 'Nothing is open yet. You can try again now.'],
     notAllowed: (name, user) => [`This key is not allowed on ${name ?? 'this machine'}`, `It is not one of the keys of ${user} there. Try again with another one, or create a key in Fivenines: root adds it with the command you then get.`],
     stop: 'Stop',
     changed: {

@@ -15,11 +15,12 @@ export const softPasskey = () => {
   // 'closed': the person closes the window. 'open': they leave it there, until `signal` closes
   // it. 'late' and 'broken': it was done, or had failed, just before that.
   // 'held': they have not chosen yet, until the test calls `passkeyGo` with one of the others.
-  // 'failed': the browser says no more than a name.
+  // 'failed': the browser says no more than a name. 'nothing': not even an error.
   const window = async (signal) => {
     if (globalThis.passkeyFault === 'held') globalThis.passkeyFault = await new Promise((go) => { globalThis.passkeyGo = go })
     if (globalThis.passkeyFault === 'closed') throw new DOMException('closed', 'NotAllowedError')
     if (globalThis.passkeyFault === 'failed') throw new DOMException('the manager said no', 'UnknownError')
+    if (globalThis.passkeyFault === 'nothing') throw null
     if (!['open', 'late', 'broken'].includes(globalThis.passkeyFault)) return
     await new Promise((done, close) => signal.addEventListener('abort', () => {
       passkeyClosed++

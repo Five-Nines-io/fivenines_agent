@@ -138,12 +138,13 @@ const showSign = (t, link, { hello, machine, code, accounts, until, prepare, sig
       unsigned.clear()
       // What is on the screen is what is being signed.
       if (choose) choose.disabled = true
+      let signed = false
       try {
-        await sign(account, request ?? await prepare(account))
+        await sign(account, request ?? await prepare(account), () => { signed = true })
       } catch (error) {
         write()
         if (choose) Object.assign(choose, { disabled: false, selectedIndex: accounts.indexOf(account) })
-        return unsigned.say(error, nameOf(error) === 'KeyNotAsked' ? words.notAllowed(name, account.user) : words.notSigned)
+        return unsigned.say(error, signed ? words.notFinished : nameOf(error) === 'KeyNotAsked' ? words.notAllowed(name, account.user) : words.notSigned)
       }
       return new Promise(() => {}) // the terminal takes this card's place
     },
@@ -211,9 +212,11 @@ export const openShell = (t, link, signal, live) => {
         const once = await makeOnceKey()
         return { once, ...await writeRequest(hello, account, once.point) }
       }
-      const sign = async (account, { once, bytes, challenge }) => {
+      // `answered`: the key did its part. The card must not say after it that it did not.
+      const sign = async (account, { once, bytes, challenge }, answered) => {
         const signed = await signRequest(challenge, account.keys, card.signal)
         card.signal.throwIfAborted()
+        answered()
         // Whoever signs has read which machine it is for.
         await remember(hello)
         user = account.user
