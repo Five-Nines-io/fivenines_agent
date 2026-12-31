@@ -1,0 +1,16 @@
+#!/bin/bash
+# DSM installs nothing when this ends with an error, and shows what is in
+# SYNOPKG_TEMP_LOGFILE. An upgrade asks no question: SERVER is then empty.
+SERVER="${SYNOPKG_WZF_wizard_server:-$wizard_server}"
+SERVER="${SERVER#"${SERVER%%[![:space:]]*}"}"
+SERVER="${SERVER%"${SERVER##*[![:space:]]}"}"
+
+#{{server_url}}
+
+if [ -n "${SERVER}" ] && ! server_url "${SERVER}" > /dev/null; then
+    # What was typed is not shown: it can hold a password.
+    echo "The address of the server cannot be used. Write its name or its IP address, and its port if it has one: monitoring.example.internal, or 10.0.0.5:8443." \
+        >> "${SYNOPKG_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+fi
+exit 0

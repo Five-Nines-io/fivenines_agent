@@ -69,9 +69,20 @@ sed \
 
 # Copy scripts and config
 cp "${SCRIPT_DIR}/scripts/start-stop-status" "${BUILD_DIR}/scripts/"
-cp "${SCRIPT_DIR}/scripts/postinst" "${BUILD_DIR}/scripts/"
-chmod +x "${BUILD_DIR}/scripts/start-stop-status"
-chmod +x "${BUILD_DIR}/scripts/postinst"
+# preinst and postinst read the server's address with the function every other
+# installer reads it with, put here in place of their #{{server_url}} line.
+SERVER_URL_FUNCTION="${BUILD_DIR}/server_url"
+sed -n '/^server_url() {$/,/^}$/p' \
+    "$(dirname "${SCRIPT_DIR}")/fivenines_common.sh" > "${SERVER_URL_FUNCTION}"
+if [ ! -s "${SERVER_URL_FUNCTION}" ]; then
+    echo "server_url not found in fivenines_common.sh"
+    exit 1
+fi
+for script in preinst postinst; do
+    sed -e "/^#{{server_url}}\$/r ${SERVER_URL_FUNCTION}" -e '/^#{{server_url}}$/d' \
+        "${SCRIPT_DIR}/scripts/${script}" > "${BUILD_DIR}/scripts/${script}"
+done
+chmod +x "${BUILD_DIR}"/scripts/*
 cp "${SCRIPT_DIR}/conf/privilege" "${BUILD_DIR}/conf/"
 cp "${SCRIPT_DIR}/WIZARD_UIFILES/install_uifile" "${BUILD_DIR}/WIZARD_UIFILES/"
 cp "${SCRIPT_DIR}/PACKAGE_ICON.PNG" "${BUILD_DIR}/"
