@@ -90,3 +90,19 @@ def test_can_access_gpu_shutdown_called_on_exception(mock_probe):
         assert probe._can_access_gpu() is False
 
     mock_nvml.nvmlShutdown.assert_called_once()
+
+
+@patch.object(PermissionProbe, "_probe_all")
+def test_can_access_gpu_keeps_its_answer_when_the_session_fails_to_close(mock_probe):
+    """A driver that fails in nvmlShutdown changes neither answer."""
+    probe = PermissionProbe.__new__(PermissionProbe)
+    probe.capabilities = {}
+
+    mock_nvml = MagicMock()
+    mock_nvml.nvmlShutdown.side_effect = Exception("Unknown Error")
+
+    with patch.dict(sys.modules, {"pynvml": mock_nvml}):
+        mock_nvml.nvmlDeviceGetCount.return_value = 1
+        assert probe._can_access_gpu() is True
+        mock_nvml.nvmlDeviceGetCount.return_value = 0
+        assert probe._can_access_gpu() is False
