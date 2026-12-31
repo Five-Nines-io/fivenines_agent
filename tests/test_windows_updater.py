@@ -104,9 +104,10 @@ def test_updater_never_passes_token_to_msiexec():
     assert arguments
     for line in arguments:
         assert "Read-Agent" not in line and "progress" not in line
-    # The only msiexec calls: the pre-flight's /a and the install's /i.
+    # The only msiexec calls: the pre-flight's /a, the one that undoes what a
+    # stop cut short, and the install's /i.
     calls = re.findall(r"Invoke-Msiexec -Arguments (\S+)", code)
-    assert calls == ['@("/a",'], calls
+    assert calls == ['@("/a",', '@("/a",'], calls
     # The install's /i: one attempt (a busy Windows Installer may be an
     # operator's install, never retried over), its 1601/1618 never rolled
     # back.
@@ -115,9 +116,12 @@ def test_updater_never_passes_token_to_msiexec():
         in install
     )
     failed = _function(UPDATER, "Resolve-FailedInstall")
-    assert failed.index("$Code -eq 1618") < failed.index("Get-InstalledAgent")
-    locked = failed.split("$Code -eq 1618", 1)[1].split("Get-InstalledAgent", 1)[0]
-    assert "Wait-AgentService" not in locked
+    # 1601 also when Windows Installer died: nothing changed only if the
+    # earlier release is whole.
+    first = "if ($Code -eq 1618 -or ($Code -eq 1601 -and $unchanged -and (Test-AgentWhole))) {"
+    locked = failed.split(first, 1)[1].split("return", 1)[0]
+    assert "Wait-AgentService" not in locked and "Invoke-Rollback" not in locked
+    assert "Invoke-Rollback" not in failed.split(first, 1)[0]
     assert "Set-KeptMsiCommitted $Installed.Version" in _function(
         UPDATER, "Confirm-RollbackTarget"
     )
@@ -243,7 +247,22 @@ def test_rollback_uses_only_the_kept_msi():
     ]
     at = [rollback.index(step) for step in order]
     assert at == sorted(at), order
-    assert "Get-Verified" + "Release" not in rollback
+    # What a stop cut short is undone, with that MSI too, before the list of
+    # what is installed is read, wherever that list decides.
+    close = _function(UPDATER, "Close-CutInstall")
+    assert 'Get-VerifiedKeptMsi $Journal["from"]' in close
+    assert 'Invoke-UndoingInstall -MsiPath (Get-KeptMsiPath $Journal["from"])' in close
+    assert close.index("Confirm-RecoveryTask") < close.index("Invoke-UndoingInstall")
+    for name in (
+        "Invoke-Rollback",
+        "Resolve-InterruptedInstall",
+        "Resolve-FailedInstall",
+    ):
+        body = _function(UPDATER, name)
+        assert body.index("Close-CutInstall $Journal") < body.index(
+            "Get-InstalledAgent"
+        )
+    assert "Get-Verified" + "Release" not in rollback + close
     # The account comes from the journal, never the service's current one.
     assert "Get-AgentServiceAccount" not in rollback
     assert '$Journal["account_name"]' in rollback
@@ -508,9 +527,12 @@ def test_bootstraps_take_no_auto_update(path):
 
 def test_uninstall_removes_the_updater():
     text = _code(UNINSTALL)
+    # The updater's task, and the one an update left open keeps.
+    names = '"fivenines-agent-updater", ' + _ps_constant("RecoveryTaskName")
+    removal = text[text.index(f"foreach ($name in {names}) {{") :]
+    removal = removal[: removal.index("\n}\n")]
     assert (
-        'Unregister-ScheduledTask -TaskPath "\\Fivenines\\" -TaskName "fivenines-agent-updater"'
-        in text
+        'Unregister-ScheduledTask -TaskPath "\\Fivenines\\" -TaskName $name' in removal
     )
     assert 'Join-Path $env:ProgramData "fivenines_updater"' in text
     assert 'Remove-ItemProperty -LiteralPath $agentKey -Name "AutoUpdate"' in text
@@ -529,6 +551,51 @@ def test_state_directory_and_lock():
     assert '$owner -notin @("S-1-5-18", "S-1-5-32-544")' in state
     assert "AreAccessRulesProtected" in state
     assert "Is64BitProcess" in code
+
+
+# Value: protects=the order of the recovery task's checks: the copy it runs pinned by its digest, others' rights read before the state directory is touched, the lock taken before anything is done, the signed manifest checked before the update is finished, the task made before the journal opens and removed once it is closed; fails_when=one is dropped or reordered; why_new=new task; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks on Windows
+def test_recovery_task_checks_before_it_acts():
+    command = _function(UPDATER, "Get-RecoveryCommand")
+    # Opened once: what was checked is what runs, not the file by its name.
+    assert command.count("$quoted") == 3
+    assert "if (Test-Path -LiteralPath $quoted) {" in command
+    assert "`$read = [System.IO.File]::ReadAllBytes($quoted);" in command
+    assert ".ComputeHash(`$read)).Replace('-', '') -eq '$digest') {" in command
+    assert (
+        ". ([scriptblock]::Create([System.Text.Encoding]::ASCII.GetString(`$read))) -Recover;"
+        in command
+    )
+    code = _code(UPDATER)
+    assert (
+        'if ($MyInvocation.InvocationName -eq "." -and -not $Recover) { return }'
+        in code
+    )
+    main = code[code.index("if ($Recover) {") :]
+    steps = [
+        main.index(step)
+        for step in (
+            "$unsafe = Get-UnsafeRecoveryPath",
+            "Initialize-StateDirectory",
+            '(Join-Path $StateDir "lock")',
+            "Invoke-RecoveryRun\n",
+            "Remove-EndedRecovery",
+            "$lock.Dispose()",
+        )
+    ]
+    assert steps == sorted(steps)
+    run = _function(UPDATER, "Invoke-RecoveryRun")
+    assert run.index("Get-ReleaseProofError $from") < run.index("Resolve-Journal")
+    begin = _function(UPDATER, "Invoke-Transaction")
+    # It downloads: before the last looks at the service, the installed
+    # release and the request.
+    order = ("Register-RecoveryTask $Installed.Version", "(Test-AgentStoppedByHand)")
+    assert begin.index(order[0]) < begin.index(order[1])
+    assert begin.index(order[1]) < begin.index("Save-Journal $journal")
+    # A full uninstall, through the MSI's custom action.
+    uninstall = code[code.index("if ($UnregisterTask) {") :]
+    assert uninstall.index("Unregister-RecoveryTask") < uninstall.index(
+        "Unregister-UpdaterTask"
+    )
 
 
 # Value: protects=the parts of a transaction that guard its own records: the boot identity read before msiexec (a failure to read it never follows a 3010 left unrecorded) from a volatile key no clock change moves, the installed release, the service's account, the request, the local setting and an operator's stop read again before msiexec, the agent's account granted the status file alone, the MSI logs bounded, and the SYSTEM task refused for a script others can change; fails_when=one is dropped or reordered; why_new=each was found missing in review; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks
@@ -658,15 +725,16 @@ def test_disk_space():
         < preflight.index('"failed" "msiexec"')
     )
     failed = _function(UPDATER, "Resolve-FailedInstall")
-    full = failed.split("if ($Code -eq 112 -or $Code -eq 39)", 1)[1].split("return", 1)[
+    full = failed.split("if ($Code -eq 112 -or $Code -eq 39)", 2)[2].split("return", 1)[
         0
     ]
     assert '"failed" "disk_space"' in full and "Add-Failed" not in full
     # Once the earlier release is gone, the rollback keeps the reason...
     assert (
-        'Invoke-Rollback $Journal $(if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" })'
+        '$reason = if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" }'
         in failed
     )
+    assert "Invoke-Rollback $Journal $reason" in failed
     # ...and is not held against the release.
     finish = _function(UPDATER, "Finish-Rollback")
     host = finish.split('if ($Journal["reason"] -eq "disk_space")', 1)[1].split(

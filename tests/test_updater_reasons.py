@@ -108,11 +108,13 @@ def test_every_reason_the_updater_writes_is_in_the_contract():
 
 
 def _windows_calls(function):
-    """The arguments of each call of `function`, its definition aside."""
+    """The arguments of each call of `function`, its definition and the
+    comments aside."""
     return [
         line.split(function, 1)[1].strip()
         for line in WINDOWS_UPDATER.splitlines()
         if re.search(r"(?<!function )\b" + function + r" \S", line)
+        and not line.lstrip().startswith("#")
     ]
 
 
@@ -133,9 +135,12 @@ def _windows_reasons():
     ]
     for call in _windows_calls("Invoke-Rollback"):
         given += re.findall(r'(?<!\[)"[a-z_]+"', call) or [call.split()[1]]
-    # The reason of an exception of nobody's making.
-    unforeseen = r'\$reason = if \(.+\) \{ ("\w+") \} else \{ ("\w+") \}\n'
-    given += re.findall(unforeseen, WINDOWS_UPDATER)[0]
+    # Those a condition chooses: an install that failed, an exception of
+    # nobody's making.
+    chosen = r'\$reason = if \(.+\) \{ ("\w+") \} else \{ ("\w+") \}\n'
+    pairs = re.findall(chosen, WINDOWS_UPDATER)
+    assert len(pairs) == 2
+    given += [word for pair in pairs for word in pair]
     words = {reason.strip('"') for reason in given if re.match(r'"[a-z_]+"$', reason)}
     return words, {reason for reason in given if not re.match(r'"[a-z_]+"$', reason)}
 
