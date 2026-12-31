@@ -65,6 +65,7 @@ from fivenines_agent.pbs import reset_timeout_holds as reset_pbs_timeout_holds
 from fivenines_agent.permissions import get_permissions, print_capabilities_banner
 from fivenines_agent.ping import tcp_ping
 from fivenines_agent.prometheus_lookup import PrometheusLookup, without_addresses
+from fivenines_agent.prometheus_questions import PrometheusQuestions, without_answers
 from fivenines_agent.remote_shell import make_remote_shell
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.server_address import load_env_file
@@ -324,6 +325,8 @@ class Agent:
     node_exporters = None
     # The Prometheus it is asked to look in.
     prometheus_lookup = None
+    # The questions it asks of a customer's Prometheus.
+    prometheus_questions = None
 
     def __init__(self):
         setup_signals()
@@ -383,6 +386,7 @@ class Agent:
         # The node_exporters it reads, on threads of their own too.
         self.node_exporters = NodeExporters()
         self.prometheus_lookup = PrometheusLookup()
+        self.prometheus_questions = PrometheusQuestions()
 
         self.queue = SynchronizationQueue(maxsize=100)
         if dry_run():
@@ -575,6 +579,8 @@ class Agent:
                             self.node_exporters.forget()
                         if self.prometheus_lookup is not None:
                             self.prometheus_lookup.forget()
+                        if self.prometheus_questions is not None:
+                            self.prometheus_questions.forget()
                         self._forget_snmp_targets()
                         # Its broker connections stay open between two
                         # rounds, and there is no next round to close them.
@@ -629,6 +635,7 @@ class Agent:
                 self._begin_uptime_checks(data, start)
                 self._begin_node_exporters(data, start)
                 self._begin_prometheus_lookup(start)
+                self._begin_prometheus_questions(data, start)
                 self._collect_metrics(data, start)
                 # The four that send apart from the round's payload begin
                 # nothing once a stop is asked: no send of theirs would start.
@@ -647,10 +654,11 @@ class Agent:
                 if wd is not None:
                     wd.notify()
                 self._systemd_inventory_sync_with_telemetry()
-                # One wait for both: they share its deadline.
+                # One wait for the three that wait: they share its deadline.
                 self._finish_uptime_checks(data, start)
                 self._finish_node_exporters(data, start)
                 self._finish_prometheus_lookup(data)
+                self._finish_prometheus_questions(data, start)
                 data["_telemetry"] = self._telemetry
 
                 # Running time and enqueue
@@ -858,6 +866,45 @@ class Agent:
         if answer is not None:
             data["prometheus_lookup"] = answer
 
+    def _begin_prometheus_questions(self, data, tick_started):
+        """Start the rounds of questions that are due, on threads of their own.
+        data["prometheus_answers"] exists only while the config names a
+        Prometheus to ask: null here, and still null in the payload if either
+        half fails."""
+        if self.prometheus_questions is None:
+            return
+        entries = self.config.get("prometheus_questions")
+        if not isinstance(entries, list) or not entries:
+            self.prometheus_questions.forget()
+            return
+        data["prometheus_answers"] = None
+        began = self._collect(
+            "prometheus_questions_begin",
+            self._run_prometheus_questions,
+            entries,
+            tick_started,
+        )
+        if began:
+            data["prometheus_answers"] = []
+
+    def _run_prometheus_questions(self, entries, tick_started):
+        self.prometheus_questions.begin(entries, tick_started)
+        return True
+
+    def _finish_prometheus_questions(self, data, tick_started):
+        """The rounds that ended since the last payload. The wait is
+        _finish_node_exporters' own, for the ones that answer fast alone."""
+        if data.get("prometheus_answers") is None:
+            return
+        data["prometheus_answers"] = self._collect(
+            "prometheus_questions",
+            self.prometheus_questions.results,
+            tick_started,
+            self._collection_interval(self.config),
+            exit_event.is_set,
+            self.queue.weight(),
+        )
+
     def _carried_by(self, data):
         """What to call once the payload of `data` was sent or given up, with
         whether the server took it. None when nobody asks."""
@@ -866,6 +913,8 @@ class Agent:
             carried.append(self.uptime_checks.link.carry())
         if data.get("prometheus_lookup"):
             carried.append(self.prometheus_lookup.carry())
+        if data.get("prometheus_answers"):
+            carried.append(self.prometheus_questions.carry())
 
         def settled(taken):
             for one in carried:
@@ -1329,11 +1378,15 @@ class Agent:
         """Log the whole payload. One that cannot be written as JSON costs this
         line alone: whether it leaves is serialize_payload's to say. A dry run
         is there to print it, and fails on it. The addresses that a lookup found
-        in a Prometheus are left out: there can be thousands."""
+        in a Prometheus are left out, there can be thousands, and so are the answers
+        to the questions asked of one: a customer's figures."""
         try:
             found = data.get("prometheus_lookup")
             if found:
                 data = {**data, "prometheus_lookup": without_addresses(found)}
+            answers = data.get("prometheus_answers")
+            if answers:
+                data = {**data, "prometheus_answers": without_answers(answers)}
             log(json.dumps(data, indent=2), "debug")
         except Exception as e:
             if dry_run():

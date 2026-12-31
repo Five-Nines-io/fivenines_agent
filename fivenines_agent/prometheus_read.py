@@ -120,6 +120,10 @@ class _NotPrometheus(Exception):
     """Not the JSON that Prometheus answers."""
 
 
+class _Partial(Exception):
+    """Its own word: a part of what it holds did not answer."""
+
+
 class _Stopped(Exception):
     """The body was not read to its end: REFUSED, the connection broke, or
     TOO_LARGE. What came before counts, for the list."""
@@ -433,9 +437,10 @@ class _Json:
             raise self._too_short()
 
 
-def _items(response, deadline, most, name, items=None):
+def _items(response, deadline, most, name, items=None, in_part=True):
     """The items of the array `name` of Prometheus' `data`, or of `data` itself
-    without a name. Raises after the last one unless the answer is whole."""
+    without a name. Raises after the last one unless the answer is whole, and,
+    without `in_part`, when a cluster of VictoriaMetrics says that it is not."""
     # As http.client understood it: None for a length it passed over.
     framed = response.chunked or response.length is not None
     unread = end_unread(response)
@@ -446,6 +451,9 @@ def _items(response, deadline, most, name, items=None):
             succeeded = text.value() == "success"
             if not succeeded:
                 raise _NotPrometheus
+        elif member == "isPartial" and not in_part:
+            if text.value() is True:
+                raise _Partial
         elif member != "data":
             text.skip()
         elif name is None:

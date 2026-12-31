@@ -18,6 +18,7 @@ import json
 import math
 import time
 
+from fivenines_agent.carried_answer import CarriedAnswer
 from fivenines_agent.check_scheduler import DNS_FAILED, Check, CheckScheduler
 from fivenines_agent.debug import log
 from fivenines_agent.node_exporter_read import (
@@ -41,53 +42,6 @@ MAX_BLOCK_BYTES = 900_000
 # Two: a lookup nobody asks for any more does not hold back the next one.
 _THREADS = 2
 
-# How many payloads may be sent with one answer and not be taken, should it be the
-# reason: the rest of each is lost with it.
-MAX_SENDS = 3
-
-
-class _Answer:
-    """What a lookup found, kept until a payload that carried it was taken."""
-
-    def __init__(self, block):
-        # None once there is nothing left to send.
-        self.block = block
-        self._sends = 0
-        # A payload that carries it is queued or being sent.
-        self._carried = False
-        # The last one was not taken: it leaves again once another config came
-        # than the first one seen after that, which can be the answer to an
-        # earlier payload.
-        self._lost = False
-        self._config = None
-
-    def ready(self):
-        return not self._carried and not self._lost
-
-    def carry(self):
-        self._carried = True
-        return self._settled
-
-    def _settled(self, taken):
-        """On the synchronizer's thread, or on the loop's when the full queue
-        dropped it: `taken` is None then, and it was not sent."""
-        if taken is not None:
-            self._sends += 1
-        if taken or self._sends == MAX_SENDS:
-            self.block = None
-        self._config = None
-        self._lost = True
-        self._carried = False
-
-    def seen(self, config):
-        """Each config that comes is another object."""
-        if self._lost:
-            if self._config is None:
-                self._config = config
-            elif config is not self._config:
-                self._lost = False
-                self._config = None
-
 
 class PrometheusLookup:
     def __init__(self):
@@ -97,7 +51,7 @@ class PrometheusLookup:
         # of the last one that ended, with its answer.
         self._held = None
         self._ended = None
-        self._answer = _Answer(None)
+        self._answer = CarriedAnswer(None)
         # When the one it carries was first seen, and how long it has.
         self._began = 0.0
         self._timeout = math.inf
@@ -159,7 +113,7 @@ class PrometheusLookup:
         _say(block)
         self._ended = self._held
         lookup, version = self._held
-        self._answer = _Answer(
+        self._answer = CarriedAnswer(
             {
                 "id": lookup,
                 "version": version,

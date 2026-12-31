@@ -1,0 +1,1412 @@
+{
+  "description": "Shared contract fixture between fivenines-agent and fivenines-server: an agent puts the server's questions to a customer's Prometheus (or VictoriaMetrics). `config` is the top-level list /collect answers, one entry per Prometheus. In each scenario, `answers` is what the Prometheus says at each address (behind the entry's `path`, the query as it reads once decoded, without its `timeout`; an address without its query answers for all of them, one that is absent is a 404), and `payload` the entry the agent sends in data['prometheus_answers']. `questions` takes the place of the entry's own. The agent's tests play `answers` and must produce `payload` (duration_ms, offset_ms and age_ms apart); the server's feed it every `payload`. A scenario without `answers` is one the server alone plays, or whose cause is not an answer. Keep the two copies byte-identical and change the shape only in lockstep.",
+  "agent_min_version": "1.26.0",
+  "_agent_min_version_note": "The first agent release that asks. Equal to Host::FEATURES_SUPPORTED_VERSIONS: below it no agent is sent prometheus_questions.",
+  "config_contract": {
+    "id, version": "The entry's id and its version, 64 characters at most, sent back as they are. Another version is another entry: what was under way of the old one is dropped.",
+    "scheme, host, port, path, basic_auth, header, verify_ssl, fingerprint": "As in prometheus_lookup: in parts, never a URL; `path` is what stands before /api/v1. A sign-in goes over https only, to a certificate that is verified or pinned.",
+    "timeout": "Seconds for one question, all its requests together, 1 to 30.",
+    "interval": "Seconds between two rounds, 30 to 3600. A round lasts four fifths of it at most, and 50 seconds.",
+    "once": "true instead of an interval: one round per id and version, whose answer leaves again when its payload was lost. A live round that is lost is not sent again.",
+    "questions[]": "100 at most, four asked at a time. The answers come in no promised order: match them by `id`.",
+    "questions[].kind": "value: one number per series, now. past: the numbers of the last `seconds`, one every `step` seconds, on the multiples of the step. names: the metrics seen in the last hour whose name holds `query`, whatever the case. metric: how many series the selector `query` has, and its labels.",
+    "questions[].query": "PromQL as the customer wrote it, 4000 characters at most.",
+    "questions[].labels": "value and past: the only labels sent back, 35 at most. Null: all but __name__.",
+    "questions[].most": "value and past: the most series, 1000 at most; names: the most names, 20000 at most.",
+    "questions[].seconds, step": "past: a step of 15 seconds or more, 1500 of them at most, and 300000 numbers in all, `most` times the steps."
+  },
+  "payload_contract": {
+    "outcome": "asked: something there answers as a Prometheus, see each answer. failed: nothing does, `error` says why. not_asked: this agent did not ask, `error` says why.",
+    "error (failed)": [
+      "timeout",
+      "refused",
+      "dns_failed",
+      "tls_error",
+      "auth_failed",
+      "http_error",
+      "not_prometheus"
+    ],
+    "error (not_asked)": [
+      "switched_off",
+      "over_limit",
+      "over_budget",
+      "invalid_target",
+      "invalid_question",
+      "agent_error"
+    ],
+    "http_status": "With auth_failed and http_error, and with not_prometheus when a status is why.",
+    "presented_fingerprint": "With tls_error only: the certificate presented (SHA-256, 64 hex), or null.",
+    "offset_ms": "The end of the round, in ms from the start of the tick whose payload carries it: negative when it ended before.",
+    "answers[].outcome": "answered, failed or not_asked, with an `error` for the last two. A question is never answered in part.",
+    "answers[].error (failed)": [
+      "bad_query",
+      "too_slow",
+      "partial",
+      "too_many",
+      "too_large",
+      "same_labels",
+      "not_numbers",
+      "timeout",
+      "auth_failed",
+      "http_error",
+      "not_prometheus",
+      "refused",
+      "tls_error"
+    ],
+    "answers[].error (not_asked)": [
+      "invalid_question",
+      "over_limit",
+      "no_time",
+      "no_answer"
+    ],
+    "answers[].message": "bad_query: the Prometheus's own words, cut, the addresses in them as `...`. Null without any, or when they hold a URL.",
+    "answers[].series": "too_many: how many series there are, or null when nobody counted them. metric: the same, 0 without any.",
+    "answers[].age_ms": "How old the numbers are at the end of the round: they are of offset_ms - age_ms, to a second. A VictoriaMetrics answers for 30 seconds ago. past: the age of the LAST slot.",
+    "answers[].labels, rows": "value and past: a row is the labels' values in the order of `labels` (\"\" for one the series does not have), then the number, or the list of `slots` numbers. A number that is not there is null (NaN, an infinity, no sample), never 0.",
+    "answers[].columns, rows, count": "names and metric: a row follows `columns`; `count` is how many there are, more than the rows when they are cut."
+  },
+  "config": {
+    "prometheus_questions": [
+      {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "scheme": "https",
+        "host": "prometheus.example.com",
+        "port": 9090,
+        "path": "/",
+        "timeout": 10,
+        "basic_auth": {
+          "username": "fivenines",
+          "password": "password"
+        },
+        "header": null,
+        "verify_ssl": true,
+        "fingerprint": null,
+        "interval": 60,
+        "questions": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a01",
+            "kind": "value",
+            "query": "sum by (region) (rate(orders_created_total[5m]))",
+            "labels": [
+              "region"
+            ],
+            "most": 100
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a02",
+            "kind": "value",
+            "query": "queue_depth",
+            "labels": null,
+            "most": 100
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a03",
+            "kind": "value",
+            "query": "scalar(sum(up))",
+            "labels": [],
+            "most": 1
+          }
+        ]
+      },
+      {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a02",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b02",
+        "scheme": "https",
+        "host": "prometheus.example.com",
+        "port": 9090,
+        "path": "/",
+        "timeout": 10,
+        "basic_auth": {
+          "username": "fivenines",
+          "password": "password"
+        },
+        "header": null,
+        "verify_ssl": true,
+        "fingerprint": null,
+        "once": true,
+        "questions": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a11",
+            "kind": "past",
+            "query": "sum by (region) (rate(orders_created_total[5m]))",
+            "labels": [
+              "region"
+            ],
+            "most": 100,
+            "seconds": 1500,
+            "step": 300
+          }
+        ]
+      }
+    ]
+  },
+  "scenarios": {
+    "answered": {
+      "entry": "live",
+      "answers": {
+        "/api/v1/query?query=time()": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=time()&nocache=1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=sum by (region) (rate(orders_created_total[5m]))": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {
+                    "region": "eu-west"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "1.5"
+                  ]
+                },
+                {
+                  "metric": {
+                    "region": "us-east"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "0"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=queue_depth": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {
+                    "__name__": "queue_depth",
+                    "instance": "a:1",
+                    "queue": "mail"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "12"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "queue_depth",
+                    "instance": "b:1"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "NaN"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=scalar(sum(up))": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "3"
+              ]
+            }
+          }
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "asked",
+        "answers": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a01",
+            "outcome": "answered",
+            "labels": [
+              "region"
+            ],
+            "rows": [
+              [
+                "eu-west",
+                1.5
+              ],
+              [
+                "us-east",
+                0
+              ]
+            ],
+            "age_ms": 3
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a02",
+            "outcome": "answered",
+            "labels": [
+              "instance",
+              "queue"
+            ],
+            "rows": [
+              [
+                "a:1",
+                "mail",
+                12
+              ],
+              [
+                "b:1",
+                "",
+                null
+              ]
+            ],
+            "age_ms": 3
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a03",
+            "outcome": "answered",
+            "labels": [],
+            "rows": [
+              [
+                3
+              ]
+            ],
+            "age_ms": 3
+          }
+        ],
+        "offset_ms": -4
+      }
+    },
+    "no_series": {
+      "_note": "The Prometheus answers, and it has no such metric any more: not a failure.",
+      "entry": "live",
+      "questions": [
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a01",
+          "kind": "value",
+          "query": "sum by (region) (rate(orders_created_total[5m]))",
+          "labels": [
+            "region"
+          ],
+          "most": 100
+        }
+      ],
+      "answers": {
+        "/api/v1/query?query=time()": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=time()&nocache=1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=sum by (region) (rate(orders_created_total[5m]))": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": []
+            }
+          }
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "asked",
+        "answers": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a01",
+            "outcome": "answered",
+            "labels": [
+              "region"
+            ],
+            "rows": [],
+            "age_ms": 3
+          }
+        ],
+        "offset_ms": -4
+      }
+    },
+    "each_its_own_reason": {
+      "entry": "live",
+      "questions": [
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a04",
+          "kind": "value",
+          "query": "up",
+          "labels": null,
+          "most": 2
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a05",
+          "kind": "value",
+          "query": "sum(",
+          "labels": null,
+          "most": 100
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a06",
+          "kind": "value",
+          "query": "node_load1",
+          "labels": [
+            "job"
+          ],
+          "most": 100
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a07",
+          "kind": "value",
+          "query": "latency_seconds",
+          "labels": null,
+          "most": 100
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a08",
+          "kind": "value",
+          "query": "up",
+          "labels": null,
+          "most": 0
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a09",
+          "kind": "value",
+          "query": "count(up)",
+          "labels": null,
+          "most": 1
+        }
+      ],
+      "answers": {
+        "/api/v1/query?query=time()": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=time()&nocache=1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=up": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {
+                    "__name__": "up",
+                    "instance": "a:1"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "up",
+                    "instance": "b:1"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "up",
+                    "instance": "c:1"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "1"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=sum(": {
+          "status": 400,
+          "body": {
+            "status": "error",
+            "errorType": "bad_data",
+            "error": "invalid parameter \"query\": 1:5: parse error: unclosed left parenthesis"
+          }
+        },
+        "/api/v1/query?query=node_load1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {
+                    "__name__": "node_load1",
+                    "instance": "a:1",
+                    "job": "node"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "1"
+                  ]
+                },
+                {
+                  "metric": {
+                    "__name__": "node_load1",
+                    "instance": "b:1",
+                    "job": "node"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "2"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=latency_seconds": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {
+                    "__name__": "latency_seconds"
+                  },
+                  "histogram": [
+                    1798675512.5,
+                    {
+                      "count": "3",
+                      "sum": "1"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=count(up)": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {},
+                  "value": [
+                    1798675512.5,
+                    "3"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "asked",
+        "answers": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a04",
+            "outcome": "failed",
+            "error": "too_many",
+            "series": 3
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a05",
+            "outcome": "failed",
+            "error": "bad_query",
+            "message": "invalid parameter \"query\": 1:5: parse error: unclosed left parenthesis"
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a06",
+            "outcome": "failed",
+            "error": "same_labels"
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a07",
+            "outcome": "failed",
+            "error": "not_numbers"
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a09",
+            "outcome": "answered",
+            "labels": [],
+            "rows": [
+              [
+                3
+              ]
+            ],
+            "age_ms": 3
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a08",
+            "outcome": "not_asked",
+            "error": "invalid_question"
+          }
+        ],
+        "offset_ms": -4
+      }
+    },
+    "past": {
+      "_note": "The Prometheus says it is 1798675512.5. age_ms is the age of the last slot, here 1798675500.",
+      "entry": "once",
+      "answers": {
+        "/api/v1/query?query=time()": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=time()&nocache=1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query_range?query=sum by (region) (rate(orders_created_total[5m]))&start=1798674300&end=1798675500&step=300": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "matrix",
+              "result": [
+                {
+                  "metric": {
+                    "region": "eu-west"
+                  },
+                  "values": [
+                    [
+                      1798674300,
+                      "1"
+                    ],
+                    [
+                      1798674600,
+                      "1.25"
+                    ],
+                    [
+                      1798675500,
+                      "2"
+                    ]
+                  ]
+                },
+                {
+                  "metric": {
+                    "region": "us-east"
+                  },
+                  "values": [
+                    [
+                      1798675200,
+                      "NaN"
+                    ],
+                    [
+                      1798675500,
+                      "7"
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a02",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b02",
+        "duration_ms": 12,
+        "outcome": "asked",
+        "answers": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a11",
+            "outcome": "answered",
+            "step": 300,
+            "slots": 5,
+            "labels": [
+              "region"
+            ],
+            "rows": [
+              [
+                "eu-west",
+                [
+                  1,
+                  1.25,
+                  null,
+                  null,
+                  2
+                ]
+              ],
+              [
+                "us-east",
+                [
+                  null,
+                  null,
+                  null,
+                  null,
+                  7
+                ]
+              ]
+            ],
+            "age_ms": 12503
+          }
+        ],
+        "offset_ms": -4
+      }
+    },
+    "names": {
+      "entry": "once",
+      "questions": [
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a12",
+          "kind": "names",
+          "query": "",
+          "most": 20000
+        }
+      ],
+      "answers": {
+        "/api/v1/query?query=time()": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=time()&nocache=1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/label/__name__/values?start=1798671913&end=1798675513": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": [
+              "go_goroutines",
+              "http_request_duration_seconds_bucket",
+              "http_request_duration_seconds_count",
+              "orders_created_total"
+            ]
+          }
+        },
+        "/api/v1/metadata": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "go_goroutines": [
+                {
+                  "type": "gauge",
+                  "help": "Number of goroutines that currently exist.",
+                  "unit": ""
+                }
+              ],
+              "http_request_duration_seconds": [
+                {
+                  "type": "histogram",
+                  "help": "How long a request took.",
+                  "unit": "seconds"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a02",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b02",
+        "duration_ms": 12,
+        "outcome": "asked",
+        "answers": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a12",
+            "outcome": "answered",
+            "columns": [
+              "name",
+              "type",
+              "unit",
+              "help"
+            ],
+            "rows": [
+              [
+                "go_goroutines",
+                "gauge",
+                null,
+                "Number of goroutines that currently exist."
+              ],
+              [
+                "http_request_duration_seconds_bucket",
+                "histogram",
+                "seconds",
+                "How long a request took."
+              ],
+              [
+                "http_request_duration_seconds_count",
+                "histogram",
+                "seconds",
+                "How long a request took."
+              ],
+              [
+                "orders_created_total",
+                null,
+                null,
+                null
+              ]
+            ],
+            "count": 4
+          }
+        ],
+        "offset_ms": -4
+      }
+    },
+    "metric": {
+      "entry": "once",
+      "questions": [
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a13",
+          "kind": "metric",
+          "query": "orders_created_total"
+        }
+      ],
+      "answers": {
+        "/api/v1/query?query=time()": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=time()&nocache=1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=count(\norders_created_total\n)": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {},
+                  "value": [
+                    1798675512.5,
+                    "48"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/labels?match[]=orders_created_total&start=1798671913&end=1798675513": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": [
+              "__name__",
+              "plan",
+              "region"
+            ]
+          }
+        },
+        "/api/v1/label/plan/values?match[]=orders_created_total&start=1798671913&end=1798675513": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": [
+              "free",
+              "paid"
+            ]
+          }
+        },
+        "/api/v1/label/region/values?match[]=orders_created_total&start=1798671913&end=1798675513": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": [
+              "ap-south",
+              "eu-west",
+              "us-east"
+            ]
+          }
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a02",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b02",
+        "duration_ms": 12,
+        "outcome": "asked",
+        "answers": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a13",
+            "outcome": "answered",
+            "series": 48,
+            "columns": [
+              "label",
+              "values",
+              "first"
+            ],
+            "rows": [
+              [
+                "plan",
+                2,
+                [
+                  "free",
+                  "paid"
+                ]
+              ],
+              [
+                "region",
+                3,
+                [
+                  "ap-south",
+                  "eu-west",
+                  "us-east"
+                ]
+              ]
+            ],
+            "count": 2,
+            "age_ms": 3
+          }
+        ],
+        "offset_ms": -4
+      }
+    },
+    "victoriametrics": {
+      "_note": "What it says otherwise: a scalar is a vector, an older one describes no metric, and it answers for 30 seconds ago, time() included, unless it is asked with nocache: age_ms says so. Here 1798675482.5 for the value, and 1798675200 for the last slot of the past.",
+      "entry": "once",
+      "questions": [
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a12",
+          "kind": "names",
+          "query": "",
+          "most": 20000
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a11",
+          "kind": "past",
+          "query": "sum by (region) (rate(orders_created_total[5m]))",
+          "labels": [
+            "region"
+          ],
+          "most": 100,
+          "seconds": 1500,
+          "step": 300
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a14",
+          "kind": "value",
+          "query": "sum(",
+          "labels": null,
+          "most": 100
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a15",
+          "kind": "value",
+          "query": "sum by (region) (rate(orders_created_total[5m]))",
+          "labels": [
+            "region"
+          ],
+          "most": 100
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a16",
+          "kind": "value",
+          "query": "sum(heavy)",
+          "labels": null,
+          "most": 100
+        },
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a17",
+          "kind": "value",
+          "query": "sum(up)",
+          "labels": null,
+          "most": 100
+        }
+      ],
+      "answers": {
+        "/api/v1/query?query=time()": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {},
+                  "value": [
+                    1798675512.5,
+                    "1798675482.5"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=time()&nocache=1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {},
+                  "value": [
+                    1798675512.5,
+                    "1798675512"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/label/__name__/values?start=1798671883&end=1798675483": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": [
+              "orders_created_total"
+            ]
+          }
+        },
+        "/api/v1/metadata": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {}
+          }
+        },
+        "/api/v1/query_range?query=sum by (region) (rate(orders_created_total[5m]))&start=1798674000&end=1798675200&step=300": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "matrix",
+              "result": [
+                {
+                  "metric": {
+                    "region": "eu-west"
+                  },
+                  "values": [
+                    [
+                      1798674000,
+                      "1"
+                    ],
+                    [
+                      1798675200,
+                      "2"
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=sum by (region) (rate(orders_created_total[5m]))": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {
+                    "region": "eu-west"
+                  },
+                  "value": [
+                    1798675512.5,
+                    "1.5"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=sum(heavy)": {
+          "status": 422,
+          "body": {
+            "status": "error",
+            "errorType": "422",
+            "error": "error when executing query=\"sum(heavy)\" for (time=1798675482500, step=300000): request timeout reached: 10.000 seconds (elapsed 10.012 seconds)"
+          }
+        },
+        "/api/v1/query?query=sum(up)": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "isPartial": true,
+            "data": {
+              "resultType": "vector",
+              "result": [
+                {
+                  "metric": {},
+                  "value": [
+                    1798675512.5,
+                    "3"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=sum(": {
+          "status": 400,
+          "body": {
+            "status": "error",
+            "errorType": "400",
+            "error": "error when executing query=\"sum(\" for (time=1798675482500, step=300000): unparsed data: \"\""
+          }
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a02",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b02",
+        "duration_ms": 12,
+        "outcome": "asked",
+        "answers": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a12",
+            "outcome": "answered",
+            "columns": [
+              "name",
+              "type",
+              "unit",
+              "help"
+            ],
+            "rows": [
+              [
+                "orders_created_total",
+                null,
+                null,
+                null
+              ]
+            ],
+            "count": 1
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a11",
+            "outcome": "answered",
+            "step": 300,
+            "slots": 5,
+            "labels": [
+              "region"
+            ],
+            "rows": [
+              [
+                "eu-west",
+                [
+                  1,
+                  null,
+                  null,
+                  null,
+                  2
+                ]
+              ]
+            ],
+            "age_ms": 312503
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a14",
+            "outcome": "failed",
+            "error": "bad_query",
+            "message": "error when executing query=\"sum(\" for (time=1798675482500, step=300000): unparsed data: \"\""
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a15",
+            "outcome": "answered",
+            "labels": [
+              "region"
+            ],
+            "rows": [
+              [
+                "eu-west",
+                1.5
+              ]
+            ],
+            "age_ms": 30003
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a16",
+            "outcome": "failed",
+            "error": "too_slow"
+          },
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a17",
+            "outcome": "failed",
+            "error": "partial"
+          }
+        ],
+        "offset_ms": -4
+      }
+    },
+    "sign_in_refused": {
+      "entry": "live",
+      "answers": {
+        "/api/v1/query": {
+          "status": 401,
+          "body": "Unauthorized"
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "failed",
+        "error": "auth_failed",
+        "http_status": 401,
+        "offset_ms": -4
+      }
+    },
+    "proxy_without_its_prometheus": {
+      "entry": "live",
+      "answers": {
+        "/api/v1/query": {
+          "status": 502,
+          "body": "<html>Bad Gateway</html>"
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "failed",
+        "error": "http_error",
+        "http_status": 502,
+        "offset_ms": -4
+      }
+    },
+    "another_service": {
+      "entry": "live",
+      "answers": {},
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "failed",
+        "error": "not_prometheus",
+        "http_status": 404,
+        "offset_ms": -4
+      }
+    },
+    "too_slow": {
+      "_note": "The Prometheus stops the query itself; the word is the same when it says nothing in that time. It is there, so the round is not failed.",
+      "entry": "live",
+      "questions": [
+        {
+          "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a01",
+          "kind": "value",
+          "query": "sum by (region) (rate(orders_created_total[5m]))",
+          "labels": [
+            "region"
+          ],
+          "most": 100
+        }
+      ],
+      "answers": {
+        "/api/v1/query?query=time()": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query?query=time()&nocache=1": {
+          "status": 200,
+          "body": {
+            "status": "success",
+            "data": {
+              "resultType": "scalar",
+              "result": [
+                1798675512.5,
+                "1798675512.5"
+              ]
+            }
+          }
+        },
+        "/api/v1/query": {
+          "status": 503,
+          "body": {
+            "status": "error",
+            "errorType": "timeout",
+            "error": "query timed out in expression evaluation"
+          }
+        }
+      },
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "asked",
+        "answers": [
+          {
+            "id": "0b5f3c1e-6f0e-4a53-9d5e-1b8f5f2f7a01",
+            "outcome": "failed",
+            "error": "too_slow"
+          }
+        ],
+        "offset_ms": -4
+      }
+    },
+    "certificate": {
+      "_note": "Not an answer: the certificate presented is neither known nor the one pinned.",
+      "entry": "live",
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "failed",
+        "error": "tls_error",
+        "presented_fingerprint": "abababababababababababababababababababababababababababababababab",
+        "offset_ms": -4
+      }
+    },
+    "refused": {
+      "_note": "Nothing listens there.",
+      "entry": "live",
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "failed",
+        "error": "refused",
+        "offset_ms": -4
+      }
+    },
+    "switched_off": {
+      "_note": "NODE_EXPORTER_TARGETS=off on the agent's machine.",
+      "entry": "live",
+      "payload": {
+        "id": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0a01",
+        "version": "5d1c2a34-6c5a-4b8a-8a61-0d6d3f1f0b01",
+        "duration_ms": 12,
+        "outcome": "not_asked",
+        "error": "switched_off",
+        "offset_ms": -4
+      }
+    }
+  }
+}
