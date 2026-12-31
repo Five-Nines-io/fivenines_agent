@@ -5198,7 +5198,7 @@ jobs:
           python-version: "3.11"
 
       # Value: protects=a host whose update was cut by a stop of the machine: the recovery task alone brings the agent back, in the release the update left it, with its account, its TOKEN and its settings, then goes; fails_when=the task is not registered before msiexec, does not run without the agent's folder, leaves a half-removed agent as it is, puts back another release, or stays after the update or an uninstall; why_new=only a real Windows Installer leaves an operation open, and no other job stops one; seam=the packages' throwaway release key, and a recovery task that waits two minutes, not fifteen; no_claim=what a power cut does to writes that had not reached the disk
-      - name: Cut an update at six moments, and let the recovery task finish it
+      - name: Cut an update in the middle, and let the recovery task finish it
         shell: powershell
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci\windows-updater-cut.ps1 -Packages updater-e2e -Logs updater-cut-logs

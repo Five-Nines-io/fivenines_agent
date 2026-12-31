@@ -104,9 +104,10 @@ def test_updater_never_passes_token_to_msiexec():
     assert arguments
     for line in arguments:
         assert "Read-Agent" not in line and "progress" not in line
-    # The only msiexec calls: the pre-flight's /a and the install's /i.
+    # The only msiexec calls: the pre-flight's /a, the one that undoes what a
+    # stop cut short, and the install's /i.
     calls = re.findall(r"Invoke-Msiexec -Arguments (\S+)", code)
-    assert calls == ['@("/a",'], calls
+    assert calls == ['@("/a",', '@("/a",'], calls
     # The install's /i: one attempt (a busy Windows Installer may be an
     # operator's install, never retried over), its 1601/1618 never rolled
     # back.
@@ -246,7 +247,22 @@ def test_rollback_uses_only_the_kept_msi():
     ]
     at = [rollback.index(step) for step in order]
     assert at == sorted(at), order
-    assert "Get-Verified" + "Release" not in rollback
+    # What a stop cut short is undone, with that MSI too, before the list of
+    # what is installed is read, wherever that list decides.
+    close = _function(UPDATER, "Close-CutInstall")
+    assert 'Get-VerifiedKeptMsi $Journal["from"]' in close
+    assert 'Invoke-UndoingInstall -MsiPath (Get-KeptMsiPath $Journal["from"])' in close
+    assert close.index("Confirm-RecoveryTask") < close.index("Invoke-UndoingInstall")
+    for name in (
+        "Invoke-Rollback",
+        "Resolve-InterruptedInstall",
+        "Resolve-FailedInstall",
+    ):
+        body = _function(UPDATER, name)
+        assert body.index("Close-CutInstall $Journal") < body.index(
+            "Get-InstalledAgent"
+        )
+    assert "Get-Verified" + "Release" not in rollback + close
     # The account comes from the journal, never the service's current one.
     assert "Get-AgentServiceAccount" not in rollback
     assert '$Journal["account_name"]' in rollback
@@ -709,15 +725,16 @@ def test_disk_space():
         < preflight.index('"failed" "msiexec"')
     )
     failed = _function(UPDATER, "Resolve-FailedInstall")
-    full = failed.split("if ($Code -eq 112 -or $Code -eq 39)", 1)[1].split("return", 1)[
+    full = failed.split("if ($Code -eq 112 -or $Code -eq 39)", 2)[2].split("return", 1)[
         0
     ]
     assert '"failed" "disk_space"' in full and "Add-Failed" not in full
     # Once the earlier release is gone, the rollback keeps the reason...
     assert (
-        'Invoke-Rollback $Journal $(if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" })'
+        '$reason = if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" }'
         in failed
     )
+    assert "Invoke-Rollback $Journal $reason" in failed
     # ...and is not held against the release.
     finish = _function(UPDATER, "Finish-Rollback")
     host = finish.split('if ($Journal["reason"] -eq "disk_space")', 1)[1].split(

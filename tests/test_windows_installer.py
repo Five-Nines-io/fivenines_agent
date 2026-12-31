@@ -2365,7 +2365,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "smoke-msi-helper": "- name: An install without UPDATEHELPER installs",
         "smoke-msi-folder": "- name: Install, upgrade and remove the agent in named",
         "smoke-msi-own-server": "- name: Install, update, roll back and remove with",
-        "smoke-msi-updater-cut": "- name: Cut an update at six moments, and let",
+        "smoke-msi-updater-cut": "- name: Cut an update in the middle, and let",
     }
     for name, step in first_install.items():
         job = _job(workflow, name)

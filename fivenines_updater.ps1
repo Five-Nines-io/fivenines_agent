@@ -137,9 +137,6 @@ $AgentInstallDir = $PSScriptRoot
 $VetoValue = "AutoUpdate"
 $TaskFolder = "\Fivenines\"
 $TaskName = "fivenines-agent-updater"
-# What Windows Installer writes while it changes the machine, and leaves when
-# it is stopped in the middle: the next msiexec, of any package, undoes that.
-$InstallerOpenKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress"
 # The recovery task and the copy of this script it runs (in the state
 # directory), which exist while a transaction is open only.
 $RecoveryTaskName = "fivenines-agent-updater-recovery"
@@ -150,8 +147,9 @@ $RecoveryPrefix = "recovery-"
 $RecoveryProof = @("SHA256SUMS", "SHA256SUMS.sig", "VERSION") | ForEach-Object { $RecoveryPrefix + $_ }
 $RecoveryTriesMax = 24
 # Whatever keeps it from ending the update (a Windows Installer always busy, a
-# restart that never comes): 30 days of its runs, one every 5 minutes.
-$RecoveryRunsMax = 8640
+# restart that never comes): 30 days of its runs that act, each at least
+# $RecoveryAfter after the one before (some 20 minutes with the task's own 5).
+$RecoveryRunsMax = 2160
 # The recovery task acts once the machine has been up, and the updater has not
 # run, for this long: the updater's own task runs every 5 minutes.
 $RecoveryAfter = 900
@@ -235,6 +233,9 @@ $MsiDir = Join-Path $StateDir "msi"
 # Where Windows Installer keeps its copy of every package it installs.
 $WindowsDir = [Environment]::GetFolderPath("Windows")
 $InstallerCacheDir = Join-Path $WindowsDir "Installer"
+# What it keeps there while it changes the machine, and leaves when it is
+# stopped in the middle: the next msiexec, of any package, undoes that.
+$InstallerOpenFile = Join-Path $InstallerCacheDir "inprogressinstallinfo.ipi"
 # Where the MSI installs the agent: its INSTALLFOLDER, which the updater
 # never sets (an earlier custom folder is not kept by an upgrade).
 $MsiInstallDir = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "fivenines-agent"
@@ -2381,8 +2382,7 @@ function Invoke-AgentInstall {
 }
 
 # Removes $Version, listed as installed, as an upgrade removes the earlier
-# release: the agent's account, configuration and updater state stay. msiexec
-# first undoes what a stop of the machine cut short.
+# release: the agent's account, configuration and updater state stay.
 function Invoke-AgentRemoval {
     param([string]$MsiPath, [string]$Version)
 
@@ -2445,6 +2445,66 @@ function Complete-Transaction {
     Write-UpdaterLog ("committed {0} ({1})" -f $target, $Result)
 }
 
+# An administrative install of $MsiPath. It installs nothing: its files are
+# copied into the work directory, then dropped. Windows Installer first undoes
+# what a stop cut short, of any package. Returns msiexec's exit code.
+function Invoke-UndoingInstall {
+    param([string]$MsiPath)
+
+    $image = Join-Path $WorkRoot "undone"
+    $log = Join-Path $StateDir "msi-undone.log"
+    Write-UpdaterLog "Windows Installer was stopped in the middle of its work: it undoes that first"
+    $appData = Initialize-MsiexecAppData
+    if ($appData) { Write-UpdaterLog $appData.Message }
+    $code = Invoke-Msiexec -Arguments @("/a", "`"$MsiPath`"", "TARGETDIR=`"$image`"", "/l*v", "`"$log`"") -Quiet
+    Write-UpdaterLog ("msiexec /a exit {0}" -f $code)
+    Remove-Item -LiteralPath $image -Recurse -Force -ErrorAction SilentlyContinue
+    return $code
+}
+
+# What Windows Installer lists as installed while it holds an operation open
+# can go, or come back, with the next msiexec: an open one is undone before
+# anything is judged, removed or installed. $false when it is not: the
+# transaction is then left open, as a rollback a later run tries again.
+function Close-CutInstall {
+    param([hashtable]$Journal, [string]$Reason)
+
+    if (-not (Test-Path -LiteralPath $InstallerOpenFile)) { return $true }
+    # None: nothing to put back once it is undone (Invoke-Rollback says so).
+    if (-not (Get-VerifiedKeptMsi $Journal["from"])) { return $true }
+    # First: this script can go with the release that is undone.
+    Confirm-RecoveryTask $Journal
+    $code = Invoke-UndoingInstall -MsiPath (Get-KeptMsiPath $Journal["from"])
+    # Undone, whatever that msiexec then answered; one that ends well has been
+    # through it.
+    if ($code -eq 0 -or -not (Test-Path -LiteralPath $InstallerOpenFile)) { return $true }
+    # A busy Windows Installer changes nothing: the next run looks again.
+    if ($code -ne 1601 -and $code -ne 1618) {
+        $Journal["phase"] = "rolling_back"
+        $Journal["reason"] = $Reason
+    }
+    Suspend-Rollback $Journal $code
+    return $false
+}
+
+# A rollback whose msiexec failed is left open: a later run tries again
+# (nothing new starts meanwhile). A busy Windows Installer (1601/1618) tried
+# nothing: not counted.
+function Suspend-Rollback {
+    param([hashtable]$Journal, [int]$Code)
+
+    $wait = [long]0
+    if ($Code -ne 1601 -and $Code -ne 1618) {
+        $failures = [long](ConvertTo-Count $Journal["rollback_failures"]) + 1
+        if ($failures -gt 1) { $wait = [long][Math]::Min(300 * [Math]::Pow(2, $failures - 1), $RollbackRetryMax) }
+        $Journal["rollback_failures"] = [string]$failures
+        $Journal["rollback_after"] = [string]((Get-Epoch) + $wait)
+    }
+    Save-Journal $Journal
+    Write-UpdaterLog ("the rollback's msiexec failed ({0}); {1}" -f $Code, $(if ($wait) { "tried again in $wait seconds" } else { "the next run tries again" }))
+    Set-LastOutcome $Journal["target"] $Journal["from"] "failed" "msiexec"
+}
+
 # Back to the kept MSI of the version the transaction started from. The
 # journal says rolling_back first, so a crash or a reboot redoes it. The
 # target goes into the failed set (retried only on a new retry nonce).
@@ -2468,6 +2528,7 @@ function Invoke-Rollback {
     $Journal["reason"] = $Reason
     Save-Journal $Journal
     Write-UpdaterLog ("rolling back from {0} to {1} ({2})" -f $target, $from, $Reason)
+    if (-not (Close-CutInstall $Journal $Reason)) { return }
     $installed = Get-InstalledAgent
     $back = $installed -and $installed.Version -eq $from
     if ($back -and (Test-AgentWhole)) {
@@ -2511,8 +2572,7 @@ function Invoke-Rollback {
     # The boot, read before msiexec: a failure to read it never follows a
     # 3010 that could then go unrecorded.
     $boot = Get-BootId
-    # A transaction opened by an updater that has no recovery task.
-    if (-not $Journal["rollback_at"] -and -not (Test-Path -LiteralPath (Join-Path $StateDir $RecoveryScriptName))) { Register-RecoveryTask $from }
+    Confirm-RecoveryTask $Journal
     $Journal["rollback_at"] = [string](Get-Epoch)
     Save-Journal $Journal
     # Listed but not whole: a package installs nothing over itself. A removal
@@ -2529,18 +2589,7 @@ function Invoke-Rollback {
         return
     }
     if ($code -ne 0) {
-        # Left open: a later run tries again (nothing new starts meanwhile).
-        # A busy Windows Installer (1601/1618) tried nothing: not counted.
-        $wait = [long]0
-        if ($code -ne 1601 -and $code -ne 1618) {
-            $failures = [long](ConvertTo-Count $Journal["rollback_failures"]) + 1
-            if ($failures -gt 1) { $wait = [long][Math]::Min(300 * [Math]::Pow(2, $failures - 1), $RollbackRetryMax) }
-            $Journal["rollback_failures"] = [string]$failures
-            $Journal["rollback_after"] = [string]((Get-Epoch) + $wait)
-            Save-Journal $Journal
-        }
-        Write-UpdaterLog ("the rollback's msiexec failed ({0}); {1}" -f $code, $(if ($wait) { "tried again in $wait seconds" } else { "the next run tries again" }))
-        Set-LastOutcome $target $from "failed" "msiexec"
+        Suspend-Rollback $Journal $code
         return
     }
     Finish-Rollback $Journal
@@ -2797,6 +2846,9 @@ function Resolve-FailedInstall {
 
     $target = $Journal["target"]
     $from = $Journal["from"]
+    $reason = if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" }
+    # Not beside another install that runs (1618): that one is not cut.
+    if ($Code -ne 1618 -and -not (Close-CutInstall $Journal $reason)) { return }
     $installed = Get-InstalledAgent
     $unchanged = $installed -and $installed.Version -eq $from -and $installed.ProductCode -eq $Journal["from_code"]
     # A busy Windows Installer ran nothing of this package: whatever is
@@ -2826,7 +2878,7 @@ function Resolve-FailedInstall {
         Set-LastOutcome $target $from "failed" "msiexec"
         return
     }
-    Invoke-Rollback $Journal $(if ($Code -eq 112 -or $Code -eq 39) { "disk_space" } else { "msiexec" })
+    Invoke-Rollback $Journal $reason
 }
 
 # An open journal, before anything else: a crash, a kill or a reboot in any
@@ -2899,10 +2951,9 @@ function Test-AgentWhole {
 function Resolve-InterruptedInstall {
     param([hashtable]$Journal)
 
+    if (-not (Close-CutInstall $Journal "interrupted")) { return }
     $installed = Get-InstalledAgent
-    # Listed while Windows Installer still holds an operation open, it can be
-    # undone by the next msiexec: the earlier release is installed again.
-    if ($installed -and $installed.Version -eq $Journal["target"] -and -not (Test-Path -LiteralPath $InstallerOpenKey)) {
+    if ($installed -and $installed.Version -eq $Journal["target"]) {
         Confirm-InstalledRelease $Journal
         return
     }
@@ -3318,6 +3369,22 @@ function Register-RecoveryTask {
         Write-UpdaterLog ("no recovery task for this update: {0}" -f $_.Exception.Message)
         try { Unregister-RecoveryTask } catch { }
     }
+}
+
+# Makes it for a transaction that has none before its rollback: opened by an
+# updater that knows no recovery task, or by one that could not make it.
+function Confirm-RecoveryTask {
+    param([hashtable]$Journal)
+
+    # Its own run has it, and it had its tries.
+    if ($Recover -or $Journal["rollback_at"] -or [long](ConvertTo-Count $Journal["rollback_failures"]) -ge $RecoveryTriesMax) { return }
+    if (-not (Test-RecoveryTask)) { Register-RecoveryTask $Journal["from"] }
+}
+
+# Whether it is there, with the copy it runs: a run can end between the two.
+function Test-RecoveryTask {
+    return (Test-Path -LiteralPath (Join-Path $StateDir $RecoveryScriptName)) -and
+        [bool](Get-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName -ErrorAction SilentlyContinue)
 }
 
 # What the recovery task runs: the copy at $Path, read once, and what was read

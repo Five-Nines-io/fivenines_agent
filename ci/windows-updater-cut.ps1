@@ -8,14 +8,20 @@
 # the updater are ended at once. What stays is what a power cut leaves: the
 # updater's journal open and Windows Installer's own operation open, except
 # that what was written has reached the disk. Then the recovery task runs, as
-# Windows starts it.
+# Windows starts it. A cut that came at another moment is made again, three
+# times at most.
 #
 #   before   msiexec /i has started and A is whole
-#   middle   A's service has just gone, A is still listed as installed
+#   middle   A's service has just gone, its files are being removed (Windows
+#            Installer takes A off the list first)
 #   undone   the same, then another package runs before the recovery task:
 #            Windows Installer first undoes what was cut
 #   between  A is gone, its folder too, and B has put nothing there yet
+#   placed   B's files and its service are there, B is not listed yet; its
+#            service is then started, as the machine's start would
 #   commit   B has just been listed as installed, by an msiexec that runs
+#   twice    placed, then the recovery task's own run is cut too, when it has
+#            just listed A again
 #   after    B is installed and the updater has begun to judge it
 #
 # Between, the control comes first: with the recovery task off, the updater's
@@ -42,7 +48,7 @@ $Logs = (Resolve-Path -LiteralPath $Logs).Path
 $Service = "fivenines-agent"
 $ServicePath = "SYSTEM\CurrentControlSet\Services\$Service"
 $UninstallPath = "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
-$InstallerOpen = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\InProgress"
+$InstallerOpen = "$env:SystemRoot\Installer\inprogressinstallinfo.ipi"
 $Config = Join-Path $env:ProgramData "fivenines_agent"
 $State = Join-Path $env:ProgramData "fivenines_updater"
 $Folder = Join-Path $env:ProgramFiles "fivenines-agent"
@@ -128,25 +134,61 @@ public static class Cut {
         using (RegistryKey key = Registry.LocalMachine.OpenSubKey(path)) return key != null;
     }
 
+    static bool Value(string path, string name) {
+        using (RegistryKey key = Registry.LocalMachine.OpenSubKey(path)) return key != null && key.GetValue(name) != null;
+    }
+
+    // Every msiexec, opened beforehand: a moment can last some 30 ms.
+    static Dictionary<uint, IntPtr> Installers(Dictionary<uint, IntPtr> before) {
+        foreach (IntPtr handle in before.Values) CloseHandle(handle);
+        Dictionary<uint, IntPtr> open = new Dictionary<uint, IntPtr>();
+        foreach (Entry entry in All()) {
+            if (!string.Equals(entry.Name, "msiexec.exe", StringComparison.OrdinalIgnoreCase)) continue;
+            IntPtr handle = OpenProcess(1, false, entry.Id);
+            if (handle != IntPtr.Zero) open[entry.Id] = handle;
+        }
+        return open;
+    }
+
     // Waits for the moment, then ends the updater, every msiexec and all they
     // started. Returns what it ended, or null when the updater ended first.
     // The journal is told by its presence and its time only: opening it could
-    // stop the updater from writing it.
+    // stop the updater from writing it. log: what msiexec writes from its start.
     public static string[] At(string moment, int updater, string journal, string log, string service, string was, string next, string folder, int seconds) {
         Process.EnterDebugMode();
-        Process process = Process.GetProcessById(updater);
-        IntPtr held = process.Handle;
+        Process process;
+        IntPtr held;
+        try {
+            process = Process.GetProcessById(updater);
+            held = process.Handle;
+        } catch (Exception) {
+            return null;
+        }
         DateTime opened = DateTime.MinValue;
+        bool gone = false, emptied = false;
+        Dictionary<uint, IntPtr> installers = new Dictionary<uint, IntPtr>();
         Stopwatch watch = Stopwatch.StartNew();
+        long looked = -1000;
         while (true) {
+            if (watch.ElapsedMilliseconds - looked >= 200) {
+                installers = Installers(installers);
+                looked = watch.ElapsedMilliseconds;
+            }
             if (opened == DateTime.MinValue && File.Exists(journal)) opened = File.GetLastWriteTimeUtc(journal);
             bool now = false;
             if (opened != DateTime.MinValue) {
+                // From there on, the folder is the next release's.
+                emptied = emptied || (!Key(was) && !Directory.Exists(folder));
                 switch (moment) {
                     case "before": now = File.Exists(log); break;
-                    case "middle": now = !Key(service) && Key(was); break;
+                    case "middle": now = !emptied && !Key(service) && !Key(was) && Directory.Exists(folder); break;
                     case "between": now = !Key(was) && !Directory.Exists(folder); break;
-                    case "commit": now = Key(next); break;
+                    case "placed":
+                        // The last thing set before the install starts it.
+                        gone = gone || (!Key(was) && !Key(service));
+                        now = gone && Value(service, "FailureActions") && !Key(next);
+                        break;
+                    case "commit": now = Key(next) && File.Exists(log); break;
                     case "after": now = Key(next) && File.Exists(journal) && File.GetLastWriteTimeUtc(journal) != opened; break;
                     default: throw new ArgumentException(moment);
                 }
@@ -154,12 +196,17 @@ public static class Cut {
             if (now) break;
             if (process.HasExited) return null;
             if (watch.Elapsed.TotalSeconds > seconds) throw new TimeoutException("the moment did not come: " + moment);
-            Thread.Sleep(1);
+            Thread.Sleep(opened == DateTime.MinValue ? 1 : 0);
         }
         List<string> ended = new List<string>();
         HashSet<uint> doomed = new HashSet<uint>();
         doomed.Add((uint)updater);
-        if (Terminate((uint)updater)) ended.Add("updater " + updater);
+        if (TerminateProcess(held, 1)) ended.Add("updater " + updater);
+        foreach (KeyValuePair<uint, IntPtr> installer in installers) {
+            doomed.Add(installer.Key);
+            if (TerminateProcess(installer.Value, 1)) ended.Add("msiexec.exe " + installer.Key);
+            CloseHandle(installer.Value);
+        }
         for (int round = 0, quiet = 0; quiet < 5; round++) {
             if (round == 500) throw new InvalidOperationException("Windows Installer does not end");
             List<Entry> all = All();
@@ -181,7 +228,7 @@ public static class Cut {
             quiet = any ? 0 : quiet + 1;
             Thread.Sleep(20);
         }
-        GC.KeepAlive(held);
+        GC.KeepAlive(process);
         return ended.ToArray();
     }
 }
@@ -196,6 +243,7 @@ function Get-Runs([string]$like) {
     return @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -like $like })
 }
 $OwnRun = "*fivenines_updater.ps1*-Once*"
+$RecoveryRun = "*recovery.ps1*-Recover*"
 function Wait-Until([string]$what, [int]$seconds, [scriptblock]$held) {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     while (-not (& $held)) {
@@ -277,7 +325,14 @@ function Install-First {
             Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $name -Confirm:$false
         }
     }
-    foreach ($product in Get-Products) { Invoke-Msi "/x $($product.PSChildName)" ("{0}-reset.log" -f $script:Number) }
+    # After a moment that failed, what was cut is undone first; an msiexec may
+    # end there.
+    if (Test-Path -LiteralPath $InstallerOpen) {
+        try { Invoke-Msi "/a `"$MsiA`" TARGETDIR=`"$Lab\image`"" "$($script:Number)-undone.log" } catch { Write-Host "  $_" }
+    }
+    for ($try = 1; @(Get-Products).Count -gt 0; $try++) {
+        try { Invoke-Msi "/x $(@(Get-Products)[0].PSChildName)" "$($script:Number)-reset-$try.log" } catch { if ($try -eq 3) { throw } }
+    }
     foreach ($dir in $State, $Config) { if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force } }
     Set-Control @{}
     Invoke-Msi "/i `"$MsiA`" TOKEN=$Token" ("{0}-first.log" -f $script:Number)
@@ -319,8 +374,40 @@ function Invoke-CutUpdate([string]$moment) {
         if (Get-Task $name) { Disable-ScheduledTask -TaskPath $TaskPath -TaskName $name | Out-Null }
     }
     if ($null -eq $ended) { throw "the updater ended before the moment came" }
+    Assert-Ended $ended ($moment -ne "after")
+    if ($moment -eq "placed") {
+        & sc.exe start $Service
+        if ($LASTEXITCODE -notin 0, 1056) { throw "the next release's service does not start: $LASTEXITCODE" }
+        $fault = Get-AgentFault -StartedAfter $script:CutAt.AddMinutes(-15) -Since $script:CutAt
+        if ($fault) { throw "the next release's agent does not run: $fault" }
+    }
+}
+function Assert-Ended([string[]]$ended, [bool]$installing) {
     Write-Host ("  cut at {0:HH:mm:ss.fff}: {1}" -f $script:CutAt, ($ended -join ", "))
-    if (@($ended | Where-Object { $_ -like "msiexec*" }).Count -eq 0 -and $moment -ne "after") { throw "no msiexec was running" }
+    if (@($ended | Where-Object { $_ -like "updater*" }).Count -eq 0) { throw "the updater was not running" }
+    if ($installing -and @($ended | Where-Object { $_ -like "msiexec*" }).Count -eq 0) { throw "no msiexec was running" }
+}
+
+# The recovery task's run that installs A again, cut when A has just been
+# listed. The runs before it end without a change.
+function Invoke-CutRecovery {
+    if (-not (Get-Task $RecoveryName)) { throw "there is no recovery task" }
+    Enable-ScheduledTask -TaskPath $TaskPath -TaskName $RecoveryName | Out-Null
+    $ended = $null
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($null -eq $ended) {
+        if ($watch.Elapsed.TotalSeconds -gt 1200) { throw "the recovery task did not install $A" }
+        $runs = @(Get-Runs $RecoveryRun)
+        if ($runs.Count -eq 0) {
+            if ([int](Get-Task $RecoveryName).State -ne 4) { try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $RecoveryName } catch { } }
+            Start-Sleep -Milliseconds 500
+            continue
+        }
+        $ended = [Cut]::At("commit", $runs[0].ProcessId, (Join-Path $State "journal"), (Join-Path $State "msi-$A.log"), $ServicePath, "$UninstallPath\$CodeB", "$UninstallPath\$CodeA", $Folder, 900)
+    }
+    $script:CutAt = Get-Date
+    Disable-ScheduledTask -TaskPath $TaskPath -TaskName $RecoveryName | Out-Null
+    Assert-Ended $ended $true
 }
 
 # The recovery task as Windows runs it: when the machine starts, then every
@@ -337,7 +424,7 @@ function Invoke-Recovery {
         return $false
     }
     # It takes its own task away before it ends.
-    Wait-Until "the recovery task's last run has ended" 60 { @(Get-Runs "*recovery.ps1*-Recover*").Count -eq 0 }
+    Wait-Until "the recovery task's last run has ended" 60 { @(Get-Runs $RecoveryRun).Count -eq 0 }
     Write-Host ("  the recovery task was gone after {0:N0} s" -f $watch.Elapsed.TotalSeconds)
 }
 
@@ -366,20 +453,28 @@ function Save-Logs([string]$name) {
 
 # One moment, from A reporting to the agent back. $held: what the machine must
 # hold just after the cut, or the cut came at another moment.
-# $outcome: what the updater's status must say in the end, "result reason
+# $outcomes: what the updater's status can say in the end, "result reason
 # high_water".
-function Test-Cut([string]$moment, [hashtable]$held, [string]$version, [string]$outcome) {
-    $script:Number++
-    if ($script:First) { Install-First }
-    if (@(Get-Products)[0].DisplayVersion -ne $A) { Install-First }
-    Write-Step "an update to $B, cut: $moment"
-    Invoke-CutUpdate $(if ($moment -eq "undone") { "middle" } else { $moment })
-    $now = Show-Held "after the cut"
-    if ($moment -eq "commit" -and $now.listed -eq $B -and -not $now.operation) {
-        # It had ended by then: B is there to stay, and is judged.
-        $version, $outcome = $B, "installed  $B"
+function Test-Cut([string]$moment, [hashtable]$held, [string]$version, [string[]]$outcomes) {
+    for ($try = 1; ; $try++) {
+        $script:Number++
+        if ($script:First) { Install-First }
+        if (@(Get-Products)[0].DisplayVersion -ne $A) { Install-First }
+        Write-Step "an update to $B, cut: $moment"
+        Invoke-CutUpdate $(if ($moment -eq "undone") { "middle" } elseif ($moment -eq "twice") { "placed" } else { $moment })
+        $now = Show-Held "after the cut"
+        # A comes back with the recovery's own install alone.
+        if ($moment -eq "twice" -and $now.operation -and -not $now.listed) {
+            Write-Step "the recovery task, cut in its turn"
+            Invoke-CutRecovery
+            $now = Show-Held "after the second cut"
+        }
+        $other = @($held.Keys | Where-Object { "$($now[$_])" -cne "$($held[$_])" } | ForEach-Object { "$_ is '$($now[$_])', not '$($held[$_])'" }) -join ", "
+        if (-not $other) { break }
+        if ($try -eq 3) { throw "the cut came at another moment: $other" }
+        Write-Host "  the cut came at another moment, made again: $other"
+        $script:First = $true
     }
-    foreach ($name in $held.Keys) { if ("$($now[$name])" -cne "$($held[$name])") { throw "the cut came at another moment: $name is '$($now[$name])', not '$($held[$name])'" } }
     if (-not $now.recovery -or -not $now.copy) { throw "the update left no recovery task" }
     if ($moment -eq "before") { Assert-RecoveryTask }
     if ($moment -eq "between") {
@@ -387,25 +482,28 @@ function Test-Cut([string]$moment, [hashtable]$held, [string]$version, [string]$
         Enable-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName | Out-Null
         Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
         Wait-Until "the updater's task has run" 600 {
-            (Get-ScheduledTaskInfo -TaskPath $TaskPath -TaskName $TaskName).LastRunTime -ge $script:CutAt.AddSeconds(-1) -and @(Get-Runs $OwnRun).Count -eq 0
+            (Get-ScheduledTaskInfo -TaskPath $TaskPath -TaskName $TaskName).LastRunTime -ge $script:CutAt.AddSeconds(-1) -and
+                [int](Get-Task $TaskName).State -ne 4 -and @(Get-Runs $OwnRun).Count -eq 0
         }
         Write-Host ("  it ended with {0}" -f (Get-ScheduledTaskInfo -TaskPath $TaskPath -TaskName $TaskName).LastTaskResult)
         Disable-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName | Out-Null
         $fault = Get-Fault $version $script:CutAt
         Show-Held "after the control" | Out-Null
         if (-not $fault) { throw "the control found the agent back without the recovery task: this trial proves nothing" }
+        if ($fault -cne "0 agents are listed as installed") { throw "the control is red for another reason: $fault" }
         Write-Host "  the control is red, as it must be: $fault"
     }
     if ($moment -eq "undone") {
         Write-Step "another package: an administrative install of B, which installs nothing"
         $other = Start-Process msiexec -ArgumentList "/a `"$MsiB`" TARGETDIR=`"$Lab\image`" /qn /norestart /l*v `"$Logs\undone-other.log`"" -Wait -PassThru
-        Show-Held "after the other package, which exited $($other.ExitCode)" | Out-Null
+        $undone = Show-Held "after the other package, which exited $($other.ExitCode)"
         & sc.exe start $Service
         $started = $LASTEXITCODE
         Write-Host "  sc.exe start: $started"
+        if ($undone.listed -ne $A -or $undone.operation) { throw "the other package did not undo what was cut" }
         # A service made again without its password does not start: A is then
         # put back. One that starts is A as it was.
-        if ($started -in 0, 1056) { $outcome = "failed interrupted " }
+        $outcomes = if ($started -in 0, 1056) { "failed interrupted " } else { "rolled_back interrupted " }
     }
     Write-Step "the recovery task"
     Invoke-Recovery
@@ -415,15 +513,17 @@ function Test-Cut([string]$moment, [hashtable]$held, [string]$version, [string]$
     $fault = Get-Fault $version $started
     if ($fault) { throw "the agent is not back: $fault" }
     if ($now.phase) { throw "the update is still open: $($now.phase)" }
-    # Before, nothing of A was touched, and nothing ran since that would close it.
-    if ($now.operation -and $moment -ne "before") { throw "Windows Installer's operation is still open" }
+    if ($now.operation) { throw "Windows Installer's operation is still open" }
+    # A file of the agent that Windows would delete at the next restart.
+    $later = @(Get-ChildItem -LiteralPath $State -Filter "msi-*.log" | ForEach-Object { Select-String -LiteralPath $_.FullName -Pattern "Info 1903\..*$([regex]::Escape($Folder))" } | ForEach-Object { $_.Line })
+    if ($later.Count -gt 0) { throw "left for the next restart: $($later[0])" }
     $status = Get-Text (Join-Path $State "status")
     $said = @("last_result", "last_reason", "high_water" | ForEach-Object { if ($status -match "(?m)^$_=([^\r\n]*)") { $Matches[1] } }) -join " "
-    if ($said -cne $outcome) { throw "the updater's status says '$said', not '$outcome'" }
+    if ($said -cnotin $outcomes) { throw "the updater's status says '$said', not '$($outcomes -join "' nor '")'" }
     $left = @(Get-ChildItem -LiteralPath $State -Filter "recovery*" -Force | ForEach-Object { $_.Name })
     if ($now.recovery -or $left.Count -gt 0) { throw "the recovery left: $($left -join ', ')" }
     if (-not (Get-Task $TaskName)) { throw "the updater's own task is gone" }
-    Write-Host "  ok: the agent $version is back ($moment)"
+    Write-Host "  ok: the agent $version is back ($moment): $said"
 }
 
 $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
@@ -474,14 +574,19 @@ try {
     }
 
     $script:First = $true
+    # What a cut removal leaves is undone: A is as it was when its service still
+    # runs, else it is installed again.
+    $again = "failed interrupted ", "rolled_back interrupted "
     $moments = @(
-        @("before", @{ listed = $A; service = $true; agent = $true; updater = $true; phase = "installing" }, $A, "failed interrupted "),
-        @("middle", @{ listed = $A; service = $false; phase = "installing" }, $A, "rolled_back interrupted "),
-        @("undone", @{ listed = $A; service = $false; phase = "installing" }, $A, "rolled_back interrupted "),
-        @("between", @{ listed = ""; service = $false; folder = $false; phase = "installing" }, $A, "rolled_back interrupted "),
-        @("commit", @{ listed = $B; service = $true; phase = "installing" }, $A, "rolled_back interrupted "),
+        @("before", @{ listed = $A; service = $true; agent = $true; updater = $true; phase = "installing"; operation = $false }, $A, "failed interrupted "),
+        @("middle", @{ listed = ""; service = $false; folder = $true; phase = "installing"; operation = $true }, $A, $again),
+        @("undone", @{ listed = ""; service = $false; folder = $true; phase = "installing"; operation = $true }, $A, $again),
+        @("between", @{ listed = ""; service = $false; folder = $false; phase = "installing" }, $A, $again),
+        @("placed", @{ listed = ""; service = $true; agent = $true; updater = $true; phase = "installing"; operation = $true }, $A, "rolled_back interrupted "),
+        @("commit", @{ listed = $B; service = $true; phase = "installing"; operation = $true }, $A, "rolled_back interrupted "),
+        @("twice", @{ listed = $A; service = $true; phase = "rolling_back"; operation = $true }, $A, "rolled_back interrupted "),
         # Last: B stays.
-        @("after", @{ listed = $B; service = $true; agent = $true; updater = $true; phase = "installed" }, $B, "installed  $B")
+        @("after", @{ listed = $B; service = $true; agent = $true; updater = $true; phase = "installed"; operation = $false }, $B, "installed  $B")
     )
     foreach ($moment in $moments) {
         try {

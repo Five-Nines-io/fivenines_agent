@@ -88,6 +88,9 @@ $StateDir = Join-Path $ProgramDataDir "fivenines_updater"
 $MsiDir = Join-Path $StateDir "msi"
 $WorkRoot = Join-Path $root "work"
 New-Item -ItemType Directory -Path $WorkRoot | Out-Null
+# What Windows Installer keeps while an operation is open: never this
+# machine's own.
+$InstallerOpenFile = Join-Path $root "open.ipi"
 $script:CompileDir = Join-Path $root "compile"
 New-Item -ItemType Directory -Path $script:CompileDir | Out-Null
 $VetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent-updater-test"
@@ -1143,16 +1146,43 @@ function Invoke-AgentInstall {
     Assert-True (Test-Path -LiteralPath $MsiPath -PathType Leaf) "msiexec was given no MSI"
     Assert-Equal $script:Recoveries 1 "recovery tasks while msiexec runs"
     Assert-Equal (Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion") $Version "the MSI msiexec was given"
+    Assert-True (-not (Test-Path -LiteralPath $InstallerOpenFile)) "msiexec /i ran over an operation still open"
     $code = if ($script:InstallCodes.ContainsKey($Version)) { $script:InstallCodes[$Version] } else { 0 }
     $script:Whole = $code -in @(0, 3010) -or -not $script:BrokenOnFailure
     if ($code -eq 0 -or $code -eq 3010) { $script:Installed = @{ ProductCode = (Get-TestCode $Version); Version = $Version } }
     elseif ($script:RemovedOnFailure) { $script:Installed = $null }
+    if ($code -ne 0 -and $script:OpenOnFailure) { Open-Operation $script:OpenOnFailure }
     return $code
+}
+# An operation Windows Installer was stopped in the middle of; $Undoing: what
+# its undoing does to the machine.
+$script:Undoing = {}
+$script:UndoCode = 0
+$script:OpenOnFailure = $null
+function Open-Operation {
+    param([scriptblock]$Undoing)
+
+    [System.IO.File]::WriteAllText($InstallerOpenFile, "")
+    $script:Undoing = $Undoing
+}
+function Invoke-UndoingInstall {
+    param([string]$MsiPath)
+
+    [void]$script:Installs.Add("undo")
+    Assert-Equal (Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion") "1.2.3" "the MSI msiexec /a was given"
+    # The updater's own script can go with what is undone.
+    Assert-Equal $script:Recoveries 1 "recovery tasks while what was cut is undone"
+    # It fails before it undoes anything, or after.
+    if ($script:UndoCode -in 1603, 1618) { return $script:UndoCode }
+    Remove-Item -LiteralPath $InstallerOpenFile
+    & $script:Undoing
+    return $script:UndoCode
 }
 function Invoke-AgentRemoval {
     param([string]$MsiPath, [string]$Version)
 
     [void]$script:Installs.Add("x$Version")
+    Assert-True (-not (Test-Path -LiteralPath $InstallerOpenFile)) "msiexec /x ran over an operation still open"
     Assert-Equal (Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion") $Version "the MSI msiexec was given"
     $script:Installed = $null
     return 0
@@ -1184,6 +1214,7 @@ $script:RealRegisterRecovery = ${function:Register-RecoveryTask}
 $script:RealUnregisterRecovery = ${function:Unregister-RecoveryTask}
 function Register-RecoveryTask { param([string]$From) $script:Recoveries = 1; Write-StateText $RecoveryScriptName "copy" }
 function Unregister-RecoveryTask { $script:Recoveries = 0; Remove-StateFile $RecoveryScriptName }
+function Test-RecoveryTask { return $script:Recoveries -gt 0 }
 # The rights on the runner's own directory are not the ones checked here.
 $script:RealUnsafeRecovery = ${function:Get-UnsafeRecoveryPath}
 function Get-UnsafeRecoveryPath { param([string]$From) return $null }
@@ -1254,6 +1285,9 @@ function Reset-Machine {
     $script:Downloads.Clear()
     $script:InstallCodes = @{}
     $script:RemovedOnFailure = $false
+    $script:OpenOnFailure = $null
+    $script:UndoCode = 0
+    Remove-Item -LiteralPath $InstallerOpenFile -Force -ErrorAction SilentlyContinue
     $script:Verdicts = @{}
     $script:PreflightFailure = $null
     $script:PreflightHook = $null
@@ -2600,12 +2634,25 @@ Check "an update the machine stopped in the middle of is finished by the recover
         @{ What = "the earlier release listed, not whole"; Left = "1.2.3"; Broken = $true; Installs = "x1.2.3,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
         @{ What = "the earlier release whole"; Left = "1.2.3"; Installs = ""; Then = "1.2.3"; Last = "1.2.6 failed interrupted" },
         @{ What = "the next release installed"; Left = "1.2.6"; Installs = ""; Then = "1.2.6"; Last = "1.2.6 installed " },
-        @{ What = "the next release listed, its install still open"; Left = "1.2.6"; Open = $true; Installs = "1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" }
+        # Windows Installer's own operation still open: undone first.
+        @{ What = "the earlier release being removed"; Left = $null; Undoing = { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.3"); Version = "1.2.3" }; $script:Whole = $false }; Installs = "undo,x1.2.3,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the next release listed, its install open"; Left = "1.2.6"; Undoing = { $script:Installed = $null }; Installs = "undo,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the next release listed, its install open, the undoing msiexec ended there"; Left = "1.2.6"; Undoing = { $script:Installed = $null }; Code = 1604; Installs = "undo,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the next release installed, another package's operation open"; Left = "1.2.6"; Undoing = {}; Installs = "undo"; Then = "1.2.6"; Last = "1.2.6 installed " },
+        # The rollback itself was cut.
+        @{ What = "the next release being removed by the rollback"; Left = $null; Phase = "rolling_back"; Undoing = { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" } }; Installs = "undo,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the earlier release listed, the rollback's install open"; Left = "1.2.3"; Phase = "rolling_back"; Undoing = { $script:Installed = $null }; Installs = "undo,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" }
     )) {
         Open-CutUpdate $case.Left
         $script:Whole = -not $case.Broken
-        # Any path that is there, for the key Windows Installer leaves.
-        $InstallerOpenKey = if ($case.Open) { $MirrorRoot } else { Join-Path $MirrorRoot "none" }
+        if ($case.Undoing) { Open-Operation $case.Undoing }
+        if ($case.Code) { $script:UndoCode = $case.Code }
+        if ($case.Phase) {
+            $journal = Get-Journal
+            $journal["phase"] = $case.Phase
+            $journal["reason"] = "interrupted"
+            Save-Journal $journal
+        }
         # Its own task runs the updater: nothing to do here.
         Write-StateText "status" ("last_run={0}`n" -f ((Get-Epoch) - 800))
         Assert-True (-not (Invoke-Recovery)) "acted beside an updater that runs ($($case.What))"
@@ -2622,6 +2669,50 @@ Check "an update the machine stopped in the middle of is finished by the recover
         Assert-Equal ("{0} {1} {2}" -f $last["version"], $last["result"], $last["reason"]) $case.Last "last outcome ($($case.What))"
         Assert-Equal $script:Recoveries 0 "recovery tasks left ($($case.What))"
     }
+}
+# Value: protects=a host whose Windows Installer cannot undo at once what a stop cut short: nothing is judged nor installed over it, and a later run tries again; fails_when=the run goes on to msiexec /i or closes the update with the operation still open, or the try is not counted; why_new=the undoing is a step of its own; seam=msiexec's exit code; no_claim=why a real one fails
+Check "what was cut short stays open while it cannot be undone" {
+    foreach ($left in "1.2.3", "1.2.6", $null) {
+        Open-CutUpdate $left
+        Open-Operation { $script:Installed = $null }
+        $script:UndoCode = 1603
+        Assert-True (Invoke-Recovery) "did not act ('$left' listed)"
+        Assert-Equal ($script:Installs -join ",") "undo" "installs ('$left' listed)"
+        $journal = Get-Journal
+        Assert-Equal "$($journal["phase"]) $($journal["reason"]) $($journal["rollback_failures"]) $script:Recoveries" "rolling_back interrupted 1 1" "the update and its recovery task ('$left' listed)"
+        Assert-Last "1.2.6" "failed" "msiexec"
+        $script:UndoCode = 0
+        Assert-True (Invoke-Recovery) "did not act again ('$left' listed)"
+        Assert-Equal ($script:Installs -join ",") "undo,undo,1.2.3<" "installs after both runs ('$left' listed)"
+        Assert-Last "1.2.6" "rolled_back" "interrupted"
+        Assert-Equal $script:Recoveries 0 "recovery tasks left ('$left' listed)"
+    }
+    # Opened by an updater that makes no recovery task, or ended between its
+    # copy and the task: made before the undoing (its stand-in looks).
+    foreach ($copied in $false, $true) {
+        Open-CutUpdate "1.2.6"
+        if ($copied) { $script:Recoveries = 0 } else { Unregister-RecoveryTask }
+        Open-Operation { $script:Installed = $null }
+        Resolve-Journal | Out-Null
+        Assert-Equal ($script:Installs -join ",") "undo,1.2.3<" "installs of an update without a recovery task (its copy there: $copied)"
+    }
+    # Without the earlier release's MSI nothing could be put back: not undone.
+    Open-CutUpdate "1.2.6"
+    Remove-KeptMsi "1.2.3"
+    Open-Operation { throw "undone with nothing to put back" }
+    Resolve-Journal | Out-Null
+    Assert-Equal ($script:Installs -join ",") "" "installs without the earlier release's MSI"
+    # Another msiexec runs: not counted, and looked at again as it was.
+    Open-CutUpdate "1.2.3"
+    Open-Operation {}
+    $script:UndoCode = 1618
+    Assert-True (Invoke-Recovery) "did not act beside another install"
+    $journal = Get-Journal
+    Assert-Equal "$($journal["phase"]) $($journal["rollback_failures"])" "installing " "the update beside another install"
+    $script:UndoCode = 0
+    Assert-True (Invoke-Recovery) "did not act once it had ended"
+    Assert-Equal ($script:Installs -join ",") "undo,undo" "installs once it had ended"
+    Assert-Last "1.2.6" "failed" "interrupted"
 }
 # Value: protects=the machine from a recovery task that never ends: it stays while the earlier release fails to install, and goes after the last try, or when its update was closed without it; fails_when=it goes with tries left, stays after the last one, or acts with no update open; why_new=new task; seam=msiexec's exit code; no_claim=why a real msiexec fails
 Check "the recovery task goes after its last try, and when no update is open" {
@@ -2707,7 +2798,21 @@ Check "an install that failed on a release no longer whole is rolled back" {
         Request-Version "1.2.6"
         Assert-Equal ($script:Installs -join ",") "1.2.6,x1.2.3,1.2.3<" "installs after $code"
         Assert-Last "1.2.6" "rolled_back" "msiexec"
+        # Its operation still open, the release listed.
+        Reset-Machine
+        $script:OpenOnFailure = { $script:Whole = $false }
+        $script:InstallCodes["1.2.6"] = $code
+        Request-Version "1.2.6"
+        Assert-Equal ($script:Installs -join ",") "1.2.6,undo,x1.2.3,1.2.3<" "installs after $code, an operation open"
+        Assert-Last "1.2.6" "rolled_back" "msiexec"
     }
+    # Another install that runs holds its own: left alone.
+    Reset-Machine
+    $script:OpenOnFailure = { throw "another package's install was undone" }
+    $script:InstallCodes["1.2.6"] = 1618
+    Request-Version "1.2.6"
+    Assert-Equal ($script:Installs -join ",") "1.2.6" "installs beside another one"
+    Assert-Last "1.2.6" "failed" "locked"
 }
 Check "a service on another account after the install is rolled back" {
     Reset-Machine
