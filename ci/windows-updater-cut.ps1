@@ -138,6 +138,9 @@ public static class Cut {
         using (RegistryKey key = Registry.LocalMachine.OpenSubKey(path)) return key != null && key.GetValue(name) != null;
     }
 
+    // The key comes before its name and its version.
+    static bool Listed(string path) { return Value(path, "DisplayName") && Value(path, "DisplayVersion"); }
+
     // Every msiexec, opened beforehand: a moment can last some 30 ms.
     static Dictionary<uint, IntPtr> Installers(Dictionary<uint, IntPtr> before) {
         foreach (IntPtr handle in before.Values) CloseHandle(handle);
@@ -170,7 +173,8 @@ public static class Cut {
         Stopwatch watch = Stopwatch.StartNew();
         long looked = -1000;
         while (true) {
-            if (watch.ElapsedMilliseconds - looked >= 200) {
+            // Not once the release is being listed: its moment is as short.
+            if (watch.ElapsedMilliseconds - looked >= 200 && !(moment == "commit" && Key(next))) {
                 installers = Installers(installers);
                 looked = watch.ElapsedMilliseconds;
             }
@@ -188,7 +192,7 @@ public static class Cut {
                         gone = gone || (!Key(was) && !Key(service));
                         now = gone && Value(service, "FailureActions") && !Key(next);
                         break;
-                    case "commit": now = Key(next) && File.Exists(log); break;
+                    case "commit": now = Listed(next) && File.Exists(log); break;
                     case "after": now = Key(next) && File.Exists(journal) && File.GetLastWriteTimeUtc(journal) != opened; break;
                     default: throw new ArgumentException(moment);
                 }
@@ -574,14 +578,11 @@ try {
     }
 
     $script:First = $true
-    # What a cut removal leaves is undone: A is as it was when its service still
-    # runs, else it is installed again.
-    $again = "failed interrupted ", "rolled_back interrupted "
     $moments = @(
         @("before", @{ listed = $A; service = $true; agent = $true; updater = $true; phase = "installing"; operation = $false }, $A, "failed interrupted "),
-        @("middle", @{ listed = ""; service = $false; folder = $true; phase = "installing"; operation = $true }, $A, $again),
-        @("undone", @{ listed = ""; service = $false; folder = $true; phase = "installing"; operation = $true }, $A, $again),
-        @("between", @{ listed = ""; service = $false; folder = $false; phase = "installing" }, $A, $again),
+        @("middle", @{ listed = ""; service = $false; folder = $true; phase = "installing"; operation = $true }, $A, "rolled_back interrupted "),
+        @("undone", @{ listed = ""; service = $false; folder = $true; phase = "installing"; operation = $true }, $A, "rolled_back interrupted "),
+        @("between", @{ listed = ""; service = $false; folder = $false; phase = "installing" }, $A, "rolled_back interrupted "),
         @("placed", @{ listed = ""; service = $true; agent = $true; updater = $true; phase = "installing"; operation = $true }, $A, "rolled_back interrupted "),
         @("commit", @{ listed = $B; service = $true; phase = "installing"; operation = $true }, $A, "rolled_back interrupted "),
         @("twice", @{ listed = $A; service = $true; phase = "rolling_back"; operation = $true }, $A, "rolled_back interrupted "),

@@ -1214,6 +1214,7 @@ $script:RealRegisterRecovery = ${function:Register-RecoveryTask}
 $script:RealUnregisterRecovery = ${function:Unregister-RecoveryTask}
 function Register-RecoveryTask { param([string]$From) $script:Recoveries = 1; Write-StateText $RecoveryScriptName "copy" }
 function Unregister-RecoveryTask { $script:Recoveries = 0; Remove-StateFile $RecoveryScriptName }
+$script:RealTestRecovery = ${function:Test-RecoveryTask}
 function Test-RecoveryTask { return $script:Recoveries -gt 0 }
 # The rights on the runner's own directory are not the ones checked here.
 $script:RealUnsafeRecovery = ${function:Get-UnsafeRecoveryPath}
@@ -2696,12 +2697,19 @@ Check "what was cut short stays open while it cannot be undone" {
         Resolve-Journal | Out-Null
         Assert-Equal ($script:Installs -join ",") "undo,1.2.3<" "installs of an update without a recovery task (its copy there: $copied)"
     }
-    # Without the earlier release's MSI nothing could be put back: not undone.
-    Open-CutUpdate "1.2.6"
-    Remove-KeptMsi "1.2.3"
-    Open-Operation { throw "undone with nothing to put back" }
-    Resolve-Journal | Out-Null
-    Assert-Equal ($script:Installs -join ",") "" "installs without the earlier release's MSI"
+    # Without the earlier release's MSI nothing could be put back: not undone,
+    # whether the next one's is there or not.
+    foreach ($kept in $false, $true) {
+        Open-CutUpdate "1.2.6"
+        if ($kept) {
+            $msi = Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.6\$MsiName"
+            Add-KeptMsi -Version "1.2.6" -Source $msi -Sha (Get-Sha256 $msi) -Code (Get-TestCode "1.2.6") -Signed $false -Committed $false
+        }
+        Remove-KeptMsi "1.2.3"
+        Open-Operation { throw "undone with nothing to put back" }
+        Resolve-Journal | Out-Null
+        Assert-Equal ($script:Installs -join ",") "" "installs without the earlier release's MSI (the next one's kept: $kept)"
+    }
     # Another msiexec runs: not counted, and looked at again as it was.
     Open-CutUpdate "1.2.3"
     Open-Operation {}
@@ -3478,6 +3486,7 @@ function Get-RecoveryLeft {
 Check "the recovery task runs its own copy only, alone, and goes" {
     ${function:Register-RecoveryTask} = $script:RealRegisterRecovery
     ${function:Unregister-RecoveryTask} = $script:RealUnregisterRecovery
+    ${function:Test-RecoveryTask} = $script:RealTestRecovery
     ${function:Get-UnsafeRecoveryPath} = $script:RealUnsafeRecovery
     $saved = @($StateDir, $MsiDir, $UpdaterScript)
     $base = Join-Path $env:ProgramFiles ("fivenines-updater-test-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
@@ -3488,6 +3497,15 @@ Check "the recovery task runs its own copy only, alone, and goes" {
         $msi = Get-KeptMsiPath "1.2.3"
         Register-RecoveryTask "1.2.3"
         Assert-Equal (Get-RecoveryLeft) "1 1" "task and copy once made"
+        Assert-True (Test-RecoveryTask) "the task and its copy read as missing"
+        # The copy without its task, or the task without its copy, is none.
+        Unregister-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName -Confirm:$false
+        Assert-Equal "$(Get-RecoveryLeft) $(Test-RecoveryTask)" "0 1 False" "task, copy and answer with the copy alone"
+        Register-RecoveryTask "1.2.3"
+        Remove-Item -LiteralPath $copy -Force
+        Assert-Equal "$(Get-RecoveryLeft) $(Test-RecoveryTask)" "1 0 False" "task, copy and answer with the task alone"
+        Register-RecoveryTask "1.2.3"
+        Assert-Equal "$(Get-RecoveryLeft) $(Test-RecoveryTask)" "1 1 True" "task, copy and answer once made again"
         Assert-Equal (Get-Sha256 $copy) (Get-Sha256 $UpdaterScript) "the copy"
         $task = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName
         Assert-True ($task.Principal.UserId -in @("SYSTEM", "S-1-5-18", "NT AUTHORITY\SYSTEM")) ("principal {0}" -f $task.Principal.UserId)
