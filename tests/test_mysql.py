@@ -1362,9 +1362,10 @@ def test_metrics_rejections_are_kept_per_target_end_to_end():
         variables=variables, replica=rows(MARIADB_REPLICA_COLUMNS, MARIADB_REPLICA)
     )
     mariadb_results[ALL_REPLICAS_STATUS_SQL] = rows(MARIADB_ALL_COLUMNS, MARIADB_ALL)
-    with FakeMySQL(results=server_results(variables=variables)) as mysql8:
+    mysql8 = FakeMySQL(results=server_results(variables=variables))
+    # Both open at once: the port of a closed one can be given again.
+    with mysql8, FakeMySQL(results=mariadb_results) as mariadb:
         assert tcp(mysql8)["is_replica"] is False
-    with FakeMySQL(results=mariadb_results) as mariadb:
         assert tcp(mariadb)["replication"] == MARIADB_ALL_PAYLOAD
 
 
