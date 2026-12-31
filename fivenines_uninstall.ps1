@@ -387,6 +387,114 @@ if (-not $installed) {
     }
 }
 
+# The C# of FiveninesDirectory: a directory opened once, without following a
+# link at its name and never shared for deletion, so that the name keeps
+# naming that very directory until it is disposed (shared for writing: its
+# files still come and go). What it is, who owns it and who may change it are
+# read on that opening, never by the name again. The "using" lines are those
+# of the updater's own type too, compiled with it. Kept identical in
+# fivenines_updater.ps1 and fivenines_uninstall.ps1.
+function Get-DirectoryTypeSource {
+    return @"
+        using System;
+        using System.ComponentModel;
+        using System.IO;
+        using System.Runtime.InteropServices;
+        using System.Text;
+        using Microsoft.Win32.SafeHandles;
+
+        public sealed class FiveninesDirectory : IDisposable {
+            const uint FILE_LIST_DIRECTORY = 0x1, FILE_READ_ATTRIBUTES = 0x80, READ_CONTROL = 0x20000;
+            const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, OPEN_EXISTING = 3;
+            const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+            const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+            const uint OWNER_SECURITY_INFORMATION = 1, DACL_SECURITY_INFORMATION = 4;
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct FileInformation {
+                public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+                public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+            }
+
+            [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern bool GetKernelObjectSecurity(SafeFileHandle handle, uint info, byte[] descriptor, uint length, out uint needed);
+
+            readonly SafeFileHandle handle;
+            readonly string path;
+
+            FiveninesDirectory(SafeFileHandle opened, string name) { handle = opened; path = name; }
+
+            static Win32Exception Failure(string what, int code) {
+                return new Win32Exception(code, what + ": " + new Win32Exception(code).Message + " (error " + code + ")");
+            }
+
+            // Null when nothing has that name.
+            public static FiveninesDirectory Open(string path) {
+                SafeFileHandle opened = CreateFileW(path, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                if (opened.IsInvalid) {
+                    int code = Marshal.GetLastWin32Error();
+                    opened.Dispose();
+                    if (code == 2 || code == 3) { return null; }
+                    throw Failure("cannot open " + path, code);
+                }
+                return new FiveninesDirectory(opened, path);
+            }
+
+            // Neither a file, a junction nor a symbolic link.
+            public bool IsPlain() {
+                FileInformation info;
+                if (!GetFileInformationByHandle(handle, out info)) { throw Failure("cannot read " + path, Marshal.GetLastWin32Error()); }
+                return (info.Attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY;
+            }
+
+            // Its owner and its DACL, as they are now.
+            public byte[] Descriptor() {
+                uint needed;
+                uint info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+                GetKernelObjectSecurity(handle, info, null, 0, out needed);
+                if (needed == 0) { throw Failure("cannot read the security of " + path, Marshal.GetLastWin32Error()); }
+                byte[] descriptor = new byte[needed];
+                if (!GetKernelObjectSecurity(handle, info, descriptor, needed, out needed)) {
+                    throw Failure("cannot read the security of " + path, Marshal.GetLastWin32Error());
+                }
+                return descriptor;
+            }
+
+            public void Dispose() { handle.Dispose(); }
+        }
+"@
+}
+
+# The owner and the rules of an open FiveninesDirectory.
+function Get-DirectoryAcl {
+    param($Directory)
+
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorBinaryForm($Directory.Descriptor(), [System.Security.AccessControl.AccessControlSections]"Access, Owner")
+    return $acl
+}
+
+# Compiled in this run's private work directory: an administrator's own %TEMP%
+# is writable by their unelevated processes.
+function Initialize-HandleTypes {
+    if ("FiveninesDirectory" -as [type]) { return }
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    try {
+        $env:TEMP = $WorkDir
+        $env:TMP = $WorkDir
+        Add-Type -TypeDefinition (Get-DirectoryTypeSource)
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+
 # Removes the updater's state directory only when it is the one the updater
 # makes: a plain directory owned by SYSTEM or Administrators that no other
 # account may write in, delete or re-permission. Nothing below it is
@@ -396,11 +504,18 @@ if (-not $installed) {
 function Remove-UpdaterStateDirectory {
     param([string]$Path)
 
-    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if (-not $item) { return "absent" }
-    if (-not $item.PSIsContainer -or ([int]$item.Attributes -band 0x400) -ne 0) { return "refused" }
+    Initialize-HandleTypes
+    $held = [FiveninesDirectory]::Open($Path)
+    if (-not $held) { return "absent" }
+    try {
+        if (-not $held.IsPlain()) { return "refused" }
+        $acl = Get-DirectoryAcl $held
+    } finally {
+        # Before the removal, which an open directory would stop. One that
+        # passes the checks below, no other account can rename or replace.
+        $held.Dispose()
+    }
     $admins = @("S-1-5-18", "S-1-5-32-544")  # SYSTEM, Administrators
-    $acl = Get-Acl -LiteralPath $item.FullName
     if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $admins) { return "refused" }
     foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
         # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
@@ -410,7 +525,7 @@ function Remove-UpdaterStateDirectory {
     }
     $directories = New-Object System.Collections.Generic.List[string]
     $pending = New-Object System.Collections.Generic.Stack[string]
-    $pending.Push($item.FullName)
+    $pending.Push($Path)
     while ($pending.Count -gt 0) {
         $directory = $pending.Pop()
         $directories.Add($directory)
@@ -434,7 +549,7 @@ function Remove-UpdaterStateDirectory {
     for ($i = $directories.Count - 1; $i -ge 0; $i--) {
         try { [System.IO.Directory]::Delete($directories[$i], $false) } catch { }
     }
-    if (Test-Path -LiteralPath $item.FullName) { return "partial" }
+    if (Test-Path -LiteralPath $Path) { return "partial" }
     return "removed"
 }
 
@@ -558,9 +673,13 @@ foreach ($name in "fivenines-agent-updater", "fivenines-agent-updater-recovery")
     }
 }
 $updaterState = Join-Path $env:ProgramData "fivenines_updater"
-switch (Remove-UpdaterStateDirectory $updaterState) {
-    "partial" { Write-Warning ("Could not remove all of {0}." -f $updaterState) }
-    "refused" { Write-Warning ("{0} is not the updater's own directory (a link, another owner, or write access for another account): left as it is." -f $updaterState) }
+try {
+    switch (Remove-UpdaterStateDirectory $updaterState) {
+        "partial" { Write-Warning ("Could not remove all of {0}." -f $updaterState) }
+        "refused" { Write-Warning ("{0} is not the updater's own directory (a link, another owner, or write access for another account): left as it is." -f $updaterState) }
+    }
+} catch {
+    Write-Warning ("The updater's directory {0} was not removed: {1}" -f $updaterState, $_.Exception.GetBaseException().Message)
 }
 # The Windows Update helper's leftovers (WIN.3), which the MSI's own removal
 # takes too (RemoveUpdateHelper, Return="ignore"; a downgrade to a release
