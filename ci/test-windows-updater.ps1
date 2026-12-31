@@ -88,6 +88,9 @@ $StateDir = Join-Path $ProgramDataDir "fivenines_updater"
 $MsiDir = Join-Path $StateDir "msi"
 $WorkRoot = Join-Path $root "work"
 New-Item -ItemType Directory -Path $WorkRoot | Out-Null
+# What Windows Installer keeps while an operation is open: never this
+# machine's own.
+$InstallerOpenFile = Join-Path $root "open.ipi"
 $script:CompileDir = Join-Path $root "compile"
 New-Item -ItemType Directory -Path $script:CompileDir | Out-Null
 $VetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent-updater-test"
@@ -1139,12 +1142,50 @@ function Invoke-AgentInstall {
     param([string]$MsiPath, [string]$Version, [hashtable]$Account, [bool]$Older)
 
     [void]$script:Installs.Add(("{0}{1}" -f $Version, $(if ($Older) { "<" } else { "" })))
+    Assert-True ($script:Installed.Version -ne $Version) "msiexec was given the release installed"
     Assert-True (Test-Path -LiteralPath $MsiPath -PathType Leaf) "msiexec was given no MSI"
+    Assert-Equal $script:Recoveries 1 "recovery tasks while msiexec runs"
     Assert-Equal (Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion") $Version "the MSI msiexec was given"
+    Assert-True (-not (Test-Path -LiteralPath $InstallerOpenFile)) "msiexec /i ran over an operation still open"
     $code = if ($script:InstallCodes.ContainsKey($Version)) { $script:InstallCodes[$Version] } else { 0 }
+    $script:Whole = $code -in @(0, 3010) -or -not $script:BrokenOnFailure
     if ($code -eq 0 -or $code -eq 3010) { $script:Installed = @{ ProductCode = (Get-TestCode $Version); Version = $Version } }
     elseif ($script:RemovedOnFailure) { $script:Installed = $null }
+    if ($code -ne 0 -and $script:OpenOnFailure) { Open-Operation $script:OpenOnFailure }
     return $code
+}
+# An operation Windows Installer was stopped in the middle of; $Undoing: what
+# its undoing does to the machine.
+$script:Undoing = {}
+$script:UndoCode = 0
+$script:OpenOnFailure = $null
+function Open-Operation {
+    param([scriptblock]$Undoing)
+
+    [System.IO.File]::WriteAllText($InstallerOpenFile, "")
+    $script:Undoing = $Undoing
+}
+function Invoke-UndoingInstall {
+    param([string]$MsiPath)
+
+    [void]$script:Installs.Add("undo")
+    Assert-Equal (Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion") "1.2.3" "the MSI msiexec /a was given"
+    # The updater's own script can go with what is undone.
+    Assert-Equal $script:Recoveries 1 "recovery tasks while what was cut is undone"
+    # It fails before it undoes anything, or after.
+    if ($script:UndoCode -in 1603, 1618) { return $script:UndoCode }
+    Remove-Item -LiteralPath $InstallerOpenFile
+    & $script:Undoing
+    return $script:UndoCode
+}
+function Invoke-AgentRemoval {
+    param([string]$MsiPath, [string]$Version)
+
+    [void]$script:Installs.Add("x$Version")
+    Assert-True (-not (Test-Path -LiteralPath $InstallerOpenFile)) "msiexec /x ran over an operation still open"
+    Assert-Equal (Get-MsiProperty -MsiPath $MsiPath -Name "ProductVersion") $Version "the MSI msiexec was given"
+    $script:Installed = $null
+    return 0
 }
 # Whether a new release's service runs; the one of the release a rollback
 # restores does.
@@ -1167,6 +1208,30 @@ function Wait-AgentHealth {
     if ($script:Verdicts.ContainsKey($Want)) { return $script:Verdicts[$Want] }
     return "healthy"
 }
+# The recovery task: there (1) or not (0).
+$script:Recoveries = 0
+$script:RealRegisterRecovery = ${function:Register-RecoveryTask}
+$script:RealUnregisterRecovery = ${function:Unregister-RecoveryTask}
+function Register-RecoveryTask { param([string]$From) $script:Recoveries = 1; Write-StateText $RecoveryScriptName "copy" }
+function Unregister-RecoveryTask { $script:Recoveries = 0; Remove-StateFile $RecoveryScriptName }
+$script:RealTestRecovery = ${function:Test-RecoveryTask}
+function Test-RecoveryTask { return $script:Recoveries -gt 0 }
+# The rights on the runner's own directory are not the ones checked here.
+$script:RealUnsafeRecovery = ${function:Get-UnsafeRecoveryPath}
+function Get-UnsafeRecoveryPath { param([string]$From) return $null }
+$script:Up = 86400
+function Get-SecondsUp { return $script:Up }
+# The recovery task's run, once; whether it acted.
+function Invoke-Recovery {
+    $script:Ran = $false
+    Invoke-RecoveryRun
+    Remove-EndedRecovery
+    return $script:Ran
+}
+# Whether the release listed as installed is all there.
+$script:Whole = $true
+$script:RealWhole = ${function:Test-AgentWhole}
+function Test-AgentWhole { return $script:Whole }
 function Get-BootId { return $script:Boot }
 function Test-InstallInProgress { return $false }
 # The volumes: the real ones, or, while $script:FakeVolumes lists some
@@ -1221,6 +1286,9 @@ function Reset-Machine {
     $script:Downloads.Clear()
     $script:InstallCodes = @{}
     $script:RemovedOnFailure = $false
+    $script:OpenOnFailure = $null
+    $script:UndoCode = 0
+    Remove-Item -LiteralPath $InstallerOpenFile -Force -ErrorAction SilentlyContinue
     $script:Verdicts = @{}
     $script:PreflightFailure = $null
     $script:PreflightHook = $null
@@ -1232,6 +1300,11 @@ function Reset-Machine {
     $script:StopLook = {}
     $script:ServiceCrashes = 0
     $script:CountedCrashes = @{}
+    $script:Recoveries = 0
+    $script:Ran = $false
+    $script:Whole = $true
+    $script:BrokenOnFailure = $false
+    $script:Up = 86400
     Set-UpdaterEnabled $true
 }
 function Request-Version {
@@ -2517,6 +2590,17 @@ Check "a run that died before msiexec is not held against the release" {
     Assert-True (-not (Get-FailedSet).ContainsKey("1.2.6")) "held against the release"
     Assert-True ((Get-Backoffs)["1.2.6"].Until -gt (Get-Epoch)) "no backoff"
 }
+# Value: protects=a host whose machine stopped while its release was being removed, the updater still there: that release is removed and installed again; fails_when=a listed release counts as installed with its service or files gone (the agent stays down, the update closed); why_new=the list alone was read; seam=msiexec and whether the release is whole, which the check of the real answer below makes; no_claim=what Windows Installer leaves of a real stop
+Check "a release listed but no longer whole is installed again" {
+    Reset-Machine
+    $msi = Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName"
+    Add-KeptMsi -Version "1.2.3" -Source $msi -Sha (Get-Sha256 $msi) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
+    $script:Whole = $false
+    Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
+    Invoke-UpdaterRun -Now $false -NowVersion ""
+    Assert-Equal ($script:Installs -join ",") "x1.2.3,1.2.3<" "installs"
+    Assert-Last "1.2.6" "rolled_back" "interrupted"
+}
 Check "a run that died after msiexec judges the release" {
     # Its service running or stopped: an open update is always finished.
     foreach ($stopped in $false, $true) {
@@ -2530,6 +2614,213 @@ Check "a run that died after msiexec judges the release" {
         Assert-Equal ($script:Installs -join ",") "1.2.3<" "installs"
         Assert-Last "1.2.6" "rolled_back" "api_error"
     }
+}
+# An update from 1.2.3 to 1.2.6 the machine stopped in the middle of, with
+# $Left installed and the recovery task there.
+function Open-CutUpdate {
+    param([string]$Left)
+
+    Reset-Machine
+    $msi = Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName"
+    Add-KeptMsi -Version "1.2.3" -Source $msi -Sha (Get-Sha256 $msi) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
+    Save-ReleaseProof "1.2.3"
+    $script:Installed = if ($Left) { @{ ProductCode = (Get-TestCode $Left); Version = $Left } } else { $null }
+    Register-RecoveryTask "1.2.3"
+    Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = [string](Get-Epoch); window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
+}
+# Value: protects=a host whose machine stopped while Windows Installer replaced the agent and its updater: the release it had comes back; fails_when=the recovery task's run does nothing, takes a release still listed for one that is there, or leaves its task behind; why_new=no other run starts from the copy; seam=msiexec, the installed product and the clock; no_claim=what Windows Installer does with an install cut by a real stop
+Check "an update the machine stopped in the middle of is finished by the recovery task" {
+    foreach ($case in @(
+        @{ What = "nothing installed"; Left = $null; Installs = "1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the earlier release listed, not whole"; Left = "1.2.3"; Broken = $true; Installs = "x1.2.3,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the earlier release whole"; Left = "1.2.3"; Installs = ""; Then = "1.2.3"; Last = "1.2.6 failed interrupted" },
+        @{ What = "the next release installed"; Left = "1.2.6"; Installs = ""; Then = "1.2.6"; Last = "1.2.6 installed " },
+        # Windows Installer's own operation still open: undone first.
+        @{ What = "the earlier release being removed"; Left = $null; Undoing = { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.3"); Version = "1.2.3" }; $script:Whole = $false }; Installs = "undo,x1.2.3,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the next release listed, its install open"; Left = "1.2.6"; Undoing = { $script:Installed = $null }; Installs = "undo,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the next release listed, its install open, the undoing msiexec ended there"; Left = "1.2.6"; Undoing = { $script:Installed = $null }; Code = 1604; Installs = "undo,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the next release installed, another package's operation open"; Left = "1.2.6"; Undoing = {}; Installs = "undo"; Then = "1.2.6"; Last = "1.2.6 installed " },
+        # The rollback itself was cut.
+        @{ What = "the next release being removed by the rollback"; Left = $null; Phase = "rolling_back"; Undoing = { $script:Installed = @{ ProductCode = (Get-TestCode "1.2.6"); Version = "1.2.6" } }; Installs = "undo,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" },
+        @{ What = "the earlier release listed, the rollback's install open"; Left = "1.2.3"; Phase = "rolling_back"; Undoing = { $script:Installed = $null }; Installs = "undo,1.2.3<"; Then = "1.2.3"; Last = "1.2.6 rolled_back interrupted" }
+    )) {
+        Open-CutUpdate $case.Left
+        $script:Whole = -not $case.Broken
+        if ($case.Undoing) { Open-Operation $case.Undoing }
+        if ($case.Code) { $script:UndoCode = $case.Code }
+        if ($case.Phase) {
+            $journal = Get-Journal
+            $journal["phase"] = $case.Phase
+            $journal["reason"] = "interrupted"
+            Save-Journal $journal
+        }
+        # Its own task runs the updater: nothing to do here.
+        Write-StateText "status" ("last_run={0}`n" -f ((Get-Epoch) - 800))
+        Assert-True (-not (Invoke-Recovery)) "acted beside an updater that runs ($($case.What))"
+        # The updater has not run, for the machine has only just started.
+        Write-StateText "status" ("last_run={0}`n" -f ((Get-Epoch) - 86400))
+        $script:Up = 899
+        Assert-True (-not (Invoke-Recovery)) "acted before the updater could run ($($case.What))"
+        Assert-Equal "$($script:Installs.Count) $script:Recoveries" "0 1" "installs and recovery tasks before it acts ($($case.What))"
+        $script:Up = 900
+        Assert-True (Invoke-Recovery) "did not act ($($case.What))"
+        Assert-Equal ($script:Installs -join ",") $case.Installs "installs ($($case.What))"
+        Assert-Equal $script:Installed.Version $case.Then "installed ($($case.What))"
+        $last = Get-Last
+        Assert-Equal ("{0} {1} {2}" -f $last["version"], $last["result"], $last["reason"]) $case.Last "last outcome ($($case.What))"
+        Assert-Equal $script:Recoveries 0 "recovery tasks left ($($case.What))"
+    }
+}
+# Value: protects=a host whose Windows Installer cannot undo at once what a stop cut short: nothing is judged nor installed over it, and a later run tries again; fails_when=the run goes on to msiexec /i or closes the update with the operation still open, or the try is not counted; why_new=the undoing is a step of its own; seam=msiexec's exit code; no_claim=why a real one fails
+Check "what was cut short stays open while it cannot be undone" {
+    foreach ($left in "1.2.3", "1.2.6", $null) {
+        Open-CutUpdate $left
+        Open-Operation { $script:Installed = $null }
+        $script:UndoCode = 1603
+        Assert-True (Invoke-Recovery) "did not act ('$left' listed)"
+        Assert-Equal ($script:Installs -join ",") "undo" "installs ('$left' listed)"
+        $journal = Get-Journal
+        Assert-Equal "$($journal["phase"]) $($journal["reason"]) $($journal["rollback_failures"]) $script:Recoveries" "rolling_back interrupted 1 1" "the update and its recovery task ('$left' listed)"
+        Assert-Last "1.2.6" "failed" "msiexec"
+        $script:UndoCode = 0
+        Assert-True (Invoke-Recovery) "did not act again ('$left' listed)"
+        Assert-Equal ($script:Installs -join ",") "undo,undo,1.2.3<" "installs after both runs ('$left' listed)"
+        Assert-Last "1.2.6" "rolled_back" "interrupted"
+        Assert-Equal $script:Recoveries 0 "recovery tasks left ('$left' listed)"
+    }
+    # Opened by an updater that makes no recovery task, or ended between its
+    # copy and the task: made before the undoing (its stand-in looks).
+    foreach ($copied in $false, $true) {
+        Open-CutUpdate "1.2.6"
+        if ($copied) { $script:Recoveries = 0 } else { Unregister-RecoveryTask }
+        Open-Operation { $script:Installed = $null }
+        Resolve-Journal | Out-Null
+        Assert-Equal ($script:Installs -join ",") "undo,1.2.3<" "installs of an update without a recovery task (its copy there: $copied)"
+    }
+    # Without the earlier release's MSI nothing could be put back: not undone,
+    # whether the next one's is there or not.
+    foreach ($kept in $false, $true) {
+        Open-CutUpdate "1.2.6"
+        if ($kept) {
+            $msi = Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.6\$MsiName"
+            Add-KeptMsi -Version "1.2.6" -Source $msi -Sha (Get-Sha256 $msi) -Code (Get-TestCode "1.2.6") -Signed $false -Committed $false
+        }
+        Remove-KeptMsi "1.2.3"
+        Open-Operation { throw "undone with nothing to put back" }
+        Resolve-Journal | Out-Null
+        Assert-Equal ($script:Installs -join ",") "" "installs without the earlier release's MSI (the next one's kept: $kept)"
+    }
+    # Another msiexec runs: not counted, and looked at again as it was.
+    Open-CutUpdate "1.2.3"
+    Open-Operation {}
+    $script:UndoCode = 1618
+    Assert-True (Invoke-Recovery) "did not act beside another install"
+    $journal = Get-Journal
+    Assert-Equal "$($journal["phase"]) $($journal["rollback_failures"])" "installing " "the update beside another install"
+    $script:UndoCode = 0
+    Assert-True (Invoke-Recovery) "did not act once it had ended"
+    Assert-Equal ($script:Installs -join ",") "undo,undo" "installs once it had ended"
+    Assert-Last "1.2.6" "failed" "interrupted"
+}
+# Value: protects=the machine from a recovery task that never ends: it stays while the earlier release fails to install, and goes after the last try, or when its update was closed without it; fails_when=it goes with tries left, stays after the last one, or acts with no update open; why_new=new task; seam=msiexec's exit code; no_claim=why a real msiexec fails
+Check "the recovery task goes after its last try, and when no update is open" {
+    Open-CutUpdate $null
+    $script:InstallCodes["1.2.3"] = 1603
+    $journal = Get-Journal
+    $journal["rollback_failures"] = [string]($RecoveryTriesMax - 2)
+    Save-Journal $journal
+    Assert-True (Invoke-Recovery) "did not act"
+    Assert-Equal "$((Get-Journal)["phase"]) $script:Recoveries" "rolling_back 1" "journal phase and recovery tasks after a try that failed"
+    # An hour later: the wait between two tries is over.
+    $journal = Get-Journal
+    $journal["rollback_after"] = "1"
+    Save-Journal $journal
+    Assert-True (Invoke-Recovery) "did not act again"
+    Assert-Equal ($script:Installs -join ",") "1.2.3<,1.2.3<" "installs"
+    Assert-Equal $script:Recoveries 0 "recovery tasks after the last try"
+    # A Windows Installer that is always busy counts no install that failed.
+    Open-CutUpdate $null
+    $script:InstallCodes["1.2.3"] = 1618
+    $journal = Get-Journal
+    $journal["recovery_runs"] = [string]($RecoveryRunsMax - 2)
+    Save-Journal $journal
+    foreach ($left in 1, 0) {
+        Assert-True (Invoke-Recovery) "did not act beside a busy Windows Installer"
+        Assert-Equal "$((Get-Journal)["rollback_failures"]) $script:Recoveries" " $left" "installs that failed and recovery tasks"
+    }
+    # A status that cannot be read says nothing of the updater's last run.
+    Open-CutUpdate $null
+    Write-StateText "status" ("last_run={0}`n" -f (Get-Epoch))
+    $held = New-Object System.IO.FileStream((Join-Path $StateDir "status"), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+    try { $acted = Invoke-Recovery } finally { $held.Dispose() }
+    Assert-True $acted "did not act while the status could not be read"
+    # One left by an update that was closed since.
+    Open-CutUpdate "1.2.6"
+    Clear-Journal
+    Assert-True (-not (Invoke-Recovery)) "acted with no update open"
+    Assert-Equal "$($script:Installs.Count) $script:Recoveries" "0 0" "installs and recovery tasks with no update open"
+}
+# Value: protects=what the recovery puts back: the MSI the release key signed for the very release the machine had, never another file nor another version; fails_when=a changed MSI, another key's manifest, or an older release signed by the right key is taken; why_new=an update's own checks are made on a download, not on a kept MSI; seam=a test key and local mirrors; no_claim=the network
+Check "the recovery puts back the signed MSI of the release before, and no other" {
+    $kept = Get-KeptMsiPath "1.2.3"
+    $proofs = $RecoveryProof | ForEach-Object { Join-Path $StateDir $_ }
+    foreach ($case in @(
+        @{ What = "the signed one"; Change = { }; Installs = "1.2.3<" },
+        @{ What = "a changed MSI"; Change = { [System.IO.File]::AppendAllText($kept, "x") }; Installs = "" },
+        @{ What = "a changed manifest"; Change = { [System.IO.File]::AppendAllText($proofs[0], "x`n") }; Installs = "" },
+        @{ What = "an older release, signed"; Installs = ""; Change = {
+                $older = Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.2"
+                foreach ($path in $proofs) { Copy-Item -LiteralPath (Join-Path $older (Split-Path -Leaf $path).Substring($RecoveryPrefix.Length)) -Destination $path -Force }
+                Copy-Item -LiteralPath (Join-Path $older $MsiName) -Destination $kept -Force
+            } }
+    )) {
+        Open-CutUpdate $null
+        & $case.Change
+        $acted = Invoke-Recovery
+        Assert-Equal ($script:Installs -join ",") $case.Installs "installs with $($case.What)"
+        Assert-Equal $acted ([bool]$case.Installs) "acted with $($case.What)"
+        Assert-Equal $script:Recoveries 0 "recovery tasks with $($case.What)"
+    }
+    # A file that cannot be read says nothing of the release: tried again,
+    # as many times as an install that fails.
+    Open-CutUpdate $null
+    Remove-Item -LiteralPath $proofs[0] -Force
+    for ($i = 1; $i -lt $RecoveryTriesMax; $i++) {
+        Assert-True (-not (Invoke-Recovery)) "acted without the manifest"
+        Assert-Equal $script:Recoveries 1 "recovery tasks after $i reads that failed"
+    }
+    Save-ReleaseProof "1.2.3"
+    Assert-True (Invoke-Recovery) "did not act once the manifest was back"
+    Assert-Equal ($script:Installs -join ",") "1.2.3<" "installs once the manifest was back"
+    Open-CutUpdate $null
+    Remove-Item -LiteralPath $proofs[0] -Force
+    for ($i = 0; $i -lt $RecoveryTriesMax; $i++) { Invoke-Recovery | Out-Null }
+    Assert-Equal "$($script:Installs.Count) $script:Recoveries" "0 0" "installs and recovery tasks after the last read"
+}
+# Value: protects=a host whose Windows Installer died, not its updater, while the release was being removed: that release is installed again; fails_when=the run closes the update on a release listed as installed without its service, for either code msiexec then gives; why_new=the list alone was read; seam=msiexec's codes and whether the release is whole; no_claim=which code a real one gives
+Check "an install that failed on a release no longer whole is rolled back" {
+    foreach ($code in 1601, 1603) {
+        Reset-Machine
+        $script:BrokenOnFailure = $true
+        $script:InstallCodes["1.2.6"] = $code
+        Request-Version "1.2.6"
+        Assert-Equal ($script:Installs -join ",") "1.2.6,x1.2.3,1.2.3<" "installs after $code"
+        Assert-Last "1.2.6" "rolled_back" "msiexec"
+        # Its operation still open, the release listed.
+        Reset-Machine
+        $script:OpenOnFailure = { $script:Whole = $false }
+        $script:InstallCodes["1.2.6"] = $code
+        Request-Version "1.2.6"
+        Assert-Equal ($script:Installs -join ",") "1.2.6,undo,x1.2.3,1.2.3<" "installs after $code, an operation open"
+        Assert-Last "1.2.6" "rolled_back" "msiexec"
+    }
+    # Another install that runs holds its own: left alone.
+    Reset-Machine
+    $script:OpenOnFailure = { throw "another package's install was undone" }
+    $script:InstallCodes["1.2.6"] = 1618
+    Request-Version "1.2.6"
+    Assert-Equal ($script:Installs -join ",") "1.2.6" "installs beside another one"
+    Assert-Last "1.2.6" "failed" "locked"
 }
 Check "a service on another account after the install is rolled back" {
     Reset-Machine
@@ -3104,7 +3395,7 @@ Check "the task is not registered for a script others can change" {
     }
 }
 # Value: protects=automatic updates staying off for an agent installed below a folder other accounts can change, though the updater itself is under %ProgramFiles%; fails_when=only the script's folder is checked, a task registered before is left, or an agent in a folder only administrators can change loses its task; why_new=the updater's folder and the agent's can be two; seam=a test service key; no_claim=which folder the MSI gives the service, which the smoke-msi-folder job shows
-Check "the task is not registered when others can change the agent's folder" {
+Check "a release is whole with its service and files, and the task is not registered when others can change its folder" {
     $savedService = $ServiceName
     $ServiceName = "fivenines-updater-test-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
@@ -3120,6 +3411,28 @@ Check "the task is not registered when others can change the agent's folder" {
         foreach ($path in $safeDir, $safeScript, (Join-Path $safeDir $AgentExeName)) { Set-FileOwner $path "S-1-5-32-544" }
         New-Item -Path $key -Force | Out-Null
         New-ItemProperty -LiteralPath $key -Name ImagePath -Value "`"$safeDir\fivenines-agent-service.exe`"" -PropertyType ExpandString -Force | Out-Null
+        # The same machine: whole, then with one of its parts gone, or a service
+        # that Windows Installer made again.
+        ${function:Test-AgentWhole} = $script:RealWhole
+        $MsiInstallDir = $safeDir
+        Assert-True (Test-AgentWhole) "a whole release read as broken"
+        foreach ($file in $safeScript, (Join-Path $safeDir $AgentExeName)) {
+            Rename-Item -LiteralPath $file -NewName "gone"
+            Assert-True (-not (Test-AgentWhole)) "whole without $file"
+            Rename-Item -LiteralPath (Join-Path $safeDir "gone") -NewName (Split-Path -Leaf $file)
+        }
+        New-ItemProperty -LiteralPath $key -Name ObjectName -Value "LocalSystem" -Force | Out-Null
+        Assert-True (-not (Test-AgentWhole)) "whole with a service that has no account"
+        Remove-ItemProperty -LiteralPath $key -Name ObjectName
+        function Test-ServiceRunsAsAgentAccount { return $true }
+        foreach ($code in 0, 1056, 1058, 1069) {
+            ${function:sc.exe} = { $global:LASTEXITCODE = $code }
+            Assert-Equal (Test-AgentWhole) ($code -ne 1069) "whole when its start gives $code"
+        }
+        Remove-Item -LiteralPath "function:sc.exe"
+        $service, $ServiceName = $ServiceName, "$ServiceName-none"
+        Assert-True (-not (Test-AgentWhole)) "whole without its service"
+        $ServiceName = $service
         Register-UpdaterTask $safeScript
         Assert-True (Get-ScheduledTask -TaskPath $TaskFolder -TaskName $TaskName -ErrorAction SilentlyContinue) "the task was not registered"
         New-ItemProperty -LiteralPath $key -Name ImagePath -Value "`"$openDir\fivenines-agent-service.exe`"" -PropertyType ExpandString -Force | Out-Null
@@ -3130,6 +3443,142 @@ Check "the task is not registered when others can change the agent's folder" {
         Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue
         foreach ($dir in $safeDir, $openDir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
         $ServiceName = $savedService
+    }
+}
+# The updater's own file with its state directory under $Base, and these
+# checks' own task folder and registry key; the release installed kept.
+function New-RecoveryMachine {
+    param([string]$Base)
+
+    New-Item -ItemType Directory -Path $Base | Out-Null
+    Set-FileOwner $Base "S-1-5-32-544"
+    $script:UpdaterScript = Join-Path $Base "updater.ps1"
+    $text = [System.IO.File]::ReadAllText($updater, [System.Text.Encoding]::ASCII)
+    foreach ($change in @(
+        @('[Environment]::GetFolderPath("CommonApplicationData")', "'$Base'"),
+        @('$TaskFolder = "\Fivenines\"', "`$TaskFolder = '$TaskFolder'"),
+        @('$VetoKey = "HKLM:\SOFTWARE\Five-Nines.io\fivenines-agent"', "`$VetoKey = '$VetoKey'")
+    )) {
+        Assert-True ($text.Contains($change[0])) "the updater says otherwise: $($change[0])"
+        $text = $text.Replace($change[0], $change[1])
+    }
+    [System.IO.File]::WriteAllText($script:UpdaterScript, $text, [System.Text.Encoding]::ASCII)
+    $script:StateDir = Join-Path $Base "fivenines_updater"
+    $script:MsiDir = Join-Path $script:StateDir "msi"
+    Reset-RecoveryMachine
+}
+function Reset-RecoveryMachine {
+    Reset-Machine
+    $msi = Join-Path $MirrorRoot "mirror-one.test\releases\v1.2.3\$MsiName"
+    Add-KeptMsi -Version "1.2.3" -Source $msi -Sha (Get-Sha256 $msi) -Code (Get-TestCode "1.2.3") -Signed $false -Committed $true
+}
+# Runs what the recovery task runs, as this account; its exit code.
+function Invoke-RecoveryAction {
+    $action = @((Get-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName).Actions)[0]
+    return (Start-Process $action.Execute -ArgumentList $action.Arguments -Wait -PassThru -WindowStyle Hidden).ExitCode
+}
+# Whether the recovery task and its copy are there: "task copy".
+function Get-RecoveryLeft {
+    $task = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName -ErrorAction SilentlyContinue
+    return "{0} {1}" -f [int][bool]$task, [int](Test-Path -LiteralPath (Join-Path $StateDir $RecoveryScriptName))
+}
+# Value: protects=the recovery task on a real machine: SYSTEM runs the copy made for it, by its full path, only while that file, its directory and the kept MSI are the administrators' alone, never beside another run, and an uninstall takes both away; fails_when=a changed copy runs, a directory or an MSI others can change is used, a run under way is not waited for, or a leftover stays; why_new=new task; seam=the updater's own file with another %ProgramData%, run as the runner's account; no_claim=an update cut by a real stop
+Check "the recovery task runs its own copy only, alone, and goes" {
+    ${function:Register-RecoveryTask} = $script:RealRegisterRecovery
+    ${function:Unregister-RecoveryTask} = $script:RealUnregisterRecovery
+    ${function:Test-RecoveryTask} = $script:RealTestRecovery
+    ${function:Get-UnsafeRecoveryPath} = $script:RealUnsafeRecovery
+    $saved = @($StateDir, $MsiDir, $UpdaterScript)
+    $base = Join-Path $env:ProgramFiles ("fivenines-updater-test-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+    $users = New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")), "Modify", "Allow")
+    try {
+        New-RecoveryMachine $base
+        $copy = Join-Path $StateDir $RecoveryScriptName
+        $msi = Get-KeptMsiPath "1.2.3"
+        Register-RecoveryTask "1.2.3"
+        Assert-Equal (Get-RecoveryLeft) "1 1" "task and copy once made"
+        Assert-True (Test-RecoveryTask) "the task and its copy read as missing"
+        # The copy without its task, or the task without its copy, is none.
+        Unregister-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName -Confirm:$false
+        Assert-Equal "$(Get-RecoveryLeft) $(Test-RecoveryTask)" "0 1 False" "task, copy and answer with the copy alone"
+        Register-RecoveryTask "1.2.3"
+        Remove-Item -LiteralPath $copy -Force
+        Assert-Equal "$(Get-RecoveryLeft) $(Test-RecoveryTask)" "1 0 False" "task, copy and answer with the task alone"
+        Register-RecoveryTask "1.2.3"
+        Assert-Equal "$(Get-RecoveryLeft) $(Test-RecoveryTask)" "1 1 True" "task, copy and answer once made again"
+        Assert-Equal (Get-Sha256 $copy) (Get-Sha256 $UpdaterScript) "the copy"
+        $task = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName
+        Assert-True ($task.Principal.UserId -in @("SYSTEM", "S-1-5-18", "NT AUTHORITY\SYSTEM")) ("principal {0}" -f $task.Principal.UserId)
+        Assert-True (@($task.Actions)[0].Arguments -like "*ReadAllBytes('$copy')*-Recover;*") ("arguments {0}" -f @($task.Actions)[0].Arguments)
+
+        # Another run of the updater: nothing is touched.
+        $lock = New-Object System.IO.FileStream((Join-Path $StateDir "lock"), [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try { $code = Invoke-RecoveryAction } finally { $lock.Dispose() }
+        Assert-Equal "$code $(Get-RecoveryLeft)" "0 1 1" "exit code, task and copy beside another run"
+        # No update open, a task left behind: it goes, by itself.
+        Assert-Equal "$(Invoke-RecoveryAction) $(Get-RecoveryLeft)" "0 0 0" "exit code, task and copy with no update open"
+
+        foreach ($path in @($copy, $StateDir, $msi)) {
+            Register-RecoveryTask "1.2.3"
+            Assert-Equal (Get-RecoveryLeft) "1 1" "task and copy before $path"
+            Save-Journal @{ phase = "installing"; target = "1.2.6"; from = "1.2.3"; from_code = (Get-TestCode "1.2.3"); started = "1"; window = "300"; account = $script:AgentSid; account_name = "fivenines-agent" }
+            $acl = Get-Acl -LiteralPath $path
+            $acl.AddAccessRule($users)
+            Set-Acl -LiteralPath $path -AclObject $acl
+            Assert-Equal "$(Invoke-RecoveryAction) $(Get-RecoveryLeft)" "1 0 1" "exit code, task and copy when others can change $path"
+            Assert-True ([bool](Get-Journal)) "the journal was dropped when others can change $path"
+            Clear-Journal
+            $acl = Get-Acl -LiteralPath $path
+            [void]$acl.RemoveAccessRule($users)
+            Set-Acl -LiteralPath $path -AclObject $acl
+        }
+        # Another file in the copy's place never runs.
+        Register-RecoveryTask "1.2.3"
+        $ran = Join-Path $base "ran"
+        [System.IO.File]::WriteAllText($copy, "Set-Content -LiteralPath '$ran' -Value 1`n")
+        Assert-Equal "$(Invoke-RecoveryAction) $(Get-RecoveryLeft)" "1 0 1" "exit code, task and copy with another file there"
+        Assert-True (-not (Test-Path -LiteralPath $ran)) "another file ran"
+        # The directory gone and a link in its place, to the very same copy.
+        Reset-RecoveryMachine
+        Register-RecoveryTask "1.2.3"
+        $aside = "$StateDir-aside"
+        $other = Join-Path $base "other"
+        Move-Item -LiteralPath $StateDir -Destination $aside
+        New-Item -ItemType Directory -Path $other | Out-Null
+        Copy-Item -LiteralPath (Join-Path $aside $RecoveryScriptName) -Destination $other
+        New-Item -ItemType Junction -Path $StateDir -Value $other | Out-Null
+        try {
+            Assert-Equal "$(Invoke-RecoveryAction) $(Get-RecoveryLeft)" "1 0 1" "exit code, task and copy behind a link"
+            Assert-Equal ((Get-ChildItem -LiteralPath $other -Force | ForEach-Object { $_.Name }) -join ",") $RecoveryScriptName "files behind the link"
+        } finally {
+            [System.IO.Directory]::Delete($StateDir)
+            Move-Item -LiteralPath $aside -Destination $StateDir
+        }
+        # The MSI's custom action on a full uninstall.
+        Register-RecoveryTask "1.2.3"
+        Assert-Equal (Get-RecoveryLeft) "1 1" "task and copy before the uninstall"
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UpdaterScript -UnregisterTask
+        Assert-Equal "$LASTEXITCODE $(Get-RecoveryLeft)" "0 0 0" "exit code, task and copy after the uninstall"
+        # What a run that ended while it made the task leaves.
+        Reset-RecoveryMachine
+        New-Item -ItemType Directory -Path (Join-Path $StateDir "work") -Force | Out-Null
+        $WorkRoot = Join-Path $StateDir "work"
+        Save-ReleaseProof "1.2.3"
+        Assert-Equal @(Get-ChildItem -LiteralPath $StateDir -Filter "recovery*").Count 3 "files kept"
+        Remove-EndedRecovery
+        Assert-Equal @(Get-ChildItem -LiteralPath $StateDir -Filter "recovery*").Count 0 "files left"
+        # Nor is one made to run a file others can change.
+        Reset-RecoveryMachine
+        $acl = Get-Acl -LiteralPath $base
+        $acl.AddAccessRule($users)
+        Set-Acl -LiteralPath $base -AclObject $acl
+        Register-RecoveryTask "1.2.3"
+        Assert-Equal (Get-RecoveryLeft) "0 0" "task and copy in a folder others can change"
+    } finally {
+        try { Unregister-RecoveryTask } catch { }
+        $script:StateDir, $script:MsiDir, $script:UpdaterScript = $saved
+        Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+        Unregister-UpdaterTask
     }
 }
 Check "the task registers as SYSTEM and goes away with its folder" {

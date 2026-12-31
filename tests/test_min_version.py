@@ -401,7 +401,7 @@ def test_the_daily_read():
         _sh_function("updater_main"),
         ["run_once || mr=$?", "min_version_read_due", "refresh_min_version || true"],
     )
-    main = _read("fivenines_updater.ps1").split('-eq ".") { return }', 1)[1]
+    main = _read("fivenines_updater.ps1").split("-and -not $Recover) { return }", 1)[1]
     _in_order(
         main,
         [

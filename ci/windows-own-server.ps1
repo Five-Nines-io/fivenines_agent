@@ -101,8 +101,15 @@ function Assert-Asked([string]$name, [string[]]$paths) {
 function Invoke-Script([string]$path, [string[]]$with = @(), [string]$from = "powershell.exe") {
     $ErrorActionPreference = "Continue"
     $script:Run++
-    $script:Said = (& $from -NoProfile -ExecutionPolicy Bypass -File $path @with 2>&1 | ForEach-Object { "$_" }) -join "`n"
-    $code = $LASTEXITCODE
+    # The updater's own task can be at work: asked again until this run is the
+    # one that answers.
+    for ($try = 1; ; $try++) {
+        $script:Said = (& $from -NoProfile -ExecutionPolicy Bypass -File $path @with 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $code = $LASTEXITCODE
+        if ($code -ne 0 -or -not (Test-Said "Another run of the updater is in progress.")) { break }
+        if ($try -eq 60) { throw "another run of the updater does not end" }
+        Start-Sleep -Seconds 5
+    }
     [System.IO.File]::WriteAllText((Join-Path $Logs ("{0:D2}.txt" -f $script:Run)), "$($script:Step)`r`nexit $code`r`n$($script:Said)")
     Write-Host ("  exit {0}: {1}" -f $code, (($script:Said -split "\r?\n" | Where-Object { $_ } | Select-Object -Last 6) -join "`n    "))
     return $code
