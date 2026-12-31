@@ -79,6 +79,9 @@ optional = true
 # Linux never tries to fetch the Windows-only wheel.
 pywin32 = { version = "*", markers = "sys_platform == 'win32'" }
 wmi = { version = "*", markers = "sys_platform == 'win32'" }
+# The nvidia_gpu collector's, as in the virtualization group: it reads the
+# nvml.dll of the NVIDIA driver.
+pynvml = { version = "^12.0.0", markers = "sys_platform == 'win32'" }
 
 [tool.poetry.scripts]
 fivenines_agent = "fivenines_agent.__main__:start"

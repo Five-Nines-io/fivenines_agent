@@ -742,7 +742,10 @@ For Synology NAS devices running DSM 7 and higher, the agent is distributed as a
 1. Download the appropriate `.spk` package for your architecture (x86_64 or ARM64) from the releases page.
 2. Open **Package Center** in DSM and click **Manual Install**.
 3. Upload the `.spk` file and follow the wizard.
-4. When prompted by the UI, paste your Fivenines API token. the agent will automatically configure itself and start.
+4. When prompted by the UI, paste your Fivenines API token. For a Fivenines
+   server of your own, write its address in the second field
+   ([below](#reporting-to-your-own-fivenines-server)); leave it empty otherwise.
+   The agent will automatically configure itself and start.
 
 > **Note:** To comply with Synology DSM 7's strict security policies, the agent runs as a dedicated low-privilege system user (`sc-fivenines-agent`), not as `root`. Because it cannot use `sudo`, deep system hardware telemetry (like SMART disk health, RAID mapping, and raw `sysfs` temperature sensors) may be gracefully disabled depending on your NAS model permissions. QEMU and Proxmox metrics are also excluded from the Synology build.
 
@@ -837,9 +840,18 @@ What comes after needs no option:
 - **Uninstall**: takes the record and the address away with the rest. On
   Windows, `fivenines_uninstall.ps1` does; removing the MSI alone leaves both.
 
-There is no Synology package from your own server: DSM installs a package by
-its own means, which take no address, so the package always starts for
-fivenines.io. Write its `.env`, below, before you give it a token.
+On **Synology**, the installation wizard asks for the address, in its second
+field: `HOST[:PORT]`, or `https://HOST[:PORT]`. One the agent cannot use stops
+the installation, with nothing installed. The package writes it as `API_URL`
+in the agent's `.env`, below, before the token, so the agent reports to that
+server from its first start. An upgrade asks nothing and changes neither, and
+a field left empty leaves the `.env` of an earlier installation, and the
+address in it, as it is. When the server's certificate comes from an authority
+the NAS does not trust, copy that authority's file to
+`/var/packages/fivenines-agent/etc/`, name it in an `API_CA_FILE` line of that
+`.env`, then restart the package: until then the agent refuses the certificate
+and sends nothing. The package itself, a new version included, is the one you
+upload: DSM does not fetch it from your server.
 
 #### By hand: `.env`
 
