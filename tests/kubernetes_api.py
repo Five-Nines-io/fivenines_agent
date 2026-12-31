@@ -147,6 +147,18 @@ def over_tls(server, *certificate):
     server.handle_error = lambda *_args: None
 
 
+def _in_bytes(answer):
+    """`answer`, its body as it goes on the wire."""
+    if callable(answer):
+        return answer
+    status, body, *headers = answer
+    if not isinstance(body, (bytes, str)):
+        body = json.dumps(body)
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    return (status, body, *headers)
+
+
 class KubernetesApi:
     """A context manager. It is also the kubelet of any node made with
     `**its.kubelet`, and answers `summary` as such.
@@ -212,9 +224,11 @@ class KubernetesApi:
         return [query for _m, path, query, _h in self.requests if path == PATHS[name]]
 
     def fail(self, name, *answers, forever=True):
-        """Answer the list `name` with `answers`."""
+        """Answer the list `name` with `answers`. Their bytes are made here: made
+        at the request, on the server's thread, they would count as the reader's
+        in a measure of memory, until that thread is done with them."""
         path = PATHS.get(name, name)
-        self.answers[path] = list(answers)
+        self.answers[path] = [_in_bytes(answer) for answer in answers]
         if forever:
             self.forever.add(path)
 
@@ -257,15 +271,11 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         query = dict(parse_qsl(url.query))
         api.requests.append((self.command, url.path, query, dict(self.headers)))
-        answer = api.respond(url.path, query)
+        answer = _in_bytes(api.respond(url.path, query))
         if callable(answer):
             answer(self)
             return
         status, body, *headers = answer
-        if not isinstance(body, (bytes, str)):
-            body = json.dumps(body)
-        if isinstance(body, str):
-            body = body.encode("utf-8")
         self.send_response(status)
         for key, value in dict(*headers).items():
             self.send_header(key, value)
