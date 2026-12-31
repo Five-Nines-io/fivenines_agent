@@ -885,7 +885,12 @@ class PermissionProbe:
             self._set_reason(f"{type(e).__name__}: {e}")
             return False
         finally:
-            pynvml.nvmlShutdown()
+            try:
+                pynvml.nvmlShutdown()
+            except Exception as e:
+                # The answer above stands: a driver that fails to close its
+                # session does not end the probe, nor the agent.
+                log(f"_can_access_gpu: nvmlShutdown failed: {e}", "debug")
 
     def _can_run_zfs(self):
         """Check if zpool commands work."""
