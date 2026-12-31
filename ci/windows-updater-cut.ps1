@@ -82,52 +82,85 @@ using System.Threading;
 using Microsoft.Win32;
 
 public static class Cut {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct Entry {
-        public uint Size;
-        public uint Usage;
-        public uint Id;
-        public IntPtr Heap;
-        public uint Module;
-        public uint Threads;
-        public uint Parent;
+    // SYSTEM_PROCESS_INFORMATION, its first fields. Windows sets them, which
+    // the compiler cannot see: a warning, and Add-Type stops at one.
+#pragma warning disable 649
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info {
+        public uint Next, Threads;
+        public long Private;
+        public uint Faults, MostThreads;
+        public ulong Cycles;
+        public long Born, User, Kernel;
+        public ushort NameLength, NameSize;
+        public IntPtr Name;
         public int Priority;
-        public uint Flags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public IntPtr Id, Parent;
+    }
+#pragma warning restore 649
+    struct Entry {
+        public uint Id, Parent;
+        public long Born;
         public string Name;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint id);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW", SetLastError = true)]
-    static extern bool First(IntPtr snapshot, ref Entry entry);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW", SetLastError = true)]
-    static extern bool Next(IntPtr snapshot, ref Entry entry);
+    [DllImport("ntdll.dll")]
+    static extern int NtQuerySystemInformation(int what, IntPtr buffer, int size, out int needed);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern IntPtr OpenProcess(uint access, bool inherit, uint id);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool TerminateProcess(IntPtr process, uint code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetProcessTimes(IntPtr process, out long born, out long ended, out long kernel, out long user);
     [DllImport("kernel32.dll")]
     static extern bool CloseHandle(IntPtr handle);
 
+    // To end a process, and to read when it was created.
+    const uint Access = 0x1001;
+
+    // Every process: its number, its parent's and when it was created, read
+    // together. Toolhelp32 does not tell the last.
     static List<Entry> All() {
-        List<Entry> all = new List<Entry>();
-        IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
-        if (snapshot == new IntPtr(-1)) throw new System.ComponentModel.Win32Exception();
-        try {
-            Entry entry = new Entry();
-            entry.Size = (uint)Marshal.SizeOf(typeof(Entry));
-            for (bool more = First(snapshot, ref entry); more; more = Next(snapshot, ref entry)) all.Add(entry);
-        } finally {
-            CloseHandle(snapshot);
+        for (int size = 1 << 20; size <= 1 << 28; size *= 2) {
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try {
+                int needed, status = NtQuerySystemInformation(5, buffer, size, out needed);
+                // STATUS_INFO_LENGTH_MISMATCH
+                if (status == unchecked((int)0xC0000004)) continue;
+                if (status != 0) throw new InvalidOperationException("the processes cannot be read: 0x" + status.ToString("x8"));
+                List<Entry> all = new List<Entry>();
+                for (IntPtr at = buffer; ; ) {
+                    Info info = (Info)Marshal.PtrToStructure(at, typeof(Info));
+                    Entry entry = new Entry();
+                    entry.Id = (uint)info.Id.ToInt64();
+                    entry.Parent = (uint)info.Parent.ToInt64();
+                    entry.Born = info.Born;
+                    entry.Name = info.Name == IntPtr.Zero ? "" : Marshal.PtrToStringUni(info.Name, info.NameLength / 2);
+                    all.Add(entry);
+                    if (info.Next == 0) return all;
+                    at = IntPtr.Add(at, (int)info.Next);
+                }
+            } finally {
+                Marshal.FreeHGlobal(buffer);
+            }
         }
-        return all;
+        throw new InvalidOperationException("the processes do not fit in 256 MB");
     }
 
-    static bool Terminate(uint id) {
-        IntPtr process = OpenProcess(1, false, id);
-        if (process == IntPtr.Zero) return false;
-        try { return TerminateProcess(process, 1); } finally { CloseHandle(process); }
+    // When it was created.
+    static long Born(IntPtr process) {
+        long born, ended, kernel, user;
+        if (!GetProcessTimes(process, out born, out ended, out kernel, out user)) throw new System.ComponentModel.Win32Exception();
+        return born;
+    }
+
+    // To end that process and no other: none once it has ended, though its
+    // number is given again. While the handle is open, it is not.
+    static IntPtr Open(Entry entry) {
+        IntPtr handle = OpenProcess(Access, false, entry.Id);
+        if (handle == IntPtr.Zero || Born(handle) == entry.Born) return handle;
+        CloseHandle(handle);
+        return IntPtr.Zero;
     }
 
     static bool Key(string path) {
@@ -147,7 +180,7 @@ public static class Cut {
         Dictionary<uint, IntPtr> open = new Dictionary<uint, IntPtr>();
         foreach (Entry entry in All()) {
             if (!string.Equals(entry.Name, "msiexec.exe", StringComparison.OrdinalIgnoreCase)) continue;
-            IntPtr handle = OpenProcess(1, false, entry.Id);
+            IntPtr handle = Open(entry);
             if (handle != IntPtr.Zero) open[entry.Id] = handle;
         }
         return open;
@@ -203,13 +236,14 @@ public static class Cut {
             Thread.Sleep(opened == DateTime.MinValue ? 1 : 0);
         }
         List<string> ended = new List<string>();
-        HashSet<uint> doomed = new HashSet<uint>();
-        doomed.Add((uint)updater);
+        // What is ended, by its number: when it was created, and its handle.
+        Dictionary<uint, long> doomed = new Dictionary<uint, long>();
+        Dictionary<uint, IntPtr> handles = installers;
+        handles[(uint)updater] = held;
         if (TerminateProcess(held, 1)) ended.Add("updater " + updater);
-        foreach (KeyValuePair<uint, IntPtr> installer in installers) {
-            doomed.Add(installer.Key);
-            if (TerminateProcess(installer.Value, 1)) ended.Add("msiexec.exe " + installer.Key);
-            CloseHandle(installer.Value);
+        foreach (KeyValuePair<uint, IntPtr> pair in handles) {
+            doomed[pair.Key] = Born(pair.Value);
+            if (pair.Value != held && TerminateProcess(pair.Value, 1)) ended.Add("msiexec.exe " + pair.Key);
         }
         for (int round = 0, quiet = 0; quiet < 5; round++) {
             if (round == 500) throw new InvalidOperationException("Windows Installer does not end");
@@ -217,21 +251,35 @@ public static class Cut {
             for (bool more = true; more; ) {
                 more = false;
                 foreach (Entry entry in all) {
-                    if (doomed.Contains(entry.Id)) continue;
-                    if (!doomed.Contains(entry.Parent) && !string.Equals(entry.Name, "msiexec.exe", StringComparison.OrdinalIgnoreCase)) continue;
-                    doomed.Add(entry.Id);
+                    if (doomed.ContainsKey(entry.Id)) continue;
+                    // One older than the process that has its parent's number is
+                    // no child of it: its own parent ended long ago.
+                    long parent;
+                    bool child = doomed.TryGetValue(entry.Parent, out parent) && entry.Born >= parent;
+                    if (!child && !string.Equals(entry.Name, "msiexec.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                    doomed[entry.Id] = entry.Born;
                     more = true;
                 }
             }
             bool any = false;
             foreach (Entry entry in all) {
-                if (!doomed.Contains(entry.Id)) continue;
+                if (!doomed.ContainsKey(entry.Id)) continue;
                 any = true;
-                if (Terminate(entry.Id)) ended.Add(entry.Name + " " + entry.Id);
+                IntPtr handle;
+                if (!handles.TryGetValue(entry.Id, out handle)) {
+                    handle = Open(entry);
+                    if (handle == IntPtr.Zero) {
+                        doomed.Remove(entry.Id);
+                        continue;
+                    }
+                    handles[entry.Id] = handle;
+                }
+                if (TerminateProcess(handle, 1)) ended.Add(entry.Name + " " + entry.Id);
             }
             quiet = any ? 0 : quiet + 1;
             Thread.Sleep(20);
         }
+        foreach (IntPtr handle in handles.Values) if (handle != held) CloseHandle(handle);
         GC.KeepAlive(process);
         return ended.ToArray();
     }
