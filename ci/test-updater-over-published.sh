@@ -56,7 +56,7 @@ if [ -e /opt/fivenines ] || [ -e /etc/fivenines_agent ]; then
     echo "FAIL: this host has an agent: this test installs and removes one, so it runs only on a throwaway host"
     exit 1
 fi
-T=$(mktemp -d /var/tmp/fivenines-published.XXXXXX)
+T=$(mktemp -d /var/tmp/fivenines-published.XXXXXX) || exit 1
 chmod 755 "$T"
 MIRROR="$T/mirror"
 API="$T/api"
@@ -179,11 +179,15 @@ update_ended() {
 
 # No request waits and no updater runs: systemd does not look at the request
 # while the updater runs, and one written then can wait for the hourly timer.
+# A run that went back to the release before ends with 1: its unit is "failed".
 updater_rests() {
     for ur_look in 1 2 3; do
         [ ! -e /etc/fivenines_agent/update_request ] || return 1
         if [ "$INIT" = systemd ]; then
-            [ "$(systemctl show -p ActiveState fivenines-agent-updater.service)" = ActiveState=inactive ] || return 1
+            case "$(systemctl show -p ActiveState fivenines-agent-updater.service)" in
+                ActiveState=inactive | ActiveState=failed) ;;
+                *) return 1 ;;
+            esac
         fi
         [ "$ur_look" -eq 3 ] || sleep 1
     done

@@ -29,8 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         init: [systemd, openrc]
-        # The latest release (or the one a run by hand names), and an older one.
-        published: ['', '1.24.16']
+        # The latest release and an older one; by hand, the one it names alone.
+        published: ${{ fromJSON(inputs.take && '[""]' || '["", "1.24.16"]') }}
         include:
           - init: systemd
             agent: fivenines-agent-linux-amd64

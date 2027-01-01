@@ -1531,7 +1531,7 @@ def test_a_published_release_is_updated_on_both_init_systems():
     job = workflow["jobs"]["over-published"]
     assert job["strategy"]["matrix"] == {
         "init": ["systemd", "openrc"],
-        "published": ["", "1.24.16"],
+        "published": '${{ fromJSON(inputs.take && \'[""]\' || \'["", "1.24.16"]\') }}',
         "include": [
             {"init": "systemd", "agent": "fivenines-agent-linux-amd64"},
             {"init": "openrc", "agent": "fivenines-agent-alpine-amd64"},
@@ -1566,6 +1566,33 @@ def test_a_published_release_is_updated_on_both_init_systems():
         "1 3 4 5",
     }
     assert _numbered_calls(script, "step") == "1 2 3 4 5".split()
+
+
+# Value: protects=the trial asks for the next release once the updater is at rest, also after a run that went back; fails_when=a unit that ended with 1 counts as running, or one that runs as at rest; why_new=only the trial on GitHub played this wait; seam=the function as written, a systemctl of this test's; no_claim=what systemd says after a real run
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "state, rests",
+    [("inactive", True), ("failed", True), ("activating", False), ("", False)],
+)
+def test_the_trial_knows_an_updater_at_rest(tmp_path, state, rests):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    function = re.search(r"(?ms)^updater_rests\(\) \{\n.*?^\}\n", script).group(0)
+    request = "/etc/fivenines_agent/update_request"
+    assert function.count(request) == 1
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            "INIT=systemd\nsleep() { :; }\n"
+            f"systemctl() {{ echo 'ActiveState={state}'; }}\n"
+            + function.replace(request, str(tmp_path / "update_request"))
+            + "updater_rests",
+        ],
+        timeout=30,
+    )
+    assert (done.returncode == 0) is rests
 
 
 # --- the Kubernetes agent: its image, then what installs it -------------------
