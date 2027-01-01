@@ -40,9 +40,15 @@ from tests.test_kubernetes_chart import (
 
 CHART = str(ROOT / "kubernetes/chart")
 KEY = "example-key"
-# What no answer of Helm may hold, in a text or as a number.
+# What no answer of Helm may hold, in a text or as a number: of six digits, since
+# Helm writes a longer one as 7.351735e+06, which no search for it would find.
 PLANTED = "planted7351"
 NUMBER = 735173
+# What "--debug" of the last Helm 3 writes on its lines. Its nanoseconds are any
+# digits, NUMBER's too now and then.
+TIME = re.compile(
+    r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)? [+-]\d{4} [A-Z\d+-]+ m=[+-]\d+\.\d+ "
+)
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 GOES_ON = "goes on with it and does not use the enrollment key"
 # What an install needs.
@@ -228,7 +234,7 @@ def check_the_blanks_around_the_key_are_not_the_key():
 
 def _shown(done):
     """The planted values that a command wrote, whatever their spelling."""
-    text = done.stdout + done.stderr
+    text = TIME.sub("", done.stdout + done.stderr)
     coded = base64.b64encode(PLANTED.encode()).decode()
     return [it for it in (PLANTED, coded, str(NUMBER)) if it in text]
 
@@ -269,6 +275,17 @@ def check_an_authority_that_the_agent_cannot_read_is_refused():
         assert command in said, wrong
 
 
+def check_a_time_is_not_a_value_shown():
+    """Helm 3.22 was seen to write NUMBER in the nanoseconds of one."""
+    for time_ in (
+        f"2027-01-01 18:28:33.{NUMBER}12 +0000 UTC m=+0.028261282",
+        f"2027-01-01 18:28:33 -0300 -03 m=+0.0{NUMBER}1",
+    ):
+        for end, shown in (("", []), (f": {NUMBER} is no text", [str(NUMBER)])):
+            line = f"upgrade.go:164: {time_} [debug] preparing{end}\n"
+            assert _shown(subprocess.CompletedProcess([], 1, "", line)) == shown
+
+
 def check_a_refusal_never_repeats_what_it_refuses():
     """Helm repeats a value that a pattern of the schema refuses."""
     proxy = f"http://shop:{PLANTED}@proxy.example.com:3128"
@@ -302,7 +319,8 @@ def check_a_refusal_never_repeats_what_it_refuses():
         def look(values):
             for command in commands:
                 done = helm(*command, environ=environ, **values)
-                assert _shown(done) == [], (command, values)
+                said = done.stdout + done.stderr
+                assert _shown(done) == [], (command, values, said)
                 # What a template refuses, "lint" says and goes on.
                 assert done.returncode or command[0] == "lint", (command, values)
                 assert "unreachable" not in done.stderr
