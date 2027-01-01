@@ -1517,6 +1517,38 @@ def test_the_real_updater_parts_hold_every_step():
     assert re.findall(r"(?m)^  run_updater_steps ([a-z]+) ", vm) == ["system", "user"]
 
 
+# Value: protects=the published release's own updater takes each build on both init systems, and the run by hand plays our mirrors; fails_when=one of the two init systems leaves the matrix, the job waits for no build, or a run by hand is given this run's build instead of the published release; why_new=the workflow is new; seam=the files, read as YAML; no_claim=what the trial finds (ci/test-updater-over-published.sh)
+def test_a_published_release_is_updated_on_both_init_systems():
+    called = _parsed()["updater-over-published"]
+    assert called["needs"] == ["build-amd64", "build-alpine-amd64"]
+    assert called["uses"] == "./.github/workflows/updater-over-published.yml"
+    path = REPO_ROOT / ".github" / "workflows" / "updater-over-published.yml"
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # PyYAML reads the key "on" as true.
+    assert workflow[True]["workflow_call"] is None
+    asked = workflow[True]["workflow_dispatch"]["inputs"]
+    assert asked["take"]["required"] and not asked["published"]["required"]
+    job = workflow["jobs"]["over-published"]
+    assert job["strategy"]["matrix"] == {
+        "init": ["systemd", "openrc"],
+        "published": ["", "1.24.16"],
+        "include": [
+            {"init": "systemd", "agent": "fivenines-agent-linux-amd64"},
+            {"init": "openrc", "agent": "fivenines-agent-alpine-amd64"},
+        ],
+    }
+    steps = {step["name"]: step for step in job["steps"]}
+    assert steps["Download this run's build"]["if"] == "${{ !inputs.take }}"
+    script = (REPO_ROOT / "ci" / "test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    assert set(re.findall(r'STEPS_EXPECTED="([0-9 ]+)"', script)) == {
+        "1 2 3 4 5",
+        "1 3 4 5",
+    }
+    assert _numbered_calls(script, "step") == "1 2 3 4 5".split()
+
+
 # --- the Kubernetes agent: its image, then what installs it -------------------
 
 _KUBERNETES = {

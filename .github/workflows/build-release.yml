@@ -828,6 +828,7 @@ jobs:
             ci/test-updater-user.sh \
             ci/test-own-server.sh \
             ci/test-updater-real.sh \
+            ci/test-updater-over-published.sh \
             ci/openrc-container-init.sh
 
       - name: Verify release-signature checking
@@ -1290,6 +1291,11 @@ jobs:
       - name: Run the updater on OpenRC
         run: docker exec openrc sh /src/ci/test-updater-real.sh /artifacts/fivenines-agent-alpine-amd64.tar.gz
 
+  # The published release, updated to this build by its own updater, then back.
+  updater-over-published:
+    needs: [build-amd64, build-alpine-amd64]
+    uses: ./.github/workflows/updater-over-published.yml
+
   # The remote shell with the units, the built agent as root, and an account with
   # sudo, on the systems and processors of fivenines_agent/shell/systems.py, under
   # their own systemd. On x86_64 each is a virtual machine of the image
@@ -1421,7 +1427,7 @@ jobs:
       && (github.event_name == 'pull_request' && 'Linux checks' ||
       'Linux checks (no pull request)') || 'Linux checks (tests only)'
       }}
-    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-own-server, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc, kubernetes-image, kubernetes-install, test-remote-shell-real]
+    needs: [lint, test-linux, build-amd64, build-arm64, build-alpine-amd64, build-alpine-arm64, build-windows-amd64, build-synology-amd64, build-synology-arm64, shellcheck-scripts, test-sudo-mail, test-updater, test-updater-user, test-own-server, test-distro-linux-amd64, test-distro-linux-arm64, test-distro-alpine-amd64, test-distro-alpine-arm64, test-selinux-vm, test-updater-real-systemd, test-updater-real-openrc, updater-over-published, kubernetes-image, kubernetes-install, test-remote-shell-real]
     # Also when a job failed or the run was cancelled: a skipped check counts
     # as passed. All but a draft's cancelled run: the pull request made ready
     # before its tests ended would keep that red beside the whole run's check.
