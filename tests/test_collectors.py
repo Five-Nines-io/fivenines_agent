@@ -9,7 +9,11 @@ import pytest
 sys.modules.setdefault("libvirt", MagicMock())
 
 
-from fivenines_agent.collectors import COLLECTORS, collect_metrics  # noqa: E402
+from fivenines_agent.collectors import (  # noqa: E402
+    COLLECTORS,
+    FORGET_KEPT_READ,
+    collect_metrics,
+)
 
 
 def test_registry_has_expected_config_keys():
@@ -68,6 +72,24 @@ def test_collect_metrics_skips_disabled():
     data = {}
     collect_metrics(config, data)
     assert data == {}
+
+
+@pytest.mark.parametrize("key", ["raid_storage_health", "smart_storage_health"])
+def test_a_tick_with_a_collector_off_forgets_what_it_keeps(key):
+    """Value: protects=each collector that sends a kept read again forgets it at
+    a tick with its key off or absent, and keeps it at one with its key on;
+    fails_when=what a host said before the toggle is sent after it; why_new=
+    server #4644; seam=FORGET_KEPT_READ; no_claim=what each one keeps."""
+    forget, collect = MagicMock(), MagicMock(return_value=[])
+    with patch.dict(FORGET_KEPT_READ, {key: forget}), patch(
+        "fivenines_agent.collectors.COLLECTORS", [(key, [(key, collect, False)])]
+    ):
+        collect_metrics({key: True}, {})
+        forget.assert_not_called()
+        collect_metrics({key: False}, {})
+        collect_metrics({}, {})
+        assert forget.call_count == 2
+    collect.assert_called_once()
 
 
 def test_collect_metrics_calls_simple_collector():

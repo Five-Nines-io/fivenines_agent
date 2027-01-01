@@ -63,6 +63,10 @@ class TTLCache:
             self._evict_expired(stored_at)
         return value
 
+    def forget(self, key):
+        """Drop the value kept for key, if any: the next call computes it."""
+        self._entries.pop(key, None)
+
     def _evict_expired(self, now):
         expired = [
             k for k, (ts, _value, ttl) in self._entries.items() if (now - ts) >= ttl
