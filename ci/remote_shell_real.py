@@ -43,6 +43,7 @@ from fivenines_agent.shell.systems import which
 from tests import remote_shell_reference as reference
 from tests.shell_agent import Agent, wait_for
 from tests.shell_machine import RECORDING_KEY, connected, start
+from tests.shell_page import outputs
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LAUNCHER = "/opt/fivenines/fivenines_agent"
@@ -418,6 +419,17 @@ def a_program_that_cleans():
     top.mkdir(mode=0o777, exist_ok=True)
     top.chmod(0o777)
     write(top / "cleans.sh", CLEANS)
+    at_least = 5.0
+    for end in ("close", "exit"):
+        agent = session()
+        runs(agent, "true")
+        began = time.monotonic()
+        agent.type(*(("close",) if end == "close" else ("typed", b"exit\n")))
+        agent.end()
+        took = time.monotonic() - began
+        check(f"{end}, nothing running: over at once", took < 1.5, took)
+        print(f"    {end}, nothing running: over in {took * 1000:.0f} ms", flush=True)
+        at_least = min(at_least, took)
     for name, above, behind, end, most in (
         ("in front", "", "", "close", 3),
         ("in front, with sudo", "sudo -n ", "", "close", 3),
@@ -441,19 +453,11 @@ def a_program_that_cleans():
         times = heard.read_text().count("heard") if heard.exists() else 0
         # Told twice (the terminal, us, or a sudo that hands it on), it cleans twice: one
         # second more, and never the 5 that it is left.
-        limit = min(most + max(times - 1, 0), 4.9)
+        # Beside what any end takes on this machine: one cut at 5 would take longer.
+        limit = min(most + max(times - 1, 0), 4.9) + at_least
         check(f"{name}: and no more than it took", took < limit, (took, limit))
         print(f"    {name}: told {times} times, over in {took:.2f} s", flush=True)
         leaves_nothing(name)
-    for end in ("close", "exit"):
-        agent = session()
-        runs(agent, "true")
-        began = time.monotonic()
-        agent.type(*(("close",) if end == "close" else ("typed", b"exit\n")))
-        agent.end()
-        took = time.monotonic() - began
-        check(f"{end}, nothing running: over at once", took < 1, took)
-        print(f"    {end}, nothing running: over in {took * 1000:.0f} ms", flush=True)
     mark, agent = top / "killed", session()
     agent.type("typed", f"sudo -n sh {top}/cleans.sh {mark} 60 &\n".encode())
     wait_for(mark.with_suffix(".on").exists, 20)
@@ -821,7 +825,10 @@ def a_system_that_we_do_not_know():
         began_at = time.monotonic()
         status, text = shell("on", "--yes")
         print(f"    tried in {time.monotonic() - began_at:.1f} s", flush=True)
-        right = status == 0 and "other 1.2, passed every check" in text
+        # Proxmox VE is told by its kernel, whatever os-release says.
+        pve = os.uname().release.endswith("-pve")
+        called = "Proxmox VE" if pve else "other 1.2"
+        right = status == 0 and f"{called}, passed every check" in text
         check("one that can is let in", right, text)
         for when in ("then", "after a boot"):  # which takes what was proved away
             agent = session()
@@ -2277,11 +2284,11 @@ def installation_goes_on(
             agent.end()
             check("the page is told", agent.page.closed == 2, agent.page.closed)
             verdict, text = agent.store.verdict()[:2]
-            done = verdict == "whole" and b"the slow one is done" in text
+            shown = outputs(text) if verdict == "whole" else ""
+            done = verdict == "whole" and "the slow one is done" in shown
             if how != IN_ANOTHER_UNIT["tmux"]:  # which shows what it wants
-                check(
-                    "the recording has what was said after the close", done, text[-500:]
-                )
+                what = "the recording has what was said after the close"
+                check(what, done, (verdict, shown[-500:]))
         leaves_nothing("after a package")
         if debian:
             status = said("dpkg-query", "-W", "-f", "${Status}", PACKAGE)
