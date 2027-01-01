@@ -60,6 +60,11 @@ class JournalError(Exception):
     """The journal cannot be read now. Its text quotes nothing of an entry."""
 
 
+class TooLong(JournalError):
+    """The entry that was asked for is there, and too long for its place to be
+    read: journalctl of before systemd 236 gives it whole."""
+
+
 class Moment(NamedTuple):
     """When something was, by the machine's clock, which can be set, and by the
     one of its boot, which cannot."""
@@ -440,7 +445,16 @@ class Journal:
     def before(self, cursor, units, boot, *more):
         """The entries of *units* up to that of *cursor*, the last one first,
         *more*: with these fields."""
-        return self._read(["-r", f"--cursor={cursor}", *_matches(units, boot, *more)])
+        return self._read(self._back_from(cursor, units, boot, *more))
+
+    def places_before(self, cursor, units, boot, *more):
+        """The same ones, for those that are too long to be read: what line
+        each is a part of."""
+        return self._read(self._back_from(cursor, units, boot, *more), PLACE_FIELDS)
+
+    @staticmethod
+    def _back_from(cursor, units, boot, *more):
+        return ["-r", f"--cursor={cursor}", *_matches(units, boot, *more)]
 
     def _one(self, args):
         entries = self._read(args, PLACE_FIELDS)
@@ -448,8 +462,8 @@ class Journal:
             entry = next(entries, None)
         finally:
             entries.close()
-        if entry is LOST:  # journalctl of before systemd 236 gives it whole
-            raise JournalError("an entry whose place cannot be read")
+        if entry is LOST:
+            raise TooLong("an entry whose place cannot be read")
         return entry
 
     def _read(self, args, fields=FIELDS):

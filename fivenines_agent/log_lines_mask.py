@@ -37,7 +37,8 @@ _ENDS = (
 )
 
 # What closes each of the quotes above. A value whose quote is not closed in the
-# last SEAM_KEPT characters may have begun before them.
+# last SEAM_KEPT characters may have begun before them, and so may one without
+# quotes.
 _CLOSED = {
     quote: re.compile(rf"(?<!\\){re.escape(quote)}(?=[\s,;|)\]}}\"'])")
     for quote in ('"', "'", '\\"', "\\'")
@@ -138,16 +139,17 @@ def _left_open(before, text):
 
 
 def _began_before(before, text):
-    """Where the quoted value under way at the end of *text* began, when that
-    is before the last SEAM_KEPT characters, else None."""
+    """Where the value under way at the end of *text* began, when that is
+    before the last SEAM_KEPT characters, else None."""
     whole = before + text
     kept = len(whole) - SEAM_KEPT
     if kept <= 0:
         return None
-    for quote, closed in _CLOSED.items():
-        if whole.find(quote, 0, kept) < 0 or closed.search(whole, kept):
+    for end, held in _ENDS:
+        closed = _CLOSED.get(end)
+        if whole.find(held, 0, kept) < 0 or closed and closed.search(whole, kept):
             continue
-        hidden = redact_tracked(f"{whole}x{quote}")[1]
+        hidden = redact_tracked(f"{whole}x{end}")[1]
         at = len(whole)
         while at and at - 1 in hidden:
             at -= 1

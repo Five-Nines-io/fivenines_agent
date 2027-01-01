@@ -222,6 +222,27 @@ def test_a_quoted_value_that_began_long_before_the_cut(world, opens, closes, par
     assert shown[0].startswith(fill(290)) and shown[-1] == "after it"
 
 
+@pytest.mark.parametrize(
+    "starts, ends", [("api_key=", " "), ("https://a:", "@b.example/ ")]
+)
+@pytest.mark.parametrize("cuts", [1, 2])
+def test_a_value_without_quotes_that_began_long_before_the_cut(
+    world, starts, ends, cuts
+):
+    """Its label is further back than what is kept of a line."""
+    world.run(5)
+    words = [f"{WORD}{n}" for n in range(4000)]
+    first = f"{fill(300)} {starts}"
+    line = first + ",".join(words) + f"{ends}{FILL}"
+    write_in_parts(world, "docker", line, *(16_384 * n for n in range(1, cuts + 1)))
+    write_in_parts(world, "docker", "after it", 8)
+    world.run(20)
+    shown = world.texts()
+    assert [word for word in words if word in "".join(shown)] == []
+    assert shown[0].startswith(fill(290)) and shown[-1] == "after it"
+    assert len(shown) == cuts + 2
+
+
 def test_a_quote_long_before_the_cut_hides_nothing(world):
     """One that was closed, or of no value."""
     world.run(5)
@@ -355,7 +376,7 @@ def test_what_is_kept_of_the_cuts_has_a_limit():
     """The oldest one goes first."""
     following = Following()
     for n in range(SEAMS_MAX + 20):
-        following.read(cut_entry("x" * 9000, str(n)))
+        following.read(cut_entry(fill(9000), str(n)))
     assert list(following._seams) == [(str(n),) for n in range(20, SEAMS_MAX + 20)]
     assert all(len(seam.before) == SEAM_KEPT for seam in following._seams.values())
 

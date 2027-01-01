@@ -260,6 +260,41 @@ def test_a_veto_of_all_that_waits(world, allow):
     assert world.texts() == ["nginx's"]
 
 
+@pytest.mark.parametrize("by", ["server", "machine"])
+def test_a_service_back_before_the_place_is_read(world, allow, by):
+    """Refused and allowed again after a start, the journal not readable yet:
+    it counts from then, as without that start."""
+    both = ALL_ON["units"]
+
+    def name(*units):
+        if by == "machine":
+            allow(*units)
+        else:
+            world.config["log_lines"]["units"] = list(units)
+            world.tick()
+        world.run(20)
+
+    name(*both)
+    world.write("one")
+    world.run(60)
+    world.can_read = False
+    world.start()
+    world.write("of before it was refused")
+    world.run(20)
+    name(both[1])
+    world.write("while it is refused")
+    world.write("of the other one", unit=both[1])
+    world.run(20)
+    name(*both)
+    world.write("two")
+    world.can_read = True
+    world.run(100)
+    assert world.texts() == ["one", "of the other one", "two"]
+    world.start()
+    world.run(100)
+    assert world.texts() == ["one", "of the other one", "two"]
+
+
 WAITS = {
     "no answer": NO_ANSWER,
     "503": Answer(503, {"error": "later"}, 200),
@@ -529,6 +564,51 @@ def test_a_host_switched_off_keeps_its_place(world):
     world.write("while it was off")
     world.run(30)
     assert world.texts() == ["one", "while it was off"]
+
+
+@pytest.mark.parametrize("by", ["switch", "host", "service", "machine"])
+def test_what_is_switched_off_during_a_step(world, allow, monkeypatch, by):
+    """A batch that waits, and a step that asks the journal before it sends."""
+    allow(*ALL_ON["units"])
+    world.run(5)
+    world.server.next = [refusal(429, None, 200), None]
+    world.write("one")
+    world.run(60)
+    agent, learn = world.agent, world.agent._learn_boots
+    off = {
+        "switch": {"enabled": True, "log_lines": False},
+        "host": {"enabled": False},
+        "service": {"log_lines": {**ALL_ON, "units": ALL_ON["units"][1:]}},
+    }
+
+    def switched_off():
+        if by == "machine":
+            allow(ALL_ON["units"][1])
+        else:
+            agent.configure(off[by])
+        learn()
+
+    monkeypatch.setattr(agent, "_learn_boots", switched_off)
+    agent._learned = False
+    world.clock.up = agent._not_before + 1
+    for _ in range(3):
+        agent._guarded_step()
+        world.clock.up += 1
+    assert len(world.server.requests) == 1 and world.texts() == []
+
+
+def test_a_host_switched_off_reads_nothing_more(world):
+    """From the answer that says so, before the loop's next pass."""
+    world.run(5)
+    world.write("one")
+    world.run(20)
+    world.agent.configure({"enabled": False})
+    world.write("while it is off")
+    runs = len(world.agent._journal.runs)
+    for _ in range(5):
+        world.clock.up += 15
+        world.agent._guarded_step()
+    assert world.texts() == ["one"] and len(world.agent._journal.runs) == runs
 
 
 def test_the_agent_s_own_ceilings():
@@ -963,6 +1043,25 @@ def test_a_429_day_starts_again_from_the_present(world):
     world.run(30)
     assert world.texts() == ["after"]
     assert world.server.holes == []  # none for that time
+
+
+@pytest.mark.parametrize("away", [0, 5000])
+def test_a_429_day_and_a_restart(world, away):
+    """What the server left out stays so."""
+    world.run(5)
+    world.server.next = [refusal(429, "day", 3600), None]
+    world.write("one")
+    world.run(60)
+    world.write("during")
+    world.clock.up += 5 + away
+    world.start()
+    world.run(60)
+    world.write("after")
+    world.run(60)
+    world.start()
+    world.write("two")
+    world.run(60)
+    assert world.texts() == ["after", "two"] and world.server.holes == []
 
 
 def test_a_shorter_wait_counts_for_a_while(world):
@@ -2007,6 +2106,70 @@ def test_a_boot_that_ends_with_an_entry_too_long(world, monkeypatch, last):
     assert world.missing() == []
 
 
+def before_236(world):
+    """journalctl then gives each entry whole, one too long included."""
+    journal = world.agent._journal
+    run, journal._whole = journal._run, 3
+    journal._run = lambda args, fields: run(
+        args, fields if {"-F", "--header"} & set(args) else None
+    )
+
+
+@pytest.mark.parametrize("seen", [True, False])
+@pytest.mark.parametrize("ends", [["oversized"], ["line", "oversized"]])
+@pytest.mark.parametrize("starts", [[], ["oversized"]])
+def test_an_old_journalctl_and_a_boot_that_ends_with_one_too_long(
+    world, seen, ends, starts
+):
+    """*seen*: this agent ran in that boot. The next one is read all the same."""
+    world.run(5)
+    before_236(world)
+    world.write("one")
+    world.run(20)
+    if not seen:
+        world.clock.up += 1
+        world.reboot(kept=True)
+        world.stopping = True
+    for text in ends:
+        world.write(text)
+        world.clock.up += 2
+    world.reboot(kept=True)
+    world.stopping = False
+    for text in starts:
+        world.write(text)
+        world.clock.up += 2
+    before_236(world)
+    world.write("two")
+    world.run(200)
+    shown = ["one", *["line"] * (seen and "line" in ends), "two"]
+    assert world.texts() == shown
+    assert world.missing() == [] and world.agent.report()["state"] == "ok"
+
+
+@pytest.mark.parametrize("over", [True, False])
+def test_an_old_journalctl_and_one_too_long_after_what_was_deleted(world, over):
+    world.run(5)
+    before_236(world)
+    world.write("one")
+    world.run(20)
+    world.stopping = True
+    for text in ("gone", "oversized", "two"):
+        world.write(text)
+        world.clock.up += 2
+    world.entries.remove(world.entries[0])
+    world.entries.remove(world.entries[0])
+    world.stopping = False
+    if over:
+        world.reboot(kept=True)
+    else:
+        world.start()
+    before_236(world)
+    world.write("three")
+    world.run(200)
+    assert world.texts() == ["one", "two", "three"]
+    assert world.missing() == []
+
+
 def test_what_a_cut_line_left_long_ago(world):
     """Its next part comes after a lot of others', and a restart."""
     world.run(5)
@@ -2021,6 +2184,33 @@ def test_what_a_cut_line_left_long_ago(world):
     world.write("Kw77end and more", _STREAM_ID="7")
     world.run(30)
     assert world.texts()[-1] == "[REDACTED] and more"
+
+
+@pytest.mark.parametrize("others", [0, log_lines.ENTRIES_BEFORE + 50])
+@pytest.mark.parametrize("old", [False, True])
+def test_an_entry_too_long_before_a_restart(world, others, old):
+    """What goes on with its line is masked, as without that restart: its place
+    says which line it is a part of, unless journalctl is too old to say it."""
+    world.oversized = None
+    world.run(5)
+    world.write("of another line", _STREAM_ID="9")
+    world.write("oversized", _LINE_BREAK="line-max", _STREAM_ID="7")
+    world.run(20)
+    for n in range(others):
+        world.write(f"line {n}", pid="9")
+        world.clock.up += 0.001
+    world.run(100)
+    world.start()
+    if old:
+        before_236(world)
+    world.run(20)
+    world.write("Kw77end and more", _STREAM_ID="7")
+    world.write("the next line", _STREAM_ID="7")
+    world.write("the other one", _STREAM_ID="9")
+    world.run(30)
+    *_, rest, line, other = world.texts()
+    assert old or rest == "[REDACTED]"
+    assert (line, other) == ("the next line", "the other one")
 
 
 def test_a_day_s_refusal_at_once(world):
