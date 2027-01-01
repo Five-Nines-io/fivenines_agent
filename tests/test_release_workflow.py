@@ -1527,7 +1527,7 @@ def test_a_published_release_is_updated_on_both_init_systems():
     # PyYAML reads the key "on" as true.
     assert workflow[True]["workflow_call"] is None
     asked = workflow[True]["workflow_dispatch"]["inputs"]
-    assert asked["take"]["required"] and not asked["published"]["required"]
+    assert asked["take"]["required"] and asked["published"]["required"]
     job = workflow["jobs"]["over-published"]
     assert job["strategy"]["matrix"] == {
         "init": ["systemd", "openrc"],
@@ -1539,6 +1539,25 @@ def test_a_published_release_is_updated_on_both_init_systems():
     }
     steps = {step["name"]: step for step in job["steps"]}
     assert steps["Download this run's build"]["if"] == "${{ !inputs.take }}"
+    update = steps["Update the published release"]
+    assert "if" not in update and update["env"] == {
+        "INIT": "${{ matrix.init }}",
+        "AGENT": "${{ matrix.agent }}",
+        "TAKE": "${{ inputs.take }}",
+    }
+    lines = [line.strip() for line in update["run"].splitlines()]
+    assert lines == [
+        'if [ -n "$TAKE" ]; then',
+        'what=(published --take "$TAKE")',
+        "else",
+        'what=(published "artifacts/$AGENT.tar.gz")',
+        "fi",
+        'if [ "$INIT" = openrc ]; then',
+        'docker exec -w /src openrc sh ci/test-updater-over-published.sh "${what[@]}"',
+        "else",
+        'sudo sh ci/test-updater-over-published.sh "${what[@]}"',
+        "fi",
+    ]
     script = (REPO_ROOT / "ci" / "test-updater-over-published.sh").read_text(
         encoding="utf-8"
     )

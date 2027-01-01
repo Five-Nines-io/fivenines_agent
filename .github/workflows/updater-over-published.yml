@@ -13,9 +13,8 @@ on:
         required: true
         type: string
       published:
-        description: 'The published release to start from (X.Y.Z); empty: the latest'
-        required: false
-        default: ''
+        description: 'The published release to start from (X.Y.Z), older than the one to install'
+        required: true
         type: string
 
 permissions:
@@ -25,7 +24,7 @@ jobs:
   over-published:
     name: ${{ matrix.init }}, from ${{ matrix.published || inputs.published || 'the latest release' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +56,7 @@ jobs:
           PUBLISHED: ${{ matrix.published || inputs.published }}
           AGENT: ${{ matrix.agent }}
         run: |
-          get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 "$@"; }
+          get() { curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 5 "$@"; }
           if [ -z "$PUBLISHED" ]; then
             PUBLISHED="$(get https://releases.fivenines.io/latest/VERSION)"
           fi

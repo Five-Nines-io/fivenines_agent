@@ -15,12 +15,13 @@
 #      published updater goes back to the published agent;
 #   3. the API asks for this build again, one version lower, and takes its
 #      payloads: installed;
-#   4. the service stops and starts: one agent, the new one;
+#   4. the service stops and starts: one agent, the new one, at work;
 #   5. this repository's fivenines_uninstall.sh removes everything.
 # The published updater only takes a release signed with our key from our
 # mirrors: the key and the addresses in its copy, and in the installer's, are
 # this test's. Nothing else of the published files changes, and the agent is
-# the published one, byte for byte.
+# the published one, byte for byte. Agents are counted every second: two that
+# meet for less than that are not seen.
 #
 # With --take, step 2 is left out, and the updater is the published one, byte
 # for byte too: it takes the published VERSION from our mirrors, by our
@@ -37,7 +38,11 @@ PUBLISHED=$(cd "${1:?$USAGE}" && pwd) || exit 2
 BUILD=""
 TAKE=""
 case "${2:?$USAGE}" in
-    --take) TAKE="${3:?$USAGE}"; STEPS_EXPECTED="1 3 4 5" ;;
+    --take)
+        TAKE="${3:?$USAGE}"
+        STEPS_EXPECTED="1 3 4 5"
+        echo "$TAKE" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "$USAGE"; exit 2; }
+        ;;
     *) BUILD="$2"; STEPS_EXPECTED="1 2 3 4 5" ;;
 esac
 STEPS_RUN=""
@@ -154,18 +159,49 @@ live_version() {
     readlink /opt/fivenines/fivenines_agent 2> /dev/null | sed 's|^/opt/fivenines/releases/||; s|-.*||'
 }
 
-# The version the running agent reports in its progress record.
+# The version in the agent's progress record, which every round writes.
 reported_version() {
     sed -n 's/^version=//p' /etc/fivenines_agent/progress 2> /dev/null
 }
 
+# at_work VERSION: one agent runs, and the last round is its own: the record
+# outlives the agent that wrote it.
+at_work() {
+    aw_pid=$(agents)
+    [ -n "$aw_pid" ] && [ "$(reported_version)" = "$1" ] \
+        && [ "$(sed -n 's/^pid=//p' /etc/fivenines_agent/progress)" = "$aw_pid" ]
+}
+
+# The last update ended, its last records included.
+update_ended() {
+    grep -sqx finished=1 /var/lib/fivenines-updater/journal
+}
+
+# No request waits and no updater runs: systemd does not look at the request
+# while the updater runs, and one written then can wait for the hourly timer.
+updater_rests() {
+    for ur_look in 1 2 3; do
+        [ ! -e /etc/fivenines_agent/update_request ] || return 1
+        if [ "$INIT" = systemd ]; then
+            [ "$(systemctl show -p ActiveState fivenines-agent-updater.service)" = ActiveState=inactive ] || return 1
+        fi
+        [ "$ur_look" -eq 3 ] || sleep 1
+    done
+}
+
 # What a host keeps through an update: its token, its identity and its
 # settings, by their hash and rights.
+KEPT_FILES="/etc/fivenines_agent/TOKEN /etc/fivenines_agent/MACHINE_ID /etc/fivenines_agent/.env"
 kept() {
-    for k_f in /etc/fivenines_agent/TOKEN /etc/fivenines_agent/MACHINE_ID /etc/fivenines_agent/.env \
-        /etc/fivenines_updater.conf; do
+    for k_f in $KEPT_FILES /etc/fivenines_updater.conf; do
         sha256sum "$k_f" && stat -c '%a %U:%G' "$k_f"
     done 2>&1
+}
+
+all_there() {
+    for at_f in $KEPT_FILES; do
+        [ -s "$at_f" ] || return 1
+    done
 }
 
 # The agents that run, one "PID" per line: a process of a release's binary
@@ -183,9 +219,11 @@ agents() {
         fi
     done
     for a_p in $a_all; do
+        # Gone since the first look: a child that lived for an instant.
         a_parent=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$a_p/status" 2> /dev/null)
+        [ -n "$a_parent" ] || continue
         case "$a_all" in
-            *" ${a_parent:-none} "*) ;;
+            *" $a_parent "*) ;;
             *) echo "$a_p" ;;
         esac
     done
@@ -198,7 +236,8 @@ watch_agents() {
         case "$wa_now" in
             *" "*[0-9]*) echo "$(date +%T) $wa_now" >> "$T/two-agents" ;;
         esac
-        date +%s > "$T/last-look"
+        # Never an empty file for never_two.
+        date +%s > "$T/look" && mv "$T/look" "$T/last-look"
         sleep 1
     done
 }
@@ -304,6 +343,13 @@ make_release() {
     to_test "$mr_dir/updater/fivenines_updater.sh" "$T/updater"
     one_line "$T/updater" LOOP_SLEEP=60 LOOP_SLEEP=5
     one_line "$T/updater" LOOP_BOOT_WAIT=300 LOOP_BOOT_WAIT=0
+    # Three updaters, so that one in the place of another is seen: a line after
+    # the last one of the two made from the same build.
+    if [ "$2" = "$FROM" ]; then
+        cp "$T/updater" "$T/updater-of-from"
+    else
+        echo "# $2" >> "$T/updater"
+    fi
     cat "$T/updater" > "$mr_dir/updater/fivenines_updater.sh"
     (cd "$mr_tree" && tar -cf - "$BIN") | gzip -1 > "$MIRROR/v$2/$BIN.tar.gz"
     cp "$mr_dir/updater/MIN_VERSION" "$MIRROR/v$2/MIN_VERSION"
@@ -325,7 +371,8 @@ mkdir -p "$MIRROR/gh"
 if [ -n "$TAKE" ]; then
     newer "$TAKE" "$FROM" || stop "$TAKE is not newer than $FROM"
     NEXT="$TAKE"
-    LIMIT=900
+    # The updater's own limits: 1500 s of download, two starts of 300 s.
+    LIMIT=2400
     cp -R "$PUBLISHED" "$MIRROR/latest"
     to_mirror "$PUBLISHED/fivenines_setup.sh" "$T/run-setup.sh"
 else
@@ -336,7 +383,8 @@ else
     rm -rf "$T/build"
     # main keeps the number of a release until the next one is prepared.
     newer "$NEXT" "$FROM" || NEXT=$(after "$FROM")
-    LIMIT=600
+    # Nothing to download here: two starts of 300 s, and a round of each agent.
+    LIMIT=1200
     BAD=$(after "$NEXT")
     make_release "$PUBLISHED/$BIN.tar.gz" "$FROM" "$PUBLISHED"
     make_release "$BUILD" "$NEXT" "$SRC"
@@ -382,7 +430,8 @@ fi
 tar -xzOf "$PUBLISHED/$BIN.tar.gz" "$BIN/$BIN" > "$T/published-agent"
 check "the agent is the published one, byte for byte" \
     "cmp '$T/published-agent' \"\$(readlink -f /opt/fivenines/fivenines_agent)\""
-check "one agent runs" "[ \"\$(agents | wc -l)\" -eq 1 ]"
+check "one agent runs" "wait_for 90 'at_work $FROM'"
+check "the host has its token, its identity and its settings" "wait_for 60 all_there"
 KEPT=$(kept)
 
 if [ -z "$TAKE" ]; then
@@ -394,10 +443,14 @@ if [ -z "$TAKE" ]; then
     echo "    $(($(date +%s) - started)) s after the server asked"
     check "the reason is the API's answer" "[ \"\$(status_of last_reason)\" = api_error ] && grep -qx $BAD '$API/seen'"
     check "the launcher points at $FROM again" "[ \"\$(live_version)\" = $FROM ]"
-    check "$FROM runs and reports again" "wait_for 90 '[ \"\$(reported_version)\" = $FROM ]'"
-    check "one agent runs" "[ \"\$(agents | wc -l)\" -eq 1 ]"
+    check "the update is over in the updater's journal" "wait_for 60 update_ended"
+    check "$FROM runs again, alone, and reports" "wait_for 90 'at_work $FROM'"
+    check "the updater is the one of $FROM still" \
+        "cmp '$T/updater-of-from' /usr/local/libexec/fivenines/fivenines_updater.sh"
     check "the token, the identity and the settings are the same" "[ \"\$(kept)\" = \"\$KEPT\" ]"
     : > "$API/refuse"
+    : > "$API/target"
+    check "the agent takes its request back, and the updater rests" "wait_for 300 updater_rests"
 fi
 
 step 3 "the server asks for $NEXT"
@@ -405,24 +458,24 @@ printf '%s\n' "$NEXT" > "$API/target"
 started=$(date +%s)
 check "$NEXT is installed and committed" "wait_for $LIMIT '[ \"\$(status_of last_version)\" = $NEXT ] && [ \"\$(status_of last_result)\" = installed ]'"
 echo "    $(($(date +%s) - started)) s after the server asked"
+check "the update is over in the updater's journal" "wait_for 60 update_ended"
 check "the launcher points at $NEXT" "[ \"\$(live_version)\" = $NEXT ]"
-check "the agent reports $NEXT" "wait_for 90 '[ \"\$(reported_version)\" = $NEXT ]'"
+check "$NEXT runs, alone, and reports" "wait_for 90 'at_work $NEXT'"
 check "the agent reports the commit to the API" "wait_for 90 'grep -q \"\\\"result\\\": \\\"installed\\\"\" \"$API/agent_update\" && grep -q \"\\\"version\\\": \\\"$NEXT\\\"\" \"$API/agent_update\"'"
 check "the agent removed its request" "wait_for 60 '[ ! -e /etc/fivenines_agent/update_request ]'"
 check "the updater of $NEXT took the place of the one before" \
     "cmp \"\$(dirname \"\$(readlink /opt/fivenines/fivenines_agent)\")/updater/fivenines_updater.sh\" /usr/local/libexec/fivenines/fivenines_updater.sh"
 check "no version is set aside but the one the server refused" \
     "[ \"\$(cut -d' ' -f1 /var/lib/fivenines-updater/failed 2> /dev/null | tr '\n' ' ')\" = \"${BAD:+$BAD }\" ]"
-check "one agent runs" "[ \"\$(agents | wc -l)\" -eq 1 ]"
 check "the token, the identity and the settings are the same" "[ \"\$(kept)\" = \"\$KEPT\" ]"
 
 step 4 "the service stops and starts"
 before=$(agents)
-service stop
+check "the service stops" "service stop"
 check "no agent is left" "wait_for 30 '[ -z \"\$(agents)\" ]'"
-service start
-check "another agent runs, $NEXT, alone" \
-    "wait_for 90 '[ -n \"\$(agents)\" ] && [ \"\$(agents)\" != \"$before\" ] && [ \"\$(reported_version)\" = $NEXT ]' && [ \"\$(agents | wc -l)\" -eq 1 ]"
+check "the service starts" "service start"
+check "another agent runs, $NEXT, alone, and reports" \
+    "wait_for 90 'at_work $NEXT' && [ \"\$(agents)\" != \"$before\" ]"
 check "never two agents at once since the start" never_two
 echo "    the lines of the agents' log that name an error:"
 agent_log | grep -iE 'error|traceback' | sort | uniq -c | sed 's/^/    | /'
@@ -439,8 +492,11 @@ left=""
 for f in /opt/fivenines /etc/fivenines_agent /etc/fivenines_updater.conf /var/lib/fivenines-updater \
     /usr/local/libexec/fivenines /etc/systemd/system/fivenines-agent.service \
     /etc/systemd/system/fivenines-agent-updater.path /etc/systemd/system/fivenines-agent-updater.timer \
+    /etc/systemd/system/fivenines-agent-updater.service /var/log/fivenines-agent-updater.log \
     /etc/init.d/fivenines-agent /etc/init.d/fivenines-agent-updater; do
-    [ ! -e "$f" ] || left="$left $f"
+    if [ -e "$f" ] || [ -L "$f" ]; then
+        left="$left $f"
+    fi
 done
 check "nothing is left${left:+, but$left}" "[ -z '$left' ] && ! id fivenines > /dev/null 2>&1"
 
