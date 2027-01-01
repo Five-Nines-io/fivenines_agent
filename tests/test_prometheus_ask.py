@@ -625,6 +625,39 @@ def test_a_store_that_did_not_answer_is_no_remark_on_the_query(warnings, error):
         assert only(answers, value()).get("error") == error
 
 
+@pytest.mark.parametrize(
+    "warnings, error",
+    [
+        # A Prometheus that reads a remote store, which it asks for no list.
+        (["not implemented"], None),
+        (["not implemented", "PromQL info: a remark"], None),
+        # The same words of a store that was asked, and did not answer.
+        (["fetch label names from store a: not implemented"], "partial"),
+        (["not implemented", "fetch label names from store a: gone"], "partial"),
+        (["not implemented: a store"], "partial"),
+        (["not implemented\n"], "partial"),
+    ],
+)
+def test_the_lists_beside_a_remote_read_are_answered(warnings, error):
+    def listed(*data):
+        body = {"status": "success", "data": data, "warnings": warnings}
+        return ok(json.dumps(body).encode())
+
+    answers = {
+        NAMES: listed("up"),
+        "/api/v1/query": vector(({}, "3")),
+        "/api/v1/labels": listed("__name__", "job"),
+        "/api/v1/label/job/values": listed("a", "b"),
+    }
+    said = only(answers, names())
+    assert (said.get("error"), said.get("count")) == (error, None if error else 1)
+    said = only(answers, {"kind": "metric", "query": "up"})
+    assert (said.get("error"), said.get("rows")) == (
+        error,
+        None if error else [["job", 2, ["a", "b"]]],
+    )
+
+
 def test_when_nothing_there_is_a_prometheus_it_is_said_once():
     answers = dict.fromkeys([*clock(), "/api/v1/query"], ok(b"", status=502))
     assert put(answers, value("a"), value("b")) == {

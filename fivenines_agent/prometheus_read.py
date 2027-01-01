@@ -83,8 +83,14 @@ _STATUS = {401: AUTH_FAILED, 403: LIST_CLOSED, 404: NOT_PROMETHEUS}
 _WORDS = {HTTP_ERROR: REFUSED, NOT_NODE_EXPORTER: NOT_PROMETHEUS}
 
 _BLANKS = re.compile(r"[ \t\r\n]*")
-# What `warnings` says of the query, and not of what answered it.
-_REMARK = re.compile(r"PromQL (?:info|warning)\b|\d+ more (?:\w+ )?annotations omitted")
+# What `warnings` says that is not of a store that did not answer: a remark on the
+# query, and the words a Prometheus has beside a list when it reads a remote store,
+# which is asked for no list: that one is of its own store. Figures never come with
+# them, and a remote read that fails has other words.
+_REMARK = re.compile(
+    r"PromQL (?:info|warning)\b|\d+ more (?:\w+ )?annotations omitted"
+    r"|not implemented\Z"
+)
 # WHAT LEAVES IS MADE OF SIGNS ON A LIST, never of all but a few: a password can
 # be in any text, written in more ways than one thinks of. In a page, no '/'
 # follows a ':', so it holds no address.
@@ -447,7 +453,7 @@ class _Json:
 
 
 def _is_remark(warning):
-    """Whether `warning` is about the query, whose answer is then whole."""
+    """Whether `warning` is not about a store that did not answer."""
     return isinstance(warning, str) and _REMARK.match(warning) is not None
 
 
