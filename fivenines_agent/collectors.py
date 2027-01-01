@@ -32,11 +32,12 @@ from fivenines_agent.processes import processes
 from fivenines_agent.proxmox import proxmox_metrics
 from fivenines_agent.qemu import qemu_metrics
 from fivenines_agent.rabbitmq import rabbitmq_metrics
-from fivenines_agent.raid_storage import raid_storage_health
+from fivenines_agent.raid_storage import forget_kept_raid_health, raid_storage_health
 from fivenines_agent.redis import redis_metrics
 from fivenines_agent.scrub import log_safe
 from fivenines_agent.sglang import sglang_metrics
 from fivenines_agent.smart_storage import (
+    forget_kept_health,
     smart_storage_health,
     smart_storage_identification,
 )
@@ -222,6 +223,15 @@ COLLECTORS = [
 ]
 
 
+# The collectors that send what they read last between two reads (a sudo command
+# every 5 minutes, a value a minute), and how each forgets it: a tick with the
+# collector off, for whatever is changed on the host before it is on again.
+FORGET_KEPT_READ = {
+    "smart_storage_health": forget_kept_health,
+    "raid_storage_health": forget_kept_raid_health,
+}
+
+
 # Some config keys do not exactly match the capability key produced by the
 # permission probe. Override here for those cases. Keys absent from this
 # mapping fall back to the config key itself as the capability key.
@@ -386,6 +396,8 @@ def collect_metrics(config, data, telemetry=None, permissions=None):
     for config_key, collectors in COLLECTORS:
         config_value = config.get(config_key)
         if not config_value:
+            if config_key in FORGET_KEPT_READ:
+                FORGET_KEPT_READ[config_key]()
             continue
         if _is_capability_gated(config_key, permissions):
             _log_capability_skip_once(config_key)

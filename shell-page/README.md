@@ -196,6 +196,8 @@ publication without it. To see that one is gone, name it:
 `npm run check -- https://shell.fivenines.io /page/old.js`.
 
 `publish/` has its own packages, so that nothing the publication needs can reach the page.
+Its `overrides` asks for `ws` 8.23.4, where wrangler brings an older one: take it out
+once wrangler brings 8.23.4 or later.
 
 ## Tests
 

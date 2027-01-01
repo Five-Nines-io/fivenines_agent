@@ -1631,8 +1631,10 @@ always under sudo-rs: sudo-rs has no requiretty, its `visudo` refuses the
 line, and then saves nothing at all.
 
 sudo opens a PAM session for each command, and PAM logs its start and its end:
-three journal lines per command, for commands the agent runs every minute. To
-keep only the line that names the command (sudo 1.8.7 or later, not sudo-rs):
+three journal lines per command. The agent reads the disks and the RAID arrays
+every 5 minutes, and a minute later what it could not read; fail2ban and
+WireGuard every minute or two. To keep only the line that names the command
+(sudo 1.8.7 or later, not sudo-rs):
 
 ```
 Defaults:fivenines !pam_session
