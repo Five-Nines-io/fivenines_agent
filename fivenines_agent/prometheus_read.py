@@ -83,6 +83,8 @@ _STATUS = {401: AUTH_FAILED, 403: LIST_CLOSED, 404: NOT_PROMETHEUS}
 _WORDS = {HTTP_ERROR: REFUSED, NOT_NODE_EXPORTER: NOT_PROMETHEUS}
 
 _BLANKS = re.compile(r"[ \t\r\n]*")
+# What `warnings` says of the query, and not of what answered it.
+_REMARK = re.compile(r"PromQL (?:info|warning)\b|\d+ more (?:\w+ )?annotations omitted")
 # WHAT LEAVES IS MADE OF SIGNS ON A LIST, never of all but a few: a password can
 # be in any text, written in more ways than one thinks of. In a page, no '/'
 # follows a ':', so it holds no address.
@@ -122,6 +124,10 @@ class _NotPrometheus(Exception):
 
 class _Partial(Exception):
     """Its own word: a part of what it holds did not answer."""
+
+
+class _OtherType(Exception):
+    """Its own word: the array holds something else than what was asked for."""
 
 
 class _Stopped(Exception):
@@ -422,8 +428,11 @@ class _Json:
             if self._take(",]") == "]":
                 return
 
+    def holds_items(self):
+        return self._next() == "["
+
     def skip(self):
-        if self._next() == "[":
+        if self.holds_items():
             for _item in self.items():
                 pass
         else:
@@ -437,10 +446,17 @@ class _Json:
             raise self._too_short()
 
 
-def _items(response, deadline, most, name, items=None, in_part=True):
+def _is_remark(warning):
+    """Whether `warning` is about the query, whose answer is then whole."""
+    return isinstance(warning, str) and _REMARK.match(warning) is not None
+
+
+def _items(response, deadline, most, name, items=None, in_part=True, types=None):
     """The items of the array `name` of Prometheus' `data`, or of `data` itself
     without a name. Raises after the last one unless the answer is whole, and,
-    without `in_part`, when a cluster of VictoriaMetrics says that it is not."""
+    without `in_part`, when what answers says that it is not.
+    With `types`, a `resultType` that is none of them is refused, wherever it
+    stands."""
     # As http.client understood it: None for a length it passed over.
     framed = response.chunked or response.length is not None
     unread = end_unread(response)
@@ -454,6 +470,11 @@ def _items(response, deadline, most, name, items=None, in_part=True):
         elif member == "isPartial" and not in_part:
             if text.value() is True:
                 raise _Partial
+        elif member == "warnings" and not in_part and text.holds_items():
+            # A store or a remote read that did not answer is said here alone, by
+            # Thanos and by Prometheus, beside what is said of the query.
+            if not all(_is_remark(one) for one in text.items()):
+                raise _Partial
         elif member != "data":
             text.skip()
         elif name is None:
@@ -464,6 +485,9 @@ def _items(response, deadline, most, name, items=None, in_part=True):
                 if part == name:
                     there = True
                     yield from text.items(items)
+                elif part == "resultType" and types is not None:
+                    if text.value() not in types:
+                        raise _OtherType
                 else:
                     text.skip()
     if not (succeeded and there):
