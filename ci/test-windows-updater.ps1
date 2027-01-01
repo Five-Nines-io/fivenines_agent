@@ -287,12 +287,14 @@ Check "a state directory of another owner, or a junction, is refused" {
             Assert-Equal @(Get-ChildItem -LiteralPath $named -Force).Count 0 "files made behind the $kind"
             [System.IO.Directory]::Delete($StateDir)
         }
-        # One this account may not list (SYSTEM alone is granted).
+        # One this account may remove and not list.
         $closed = New-Object System.Security.AccessControl.DirectorySecurity
         $closed.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
         $closed.SetAccessRuleProtection($true, $false)
         $closed.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
             (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")), "FullControl", "Allow")))
+        $closed.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")), "Delete", "Allow")))
         [System.IO.Directory]::CreateDirectory($StateDir, $closed) | Out-Null
         $refusal = $null
         try { Initialize-StateDirectory } catch { $refusal = $_.Exception.Message }
@@ -396,7 +398,7 @@ $script:Made = @()
 $script:Real = ${function:New-CompileDirectory}
 function New-CompileDirectory { $path = & $script:Real; $script:Made += $path; return $path }
 function Get-State { return "held={0} ready={1} there={2} made={3} left={4}" -f [int][bool]$script:StateHeld, [int][bool]$script:StateReady, [int](Test-Path -LiteralPath $StateDir), $script:Made.Count, @($script:Made | Where-Object { Test-Path -LiteralPath $_ }).Count }
-Add-Type -TypeDefinition "public static class FiveninesAgentFile { }"
+Add-Type -TypeDefinition "public static class FiveninesAgentFile { public static int Release() { return 0; } }"
 function Add-Type { throw "no compiler" }
 try { Initialize-StateDirectory; "used" } catch { $_.Exception.Message }
 Get-State
