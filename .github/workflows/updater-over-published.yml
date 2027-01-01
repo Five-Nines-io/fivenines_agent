@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       published:
-        description: 'The published release to start from (X.Y.Z), older than the one to install'
+        description: 'The published release to start from (X.Y.Z, 1.24.13 or later), older than the one to install'
         required: true
         type: string
 
@@ -54,8 +54,21 @@ jobs:
       - name: Download the published release
         env:
           PUBLISHED: ${{ matrix.published || inputs.published }}
+          TAKE: ${{ inputs.take }}
           AGENT: ${{ matrix.agent }}
         run: |
+          # A version as the agent and its updater read one.
+          check() {
+            [[ "$1" =~ ^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}$ ]] || { echo "::error::not a version: $1"; exit 1; }
+          }
+          if [ -n "$TAKE" ]; then
+            check "$TAKE"
+            check "$PUBLISHED"
+            if [ "$(printf '%s\n' 1.24.13 "$PUBLISHED" | sort -V | head -n 1)" != 1.24.13 ]; then
+              echo "::error::a run by hand starts from 1.24.13 or later: $PUBLISHED has no MIN_VERSION file"
+              exit 1
+            fi
+          fi
           # A slow download goes on, one that stops is asked again.
           get() {
             curl -fsSL --connect-timeout 15 --speed-limit 1000 --speed-time 30 --max-time 600 \
@@ -64,7 +77,7 @@ jobs:
           if [ -z "$PUBLISHED" ]; then
             PUBLISHED="$(get https://releases.fivenines.io/latest/VERSION)"
           fi
-          [[ "$PUBLISHED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version: $PUBLISHED"; exit 1; }
+          check "$PUBLISHED"
           mkdir -p published artifacts
           for file in SHA256SUMS SHA256SUMS.sig VERSION MIN_VERSION "$AGENT.tar.gz" fivenines-agent.service \
             fivenines-agent.openrc fivenines_script.sh fivenines_setup.sh fivenines_uninstall.sh; do

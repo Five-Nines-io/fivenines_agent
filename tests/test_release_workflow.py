@@ -1522,6 +1522,8 @@ def test_a_published_release_is_updated_on_both_init_systems():
     called = _parsed()["updater-over-published"]
     assert called["needs"] == ["build-amd64", "build-alpine-amd64"]
     assert called["uses"] == "./.github/workflows/updater-over-published.yml"
+    for publisher in ("release", "pre-release"):
+        assert "updater-over-published" in _needs(_job(publisher))
     path = REPO_ROOT / ".github" / "workflows" / "updater-over-published.yml"
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     # PyYAML reads the key "on" as true.
@@ -1566,6 +1568,70 @@ def test_a_published_release_is_updated_on_both_init_systems():
         "1 3 4 5",
     }
     assert _numbered_calls(script, "step") == "1 2 3 4 5".split()
+
+
+# Value: protects=a run by hand with a version that cannot work says so at once; fails_when=a start from a release without MIN_VERSION, or a version the agent ignores, reaches a download; why_new=only the trial on GitHub played this step; seam=the step as written, a curl of this test's; no_claim=what the mirrors serve
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="bash")
+@pytest.mark.parametrize(
+    "published, take, said",
+    [
+        ("1.24.12", "1.25.2", "a run by hand starts from 1.24.13 or later: 1.24.12"),
+        ("1.9.30", "1.25.2", "a run by hand starts from 1.24.13 or later: 1.9.30"),
+        ("1.25.1", "1.26.01", "not a version: 1.26.01"),
+        ("1.25.1", "1.26.10000", "not a version: 1.26.10000"),
+        ("1.25", "1.25.2", "not a version: 1.25"),
+        ("1.24.13", "1.25.2", None),
+        ("1.25.1", "1.25.2", None),
+        ("2.0.0", "2.0.1", None),
+        ("1.24.16", "", None),
+    ],
+)
+def test_a_run_by_hand_refuses_a_version_before_any_download(
+    tmp_path, published, take, said
+):
+    path = REPO_ROOT / ".github" / "workflows" / "updater-over-published.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (step,) = [
+        step
+        for step in steps["jobs"]["over-published"]["steps"]
+        if step["name"] == "Download the published release"
+    ]
+    assert step["env"]["TAKE"] == "${{ inputs.take }}"
+    curl = tmp_path / "curl"
+    curl.write_text("#!/bin/sh\necho asked >> asked\nexit 22\n", encoding="utf-8")
+    curl.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": "%s:/usr/bin:/bin" % tmp_path,
+            "PUBLISHED": published,
+            "TAKE": take,
+            "AGENT": "fivenines-agent-linux-amd64",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode != 0  # without a mirror, no download ends well
+    assert (tmp_path / "asked").exists() is (said is None)
+    assert done.stdout.startswith("::error::%s" % said if said else "")
+    assert ("::error::" in done.stdout) is (said is not None)
+
+
+# Value: protects=a version typed wrong ends the trial at once, not after the wait for its install; fails_when=the script takes a version the agent ignores; why_new=the script had its own wider grammar; seam=the script as it is, before it asks for root; no_claim=what follows a right version
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize("version", ["1.26.01", "1.26.10000", "1.26", "v1.26.0"])
+def test_the_trial_refuses_a_version_the_agent_ignores(tmp_path, version):
+    script = REPO_ROOT / "ci/test-updater-over-published.sh"
+    done = subprocess.run(
+        ["sh", str(script), str(tmp_path), "--take", version],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 2
+    assert done.stdout.startswith("usage: ")
 
 
 # Value: protects=the trial asks for the next release once the updater is at rest, also after a run that went back; fails_when=a unit that ended with 1 counts as running, or one that runs as at rest; why_new=only the trial on GitHub played this wait; seam=the function as written, a systemctl of this test's; no_claim=what systemd says after a real run
