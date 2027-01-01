@@ -3,5 +3,6 @@
   "description": "What sends the shell page to its host. Apart, so that nothing here can reach the page.",
   "private": true,
   "type": "module",
-  "dependencies": { "wrangler": "4.175.0" }
+  "dependencies": { "wrangler": "4.175.0" },
+  "overrides": { "ws": "8.23.4" }
 }
