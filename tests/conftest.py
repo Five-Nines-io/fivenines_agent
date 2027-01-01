@@ -249,6 +249,8 @@ def _no_exit_deadline(request, monkeypatch):
 @pytest.fixture
 def program(tmp_path, monkeypatch):
     """Puts a program of ours in place of journalctl."""
+    if sys.platform == "win32":
+        pytest.skip("a sh script, for the journal of systemd")
 
     def put(text):
         path = tmp_path / "journalctl"
