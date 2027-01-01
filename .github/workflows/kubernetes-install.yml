@@ -75,8 +75,9 @@ jobs:
           done
         shell: bash
 
-  # The newest Kubernetes alone, but for a release and once a week, which try
-  # each one that is maintained: a cluster is a machine that others wait for.
+  # The newest Kubernetes alone, but for a release, once a week and a run
+  # started by hand, which try each one that is maintained: a cluster is a
+  # machine that others wait for.
   # One for each part, side by side: one after the other, they would be what
   # every pull request waits for.
   cluster:
@@ -84,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON((startsWith(github.ref, 'refs/tags/') || github.event_name == 'schedule') && '["1.37", "1.36", "1.35"]' || '["1.37"]') }}
+        version: ${{ fromJSON((startsWith(github.ref, 'refs/tags/') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["1.37", "1.36", "1.35"]' || '["1.37"]') }}
         # What each does is in tests/kubernetes_install.py.
         part: [helm, manifest, reading, trouble]
     runs-on: ubuntu-latest

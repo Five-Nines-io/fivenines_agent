@@ -584,11 +584,12 @@ def test_every_part_runs_on_every_cluster():
     matrix = jobs["cluster"]["strategy"]["matrix"]
     assert matrix["part"] == re.findall(r"(?m)^def part_(\w+)", source)
     assert set(matrix) == {"version", "part"}
-    # Every one before a release and once a week, else the newest alone.
+    # Every one for a release, once a week and by hand, else the newest alone.
     every, fewer = map(json.loads, re.findall(r"'(\[.*?\])'", matrix["version"]))
     assert matrix["version"] == (
         "${{ fromJSON((startsWith(github.ref, 'refs/tags/') || "
-        "github.event_name == 'schedule') && "
+        "github.event_name == 'schedule' || "
+        "github.event_name == 'workflow_dispatch') && "
         f"'{json.dumps(every)}' || '{json.dumps(fewer)}') }}}}"
     )
     script = CLUSTER.read_text(encoding="utf-8")
