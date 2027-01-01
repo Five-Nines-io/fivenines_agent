@@ -1558,7 +1558,7 @@ def test_a_published_release_is_updated_on_both_init_systems():
         'sudo sh ci/test-updater-over-published.sh "${what[@]}"',
         "fi",
     ]
-    script = (REPO_ROOT / "ci" / "test-updater-over-published.sh").read_text(
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
         encoding="utf-8"
     )
     assert set(re.findall(r'STEPS_EXPECTED="([0-9 ]+)"', script)) == {
