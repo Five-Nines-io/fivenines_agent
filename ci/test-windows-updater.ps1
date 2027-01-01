@@ -266,23 +266,154 @@ Check "the boot identity holds within a boot and changes when its key goes" {
     }
 }
 Check "a state directory of another owner, or a junction, is refused" {
-    $saved = $StateDir
+    $saved = $StateDir, $MsiDir
     try {
         $StateDir = Join-Path $ProgramDataDir "planted"
+        $MsiDir = Join-Path $StateDir "msi"
         New-Item -ItemType Directory -Path $StateDir | Out-Null
         Set-FileOwner $StateDir $script:AgentSid
         $refusal = $null
         try { Initialize-StateDirectory } catch { $refusal = $_.Exception.Message }
         Assert-True ($refusal -match "is owned by") "another owner's directory was used: $refusal"
         Remove-Item -LiteralPath $StateDir -Recurse -Force
-        New-Item -ItemType Junction -Path $StateDir -Target $root | Out-Null
+        # What it names has the very rights of a directory of the updater's.
+        $named = Join-Path $root "named"
+        [System.IO.Directory]::CreateDirectory($named, (New-StateDirectorySecurity $script:AgentSid)) | Out-Null
+        foreach ($kind in "Junction", "SymbolicLink") {
+            New-Item -ItemType $kind -Path $StateDir -Target $named | Out-Null
+            $refusal = $null
+            try { Initialize-StateDirectory } catch { $refusal = $_.Exception.Message }
+            Assert-True ($refusal -match "not a plain directory") "a $kind was used: $refusal"
+            Assert-Equal @(Get-ChildItem -LiteralPath $named -Force).Count 0 "files made behind the $kind"
+            [System.IO.Directory]::Delete($StateDir)
+        }
+        # One this account may remove and not list.
+        $closed = New-Object System.Security.AccessControl.DirectorySecurity
+        $closed.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+        $closed.SetAccessRuleProtection($true, $false)
+        $closed.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")), "FullControl", "Allow")))
+        $closed.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")), "Delete", "Allow")))
+        [System.IO.Directory]::CreateDirectory($StateDir, $closed) | Out-Null
         $refusal = $null
         try { Initialize-StateDirectory } catch { $refusal = $_.Exception.Message }
-        Assert-True ($refusal -match "not a plain directory") "a junction was used: $refusal"
+        Assert-True ($refusal -match "cannot open") "a directory that cannot be read was used: $refusal"
         [System.IO.Directory]::Delete($StateDir)
+        [System.IO.File]::WriteAllText($StateDir, "a file")
+        $refusal = $null
+        try { Initialize-StateDirectory } catch { $refusal = $_.Exception.Message }
+        Assert-True ($refusal -match "not a plain directory") "a file was used: $refusal"
+        Remove-Item -LiteralPath $StateDir -Force
+        # Nothing refused stays open.
+        Assert-True (-not $script:StateHeld) "a refused directory is still held"
+        Assert-True (-not $script:StateReady) "a refused directory reads as ready"
     } finally {
-        $StateDir = $saved
+        $StateDir, $MsiDir = $saved
     }
+}
+
+# Value: protects=the state directory's name meaning the same directory from the look at it to the end of the run, with what it is, its owner and its rights read on one opening; fails_when=the directory can be renamed or removed during a run, a link's target is what is read, the updater's own files can no longer be written, renamed or removed in it, or a directory whose rights cannot be set is used; why_new=new opening; seam=Set-Acl does nothing in the last case; no_claim=two accounts at once
+Check "the state directory is held by one opening until the run ends" {
+    Initialize-StateDirectory
+    $aside = "$StateDir-aside"
+    $moved = $false
+    try { [System.IO.Directory]::Move($StateDir, $aside); $moved = $true } catch { }
+    Assert-True (-not $moved) "the directory was renamed while it was held"
+    # What a run does in it.
+    foreach ($text in "a=1`n", "a=2`n") { Write-StateText "held" $text }
+    Assert-Equal (Read-StateText "held") "a=2`n" "a file written twice"
+    Move-Item -LiteralPath (Join-Path $StateDir "held") -Destination (Join-Path $StateDir "held-2") -Force
+    Remove-StateFile "held-2"
+    Assert-Equal ((Get-ChildItem -LiteralPath $StateDir -Filter "held*" -Force | ForEach-Object { $_.Name }) -join ",") "" "files that stayed"
+    # A second opening, as another run's.
+    $second = [FiveninesDirectory]::Open($StateDir)
+    Assert-True $second.IsPlain() "the second opening"
+    $second.Dispose()
+    # A second look by the same run, then the end of it.
+    Initialize-StateDirectory
+    Close-StateDirectory
+    [System.IO.Directory]::Move($StateDir, $aside)
+    Assert-True (-not [FiveninesDirectory]::Open($StateDir)) "nothing is there, and something was opened"
+    # A link of the agent's to it: the link is what is read.
+    New-Item -ItemType Junction -Path $StateDir -Target $aside | Out-Null
+    $link = [FiveninesDirectory]::Open($StateDir)
+    try {
+        Assert-True (-not $link.IsPlain()) "a junction read as a plain directory"
+        Assert-True (-not (Get-DirectoryAcl $link).AreAccessRulesProtected) "the rights of what a junction names were read"
+    } finally {
+        $link.Dispose()
+    }
+    [System.IO.Directory]::Delete($StateDir)
+    [System.IO.Directory]::Move($aside, $StateDir)
+    # Rights that cannot be set.
+    $acl = Get-Acl -LiteralPath $StateDir
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+        (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")), "Modify", "ContainerInherit, ObjectInherit", "None", "Allow")))
+    Set-Acl -LiteralPath $StateDir -AclObject $acl
+    $refusal = $null
+    & {
+        function Set-Acl { param($LiteralPath, $AclObject) }
+        try { Initialize-StateDirectory } catch { Set-Variable refusal $_.Exception.Message -Scope 1 }
+    }
+    Assert-True ($refusal -match "could not be set") "a directory others can change was used: $refusal"
+    Assert-True (-not $script:StateHeld) "a refused directory is still held"
+    Initialize-StateDirectory
+    Assert-Equal @((Get-Acl -LiteralPath $StateDir).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.IdentityReference.Value -eq "S-1-5-32-545" }).Count 0 "rules of others left"
+}
+# Value: protects=the types compiled once, in a directory of administrators only that goes with the compilation, and a run that compiled nothing opening nothing; fails_when=that directory takes the rights of the one above it, or stays after the compilation or with other rights than asked for, a compilation that fails leaves the state directory open or ready, or a session that has one of the two types never gets the other; why_new=they are compiled before the state directory was looked at; seam=the rights read back in two cases, a PowerShell of its own, a compiler that throws, another release's type; no_claim=which directory the compiler writes in when it runs as SYSTEM
+Check "the reading types are compiled in a directory of administrators only, that goes with them" {
+    $dir = New-CompileDirectory
+    $acl = Get-Acl -LiteralPath $dir
+    $sids = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    Assert-Equal ($sids -join ",") "S-1-5-18,S-1-5-32-544" "granted"
+    Remove-Item -LiteralPath $dir -Recurse -Force
+    # Rights that cannot be read, or others than those asked for: it goes.
+    foreach ($case in @(
+        @({ throw "its rights cannot be read" }, "its rights cannot be read"),
+        @({ Microsoft.PowerShell.Security\Get-Acl -LiteralPath $root }, "not a directory only administrators can change")
+    )) {
+        $script:Asked = @()
+        $refusal = $null
+        & {
+            function Get-Acl { param($LiteralPath) $script:Asked += "$LiteralPath|$(Test-Path -LiteralPath $LiteralPath)"; & $case[0] }
+            try { New-CompileDirectory | Out-Null } catch { Set-Variable refusal $_.Exception.Message -Scope 1 }
+        }
+        Assert-True ($refusal -match $case[1]) "a directory with other rights was given: $refusal"
+        Assert-Equal $script:Asked.Count 1 "directories whose rights were read"
+        $made, $there = $script:Asked[0].Split("|")
+        Assert-True ($made -like "*\fivenines-updater-*" -and $there -eq "True") "the rights read: $($script:Asked[0])"
+        Assert-True (-not (Test-Path -LiteralPath $made)) "a directory with other rights stayed: $made"
+    }
+    # This process has both types already.
+    $compile = Join-Path $root "compile.ps1"
+    [System.IO.File]::WriteAllText($compile, @'
+param([string]$Updater, [string]$Base)
+. $Updater
+$ErrorActionPreference = "Stop"
+$StateDir = Join-Path $Base "compiled"
+$MsiDir = Join-Path $StateDir "msi"
+$script:Made = @()
+$script:Real = ${function:New-CompileDirectory}
+function New-CompileDirectory { $path = & $script:Real; $script:Made += $path; return $path }
+function Get-State { return "held={0} ready={1} there={2} made={3} left={4}" -f [int][bool]$script:StateHeld, [int][bool]$script:StateReady, [int](Test-Path -LiteralPath $StateDir), $script:Made.Count, @($script:Made | Where-Object { Test-Path -LiteralPath $_ }).Count }
+Add-Type -TypeDefinition "public static class FiveninesAgentFile { public static int Release() { return 0; } }"
+function Add-Type { throw "no compiler" }
+try { Initialize-StateDirectory; "used" } catch { $_.Exception.Message }
+Get-State
+Remove-Item -LiteralPath "function:Add-Type"
+Initialize-StateDirectory
+Get-State
+Initialize-StateDirectory
+Close-StateDirectory
+Get-State
+'@, [System.Text.Encoding]::ASCII)
+    $said = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $compile $updater $ProgramDataDir)
+    Assert-Equal $LASTEXITCODE 0 ("exit code ({0})" -f ($said -join " / "))
+    Assert-Equal ($said -join " / ") ("no compiler / held=0 ready=0 there=0 made=1 left=0 / " +
+        "held=1 ready=1 there=1 made=2 left=0 / held=0 ready=0 there=1 made=2 left=0") "without a compiler, with one, and once closed"
+    Remove-Item -LiteralPath (Join-Path $ProgramDataDir "compiled") -Recurse -Force
 }
 
 # Value: protects=the updater's -UnregisterTask and the uninstall script removing the state directory without following a link in it, and leaving one they did not make; fails_when=a junction inside is followed (what it names deleted as SYSTEM) or a directory of another owner, or one another account may write in, is removed; why_new=new helper; seam=none; no_claim=a symbolic link (needs SeCreateSymbolicLink; junctions are what any user can make)
@@ -1277,6 +1408,7 @@ function Test-AgentStoppedByHand { & $script:StopLook; return $script:StoppedByH
 function Reset-Machine {
     param([string]$Installed = "1.2.3")
 
+    Close-StateDirectory
     Remove-Item -LiteralPath $StateDir -Recurse -Force -ErrorAction SilentlyContinue
     Initialize-StateDirectory
     Remove-Item -LiteralPath (Join-Path $AgentConfigDir "update_request") -Force -ErrorAction SilentlyContinue
@@ -3482,7 +3614,7 @@ function Get-RecoveryLeft {
     $task = Get-ScheduledTask -TaskPath $TaskFolder -TaskName $RecoveryTaskName -ErrorAction SilentlyContinue
     return "{0} {1}" -f [int][bool]$task, [int](Test-Path -LiteralPath (Join-Path $StateDir $RecoveryScriptName))
 }
-# Value: protects=the recovery task on a real machine: SYSTEM runs the copy made for it, by its full path, only while that file, its directory and the kept MSI are the administrators' alone, never beside another run, and an uninstall takes both away; fails_when=a changed copy runs, a directory or an MSI others can change is used, a run under way is not waited for, or a leftover stays; why_new=new task; seam=the updater's own file with another %ProgramData%, run as the runner's account; no_claim=an update cut by a real stop
+# Value: protects=the recovery task on a real machine: SYSTEM runs the copy made for it, by its full path, only while that file, its directory and the kept MSI are the administrators' alone, never beside another run, and an uninstall takes both away; fails_when=a changed copy runs, a directory or an MSI others can change is used, a run under way is not waited for, a leftover stays, or an uninstall takes files from a directory the updater did not make; why_new=new task; seam=the updater's own file with another %ProgramData%, run as the runner's account; no_claim=an update cut by a real stop
 Check "the recovery task runs its own copy only, alone, and goes" {
     ${function:Register-RecoveryTask} = $script:RealRegisterRecovery
     ${function:Unregister-RecoveryTask} = $script:RealUnregisterRecovery
@@ -3543,6 +3675,7 @@ Check "the recovery task runs its own copy only, alone, and goes" {
         Register-RecoveryTask "1.2.3"
         $aside = "$StateDir-aside"
         $other = Join-Path $base "other"
+        Close-StateDirectory
         Move-Item -LiteralPath $StateDir -Destination $aside
         New-Item -ItemType Directory -Path $other | Out-Null
         Copy-Item -LiteralPath (Join-Path $aside $RecoveryScriptName) -Destination $other
@@ -3557,8 +3690,19 @@ Check "the recovery task runs its own copy only, alone, and goes" {
         # The MSI's custom action on a full uninstall.
         Register-RecoveryTask "1.2.3"
         Assert-Equal (Get-RecoveryLeft) "1 1" "task and copy before the uninstall"
+        Close-StateDirectory
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UpdaterScript -UnregisterTask
         Assert-Equal "$LASTEXITCODE $(Get-RecoveryLeft)" "0 0 0" "exit code, task and copy after the uninstall"
+        Assert-True (-not (Test-Path -LiteralPath $StateDir)) "the state directory stayed after the uninstall"
+        # A directory the updater did not make keeps its files; the task goes.
+        Reset-RecoveryMachine
+        Register-RecoveryTask "1.2.3"
+        Close-StateDirectory
+        $before = (Get-ChildItem -LiteralPath $StateDir -Recurse -Force | ForEach-Object { $_.FullName } | Sort-Object) -join "`n"
+        Set-FileOwner $StateDir $script:AgentSid
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UpdaterScript -UnregisterTask
+        Assert-Equal "$LASTEXITCODE $(Get-RecoveryLeft)" "0 0 1" "exit code, task and copy after the uninstall, the directory another account's"
+        Assert-Equal ((Get-ChildItem -LiteralPath $StateDir -Recurse -Force | ForEach-Object { $_.FullName } | Sort-Object) -join "`n") $before "files of a directory the updater did not make"
         # What a run that ended while it made the task leaves.
         Reset-RecoveryMachine
         New-Item -ItemType Directory -Path (Join-Path $StateDir "work") -Force | Out-Null
@@ -3569,13 +3713,17 @@ Check "the recovery task runs its own copy only, alone, and goes" {
         Assert-Equal @(Get-ChildItem -LiteralPath $StateDir -Filter "recovery*").Count 0 "files left"
         # Nor is one made to run a file others can change.
         Reset-RecoveryMachine
+        New-Item -ItemType Directory -Path $WorkRoot -Force | Out-Null
         $acl = Get-Acl -LiteralPath $base
         $acl.AddAccessRule($users)
         Set-Acl -LiteralPath $base -AclObject $acl
         Register-RecoveryTask "1.2.3"
         Assert-Equal (Get-RecoveryLeft) "0 0" "task and copy in a folder others can change"
+        $said = [System.IO.File]::ReadAllText((Join-Path $StateDir "updater.log"))
+        Assert-True ($said -match "no recovery task for this update: .* can be changed by another account") "why there is none: $said"
     } finally {
         try { Unregister-RecoveryTask } catch { }
+        Close-StateDirectory
         $script:StateDir, $script:MsiDir, $script:UpdaterScript = $saved
         Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
         Unregister-UpdaterTask

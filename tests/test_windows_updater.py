@@ -81,13 +81,23 @@ def test_shared_helpers_are_identical(name):
 
 # Value: protects=the uninstall script removing the updater's state directory under the same rules as the updater's own -UnregisterTask (owner, write grants, links never followed); fails_when=one copy is fixed and the other not; why_new=new copy; seam=none; no_claim=that the removal works, which ci/test-windows-updater.ps1 proves
 def test_state_directory_removal_is_shared_with_the_uninstaller():
-    assert _function(UPDATER, "Remove-UpdaterStateDirectory") == _function(
-        UNINSTALL, "Remove-UpdaterStateDirectory"
-    )
     workflow = _read(".github/workflows/windows.yml")
-    assert (
-        "@('Remove-UpdaterStateDirectory', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1')"
-        in workflow
+    for name in (
+        "Remove-UpdaterStateDirectory",
+        "Get-DirectoryTypeSource",
+        "Get-DirectoryAcl",
+    ):
+        assert _function(UPDATER, name) == _function(UNINSTALL, name)
+        assert (
+            f"@('{name}', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1')"
+            in workflow
+        )
+    # One opening: what is there, its owner and its rights, then the removal.
+    removal = _strip_comments(_function(UPDATER, "Remove-UpdaterStateDirectory"))
+    before = removal[: removal.index("$directories = ")]
+    assert before.count("$Path") == 2, before  # its parameter and the opening
+    assert before.index("[FiveninesDirectory]::Open($Path)") < before.index(
+        "$held.Dispose()"
     )
     for path in (UPDATER, UNINSTALL):
         assert "Remove-Item -LiteralPath $StateDir -Recurse" not in _read(path)
@@ -419,7 +429,7 @@ def test_status_and_outcomes_are_what_the_agent_reads():
 
 # Value: protects=the agent's files read without following a link, owned by the agent's account, a disk file of one name under its cap, printable ASCII; fails_when=a check is dropped (a junction, a hard link to a file of SYSTEM's, a named pipe that never answers, an oversized request); why_new=new reader; seam=none; no_claim=that the reader behaves, which the refusals in ci/test-windows-updater.ps1 prove
 def test_agent_files_are_read_through_handles():
-    reader = _function(UPDATER, "Initialize-AgentFileType")
+    reader = _function(UPDATER, "Initialize-HandleTypes")
     for check in (
         "FILE_FLAG_OPEN_REPARSE_POINT",
         "GetFileType(file) != FILE_TYPE_DISK",
@@ -428,7 +438,9 @@ def test_agent_files_are_read_through_handles():
         "FinalPath(file, path), expected",
         "Owner(file, path), ownerSid",
         "not printable ASCII",
-        "$env:TEMP = $script:CompileDir",
+        "$compileDir = New-CompileDirectory",
+        "$env:TEMP = $compileDir",
+        "$source = Get-DirectoryTypeSource",
     ):
         assert check in reader, check
     code = _code(UPDATER)
@@ -546,11 +558,32 @@ def test_state_directory_and_lock():
     assert "System.Threading.Mutex]::new" not in code
     assert "New-Object System.Threading.Mutex" not in code
     assert '(Join-Path $StateDir "lock"), [System.IO.FileMode]::OpenOrCreate' in code
-    state = _function(UPDATER, "Initialize-StateDirectory")
-    assert "-band 0x400" in state
-    assert '$owner -notin @("S-1-5-18", "S-1-5-32-544")' in state
-    assert "AreAccessRulesProtected" in state
     assert "Is64BitProcess" in code
+    source = _function(UPDATER, "Get-DirectoryTypeSource")
+    assert "FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT" in source
+    # Never shared for deletion: the name keeps naming that directory.
+    assert "FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero," in source
+    assert "FILE_SHARE_DELETE" not in source
+    state = _function(UPDATER, "Initialize-StateDirectory")
+    rights = _function(UPDATER, "Test-StateDirectoryRights")
+    assert "$script:StateHeld.IsPlain()" in rights
+    assert "Get-DirectoryAcl $script:StateHeld" in rights
+    assert '$owner -notin @("S-1-5-18", "S-1-5-32-544")' in rights
+    assert "AreAccessRulesProtected" in rights
+    # Asked before anything is set, and again after.
+    asked = [m.start() for m in re.finditer("Test-StateDirectoryRights", state)]
+    assert len(asked) == 2
+    assert asked[0] < state.index("Set-Acl -LiteralPath $StateDir") < asked[1]
+    # By its name, nothing but its making and its rights, once it is held.
+    for text in (state, rights):
+        assert "Get-Item -LiteralPath $StateDir" not in text
+        assert "Get-Acl" not in text
+    # Held to the end of the run, after everything done in it.
+    main = code[code.index("if ($RegisterTask) {") :]
+    assert main.index("$lock.Dispose()") < main.rindex("Close-StateDirectory")
+    # The status, the setting, another run in progress, and the run itself.
+    assert main.count("Initialize-StateDirectory") == 3
+    assert main.count("Close-StateDirectory") == 4
 
 
 # Value: protects=the order of the recovery task's checks: the copy it runs pinned by its digest, others' rights read before the state directory is touched, the lock taken before anything is done, the signed manifest checked before the update is finished, the task made before the journal opens and removed once it is closed; fails_when=one is dropped or reordered; why_new=new task; seam=none; no_claim=that they behave, which ci/test-windows-updater.ps1 checks on Windows

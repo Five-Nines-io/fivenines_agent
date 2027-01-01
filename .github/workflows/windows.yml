@@ -1531,6 +1531,8 @@ jobs:
             @('Resolve-ServiceAccountSid', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Test-ServiceRunsAsAgentAccount', 'fivenines_update.ps1', 'fivenines_updater.ps1'),
             @('Remove-UpdaterStateDirectory', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1'),
+            @('Get-DirectoryTypeSource', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1'),
+            @('Get-DirectoryAcl', 'fivenines_updater.ps1', 'fivenines_uninstall.ps1'),
             @('Get-AgentInstallDir', 'fivenines_updater.ps1', 'windows/installer/UpdateHelper.ps1')
           )
           foreach ($p in $pairs) {

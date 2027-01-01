@@ -195,8 +195,7 @@ def test_msi_leaves_the_agent_directories_to_the_account_step():
 @pytest.mark.parametrize("path", [DELEGATE_WMI, UNINSTALL])
 def test_wmi_namespace_acl_is_read_in_binary(path):
     code = _code(path)
-    assert "GetSecurityDescriptor" not in code
-    assert "SetSecurityDescriptor" not in code
+    assert not re.search(r"[GS]etSecurityDescriptor\b", code)
     assert not re.search(
         r"(?<!\[int\])\$[\w.]*AceFlags\)?\s*-band|-band\s*\$?inherited",
         code,

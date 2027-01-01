@@ -559,6 +559,101 @@ function ConvertTo-Count {
 }
 
 # ---------------------------------------------------------------------------
+# A directory looked at through one opening.
+
+# The C# of FiveninesDirectory: a directory opened once, without following a
+# link at its name and never shared for deletion, so that the name keeps
+# naming that very directory until it is disposed (shared for writing: its
+# files still come and go). What it is, who owns it and who may change it are
+# read on that opening, never by the name again. The "using" lines are those
+# of the updater's own type too, compiled with it. Kept identical in
+# fivenines_updater.ps1 and fivenines_uninstall.ps1.
+function Get-DirectoryTypeSource {
+    return @"
+        using System;
+        using System.ComponentModel;
+        using System.IO;
+        using System.Runtime.InteropServices;
+        using System.Text;
+        using Microsoft.Win32.SafeHandles;
+
+        public sealed class FiveninesDirectory : IDisposable {
+            const uint FILE_LIST_DIRECTORY = 0x1, FILE_READ_ATTRIBUTES = 0x80, READ_CONTROL = 0x20000;
+            const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, OPEN_EXISTING = 3;
+            const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+            const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+            const uint OWNER_SECURITY_INFORMATION = 1, DACL_SECURITY_INFORMATION = 4;
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct FileInformation {
+                public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+                public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+            }
+
+            [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern bool GetKernelObjectSecurity(SafeFileHandle handle, uint info, byte[] descriptor, uint length, out uint needed);
+
+            readonly SafeFileHandle handle;
+            readonly string path;
+
+            FiveninesDirectory(SafeFileHandle opened, string name) { handle = opened; path = name; }
+
+            static Win32Exception Failure(string what, int code) {
+                return new Win32Exception(code, what + ": " + new Win32Exception(code).Message + " (error " + code + ")");
+            }
+
+            // Null when nothing has that name.
+            public static FiveninesDirectory Open(string path) {
+                SafeFileHandle opened = CreateFileW(path, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                if (opened.IsInvalid) {
+                    int code = Marshal.GetLastWin32Error();
+                    opened.Dispose();
+                    if (code == 2 || code == 3) { return null; }
+                    throw Failure("cannot open " + path, code);
+                }
+                return new FiveninesDirectory(opened, path);
+            }
+
+            // Neither a file, a junction nor a symbolic link.
+            public bool IsPlain() {
+                FileInformation info;
+                if (!GetFileInformationByHandle(handle, out info)) { throw Failure("cannot read " + path, Marshal.GetLastWin32Error()); }
+                return (info.Attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY;
+            }
+
+            // Its owner and its DACL, as they are now.
+            public byte[] Descriptor() {
+                uint needed;
+                uint info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+                GetKernelObjectSecurity(handle, info, null, 0, out needed);
+                if (needed == 0) { throw Failure("cannot read the security of " + path, Marshal.GetLastWin32Error()); }
+                byte[] descriptor = new byte[needed];
+                if (!GetKernelObjectSecurity(handle, info, descriptor, needed, out needed)) {
+                    throw Failure("cannot read the security of " + path, Marshal.GetLastWin32Error());
+                }
+                return descriptor;
+            }
+
+            public void Dispose() { handle.Dispose(); }
+        }
+"@
+}
+
+# The owner and the rules of an open FiveninesDirectory.
+function Get-DirectoryAcl {
+    param($Directory)
+
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorBinaryForm($Directory.Descriptor(), [System.Security.AccessControl.AccessControlSections]"Access, Owner")
+    return $acl
+}
+
+# ---------------------------------------------------------------------------
 # The updater's state directory: %ProgramData%\fivenines_updater, owned by
 # SYSTEM or Administrators, its DACL protected: SYSTEM and Administrators
 # FullControl, the agent's account read (it reports the status file). Any
@@ -606,19 +701,48 @@ function Get-AgentServiceSid {
     }
 }
 
+# Kept open until the end of the run (Close-StateDirectory).
 function Initialize-StateDirectory {
     $agentSid = Get-AgentServiceSid
     $expected = @("S-1-5-18", "S-1-5-32-544")
     if ($agentSid) { $expected += $agentSid }
-    $item = Get-Item -LiteralPath $StateDir -Force -ErrorAction SilentlyContinue
-    if (-not $item) {
+    Close-StateDirectory
+    Initialize-HandleTypes
+    $script:StateHeld = [FiveninesDirectory]::Open($StateDir)
+    if (-not $script:StateHeld) {
         [System.IO.Directory]::CreateDirectory($StateDir, (New-StateDirectorySecurity $agentSid)) | Out-Null
-        $item = Get-Item -LiteralPath $StateDir -Force
+        $script:StateHeld = [FiveninesDirectory]::Open($StateDir)
+        if (-not $script:StateHeld) { throw "$StateDir went away as it was made." }
     }
-    if (-not $item.PSIsContainer -or ([int]$item.Attributes -band 0x400) -ne 0) {
+    try {
+        if (-not (Test-StateDirectoryRights $agentSid $expected)) {
+            Set-Acl -LiteralPath $StateDir -AclObject (New-StateDirectorySecurity $agentSid)
+            if (-not (Test-StateDirectoryRights $agentSid $expected)) { throw "the rights of $StateDir are not the updater's, and could not be set." }
+        }
+        foreach ($sub in @($MsiDir)) {
+            $subItem = Get-Item -LiteralPath $sub -Force -ErrorAction SilentlyContinue
+            if (-not $subItem) {
+                New-Item -ItemType Directory -Path $sub | Out-Null
+            } elseif (-not $subItem.PSIsContainer -or ([int]$subItem.Attributes -band 0x400) -ne 0) {
+                throw "$sub is not a plain directory."
+            }
+        }
+    } catch {
+        Close-StateDirectory
+        throw
+    }
+    $script:StateReady = $true
+}
+
+# Whether the state directory held open has the rights this script gives it.
+# Throws when it is not one this script uses, whatever its rights.
+function Test-StateDirectoryRights {
+    param([string]$AgentSid, [string[]]$Expected)
+
+    if (-not $script:StateHeld.IsPlain()) {
         throw "$StateDir is not a plain directory (a file, a junction or a symbolic link): remove it, the updater makes its own."
     }
-    $acl = Get-Acl -LiteralPath $StateDir
+    $acl = Get-DirectoryAcl $script:StateHeld
     $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @("S-1-5-18", "S-1-5-32-544")) {
         throw "$StateDir is owned by $owner, not by SYSTEM or Administrators: remove it, the updater makes its own."
@@ -626,24 +750,19 @@ function Initialize-StateDirectory {
     $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
     $granted = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
     $agentWrites = @($rules | Where-Object {
-        $_.IdentityReference.Value -eq $agentSid -and $_.AccessControlType -eq "Allow" -and
+        $_.IdentityReference.Value -eq $AgentSid -and $_.AccessControlType -eq "Allow" -and
         # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
         # WriteAttributes, Delete, ChangePermissions, TakeOwnership, GenericWrite, GenericAll.
         (([int]$_.FileSystemRights -band 0x500D0156) -ne 0 -or [int]$_.InheritanceFlags -ne 0)
     }).Count -gt 0
-    if (-not $acl.AreAccessRulesProtected -or $agentWrites -or
-        ($granted -join ",") -ne ((@($expected) | Sort-Object -Unique) -join ",")) {
-        Set-Acl -LiteralPath $StateDir -AclObject (New-StateDirectorySecurity $agentSid)
-    }
-    foreach ($sub in @($MsiDir)) {
-        $subItem = Get-Item -LiteralPath $sub -Force -ErrorAction SilentlyContinue
-        if (-not $subItem) {
-            New-Item -ItemType Directory -Path $sub | Out-Null
-        } elseif (-not $subItem.PSIsContainer -or ([int]$subItem.Attributes -band 0x400) -ne 0) {
-            throw "$sub is not a plain directory."
-        }
-    }
-    $script:StateReady = $true
+    return ($acl.AreAccessRulesProtected -and -not $agentWrites -and
+        ($granted -join ",") -eq ((@($Expected) | Sort-Object -Unique) -join ","))
+}
+
+function Close-StateDirectory {
+    if ($script:StateHeld) { $script:StateHeld.Dispose() }
+    $script:StateHeld = $null
+    $script:StateReady = $false
 }
 
 # Removes the updater's state directory only when it is the one the updater
@@ -655,11 +774,18 @@ function Initialize-StateDirectory {
 function Remove-UpdaterStateDirectory {
     param([string]$Path)
 
-    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if (-not $item) { return "absent" }
-    if (-not $item.PSIsContainer -or ([int]$item.Attributes -band 0x400) -ne 0) { return "refused" }
+    Initialize-HandleTypes
+    $held = [FiveninesDirectory]::Open($Path)
+    if (-not $held) { return "absent" }
+    try {
+        if (-not $held.IsPlain()) { return "refused" }
+        $acl = Get-DirectoryAcl $held
+    } finally {
+        # Before the removal, which an open directory would stop. One that
+        # passes the checks below, no other account can rename or replace.
+        $held.Dispose()
+    }
     $admins = @("S-1-5-18", "S-1-5-32-544")  # SYSTEM, Administrators
-    $acl = Get-Acl -LiteralPath $item.FullName
     if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $admins) { return "refused" }
     foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
         # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
@@ -669,7 +795,7 @@ function Remove-UpdaterStateDirectory {
     }
     $directories = New-Object System.Collections.Generic.List[string]
     $pending = New-Object System.Collections.Generic.Stack[string]
-    $pending.Push($item.FullName)
+    $pending.Push($Path)
     while ($pending.Count -gt 0) {
         $directory = $pending.Pop()
         $directories.Add($directory)
@@ -693,7 +819,7 @@ function Remove-UpdaterStateDirectory {
     for ($i = $directories.Count - 1; $i -ge 0; $i--) {
         try { [System.IO.Directory]::Delete($directories[$i], $false) } catch { }
     }
-    if (Test-Path -LiteralPath $item.FullName) { return "partial" }
+    if (Test-Path -LiteralPath $Path) { return "partial" }
     return "removed"
 }
 
@@ -1374,20 +1500,21 @@ function Read-Acked {
 # and must be a disk file with one name, owned by the agent's account, at
 # most $MaxBytes, at its own path in it. Nothing is ever written there.
 
-function Initialize-AgentFileType {
-    if ("FiveninesAgentFile" -as [type]) { return }
-    $savedTemp = $env:TEMP
-    $savedTmp = $env:TMP
-    $env:TEMP = $script:CompileDir
-    $env:TMP = $script:CompileDir
-    try {
-        Add-Type -TypeDefinition @"
-        using System;
-        using System.ComponentModel;
-        using System.IO;
-        using System.Runtime.InteropServices;
-        using System.Text;
-        using Microsoft.Win32.SafeHandles;
+# This type and FiveninesDirectory, one compilation a run, before the state
+# directory was looked at: in a directory of its own (New-CompileDirectory),
+# or, where .NET gives SYSTEM a temporary directory of its own whatever TEMP
+# says, in that one, which other accounts cannot open. Each is made only when
+# this session does not have it: an administrator's may have run another
+# release's updater.
+function Initialize-HandleTypes {
+    $source = Get-DirectoryTypeSource
+    if ("FiveninesDirectory" -as [type]) {
+        if ("FiveninesAgentFile" -as [type]) { return }
+        # Its "using" lines alone.
+        $source = $source.Substring(0, $source.IndexOf("public sealed class"))
+    }
+    if (-not ("FiveninesAgentFile" -as [type])) {
+        $source += @"
 
         public static class FiveninesAgentFile {
             const uint GENERIC_READ = 0x80000000, READ_CONTROL = 0x20000, FILE_LIST_DIRECTORY = 0x1, FILE_READ_ATTRIBUTES = 0x80;
@@ -1526,10 +1653,43 @@ function Initialize-AgentFileType {
             }
         }
 "@
+    }
+    $compileDir = New-CompileDirectory
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    $env:TEMP = $compileDir
+    $env:TMP = $compileDir
+    try {
+        Add-Type -TypeDefinition $source
     } finally {
         $env:TEMP = $savedTemp
         $env:TMP = $savedTmp
+        Remove-Item -LiteralPath $compileDir -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+# A new directory under %SystemRoot%\Temp that only SYSTEM and
+# Administrators can change, for Add-Type: it writes the C# source and the
+# assembly it then loads in %TEMP%. Read back: a file system without rights
+# drops them silently.
+function New-CompileDirectory {
+    $path = Join-Path (Join-Path $env:SystemRoot "Temp") ("fivenines-updater-" + [Guid]::NewGuid().ToString("N"))
+    [System.IO.Directory]::CreateDirectory($path, (New-StateDirectorySecurity "")) | Out-Null
+    try {
+        $acl = Get-Acl -LiteralPath $path
+        $others = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
+            Where-Object { $_.IdentityReference.Value -notin @("S-1-5-18", "S-1-5-32-544") })
+        if (([int](Get-Item -LiteralPath $path -Force).Attributes -band 0x400) -ne 0 -or -not $acl.AreAccessRulesProtected -or $others.Count -ne 0 -or
+            $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne "S-1-5-32-544") {
+            throw "$path is not a directory only administrators can change: nothing is compiled there."
+        }
+    } catch {
+        $failure = $_
+        # Made just above, and empty: with anything in it, it stays.
+        try { [System.IO.Directory]::Delete($path, $false) } catch { }
+        throw $failure
+    }
+    return $path
 }
 
 # The file's text, $null when it does not exist; throws a refusal. Owned by
@@ -1540,7 +1700,7 @@ function Read-AgentFile {
 
     $owner = Get-AgentServiceSid
     if (-not $owner) { throw "the fivenines-agent service does not run as its own account" }
-    Initialize-AgentFileType
+    Initialize-HandleTypes
     return [FiveninesAgentFile]::Read($ProgramDataDir, $AgentConfigDir, $Name, $MaxBytes, $owner)
 }
 
@@ -1548,7 +1708,7 @@ function Read-AgentFile {
 # run without one, and its account step keeps the file in place.
 function Test-AgentTokenPresent {
     try {
-        Initialize-AgentFileType
+        Initialize-HandleTypes
         $text = [FiveninesAgentFile]::Read($ProgramDataDir, $AgentConfigDir, "TOKEN", 4096, $null)
     } catch {
         Write-UpdaterLog ("the TOKEN cannot be checked: {0}" -f $_.Exception.GetBaseException().Message)
@@ -3616,6 +3776,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 }
 
 $script:StateReady = $false
+$script:StateHeld = $null
 
 if ($RegisterTask) {
     # The MSI's custom action: AUTOUPDATE given to msiexec sets the veto,
@@ -3628,12 +3789,18 @@ if ($RegisterTask) {
 }
 
 if ($UnregisterTask) {
-    try { Unregister-RecoveryTask } catch { Write-Warning ("The recovery task was not removed: {0}" -f $_.Exception.Message) }
+    # Its files go with the state directory, once that one was looked at.
+    try { Unregister-RecoveryTask -TaskOnly } catch { Write-Warning ("The recovery task was not removed: {0}" -f $_.Exception.Message) }
     Unregister-UpdaterTask
     # The server of your own recorded beside it stays, as the agent's TOKEN
     # and .env do: fivenines_uninstall.ps1 removes them together.
     Remove-ItemProperty -LiteralPath $VetoKey -Name $VetoValue -ErrorAction SilentlyContinue
-    Remove-UpdaterStateDirectory $StateDir | Out-Null
+    try {
+        $removal = Remove-UpdaterStateDirectory $StateDir
+        if ($removal -notin @("removed", "absent")) { Write-Warning ("{0} was not removed: {1}" -f $StateDir, $removal) }
+    } catch {
+        Write-Warning ("{0} was not removed: {1}" -f $StateDir, $_.Exception.GetBaseException().Message)
+    }
     try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey("SOFTWARE\Five-Nines.io\$BootKeyName", $false) } catch { }
     exit 0
 }
@@ -3654,6 +3821,8 @@ if ($Enable -or $Disable) {
         Write-UpdaterStatus
     } catch {
         Write-Warning ("The status file was not updated: {0}" -f $_.Exception.Message)
+    } finally {
+        Close-StateDirectory
     }
     exit 0
 }
@@ -3666,6 +3835,8 @@ if ($MinVersionRefresh) {
     } catch {
         Write-Error ("The setting was not saved: {0}" -f $_.Exception.Message) -ErrorAction Continue
         exit 1
+    } finally {
+        Close-StateDirectory
     }
     Write-Output $(if ($MinVersionRefresh -eq "on") { "The latest release's MIN_VERSION is read once a day." } else { "The latest release's MIN_VERSION is no longer read daily." })
     exit 0
@@ -3702,6 +3873,7 @@ try {
     $lock = New-Object System.IO.FileStream((Join-Path $StateDir "lock"), [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
 } catch {
     Write-Host "Another run of the updater is in progress."
+    Close-StateDirectory
     exit 0
 }
 
@@ -3745,5 +3917,6 @@ try {
     # Last: this may be the recovery task's own run.
     try { Remove-EndedRecovery } catch { Write-UpdaterLog ("the recovery task cannot be removed, tried again by the next run: {0}" -f $_.Exception.Message) }
     $lock.Dispose()
+    Close-StateDirectory
 }
 exit $exitCode
