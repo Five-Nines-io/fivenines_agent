@@ -566,6 +566,23 @@ def test_a_host_switched_off_keeps_its_place(world):
     assert world.texts() == ["one", "while it was off"]
 
 
+def test_a_loop_late_by_one_answer_does_not_switch_a_host_on(world):
+    """It took the answer of before, and says it after the one that is off."""
+    world.run(5)
+    world.write("one")
+    world.agent.configure({"enabled": False, **world.config})
+    world.agent.update(True)
+    world.clock.up += 100
+    assert world.agent._guarded_step() == log_lines.VETO_LOOK
+    assert not world.agent.is_on() and world.agent.report() is None
+    assert world.server.requests == []
+    world.agent.update(False, paused=True)
+    world.agent.configure({"enabled": True, **world.config})
+    assert not world.agent.is_on()  # until the loop says so
+    world.run(30)
+    assert world.texts() == ["one"]
+
+
 @pytest.mark.parametrize("by", ["switch", "host", "service", "machine"])
 def test_what_is_switched_off_during_a_step(world, allow, monkeypatch, by):
     """A batch that waits, and a step that asks the journal before it sends."""
@@ -1062,6 +1079,34 @@ def test_a_429_day_and_a_restart(world, away):
     world.write("two")
     world.run(60)
     assert world.texts() == ["after", "two"] and world.server.holes == []
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("kind", ["too long", "deleted"])
+def test_a_429_day_keeps_the_holes_it_was_given(world, kind, restart):
+    """Nothing is read again from before it: a hole is not found twice."""
+    world.run(5)
+    world.write("zero")
+    world.run(20)
+    world.server.next = [refusal(429, "day", 3600), None]
+    if kind == "too long":
+        world.write("oversized x")
+        world.write("one")
+    else:
+        world.write("gone")
+        world.clock.up += 1
+        world.write("one")
+        del world.entries[:2]
+        world.start()
+    world.run(40)
+    (refused,) = world.server.requests[1:]
+    (hole,) = refused["holes"]
+    if restart:
+        world.start()
+    world.run(3700)
+    world.write("after")
+    world.run(100)
+    assert world.texts() == ["zero", "after"] and world.server.holes == [hole]
 
 
 def test_a_shorter_wait_counts_for_a_while(world):
@@ -3858,7 +3903,8 @@ def test_the_thread_takes_its_share(world):
 def test_whatever_happens_each_line_is_sent_or_in_a_hole(world, allow, seed):
     """Every kind of trouble in any order: nothing is lost in silence, nothing
     is stored twice but across a restart, nothing leaves that was written while
-    the services were off or refused, and the thread rests."""
+    the services were off or refused, and the thread rests. Of the day's amount
+    (one seed in four), what waits then is left out, but not its holes."""
     dice = random.Random(seed)
     # An older directory, beside a journal on the disk or in memory.
     for _ in range(dice.choice([0, 0, 5])):
@@ -3920,6 +3966,12 @@ def test_whatever_happens_each_line_is_sent_or_in_a_hole(world, allow, seed):
         world.run(log_lines.VETO_LOOK + 1)
         consent = len(world.written)
 
+    def too_much_today(request):
+        holes = request.get("holes", [])
+        over.append((len(world.server.requests), world.missing(), holes, consent))
+        return refusal(429, "day", 600)
+
+    over = []
     asked = world.config["log_lines"]
     for _ in range(25):
         world.server.next = [
@@ -3932,6 +3984,7 @@ def test_whatever_happens_each_line_is_sent_or_in_a_hole(world, allow, seed):
                     refusal(503),
                     refusal(400, "unreadable"),
                     refusal(429, "rate", 30),
+                    too_much_today if seed % 4 == 3 else None,
                     unreadable,
                     lambda r: refusal(413) if len(r["lines"]) > 1 else None,
                 ]
@@ -3973,12 +4026,26 @@ def test_whatever_happens_each_line_is_sent_or_in_a_hole(world, allow, seed):
             world.hidden = set(dice.choice([(), older]))
             world.write("of another", unit="cron.service")
         seconds, every = dice.choice([(5, 1), (40, 1), (40, 9), (200, 9)])
+        refused = len(over)
         world.run(seconds, every=every, each=each)
+        if len(over) > refused and dice.random() < 0.5:
+            starts += 1
+            world.start()
         world.agent._journal.broken = False
     world.server.next = [None]
     world.run(HOUR)
-    lost = world.missing(since=consent)
-    assert lost == [] and "may not leave" not in world.texts()
+    lost = set(world.missing(since=consent))
+    for count, waited, holes, before in over:
+        # Until the next batch, whose lines are of after the wait.
+        here, after = [*world.server.after, None][count - 1 : count + 1]
+        written = [entry["MESSAGE"] for entry in world.written[here:after]]
+        lost -= {*waited, *written}
+        for hole in holes if before == consent else ():
+            assert any(
+                said["from"] <= hole["from"] and hole["to"] <= said["to"]
+                for said in world.server.holes
+            )
+    assert lost == set() and "may not leave" not in world.texts()
     if not starts:
         assert len(set(world.texts())) == len(world.texts())
     assert world.agent.report() == {"state": "ok", "behind_s": 0, "vetoed": []}

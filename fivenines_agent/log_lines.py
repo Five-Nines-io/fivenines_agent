@@ -256,6 +256,7 @@ class LogLines(Thread):
         self._offs = 0
         self._can_read = None  # None: not said yet
         self._paused = False
+        self._host_off = False  # said by the last answer
 
         # What report() reads, each replaced whole by the thread.
         self._state = "ok"
@@ -295,8 +296,10 @@ class LogLines(Thread):
         under the synchronizer's lock. Returns what is to be logged."""
         with self._lock:
             self._answers += 1
-            if not config.get("enabled", True):
-                self._paused = True  # until update() says that it is on
+            # update() may still hold the answer of before.
+            self._host_off = not config.get("enabled", True)
+            # Until update() says that it is on.
+            self._paused = self._paused or self._host_off
             refusal = self._ask(config.get("log_lines"))
             if self._on_from_start is None:
                 self._on_from_start = self._asked is not None
@@ -309,7 +312,7 @@ class LogLines(Thread):
         the server switched the whole host off, so nothing is read nor sent,
         and the place stays."""
         with self._lock:
-            now = bool(can_read), paused
+            now = bool(can_read), paused or self._host_off
             changed = now != (self._can_read, self._paused)
             self._can_read, self._paused = now
         if changed:
@@ -1498,6 +1501,8 @@ class LogLines(Thread):
                 carried = [hole for batch in self._todo for hole in batch.holes]
                 self._holes = carried + self._holes
                 self._leave_batch()
+                # The place is not read from again: they are not found twice.
+                self._owed = [list(hole) for hole in self._holes]
                 self._from_present, usual = True, DAY_WAIT
                 self._save()  # an agent that starts again keeps to it
             if wait is None or wait >= RETRY_FIRST:
