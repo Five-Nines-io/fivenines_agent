@@ -230,6 +230,7 @@ def test_a_count_is_more_than_what_was_read(counted, series):
         ({"resultType": ["vector"], "result": []}, "not_numbers"),
         ({"result": [{"metric": {}, "values": [[NOW, "1"]]}]}, "not_numbers"),
         ({"result": [{"metric": {}, "histogram": [NOW, {}]}]}, "not_numbers"),
+        ({"result": [{"metric": {}, "value": [NOW, "text"]}]}, "not_numbers"),
         ({"result": [{"metric": {}, "value": 1}]}, "not_prometheus"),
         ({"result": [{"metric": {}, "value": [NOW, 1]}]}, "not_prometheus"),
         ({"result": [{"metric": None}]}, "not_prometheus"),

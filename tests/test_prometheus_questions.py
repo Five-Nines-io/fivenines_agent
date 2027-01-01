@@ -27,6 +27,7 @@ from fivenines_agent.prometheus_questions import PrometheusQuestions
 from tests.exporter_server import certificate, ok
 from tests.test_agent_update_wiring import make_agent, run_one_tick
 from tests.test_prometheus_ask import ExporterServer
+from tests.test_uptime_checks import whole_seconds
 
 ROOT = Path(__file__).parents[1]
 CONTRACT = json.loads(
@@ -193,7 +194,7 @@ def asks(monkeypatch):
 
 
 def test_a_live_entry_is_asked_at_each_interval(agent, asks):
-    begun = time.monotonic()
+    begun = whole_seconds()
     assert len(tick(agent, begun)) == 1
     assert tick(agent, begun + 5) == []
     assert tick(agent, begun + 59) == []
@@ -211,7 +212,7 @@ def test_a_live_entry_is_asked_at_each_interval(agent, asks):
 
 def test_an_entry_asked_once(agent, asks):
     configure(agent, LIVE, ONCE)
-    begun = time.monotonic()
+    begun = whole_seconds()
     assert [one["id"] for one in tick(agent, begun)] == [ONCE["id"], LIVE["id"]]
     configure(agent, LIVE, ONCE)
     assert [one["id"] for one in tick(agent, begun + 60)] == [LIVE["id"]]
@@ -236,7 +237,7 @@ def test_an_answer_somebody_waits_for_leaves_again_when_it_is_lost(agent, asks):
 
 
 def test_a_live_round_that_is_lost_is_a_gap(agent, asks):
-    begun = time.monotonic()
+    begun = whole_seconds()
     assert len(tick(agent, begun, taken=False)) == 1
     for later in (1, 2, 3):
         configure(agent, LIVE)
@@ -252,7 +253,7 @@ def test_a_payload_waits_for_fast_rounds_alone(agent, asks, monkeypatch):
         waits.append(until)
         return whole(until, stopped)
 
-    begun = time.monotonic()
+    begun = whole_seconds()
     tick(agent, begun)
     monkeypatch.setattr(questions._live, "finished", finished)
     tick(agent, begun + 60)
@@ -274,7 +275,7 @@ def test_a_payload_waits_for_fast_rounds_alone(agent, asks, monkeypatch):
 def test_a_round_still_under_way_at_its_next_turn(agent, asks):
     held = threading.Event()
     asks["answer"] = lambda one: held.wait(20) and {"outcome": "answered"}
-    begun = time.monotonic()
+    begun = whole_seconds()
     data = {}
     agent._begin_prometheus_questions(data, begun)
     while not asks["asked"]:
@@ -295,7 +296,7 @@ def test_the_questions_without_time_are_first_at_the_next_round(agent, asks):
     late = {"outcome": "not_asked", "error": "no_time"}
     fine = {"outcome": "answered"}
     asks["answer"] = lambda one: late if one.id in (second, third) else fine
-    begun = time.monotonic()
+    begun = whole_seconds()
     tick(agent, begun)
     asks["answer"] = lambda one: fine
     tick(agent, begun + 60)
@@ -430,7 +431,7 @@ def test_what_does_not_fit_in_a_payload_leaves_in_the_next(agent, asks, monkeypa
     monkeypatch.setattr(prometheus_questions, "MAX_BLOCK_BYTES", 10_000)
     asks["answer"] = lambda one: {"outcome": "answered", "rows": ["x" * 700]}
     entries = [{**LIVE, "id": name} for name in "abc"]
-    begun = time.monotonic()
+    begun = whole_seconds()
     configure(agent, *entries)
     sent = [one["id"] for one in tick(agent, begun)]
     assert len(sent) == 2
@@ -443,7 +444,7 @@ def test_what_does_not_fit_in_a_payload_leaves_in_the_next(agent, asks, monkeypa
 def test_nothing_is_added_to_a_queue_that_is_too_heavy(agent, asks):
     configure(agent, LIVE, ONCE)
     agent.queue.weight.return_value = (64 << 20) + 1
-    begun = time.monotonic()
+    begun = whole_seconds()
     assert tick(agent, begun) == []
     assert tick(agent, begun + 60) == []
     agent.queue.weight.return_value = 0
@@ -456,7 +457,7 @@ def test_what_waits_is_bounded(agent, asks, monkeypatch):
     monkeypatch.setattr(prometheus_questions, "MAX_WAITING_BYTES", 10_000)
     asks["answer"] = lambda one: {"outcome": "answered", "rows": ["x" * 700]}
     agent.queue.weight.return_value = 1 << 30
-    begun = time.monotonic()
+    begun = whole_seconds()
     for later, held in enumerate(("a", "ab", "abc")):
         configure(agent, *({**LIVE, "id": name} for name in held))
         assert tick(agent, begun + later) == []
@@ -474,7 +475,7 @@ def test_the_loop_weighs_nothing(agent, asks, monkeypatch):
     monkeypatch.setattr(prometheus_questions, "weight", weight)
     configure(agent, LIVE, ONCE)
     agent.queue.weight.return_value = 1 << 30
-    begun = time.monotonic()
+    begun = whole_seconds()
     assert tick(agent, begun) == tick(agent, begun + 1) == []
     agent.queue.weight.return_value = 0
     assert len(tick(agent, begun + 2)) == 2
@@ -617,7 +618,7 @@ def test_a_failure_says_nothing_of_whom_was_asked(agent, monkeypatch, capsys):
 
 
 def test_a_change_is_said_once(agent, asks, capsys):
-    begun = time.monotonic()
+    begun = whole_seconds()
     for later in (0, 60):
         tick(agent, begun + later)
     assert capsys.readouterr().out.count(f"{LIVE['id']}: asked") == 1
