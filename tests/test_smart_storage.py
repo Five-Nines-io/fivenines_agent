@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from fivenines_agent import cache as cache_mod
-from fivenines_agent import smart_storage
+from fivenines_agent import collectors, smart_storage
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +30,11 @@ def _reset_disk_state(monkeypatch):
     """No pass count, health pass or identification left by another test."""
     monkeypatch.setattr(smart_storage, "_passes", {"identification": 0, "health": 0})
     monkeypatch.setattr(smart_storage, "_last_health_start", [None])
+    monkeypatch.setattr(smart_storage, "_kept_health", [None, []])
+    monkeypatch.setattr(smart_storage, "_whole_pass", [False])
+    monkeypatch.setattr(smart_storage, "_last_disks", [None])
+    monkeypatch.setattr(smart_storage, "_known_figures", {})
+    monkeypatch.setattr(smart_storage, "_missing_passes", {})
     monkeypatch.setattr(smart_storage, "_identified", [False])
     monkeypatch.setattr(smart_storage, "_health_read", [True])
     monkeypatch.setattr(smart_storage, "_last_identification", [[]])
@@ -39,6 +44,7 @@ def _reset_disk_state(monkeypatch):
     # sysfs names no SCSI host unless a test says so (_jbod_hosts): the
     # runner's own /sys/block must not decide a test.
     monkeypatch.setattr(smart_storage, "_scsi_host", lambda name: None)
+    monkeypatch.setattr(smart_storage, "_disks_state", lambda: {})
 
 
 @pytest.fixture(autouse=True)
@@ -536,10 +542,406 @@ def test_health_recomputes_after_ttl(clock):
         get_storage_info=fake_info,
     ):
         smart_storage.smart_storage_health()
-        clock.t += smart_storage.HEALTH_MIN_INTERVAL
+        clock.t += smart_storage.HEALTH_READ_INTERVAL
         smart_storage.smart_storage_health()
 
     assert calls == ["/dev/sda", "/dev/sda"]  # recomputed
+
+
+# What the kernel's disks are, as smart_storage itself reads them: the fixture
+# above puts a fixed answer in its place.
+_real_disks_state = smart_storage._disks_state
+
+
+def _health_every_minute(clock, ticks):
+    """The verdicts each of ticks sends, a minute apart ({} for []), as the
+    loop collects: identification, then health. Each tick is half a second
+    early, as a loop's can be: a wait of exactly 5 minutes would take 6."""
+    sent = []
+    for _tick in range(ticks):
+        started = clock.t
+        smart_storage.smart_storage_identification()
+        health = smart_storage.smart_storage_health()
+        sent.append({e["device"]: e.get("smart_overall_health") for e in health})
+        clock.t = started + 59.5
+    return sent
+
+
+TWO_DISKS = "".join(
+    f"/dev/{n} -d scsi # /dev/{n}, SCSI device\n" for n in ("sda", "sdb")
+)
+
+
+def test_the_disks_are_read_every_5_minutes_and_sent_every_minute(monkeypatch, clock):
+    """Value: protects=with ticks a minute apart, the health pass reads each
+    disk once in 5 minutes (each smartctl is a line, or three, in the host's
+    journal) while every tick sends every disk, so no window of the server
+    sees less than before (a tick whose identification pass read, one in ten
+    or less, sends [] as it did); fails_when=the pass reads every minute again,
+    reads every 6 minutes because a tick came a little early, or the ticks
+    between two reads send []; why_new=server #4644; seam=run_privileged; no_claim=
+    what sudo writes."""
+    calls = _timed_host(monkeypatch, clock, TWO_DISKS, lambda t: (1, PASSED_SSD))
+    health_reads = []
+    real_info = smart_storage.get_storage_info
+
+    def info(device, *args, **kwargs):
+        health_reads.append((device.name, clock.t))
+        return real_info(device, *args, **kwargs)
+
+    monkeypatch.setattr(smart_storage, "get_storage_info", info)
+
+    sent = _health_every_minute(clock, 60)
+
+    nothing = [tick for tick, disks in enumerate(sent) if not disks]
+    assert nothing[0] == 0  # the first tick is identification's
+    assert min(b - a for a, b in zip(nothing, nothing[1:])) >= 10
+    assert [disks for disks in sent if disks] == [
+        {"sda": "PASSED", "sdb": "PASSED"}
+    ] * (60 - len(nothing))
+    for name in ("sda", "sdb"):
+        read_at = [at for device, at in health_reads if device == name]
+        gaps = [round((b - a) / 60) for a, b in zip(read_at, read_at[1:])]
+        assert set(gaps) <= {5, 6} and gaps.count(6) <= len(nothing) - 1
+    # A scan and two disks for each health pass, and for each identification.
+    assert len(calls) <= 3 * (12 + 6)
+
+
+def test_a_kept_list_goes_at_most_once_in_45_seconds(monkeypatch, clock):
+    """Value: protects=under the 5s interval the server can push, the list read
+    last is sent again every 45s, not every 5s; fails_when=every tick sends it,
+    nine times the writes on the server; why_new=server #4644; seam=run_privileged;
+    no_claim=none beyond protects."""
+    _timed_host(monkeypatch, clock, TWO_DISKS, lambda t: (0.1, PASSED_SSD))
+    start, sent = clock.t, []
+    for tick in range(49):  # 4 minutes
+        clock.t = start + 5 * tick
+        if smart_storage.smart_storage_health():
+            sent.append(5 * tick)
+    assert sent == [0, 45, 90, 135, 180, 225]
+
+
+def test_a_change_of_verdict_is_sent_from_the_next_read_on(monkeypatch, clock):
+    """Value: protects=a disk that starts to fail is sent FAILED within 5
+    minutes, and from then on at every tick; fails_when=the list read first is
+    sent for longer than that; why_new=server #4644; seam=run_privileged; no_claim=
+    when the server opens the incident."""
+    failed_from = clock.t + 90
+
+    def answer(target):
+        failed = target == "/dev/sdb" and clock.t >= failed_from
+        return 1, FAILED_SATA_SSD if failed else PASSED_SSD
+
+    _timed_host(monkeypatch, clock, TWO_DISKS, answer)
+    sdb = [sent.get("sdb") for sent in _health_every_minute(clock, 11)]
+    assert sdb == [None] + ["PASSED"] * 5 + ["FAILED!"] * 5
+
+
+@pytest.mark.parametrize("slow", [60, 29.5], ids=["times out", "answers late"])
+def test_a_pass_that_ran_out_of_time_is_made_again_on_the_next_tick(
+    monkeypatch, clock, slow
+):
+    """Value: protects=when the 30s of a pass are spent before its last disk,
+    the next minute reads again, starting one disk further, so every disk is
+    read within as many minutes as there are disks, as before server #4644; fails_when=
+    such a pass is kept 5 minutes, and a FAILED disk behind a slow one waits
+    for hours; why_new=server #4644; seam=run_privileged; no_claim=none beyond
+    protects."""
+    seconds = {"/dev/sda": slow, "/dev/sdb": 2}
+    calls = _timed_host(
+        monkeypatch, clock, TWO_DISKS, lambda t: (seconds[t], FAILED_SATA_SSD)
+    )
+    sent = _health_every_minute(clock, 5)
+    assert [t.get("sdb") for t in sent[1:]] == [None, "FAILED!", None, "FAILED!"]
+    calls.clear()
+    seconds["/dev/sda"] = 2
+    _health_every_minute(clock, 3)
+    # Answered in time: read once, then sent again.
+    assert [target for target, _at, _timeout in calls].count("--scan") == 1
+
+
+OPEN_FAILED = "smartctl 7.4\nSmartctl open device: /dev/sdb failed: No such device\n"
+
+
+@pytest.mark.parametrize(
+    "outcome", ["no data", "killed", "left out of the scan", "scan cut short"]
+)
+def test_a_disk_a_pass_did_not_read_is_read_on_the_next_tick(
+    monkeypatch, clock, outcome
+):
+    """Value: protects=when a pass, or two in a row, did not read sdb (a failed
+    read, smartctl killed, a scan without it), the next minute reads it, so each
+    failure is sent once, as before server #4644; fails_when=the list without its verdict is
+    sent for 5 minutes: three failed reads then make the 15 minutes that open an
+    alert, and a FAILED disk a scan left out reads as gone; why_new=server
+    #4644; seam=run_privileged; no_claim=the server side."""
+    _timed_host(monkeypatch, clock, TWO_DISKS, lambda t: (1, FAILED_SATA_SSD))
+    real_run, failing = smart_storage.run_privileged, [False]
+
+    def run(cmd, **kwargs):
+        scan, sdb = cmd[-1] == "--scan", cmd[-1] == "/dev/sdb"
+        if failing[0] and scan and outcome == "left out of the scan":
+            return _proc(0, TWO_DISKS.splitlines()[0].encode())
+        if failing[0] and scan and outcome == "scan cut short":
+            return _proc(1, TWO_DISKS.splitlines()[0].encode())
+        if failing[0] and sdb and outcome == "no data":
+            return _proc(2, OPEN_FAILED)
+        if failing[0] and sdb and outcome == "killed":
+            return _proc(-9, "")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    sdb = [sent.get("sdb") for sent in _health_every_minute(clock, 6)]
+    assert sdb == [None] + ["FAILED!"] * 5
+    failing[0] = True
+    assert [sent.get("sdb") for sent in _health_every_minute(clock, 2)] == [None] * 2
+    failing[0] = False
+    assert _health_every_minute(clock, 1)[0].get("sdb") == "FAILED!"
+
+
+def test_a_disk_the_first_pass_did_not_read_is_read_on_the_next_tick(
+    monkeypatch, clock
+):
+    """Value: protects=when smartctl is killed on sdb at the first pass of all,
+    with nothing read of it yet to miss, the next minute reads it; fails_when=
+    sdb is sent by its name alone for 5 minutes after a start; why_new=server
+    #4644; seam=run_privileged; no_claim=none beyond protects."""
+    _timed_host(monkeypatch, clock, TWO_DISKS, lambda t: (1, FAILED_SATA_SSD))
+    real_run, killed = smart_storage.run_privileged, [True]
+
+    def run(cmd, **kwargs):
+        if killed[0] and cmd[-1] == "/dev/sdb":
+            return _proc(-9, "")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    monkeypatch.setattr(smart_storage, "smart_storage_identification", lambda: [])
+    assert _health_every_minute(clock, 1) == [{"sda": "FAILED!", "sdb": None}]
+    killed[0] = False
+    assert _health_every_minute(clock, 1) == [{"sda": "FAILED!", "sdb": "FAILED!"}]
+
+
+def test_a_figure_sent_empty_is_a_missing_one():
+    """Value: protects=a figure that was a number and comes back null counts as
+    missing, like one that is not there; fails_when=a list with a null
+    temperature is sent for 5 minutes; why_new=server #4644; seam=none;
+    no_claim=what makes a figure null."""
+    assert smart_storage._whole([{"device": "sda", "temperature_celsius": 40}], True)
+    assert not smart_storage._whole(
+        [{"device": "sda", "temperature_celsius": None}], True
+    )
+
+
+def test_an_nvme_drives_temperature_is_read_again_on_the_next_tick(monkeypatch, clock):
+    """Value: protects=a drive whose nvme-cli read failed once is without its
+    temperature and wear for that tick alone; fails_when=the entry, which holds
+    smartctl's verdict and no read_error, is sent for 5 minutes: an alert on the
+    temperature finds no value and closes; why_new=server #4644;
+    seam=run_privileged; no_claim=the server side."""
+    monkeypatch.setattr(smart_storage, "time", clock)
+    monkeypatch.setattr(smart_storage, "_sudo_probe", lambda args: "nvme version 2.8")
+    fails = [False]
+
+    def run(cmd, **_kwargs):
+        if cmd[-1] == "--scan":
+            return _proc(0, b"/dev/nvme0 -d nvme # /dev/nvme0, NVMe device\n")
+        if "smart-log" in cmd:
+            if fails[0]:
+                raise subprocess.CalledProcessError(1, cmd)
+            return _proc(0, '{"temperature": 313.15, "percent_used": 7}')
+        return _nvme_smartctl_proc()
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+
+    def temperatures(ticks):
+        sent = []
+        for _tick in range(ticks):
+            sent += [
+                entry.get("temperature_celsius")
+                for entry in smart_storage.smart_storage_health()
+            ]
+            clock.t += 59.5
+        return sent
+
+    assert temperatures(5) == [40.0] * 5
+    fails[0] = True
+    assert temperatures(1) == [None]
+    fails[0] = False
+    assert temperatures(5) == [40.0] * 5
+
+
+def test_a_disk_that_never_answers_does_not_have_the_others_read_every_minute(
+    monkeypatch, clock
+):
+    """Value: protects=a disk whose read failed 20 passes in a row, past the 15
+    minutes the server waits, is read every 5 minutes with the others, and one
+    that starts to fail beside it is read every minute; fails_when=a USB bridge
+    that never answers keeps every disk read each minute, or hides the first
+    failures of another; why_new=server #4644; seam=run_privileged; no_claim=
+    none beyond protects."""
+    calls = _timed_host(monkeypatch, clock, TWO_DISKS, lambda t: (1, PASSED_SSD))
+    real_run, failing = smart_storage.run_privileged, {"/dev/sdb"}
+
+    def run(cmd, **kwargs):
+        answer = real_run(cmd, **kwargs)
+        return _proc(2, OPEN_FAILED) if cmd[-1] in failing else answer
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    monkeypatch.setattr(smart_storage, "smart_storage_identification", lambda: [])
+
+    def scans(ticks):
+        calls.clear()
+        _health_every_minute(clock, ticks)
+        return [target for target, _at, _timeout in calls].count("--scan")
+
+    assert scans(20) == 20
+    assert scans(20) == 4
+    failing.add("/dev/sda")
+    _health_every_minute(clock, 5)  # up to the next read, which finds it
+    assert scans(5) == 5
+    # An answer starts the count of its failures again, each time.
+    for _round in range(3):
+        failing.clear()
+        _health_every_minute(clock, 5)
+        assert scans(5) == 1
+        failing.add("/dev/sdb")
+        _health_every_minute(clock, 5)
+        assert scans(5) == 5
+        _health_every_minute(clock, 20)
+        assert scans(5) == 1
+
+
+def test_a_disk_replaced_is_read_on_the_next_tick(monkeypatch, clock):
+    """Value: protects=a disk that comes under the name of another is read at
+    the next tick; fails_when=the FAILED of the disk taken out is sent for 5
+    minutes in its place, also after its alert was closed by turning the
+    collector off and on between two ticks; why_new=server
+    #4644; seam=_disks_state; no_claim=a disk behind a RAID controller."""
+    verdict, disks = [FAILED_SATA_SSD], {"sda": 101, "sdb": 102}
+    _timed_host(monkeypatch, clock, TWO_DISKS, lambda t: (1, verdict[0]))
+    monkeypatch.setattr(smart_storage, "_disks_state", lambda: dict(disks))
+    assert _health_every_minute(clock, 3)[-1]["sdb"] == "FAILED!"
+    verdict[0], disks["sdb"] = PASSED_SSD, 140
+    assert _health_every_minute(clock, 1)[-1]["sdb"] == "PASSED"
+
+
+def test_a_new_disk_does_not_take_over_the_failures_of_the_one_before(
+    monkeypatch, clock
+):
+    """Value: protects=a disk that comes in the place of one that had not
+    answered for long is read again a minute after a failed read, and one taken
+    out for good does not have the others read every minute; fails_when=the count
+    of the old disk's failures is kept under its name; why_new=
+    server #4644; seam=_disks_state, run_privileged; no_claim=a disk
+    behind a RAID controller."""
+    disks, failing, scan = {"sda": 101, "sdb": 102}, {"/dev/sdb"}, [TWO_DISKS]
+    calls = _timed_host(monkeypatch, clock, TWO_DISKS, lambda t: (1, PASSED_SSD))
+    real_run = smart_storage.run_privileged
+
+    def run(cmd, **kwargs):
+        answer = real_run(cmd, **kwargs)
+        if cmd[-1] == "--scan":
+            return _proc(0, scan[0].encode())
+        return _proc(2, OPEN_FAILED) if cmd[-1] in failing else answer
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    monkeypatch.setattr(smart_storage, "_disks_state", lambda: dict(disks))
+    monkeypatch.setattr(smart_storage, "smart_storage_identification", lambda: [])
+    _health_every_minute(clock, 30)
+    disks["sdb"] = 140  # the new disk, not ready at the tick that sees it
+    assert _health_every_minute(clock, 1)[0]["sdb"] is None
+    failing.clear()
+    assert _health_every_minute(clock, 1)[0]["sdb"] == "PASSED"
+
+    del disks["sdb"]
+    scan[0] = TWO_DISKS.splitlines()[0]
+    calls.clear()
+    assert _health_every_minute(clock, 5) == [{"sda": "PASSED"}] * 5
+    assert [target for target, _at, _timeout in calls].count("--scan") == 1
+
+
+def test_the_kernels_disks_are_told_apart_by_their_sysfs_number(monkeypatch):
+    """Value: protects=the disks smartctl reads are named with a number that
+    changes when one is replaced, nothing else of /sys/block is, and a /sys/block
+    that cannot be read is None, never an error; fails_when=a container starting
+    (a loop or dm device) has the disks read again, or the collector fails where
+    /sys is hidden; why_new=server #4644; seam=os; no_claim=none beyond
+    protects."""
+    numbers = {"sda": 7, "nvme0n1": 9, "loop3": 11, "dm-0": 12, "md0": 13}
+    monkeypatch.setattr(smart_storage.os, "listdir", lambda path: list(numbers))
+    monkeypatch.setattr(
+        smart_storage.os,
+        "lstat",
+        lambda path: mock.Mock(st_ino=numbers[path.rsplit("/", 1)[1]]),
+    )
+    assert _real_disks_state() == {"sda": 7, "nvme0n1": 9}
+
+    def hidden(path):
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(smart_storage.os, "listdir", hidden)
+    assert _real_disks_state() is None
+
+
+@pytest.mark.parametrize(
+    "outcome, scans",
+    [("empty", 1), ("timed out", 5), ("refused", 5)],
+)
+def test_a_scan_that_lists_no_disk_waits_5_minutes_only_if_it_answered(
+    monkeypatch, clock, outcome, scans
+):
+    """Value: protects=a host with no disk to read is scanned once in 5
+    minutes, a scan that failed is tried again at the next tick; fails_when=an
+    empty scan is asked again every minute, or a failed one is taken for "no
+    disk" and the disks wait 5 minutes; why_new=server #4644; seam=run_privileged;
+    no_claim=none beyond protects."""
+    monkeypatch.setattr(smart_storage, "time", clock)
+    asked = []
+
+    def run(cmd, timeout, **_kwargs):
+        asked.append(cmd[-1])
+        if outcome == "timed out":
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return _proc(1 if outcome == "refused" else 0, b"")
+
+    monkeypatch.setattr(smart_storage, "run_privileged", run)
+    for _tick in range(5):
+        assert smart_storage.smart_storage_health() == []
+        clock.t += 60
+    assert asked == ["--scan"] * scans
+
+
+def test_the_disks_are_read_again_once_the_collector_was_off(monkeypatch, clock):
+    """Value: protects=after a tick with the collector off, the first list is
+    a new read; fails_when=the list kept before is sent again: the server, which
+    forgot every verdict at the toggle, gets back the FAILED of a disk replaced
+    meanwhile; why_new=server #4644; seam=collect_metrics, run_privileged; no_claim=
+    the server side."""
+    verdict = [FAILED_SATA_SSD]
+    _timed_host(monkeypatch, clock, TWO_DISKS, lambda t: (1, verdict[0]))
+    monkeypatch.setattr(
+        collectors,
+        "COLLECTORS",
+        [
+            entry
+            for entry in collectors.COLLECTORS
+            if entry[0] == "smart_storage_health"
+        ],
+    )
+
+    def tick(on):
+        data = {}
+        collectors.collect_metrics({"smart_storage_health": on}, data)
+        clock.t += 60
+        return [
+            e.get("smart_overall_health") for e in data.get("smart_storage_health", [])
+        ]
+
+    assert [tick(True) for _ in range(3)] == [[], ["FAILED!"] * 2, ["FAILED!"] * 2]
+    verdict[0] = PASSED_SSD
+    assert tick(True) == ["FAILED!"] * 2  # still the read before
+    assert tick(False) == []
+    assert tick(True) == ["PASSED"] * 2
 
 
 def test_get_storage_info_honors_nvme_available_flag(monkeypatch):
@@ -721,7 +1123,7 @@ def test_data_path_degrades_on_timeout(monkeypatch):
 
     monkeypatch.setattr(smart_storage.subprocess, "run", boom)
 
-    assert smart_storage.list_storage_devices() == []
+    assert smart_storage.list_storage_devices() is None
     assert smart_storage.get_storage_info(_dev("/dev/sda")) == {
         "device": "sda",
         "read_error": "timeout",

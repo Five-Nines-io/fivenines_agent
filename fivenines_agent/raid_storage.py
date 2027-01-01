@@ -13,10 +13,22 @@ from fivenines_agent.sudo_refusals import refusal_line
 
 _cache = TTLCache()
 
-# How long a collection's list is kept, in seconds.
-_HEALTH_TTL = 60
-# And a refusal of sudo: less, so that rounds a minute apart, one of them a
-# little early, ask again at each.
+# How long a collection's list is kept, in seconds: each array read is one
+# more command sudo writes in the host's journal, and what an array is, is in
+# /proc/mdstat, which costs none and is read at every tick. While it says the
+# same (_mdstat_state), the arrays are read every 5 minutes (285, not 300: a
+# tick a little early must not wait for the next one); when it changes (a disk
+# that failed, a rebuild that starts or ends), at the tick that sees it, unless
+# the last read ended less than _CHANGED_TTL ago (the server can push a 5s
+# interval; short, as a read that took 40s ends late in its tick). While one of the arrays
+# it names was not read (sudo refused it, or it has no /dev node, as while udev
+# creates it), the list is kept a minute: that can end with nothing changed here,
+# and a list without an array the server holds deletes it there.
+_HEALTH_TTL = 285
+_CHANGED_TTL = 10
+_PARTIAL_TTL = 60
+# How long a refusal of sudo is: less than a minute, so that rounds a minute
+# apart, one of them a little early, ask again at each.
 _REFUSAL_TTL = 55
 
 # Data-path subprocess timeout, matching smart_storage.py. `mdadm --detail`
@@ -99,6 +111,36 @@ def list_raid_devices():
             device = '/dev/' + line.split()[0]
             devices.append(device)
     return devices
+
+# A resync, recovery, reshape or check under way, as /proc/mdstat draws it:
+# "[==>..................]  recovery = 12.6% (37043392/292945152) finish=...".
+_MDSTAT_PROGRESS = re.compile(r"\[=*>?\.*\]\s*(\w+)\s*=")
+
+# The list kept in _cache: what /proc/mdstat said when it was read, and how
+# long it is kept while that stays the same.
+_kept: list = [None, _HEALTH_TTL]
+# Whether the last collection read every array /proc/mdstat names.
+_all_read: list = [False]
+
+
+def _mdstat_state():
+    """What /proc/mdstat says of the arrays, without what moves while nothing
+    happens to them: how far a resync is, and the pages of a write bitmap.
+    None when it cannot be read, or is not there."""
+    try:
+        with open('/proc/mdstat', 'r') as f:
+            lines = [line.strip() for line in f]
+    except Exception:
+        # list_raid_devices says why.
+        return None
+    state = []
+    for line in lines:
+        if line.startswith('bitmap:'):
+            continue
+        progress = _MDSTAT_PROGRESS.match(line)
+        state.append(progress.group(1) if progress else line)
+    return state
+
 
 def _parse_size_with_units(size_str):
     """Parse size string with units and return numeric value."""
@@ -472,18 +514,35 @@ def _parse_device_table(table_lines):
 def raid_storage_health():
     """
     Collect health info for all RAID devices managed by mdadm.
-    Cached for 60 seconds, unless an array did not answer: a read that waited
+    Cached for 5 minutes, or until /proc/mdstat says something else of the
+    arrays (_HEALTH_TTL), unless an array did not answer: a read that waited
     for it ends late in its tick, and the next tick reads every array again.
-    A refusal answers at once, and each one asked again can mail root.
+    A refusal answers at once, and each one asked again can mail root: while an
+    array is refused, the list is cached for 60 seconds.
     """
-    return _cache.get_or_compute(
-        "health",
-        _HEALTH_TTL,
-        _compute_raid_storage_health,
-        store_if=lambda data: all(
-            info.get("read_error") in (None, READ_ERROR_REFUSED) for info in data
-        ),
-    )
+    # Before the arrays are read: a change that comes meanwhile is one the next
+    # tick sees.
+    state = _mdstat_state()
+    ttl = _kept[1] if state == _kept[0] else _CHANGED_TTL
+
+    def read():
+        # Never sent again once a later read of the arrays was asked for.
+        _cache.forget("health")
+        return _compute_raid_storage_health()
+
+    def keep(data):
+        if any(info.get("read_error") not in (None, READ_ERROR_REFUSED) for info in data):
+            return False
+        _kept[:] = [state, _HEALTH_TTL if _all_read[0] else _PARTIAL_TTL]
+        return True
+
+    return _cache.get_or_compute("health", ttl, read, store_if=keep)
+
+
+def forget_kept_raid_health():
+    """The collector is off in this tick: once it is on again the arrays are
+    read, never answered with what they said before."""
+    _cache.forget("health")
 
 
 def _compute_raid_storage_health():
@@ -505,6 +564,7 @@ def _compute_raid_storage_health():
     # (no device node, sudo refused the read) and that was never listed.
     infos = _read_all(devices)
     data = [info for info in infos if info is not None]
+    _all_read[0] = all(info is not None and "read_error" not in info for info in infos)
     if _refused_arrays and not data:
         # Each refusal was logged above (at error once, then debug).
         log("sudo refused mdadm --detail and no array was read; failing collection", 'debug')

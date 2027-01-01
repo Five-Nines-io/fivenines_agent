@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, mock_open, patch
 import pytest
 
 from fivenines_agent import cache as cache_mod
-from fivenines_agent import raid_storage, subprocess_utils
+from fivenines_agent import collectors, raid_storage, subprocess_utils
 from fivenines_agent.debug import start_log_capture, stop_log_capture
 
 
@@ -432,10 +432,207 @@ def test_health_recomputes_after_ttl(clock):
         get_raid_info=fake_info,
     ):
         raid_storage.raid_storage_health()
-        clock.t += 60  # TTL elapsed
+        clock.t += raid_storage._HEALTH_TTL
         raid_storage.raid_storage_health()
 
     assert calls == ["/dev/md0", "/dev/md0"]  # recomputed
+
+
+MDSTAT_RAID1 = (
+    "Personalities : [raid1]\n"
+    "md0 : active raid1 sdb1[1] sda1[0]\n"
+    "      976630464 blocks super 1.2 [2/2] [UU]\n"
+    "{under}"
+    "      bitmap: {pages}/8 pages [{kb}KB], 65536KB chunk\n"
+    "\n"
+    "unused devices: <none>\n"
+)
+
+
+def _mdstat_raid1(under="", pages=0):
+    return MDSTAT_RAID1.format(under=under, pages=pages, kb=4 * pages)
+
+
+def _progress(action, percent, finish):
+    bar = "=" * (percent // 5) + ">" + "." * (20 - percent // 5)
+    return (
+        f"      [{bar}]  {action} = {percent:2d}.6% (37043392/976630464)"
+        f" finish={finish}min speed=33440K/sec\n"
+    )
+
+
+@pytest.fixture
+def mdstat_host(clock, monkeypatch):
+    """A host whose /proc/mdstat says host["mdstat"], each `mdadm --detail` in
+    host["read"]; host["tick"]() collects, a minute after the start of the one
+    before, half a second early as a loop's can be."""
+    host = {"mdstat": _mdstat_raid1(), "read": [], "answers": True, "seconds": 0.2}
+    monkeypatch.setattr(
+        raid_storage, "open", lambda *a, **k: io.StringIO(host["mdstat"]), raising=False
+    )
+    monkeypatch.setattr(raid_storage, "log", MagicMock())
+    monkeypatch.setattr(raid_storage, "_has_node", lambda d: True)
+    monkeypatch.setattr(raid_storage, "get_mdadm_version", lambda: "4.2")
+
+    def run(cmd, timeout, **_kwargs):
+        host["read"].append(cmd[-1])
+        clock.t += host["seconds"]
+        if host["answers"] == "refused":
+            raise subprocess.CalledProcessError(1, cmd, "", SUDO_REFUSED[0])
+        if not host["answers"]:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return _completed(DETAIL_RAID1_REBUILDING)
+
+    monkeypatch.setattr(raid_storage, "run_privileged", run)
+    monkeypatch.setattr(raid_storage, "time", clock)
+
+    def tick(on=True):
+        host["read"].clear()
+        started, data = clock.t, {}
+        collectors.collect_metrics({"raid_storage_health": on}, data)
+        clock.t = started + 59.5
+        infos = data.get("raid_storage_health") or []
+        return [(info["device"], info.get("read_error")) for info in infos]
+
+    host["tick"] = tick
+    return host
+
+
+def test_the_arrays_are_read_every_5_minutes_while_mdstat_says_the_same(mdstat_host):
+    """Value: protects=with ticks a minute apart, each array is read once in 5
+    minutes and sent at every tick, whatever moves in /proc/mdstat while nothing
+    happens to it: the pages of its write bitmap, how far a check is; fails_when=
+    a busy array, or one under its monthly check, is read every minute (a line,
+    or three, in the host's journal each time); why_new=server #4644; seam=open,
+    run_privileged; no_claim=what sudo writes."""
+    reads = []
+    for minute in range(60):
+        under = _progress("check", minute, 90 - minute) if minute >= 30 else ""
+        mdstat_host["mdstat"] = _mdstat_raid1(under, pages=minute % 8)
+        assert mdstat_host["tick"]() == [("md0", None)]
+        if mdstat_host["read"]:
+            reads.append(minute)
+    assert reads == [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55]
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (_mdstat_raid1(), _mdstat_raid1().replace("sdb1[1]", "sdb1[1](F)")),
+        (_mdstat_raid1(), _mdstat_raid1().replace("[2/2] [UU]", "[2/1] [U_]")),
+        (_mdstat_raid1(), _mdstat_raid1(_progress("recovery", 0, 500))),
+        (_mdstat_raid1(_progress("recovery", 99, 1)), _mdstat_raid1()),
+        (
+            _mdstat_raid1(_progress("recovery", 99, 1)),
+            _mdstat_raid1(_progress("resync", 0, 500)),
+        ),
+        (_mdstat_raid1(), _mdstat_raid1("      \tresync=PENDING\n")),
+        (
+            _mdstat_raid1(),
+            _mdstat_raid1().replace("active raid1", "active (read-only) raid1"),
+        ),
+    ],
+    ids=[
+        "a disk failed",
+        "degraded",
+        "a recovery starts",
+        "a recovery ends",
+        "a resync follows",
+        "a resync waits",
+        "read-only",
+    ],
+)
+def test_an_array_mdstat_says_something_else_of_is_read_at_once(
+    mdstat_host, before, after
+):
+    """Value: protects=the tick that finds something new in /proc/mdstat reads
+    the arrays, so no array is known degraded later than before server #4644;
+    fails_when=it waits for the 5 minutes to end; why_new=server #4644; seam=open,
+    run_privileged; no_claim=when the server opens the incident."""
+    mdstat_host["mdstat"] = before
+    mdstat_host["tick"]()
+    mdstat_host["tick"]()
+    assert mdstat_host["read"] == []
+    mdstat_host["mdstat"] = after
+    mdstat_host["tick"]()
+    assert mdstat_host["read"] == ["/dev/md0"]
+    mdstat_host["tick"]()
+    assert mdstat_host["read"] == []
+
+
+def test_a_change_after_a_slow_read_is_read_at_once(mdstat_host):
+    """Value: protects=an array that changes in the minute after a read that
+    took 40s is read at the next tick; fails_when=the age of the list, counted
+    from the end of that read, makes the change wait a tick more; why_new=
+    server #4644; seam=open, run_privileged; no_claim=none
+    beyond protects."""
+    mdstat_host["seconds"] = 40
+    mdstat_host["tick"]()
+    mdstat_host["mdstat"] = _mdstat_raid1().replace("[2/2] [UU]", "[2/1] [U_]")
+    mdstat_host["tick"]()
+    assert mdstat_host["read"] == ["/dev/md0"]
+
+
+@pytest.mark.parametrize("why", ["refused", "no node"])
+def test_an_array_left_out_is_tried_again_a_minute_later(mdstat_host, monkeypatch, why):
+    """Value: protects=after a restart, a list without an array that could not
+    be read yet (sudo refused it, udev had not made its node) is kept a minute,
+    as before server #4644; fails_when=it is sent for 5 minutes, and the server,
+    which deletes an array a list does not name, resolves its incident for as
+    long; why_new=server #4644; seam=open, run_privileged,
+    _has_node; no_claim=the server side."""
+    mdstat_host["mdstat"] = _mdstat_raid1().replace(
+        "md0 :",
+        "md1 : active raid1 sdd1[1] sdc1[0]\n      9 blocks [2/2] [UU]\n\nmd0 :",
+    )
+    ready = [False]
+    real_run = raid_storage.run_privileged
+
+    def run(cmd, **kwargs):
+        if cmd[-1] == "/dev/md1" and not ready[0]:
+            raise subprocess.CalledProcessError(1, cmd, "", SUDO_REFUSED[0])
+        return real_run(cmd, **kwargs)
+
+    if why == "refused":
+        monkeypatch.setattr(raid_storage, "run_privileged", run)
+    else:
+        monkeypatch.setattr(
+            raid_storage, "_has_node", lambda d: d == "/dev/md0" or ready[0]
+        )
+    assert mdstat_host["tick"]() == [("md0", None)]
+    ready[0] = True
+    sent = [sorted(name for name, _error in mdstat_host["tick"]()) for _ in range(2)]
+    assert sent[-1] == ["md0", "md1"]
+    # Every array read: 5 minutes again.
+    mdstat_host["tick"]()
+    assert mdstat_host["read"] == []
+
+
+def test_a_list_read_before_an_array_stopped_answering_is_never_sent_again(mdstat_host):
+    """Value: protects=an array that did not answer is read at every tick until
+    it does, also when /proc/mdstat is back to what it said when it last
+    answered; fails_when=the list kept from before is sent again and the array
+    reads healthy while mdadm still hangs on it; why_new=server #4644; seam=open,
+    run_privileged; no_claim=none beyond protects."""
+    assert mdstat_host["tick"]() == [("md0", None)]
+    mdstat_host["mdstat"] = _mdstat_raid1(_progress("check", 0, 90))
+    mdstat_host["answers"] = False
+    assert mdstat_host["tick"]() == [("md0", "timeout")]
+    mdstat_host["mdstat"] = _mdstat_raid1()
+    assert mdstat_host["tick"]() == [("md0", "timeout")]
+    mdstat_host["answers"] = True
+    assert mdstat_host["tick"]() == [("md0", None)]
+
+
+def test_the_arrays_are_read_again_once_the_collector_was_off(mdstat_host):
+    """Value: protects=after a tick with the collector off, the first list is a
+    new read; fails_when=the arrays read before are sent again to a server that
+    dropped them at the toggle; why_new=server #4644; seam=collect_metrics, open;
+    no_claim=the server side."""
+    assert mdstat_host["tick"]() == [("md0", None)]
+    assert mdstat_host["tick"](on=False) == []
+    mdstat_host["tick"]()
+    assert mdstat_host["read"] == ["/dev/md0"]
 
 
 def test_get_mdadm_version_cached_after_first_success(monkeypatch):
