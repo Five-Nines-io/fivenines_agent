@@ -69,7 +69,8 @@ from fivenines_agent.state_file import replace_file
 CURSOR_FILE = "log_lines_cursor"
 # The name the uninstallers remove.
 CURSOR_TEMP = "log_lines_cursor.tmp"
-CURSOR_MAX_BYTES = 262_144
+# Over what the largest one weighs: the longest names, holes and boots.
+CURSOR_MAX_BYTES = 524_288
 _CURSOR_RE = re.compile(r"[A-Za-z0-9=;_-]{1,512}")
 LOAD_TRIES = 3  # of a file that is there and cannot be read
 _BOOT_RE = re.compile(r"[0-9a-f]{0,32}")

@@ -2783,6 +2783,26 @@ def test_the_boots_kept_have_a_limit(world, monkeypatch):
     assert len(boots) == 4 and boots[-1] == BOOT
 
 
+def test_the_largest_place_is_read_back(world):
+    """The longest names, which JSON writes in two characters each, and as many
+    holes and boots as are kept."""
+    most = journal_policy.MAX_FILTER_UNITS
+    units = [f"u{n:03d}" + "\\" * 243 + ".service" for n in range(most)]
+    assert {len(unit) for unit in units} == {journal_policy.UNIT_NAME_MAX}
+    world.config["log_lines"]["units"] = units
+    world.run(5)
+    agent = world.agent
+    agent._owed = [[world.now, world.now, "rotated"]] * log_lines.HOLES_MAX
+    agent._boots = [f"{n:032x}" for n in range(log_lines.BOOTS_MAX)] + [BOOT]
+    agent._save()
+    size = world.path.stat().st_size
+    assert 300_000 < size < log_lines.CURSOR_MAX_BYTES * 0.8
+    world.start()
+    again = world.agent
+    assert again is not agent and again._load(log_lines.read_settings(ALL_ON))
+    assert len(again._units) == most and len(again._holes) == log_lines.HOLES_MAX
+
+
 # --- A stop, a kill, a file -----------------------------------------------------
 
 

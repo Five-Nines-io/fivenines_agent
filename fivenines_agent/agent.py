@@ -109,7 +109,7 @@ _RECHECK_UNSET = object()
 # unbounded server-pushed ping map (hostile config, or just a fat-fingered
 # region list) of firewalled hosts could stretch a tick past WatchdogSec=90
 # and restart-loop the whole fleet. Same bound-the-untrusted-config posture
-# as logs._MAX_SIGNAL_UNITS and the image-inventory MAX_RESCAN_* caps.
+# as journal_policy.MAX_FILTER_UNITS and the image-inventory MAX_RESCAN_* caps.
 MAX_PING_TARGETS = 10
 
 # Max chars for a ping region or host from the untrusted config. Real region

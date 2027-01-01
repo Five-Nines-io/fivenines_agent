@@ -17,6 +17,7 @@ host's remote shell.
 
 import itertools
 import os
+import stat
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -243,3 +244,18 @@ def _no_exit_deadline(request, monkeypatch):
     monkeypatch.setattr(shutdown_module, "arm_exit_deadline", MagicMock())
     monkeypatch.setattr(shutdown_module, "exit_now", MagicMock())
     monkeypatch.setattr(shutdown_module, "watch_stop", MagicMock())
+
+
+@pytest.fixture
+def program(tmp_path, monkeypatch):
+    """Puts a program of ours in place of journalctl."""
+    if sys.platform == "win32":
+        pytest.skip("a sh script, for the journal of systemd")
+
+    def put(text):
+        path = tmp_path / "journalctl"
+        path.write_text("#!/bin/sh\n" + text)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    return put

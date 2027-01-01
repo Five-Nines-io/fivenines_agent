@@ -1,17 +1,16 @@
 """Incident log capture (Brique A): retroactive journald slice -> enriched digest.
 
 The LogUploader thread calls build_capture_bundle(job) per capture command. It
-runs a bounded `journalctl` slice (WITH a subprocess timeout - a wedged journalctl
-would otherwise hang the worker - and get_clean_env() to avoid the PyInstaller
-LD_LIBRARY_PATH conflicts), then turns it into an LLM-oriented enriched digest:
+reads a bounded `journalctl` slice, the last lines of the window, for no longer than
+_CAPTURE_TIMEOUT (journalctl.py), then turns it into an LLM-oriented enriched digest:
 per-severity counts plus, per error fingerprint, a redacted representative excerpt.
 
 V1 posture is "digest": raw lines never leave the box, only redacted excerpts.
 Raw opt-in is a follow-up. Redaction is best-effort (it will miss novel secret
 formats); the digest default is the mitigation.
 
-    journalctl -u <unit> --since @<epoch> -o json   (timeout, clean env)
-          |  entries [{priority, message}]
+    journalctl -r -u <unit> --since @<epoch> -o json   (timeout, clean env)
+          |  put back in the order of time, entries [{priority, message}]
           v
     build_digest: counts by severity + group by fingerprint(masked) + redact excerpt
           |
@@ -24,31 +23,35 @@ import binascii
 import hashlib
 import json
 import re
-import subprocess
 import time
 from array import array
-from itertools import compress
+from contextlib import closing
+from itertools import compress, islice
 from typing import NamedTuple
 from urllib.parse import quote, unquote
 
 from fivenines_agent import journal_policy
 from fivenines_agent.debug import log
-from fivenines_agent.subprocess_utils import get_clean_env
+from fivenines_agent.journalctl import Journalctl, OutOfTime
 
 _CAPTURE_TIMEOUT = 30  # seconds; matches packages.py (timeout-the-data-path)
 _DEFAULT_LINES = 1000
 # Hard agent-side ceiling on captured lines, independent of the backend-supplied
-# `lines`. journalctl buffers the whole slice in RAM before any digest
-# truncation, so an unbounded backend value (a huge -n over an ancient --since)
-# would be a one-request OOM. The backend is trusted-but-verify: enforce our own
-# resource bound regardless of what it asks for.
+# `lines`. The whole slice is held in RAM before any digest truncation, so an
+# unbounded backend value (over an ancient --since) would be a one-request OOM.
+# The backend is trusted-but-verify: enforce our own resource bound regardless
+# of what it asks for.
 _MAX_CAPTURE_LINES = 10000
+# Read before those: a private key, or a trace, can begin there.
+_LINES_BEFORE = 200
 _MAX_FINGERPRINTS = 50
-_MAX_EXCERPT = 500
+MAX_EXCERPT = 500
 # Raise it when the rules change what is masked.
 REDACTION_VERSION = 3
 
-_SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
+_journalctl = Journalctl()
+
+SEVERITY_RANK = {"info": 0, "warn": 1, "error": 2}
 
 
 # The labels of the generic secret assignment: the last component of a
@@ -1312,7 +1315,7 @@ def build_digest(entries):
             order.append(fp)
         else:
             group["count"] += 1
-            if _SEVERITY_RANK[sev] > _SEVERITY_RANK[group["severity"]]:
+            if SEVERITY_RANK[sev] > SEVERITY_RANK[group["severity"]]:
                 group["severity"] = sev
     ranked = sorted(order, key=lambda fp: groups[fp]["count"], reverse=True)
     truncated = len(ranked) > _MAX_FINGERPRINTS
@@ -1322,7 +1325,7 @@ def build_digest(entries):
             "count": groups[fp]["count"],
             "severity": groups[fp]["severity"],
             "excerpt": redact_excerpt(
-                groups[fp]["message"], _MAX_EXCERPT, groups[fp]["hidden"]
+                groups[fp]["message"], MAX_EXCERPT, groups[fp]["hidden"]
             ),
         }
         for fp in ranked[:_MAX_FINGERPRINTS]
@@ -1362,105 +1365,126 @@ def _is_continuation(message):
     return message.startswith((" ", "\t")) or message.startswith(_CONTINUATION_PREFIXES)
 
 
-def assemble_multiline(entries):
-    """Group line-per-entry stack traces into single logical entries.
+class Assembler:
+    """Groups line-per-entry stack traces into single logical entries, as they
+    come.
 
-    Returns entries in the same {priority, message, hidden} shape (hidden: the
-    spans of the message that are a private key's, if any); a group keeps the
-    worst severity seen across its lines and joins messages with newlines
+    Entries and groups have the same {priority, message, hidden} shape (hidden:
+    the spans of the message that are a private key's, if any); a group keeps
+    the worst severity seen across its lines and joins messages with newlines
     (text capped at _MAX_ASSEMBLED_LINES; grouping itself never stops, so an
     oversized trace still yields ONE entry with a deterministic fingerprint).
     """
-    assembled = []
-    line_counts = []
-    open_traceback = False  # awaiting the final unindented exception line
-    for e in entries:
+
+    def __init__(self):
+        self.group = None  # the one under way
+        self._lines = 0
+        self._open_traceback = False  # awaiting the final unindented exception line
+
+    def add(self, e):
+        """Returns the group that *e* ends, None when it is a part of it."""
         message, hidden = e.get("message") or "", e.get("hidden")
-        if assembled:
+        group = self.group
+        if group is not None:
             cont = _is_continuation(message)
-            terminator = open_traceback and not cont
+            terminator = self._open_traceback and not cont
             if cont or terminator:
-                group = assembled[-1]
-                if line_counts[-1] < _MAX_ASSEMBLED_LINES:
+                if self._lines < _MAX_ASSEMBLED_LINES:
                     if hidden:
                         shift = len(group["message"]) + 1
                         group.setdefault("hidden", [])
                         group["hidden"] += [(a + shift, b + shift) for a, b in hidden]
                     group["message"] = group["message"] + "\n" + message
-                line_counts[-1] += 1
+                self._lines += 1
                 new_sev = severity_from_priority(e.get("priority"))
                 if (
-                    _SEVERITY_RANK[new_sev]
-                    > _SEVERITY_RANK[severity_from_priority(group.get("priority"))]
+                    SEVERITY_RANK[new_sev]
+                    > SEVERITY_RANK[severity_from_priority(group.get("priority"))]
                 ):
                     group["priority"] = e.get("priority")
                 if terminator:
-                    open_traceback = False
-                continue
-        assembled.append({"priority": e.get("priority"), "message": message})
+                    self._open_traceback = False
+                return None
+        self.group = {"priority": e.get("priority"), "message": message}
         if hidden:
-            assembled[-1]["hidden"] = list(hidden)
-        line_counts.append(1)
-        open_traceback = message.startswith(_TRACEBACK_HEADER)
-    return assembled
+            self.group["hidden"] = list(hidden)
+        self._lines = 1
+        self._open_traceback = message.startswith(_TRACEBACK_HEADER)
+        return group
+
+
+def assemble_multiline(entries):
+    """The groups of *entries*, in their order (Assembler)."""
+    assembler = Assembler()
+    groups = [assembler.add(e) for e in entries] + [assembler.group]
+    return [group for group in groups if group is not None]
+
+
+def entry_message(entry):
+    """The text of an entry of journalctl's, "" when it has none to read."""
+    message = entry.get("MESSAGE")
+    if isinstance(message, list):
+        # journald emits non-UTF8 payloads as byte arrays; decode them (same
+        # handling as the systemd collector's journal tail) rather than
+        # dropping the entry.
+        try:
+            message = bytes(message).decode("utf-8", errors="replace")
+        except (TypeError, ValueError):
+            return ""
+    return message if isinstance(message, str) else ""
+
+
+def json_entry(line):
+    try:
+        entry = json.loads(line)
+    except (ValueError, TypeError):
+        return None
+    return entry if isinstance(entry, dict) else None
 
 
 def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
-    """Run a bounded journalctl slice. Returns a list of entries on success
-    (possibly empty), or None on failure (timeout / non-zero exit / error)."""
-    # Last line of defence for the operator's local allowlist. Both callers
-    # (signals and capture) already filter, so reaching this is either a new
-    # code path or a bug -- and this is the one place journalctl is actually
-    # spawned, so enforcing here means no future path can read a journal the
-    # host owner did not allow.
+    """The last *lines* lines that *unit* wrote since *since*, in their order,
+    traces put together. Returns (entries, None), or (entries, how many lines
+    they are) when older ones were left out; None when it cannot be read."""
+    # Last line of defence for the operator's local allowlist. Its caller
+    # already filters, so reaching this is either a new code path or a bug --
+    # and this is the one place a capture spawns journalctl, so enforcing here
+    # means that none can read a journal the host owner did not allow.
     if not journal_policy.unit_allowed(unit):
         log(f"journal allowlist: refusing to read {unit!r}", "debug")
         return None
-    # Clamp lines to a hard agent ceiling: `lines` is backend-supplied and
-    # journalctl buffers the whole slice in RAM, so an unbounded value is an OOM
-    # DoS. A non-numeric value falls back to the default rather than raising.
+    # Clamp lines to a hard agent ceiling: `lines` is backend-supplied and the
+    # slice is held in RAM, so an unbounded value is an OOM DoS. One that is no
+    # number of lines falls back to the default rather than raising.
     try:
         capped_lines = min(int(lines), _MAX_CAPTURE_LINES)
     except (TypeError, ValueError):
         capped_lines = _DEFAULT_LINES
-    cmd = ["journalctl", "-u", str(unit), "-o", "json", "-n", str(capped_lines)]
+    if capped_lines < 1:
+        capped_lines = _DEFAULT_LINES
+    # From the last line back, and left once there are enough. Not by -n, whose
+    # lines are not the same ones in each systemd: with --since, the first of
+    # the window (252) or the last (254); with -r too, neither (219, 237).
+    args = ["-r", "-u", str(unit)]
     since_arg = _since_arg(since)
     if since_arg is not None:
-        cmd += ["--since", since_arg]
+        args += ["--since", since_arg]
+    most = capped_lines + _LINES_BEFORE + 1
     try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, env=get_clean_env()
-        )
-    except subprocess.TimeoutExpired:
+        with closing(_journalctl.lines(args, time.monotonic() + timeout)) as given:
+            read = list(islice(given, most))
+    except OutOfTime:
         log(f"journalctl capture timed out for {unit!r}", "error")
         return None
     except Exception as e:
         log(f"journalctl capture failed for {unit!r}: {e}", "error")
         return None
-    if result.returncode != 0:
-        log(f"journalctl capture rc={result.returncode}: {result.stderr}", "error")
-        return None
     entries = []
     keys = KeyLines()
-    for line in result.stdout.splitlines():
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(obj, dict):
-            continue
-        message = obj.get("MESSAGE")
-        if isinstance(message, list):
-            # journald emits non-UTF8 payloads as byte arrays; decode them
-            # (same handling as the systemd collector's journal tail) rather
-            # than dropping the entry.
-            try:
-                message = bytes(message).decode("utf-8", errors="replace")
-            except (TypeError, ValueError):
-                continue
-        if not isinstance(message, str) or not message:
+    for line in reversed(read):
+        obj = json_entry(line)
+        message = entry_message(obj) if obj else ""
+        if not message:
             continue
         entry = {"priority": obj.get("PRIORITY"), "message": message}
         # Before the assembly: a key is written by one program, a line an entry.
@@ -1468,9 +1492,21 @@ def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
         if hidden:
             entry["hidden"] = hidden
         entries.append(entry)
-    # Single-source multiline assembly BEFORE any fingerprinting: both consumers
-    # (Brique C signals and Brique A capture digests) read this seam.
-    return assemble_multiline(entries)
+    first = _first_kept(entries, len(entries) - capped_lines)
+    kept = entries[first:]
+    # Multiline assembly BEFORE any fingerprinting.
+    is_cut = first > 0 or len(read) == most
+    return assemble_multiline(kept), len(kept) if is_cut else None
+
+
+def _first_kept(entries, at):
+    """Where the trace begins that the entry *at* is a part of, *at* for one
+    that begins there: a piece of a trace would be another error."""
+    assembler, first = Assembler(), 0
+    for n, entry in enumerate(entries[: max(at, 0) + 1]):
+        if assembler.add(entry) is not None:
+            first = n
+    return first
 
 
 def build_capture_bundle(job, _entries_fn=_capture_entries):
@@ -1481,11 +1517,15 @@ def build_capture_bundle(job, _entries_fn=_capture_entries):
     digest) so the capture_id ack closes the loop.
     """
     unit = job.get("unit")
-    entries = _entries_fn(unit, job.get("since"), job.get("lines") or _DEFAULT_LINES)
-    if entries is None:
+    read = _entries_fn(unit, job.get("since"), job.get("lines") or _DEFAULT_LINES)
+    if read is None:
         log(f"build_capture_bundle: capture failed for {unit!r}, no bundle", "error")
         return None
+    entries, last_lines = read
     digest, truncated = build_digest(entries)
+    if last_lines is not None:
+        # The window had more lines: the digest is of the last ones alone.
+        digest["last_lines"] = last_lines
     return {
         "capture_id": job.get("capture_id"),
         "unit": unit,
@@ -1500,120 +1540,3 @@ def build_capture_bundle(job, _entries_fn=_capture_entries):
         "digest": digest,
         "raw": None,
     }
-
-
-# --- Brique C: continuous per-tick log signals (error/warn rate + fingerprints) ---
-
-_SIGNAL_LINES = 5000  # upper bound of journal entries scanned per unit per tick
-_SIGNAL_TIMEOUT = 5  # signals scan a small window; short timeout avoids the
-# watchdog risk of N units x 30s on the collection loop at a low incident interval.
-_DEFAULT_WINDOW_S = 60  # signal window fallback when the backend sends no/invalid value
-# Hard cap on units scanned for signals per tick. Each unit runs one journalctl
-# (up to _SIGNAL_TIMEOUT) sequentially on the main collection loop, so an
-# oversized backend allowlist could exceed WatchdogSec (90s) and self-trigger a
-# restart loop. _MAX_SIGNAL_UNITS x _SIGNAL_TIMEOUT stays well under the watchdog.
-_MAX_SIGNAL_UNITS = 12
-_TOP_FINGERPRINTS = 20
-
-
-def _signals_for_unit(entries):
-    """error/warn rate + top redacted fingerprints for one unit's window."""
-    counts = {"error": 0, "warn": 0}
-    groups = {}
-    order = []
-    # Same per-call fingerprint memo as build_digest (repeated lines dominate
-    # exactly the windows this collector exists to flag).
-    fp_memo = {}
-    for e in entries:
-        sev = severity_from_priority(e.get("priority"))
-        if sev not in counts:
-            continue  # signals track error/warn only; info is dropped for size
-        counts[sev] += 1
-        message = e.get("message") or ""
-        fp = fp_memo.get(message)
-        if fp is None:
-            fp = fingerprint(message)
-            fp_memo[message] = fp
-        group = groups.get(fp)
-        if group is None:
-            groups[fp] = {"count": 1, "severity": sev, "message": message}
-            groups[fp]["hidden"] = e.get("hidden")
-            order.append(fp)
-        else:
-            group["count"] += 1
-            if _SEVERITY_RANK[sev] > _SEVERITY_RANK[group["severity"]]:
-                group["severity"] = sev
-    ranked = sorted(order, key=lambda fp: groups[fp]["count"], reverse=True)
-    return {
-        "error_rate": counts["error"],
-        "warn_rate": counts["warn"],
-        "fingerprints": [
-            {
-                "fp": fp,
-                "count": groups[fp]["count"],
-                "severity": groups[fp]["severity"],
-                "sample": redact_excerpt(
-                    groups[fp]["message"], _MAX_EXCERPT, groups[fp]["hidden"]
-                ),
-            }
-            for fp in ranked[:_TOP_FINGERPRINTS]
-        ],
-    }
-
-
-_signal_units_capped_warned = False
-
-
-def _warn_units_capped_once(total):
-    global _signal_units_capped_warned
-    if not _signal_units_capped_warned:
-        log(
-            f"log signals: allowlist has {total} units, scanning only the first "
-            f"{_MAX_SIGNAL_UNITS}/tick to stay under the systemd watchdog",
-            "error",
-        )
-        _signal_units_capped_warned = True
-
-
-def collect_log_signals(
-    units=None,
-    signal_interval_s=None,
-    enabled=True,
-    _entries_fn=_capture_entries,
-    _now=time.time,
-    **kwargs,
-):
-    """Brique C: per-tick, per-unit error/warn rates + top fingerprints.
-
-    Stateless on purpose: it reports the fingerprints + counts for the last
-    window; the backend derives new-vs-recurring from its own cross-tick history
-    (the agent stays dumb). Each unit is isolated so one bad unit never blanks the
-    others (registry-collector-needs-per-item-isolation).
-    """
-    window = signal_interval_s
-    if isinstance(window, bool) or not isinstance(window, (int, float)) or window <= 0:
-        window = _DEFAULT_WINDOW_S
-    if not enabled:
-        return {"window_s": window, "units": {}}
-    since = int(_now()) - int(window)
-    result = {"window_s": window, "units": {}}
-    # The server's allowlist intersected with the host's own (absent by
-    # default, in which case this is a pass-through).
-    all_units, refused_units = journal_policy.filter_units(units or [])
-    if refused_units:
-        # Surfaced, not silently dropped: {"units": {}} is byte-identical to
-        # "every unit was healthy this window", so a local refusal that only
-        # showed up in the agent's own journal would read as a clean bill on
-        # the dashboard and could false-resolve an open incident.
-        result["refused_units"] = sorted(str(u) for u in refused_units)
-    if len(all_units) > _MAX_SIGNAL_UNITS:
-        _warn_units_capped_once(len(all_units))
-    for unit in all_units[:_MAX_SIGNAL_UNITS]:
-        try:
-            entries = _entries_fn(unit, since, _SIGNAL_LINES, _SIGNAL_TIMEOUT)
-            if entries is None:
-                continue  # capture failed for this unit; skip, others still run
-            result["units"][unit] = _signals_for_unit(entries)
-        except Exception as e:
-            log(f"log signals failed for {unit!r}: {e}", "error")
-    return result

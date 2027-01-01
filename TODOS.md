@@ -385,10 +385,10 @@ Consolidated deferrals from the same CEO plan, each a complete follow-up:
 ## P3: Log monitoring - DRY debt from pre-landing review
 
 Two duplications flagged (confidence 4-5, deferred rather than refactor at ship):
-`logs._signals_for_unit` and `logs.build_digest` share a fingerprint-grouping
+`log_signals._Service` and `logs.build_digest` share a fingerprint-grouping
 loop with subtly different outputs (info counted or not, `sample` vs `excerpt`
 key, top-N cap); and journald `-o json` MESSAGE parsing is duplicated between
-`logs._capture_entries` and `systemd._parse_journalctl_failed`. Extract shared
+`logs.entry_message` and `systemd._parse_journalctl_failed`. Extract shared
 helpers once the shapes stabilize.
 
 - **Effort:** S (human) / S (CC)

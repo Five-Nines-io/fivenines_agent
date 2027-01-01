@@ -6,9 +6,9 @@ the box had no way to express one. This module reads one optional file in the
 config dir -- `journal_units.allow` -- and turns it into a local veto that
 every journal read passes through:
 
-    logs.collect_log_signals              continuous per-unit signals
+    log_signals.collect_log_signals       continuous per-unit signals, both reads
     log_capture.evaluate_and_enqueue      backend-pulled incident capture
-    logs._capture_entries                 the choke point both run through
+    logs._capture_entries                 where that one runs journalctl
     systemd.SystemdCollector._journal_tail failure drilldown
     apt_state._journal_errors             the lines of a failed Proxmox VE update
     log_lines.allowed_units               each line, before a reading and a send
@@ -78,7 +78,7 @@ UNIT_NAME_MAX = 255
 # sends the list, nothing in the agent bounds it, and each entry costs up to
 # MAX_PATTERNS fnmatch calls. Same posture as MAX_PING_TARGETS and
 # MAX_RESCAN_SCANNED: bound the untrusted input, do not trust it to be small.
-MAX_FILTER_UNITS = 200
+MAX_FILTER_UNITS = 400
 
 # Deny-everything, as distinct from None (no policy at all).
 _DENY_ALL = ()

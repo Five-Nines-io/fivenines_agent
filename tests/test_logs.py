@@ -1,18 +1,19 @@
 """Tests for Brique A: incident journald capture -> enriched digest.
 
 Pure helpers (redact, fingerprint, severity, build_digest) are tested directly;
-_capture_entries mocks subprocess.run; build_capture_bundle injects the entries
+_capture_entries has a journalctl of ours; build_capture_bundle injects the entries
 seam. No real journald is touched.
 """
 
 import base64
 import json
 import re
-from unittest.mock import MagicMock, patch
+import time
 
 import pytest
 
 from fivenines_agent import logs
+from fivenines_agent.journalctl import OutOfTime, Unread
 from fivenines_agent.logs import (
     build_capture_bundle,
     build_digest,
@@ -20,6 +21,7 @@ from fivenines_agent.logs import (
     redact,
     severity_from_priority,
 )
+from tests.fake_journalctl import FakeJournalctl
 from tests.linear_time import LIMIT, growth
 
 # --- redact (best-effort secret/PII) ---
@@ -284,110 +286,187 @@ def test_multiline_cap_bounds_text_but_keeps_grouping():
     assert len(out[0]["message"].splitlines()) == logs._MAX_ASSEMBLED_LINES
 
 
-def test_capture_entries_applies_multiline_assembly():
-    stdout = "\n".join(
-        [
-            json.dumps(
-                {"PRIORITY": "3", "MESSAGE": "Traceback (most recent call last):"}
-            ),
-            json.dumps({"PRIORITY": "3", "MESSAGE": "  File 'app.py', line 1"}),
-            json.dumps({"PRIORITY": "3", "MESSAGE": "TypeError: bad"}),
-        ]
+# --- _capture_entries ---
+
+
+@pytest.fixture
+def journal(monkeypatch):
+    """Puts these lines in the journal, the oldest first."""
+
+    def put(*lines, **more):
+        fake = FakeJournalctl(lines, **more)
+        monkeypatch.setattr(logs, "_journalctl", fake)
+        return fake
+
+    return put
+
+
+def _line(message, priority="6", **fields):
+    return {"PRIORITY": priority, "MESSAGE": message, "_PID": "7", **fields}
+
+
+def _texts(read):
+    return [entry["message"] for entry in read[0]]
+
+
+def test_capture_entries_applies_multiline_assembly(journal):
+    journal(
+        _line("Traceback (most recent call last):", "3"),
+        _line("  File 'app.py', line 1", "3"),
+        _line("TypeError: bad", "3"),
     )
-    with patch.object(logs.subprocess, "run", return_value=_result(stdout=stdout)):
-        entries = logs._capture_entries("u", None, 100)
-    assert len(entries) == 1
+    entries, last_lines = logs._capture_entries("u", None, 100)
+    assert len(entries) == 1 and last_lines is None
     assert "TypeError: bad" in entries[0]["message"]
 
 
-# --- _capture_entries (subprocess seam) ---
-
-
-def _result(returncode=0, stdout="", stderr=""):
-    return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
-def test_capture_entries_parses_json_skips_garbage():
-    stdout = "\n".join(
-        [
-            json.dumps({"PRIORITY": "3", "MESSAGE": "boom"}),
-            "",  # blank
-            "not json",  # bad
-            json.dumps(["array", "not", "dict"]),  # non-dict
-            # binary MESSAGE (byte array): decoded, not dropped (mirrors the
-            # systemd collector's journal-tail handling)
-            json.dumps({"PRIORITY": "6", "MESSAGE": [104, 105]}),
-            json.dumps({"PRIORITY": "6", "MESSAGE": [999999]}),  # undecodable
-            json.dumps({"PRIORITY": "6", "MESSAGE": ""}),  # empty: skipped
-            json.dumps({"PRIORITY": "4", "MESSAGE": "warn here"}),
-        ]
+def test_capture_entries_parses_json_skips_garbage(journal):
+    fake = journal(
+        {"PRIORITY": "3", "MESSAGE": "boom"},
+        "",  # blank
+        "not json",  # bad
+        ["array", "not", "dict"],  # non-dict
+        # binary MESSAGE (byte array): decoded, not dropped (mirrors the
+        # systemd collector's journal-tail handling)
+        {"PRIORITY": "6", "MESSAGE": [104, 105]},
+        {"PRIORITY": "6", "MESSAGE": [999999]},  # undecodable
+        {"PRIORITY": "6", "MESSAGE": ""},  # empty: skipped
+        {"PRIORITY": "4", "MESSAGE": "warn here"},
     )
-    with patch.object(
-        logs.subprocess, "run", return_value=_result(stdout=stdout)
-    ) as run:
-        entries = logs._capture_entries("nginx.service", 1000, 500)
+    before = time.monotonic()
+    entries, _ = logs._capture_entries("nginx.service", 1000, 500)
     assert entries == [
         {"priority": "3", "message": "boom"},
         {"priority": "6", "message": "hi"},
         {"priority": "4", "message": "warn here"},
     ]
-    # timeout + clean env are passed (the two learnings).
-    _, kwargs = run.call_args
-    assert kwargs["timeout"] == logs._CAPTURE_TIMEOUT
-    assert "env" in kwargs
+    assert fake.args == ["-r", "-u", "nginx.service", "--since", "@1000"]
+    assert 0 <= fake.time - before - logs._CAPTURE_TIMEOUT < 5
 
 
-def test_capture_entries_clamps_lines_to_ceiling():
-    # A huge backend-supplied `lines` is clamped so journalctl can't buffer an
-    # unbounded slice in RAM (OOM DoS).
-    with patch.object(logs.subprocess, "run", return_value=_result(stdout="")) as run:
-        logs._capture_entries("u", None, 10**9)
-    cmd = run.call_args[0][0]
-    assert cmd[cmd.index("-n") + 1] == str(logs._MAX_CAPTURE_LINES)
+@pytest.mark.parametrize("lines", [1000, 1001, 1100, 1200, 1201, 1202, 2500])
+def test_a_capture_keeps_the_last_lines(journal, lines):
+    """In the order of time, and it says when it left older ones out."""
+    fake = journal(*(_line(f"line {n}") for n in range(lines - 1)), _line("fell", "3"))
+    read = logs._capture_entries("u", 1000, 1000)
+    kept = min(lines, 1000)
+    first = lines - kept
+    assert _texts(read) == [f"line {n}" for n in range(first, lines - 1)] + ["fell"]
+    assert read[1] == (None if lines == 1000 else 1000)
+    # journalctl is left as soon as there are enough.
+    assert fake.given == min(lines, 1000 + logs._LINES_BEFORE + 1)
+    assert fake.is_left
 
 
-def test_capture_entries_non_numeric_lines_falls_back():
-    with patch.object(logs.subprocess, "run", return_value=_result(stdout="")) as run:
-        logs._capture_entries("u", None, "garbage")
-    cmd = run.call_args[0][0]
-    assert cmd[cmd.index("-n") + 1] == str(logs._DEFAULT_LINES)
+def test_lines_without_a_text_do_not_hide_the_cut(journal):
+    """Fewer lines than asked have one, and older ones were left out."""
+    journal(*(_line("" if n % 2 else f"line {n}") for n in range(500)))
+    entries, last_lines = logs._capture_entries("u", 1000, 200)
+    assert last_lines == len(entries) == 200
+    journal(*(_line("" if n % 4 else f"line {n}") for n in range(500)))
+    entries, last_lines = logs._capture_entries("u", 1000, 200)
+    assert last_lines == len(entries) == 100
 
 
-def test_capture_entries_since_epoch_becomes_at_arg():
-    with patch.object(logs.subprocess, "run", return_value=_result(stdout="")) as run:
-        logs._capture_entries("u", 1700000000, 100)
-    cmd = run.call_args[0][0]
-    assert "--since" in cmd and "@1700000000" in cmd
+@pytest.mark.parametrize("cut", range(2, 8))
+def test_a_cut_in_the_middle_of_a_key(journal, cut):
+    """The first line kept can be any one of the key's, the last one included,
+    which nothing but the lines before tells from a word."""
+    marks = ["-----%s PRIVATE" % word + " KEY-----" for word in ("BEGIN", "END")]
+    body = ["".join(chr(65 + n * k % 26) for n in range(64)) for k in (3, 5, 7)]
+    last = "aQ9v" + "ZmFr" + "ZQ=="
+    lines = ["start", marks[0], *body, last, marks[1], "ready", "fell"]
+    given = [_line(line, "3") for line in lines]
+    # Another program of the service writes between them.
+    given = [one for line in given for one in (line, _line("other", _PID="8"))]
+    journal(*given)
+    asked = len(given) - 2 * cut
+    read = logs._capture_entries("u", 1000, asked)
+    assert read[1] == asked and len(read[0]) == asked
+    bundle = build_capture_bundle({"unit": "u"}, _entries_fn=lambda *_: read)
+    text = json.dumps(bundle)
+    assert not [line for line in [*body, last] if line in text]
+    assert bundle["digest"]["last_lines"] == asked and '"fell"' in text
 
 
-def test_capture_entries_since_string_passthrough_and_bool_ignored():
-    with patch.object(logs.subprocess, "run", return_value=_result(stdout="")) as run:
-        logs._capture_entries("u", "2 hours ago", 100)
-    assert "2 hours ago" in run.call_args[0][0]
-    with patch.object(logs.subprocess, "run", return_value=_result(stdout="")) as run:
-        logs._capture_entries("u", True, 100)
-    assert "--since" not in run.call_args[0][0]
+TRACE = [
+    "Traceback (most recent call last):",
+    '  File "a.py", line 3',
+    "    run()",
+    "ValueError: 12",
+]
 
 
-def test_capture_entries_timeout_returns_none():
-    import subprocess as _sp
+@pytest.mark.parametrize("cut", [1, 2, 3, 4, 5])
+def test_a_cut_in_the_middle_of_a_trace(journal, cut):
+    """It is kept from its first line, as the same error with the same
+    fingerprint, and the lines kept are counted with it."""
+    lines = ["start", *TRACE, "ready", "fell"]
+    journal(*(_line(line, "3") for line in lines))
+    read = logs._capture_entries("u", 1000, len(lines) - cut)
+    whole = ["\n".join(TRACE)] if cut < 5 else []
+    assert _texts(read) == [*whole, "ready", "fell"]
+    assert read[1] == (6 if cut < 5 else 2)
 
-    with patch.object(
-        logs.subprocess, "run", side_effect=_sp.TimeoutExpired("journalctl", 30)
+
+def test_a_trace_that_begins_before_what_is_read(journal, monkeypatch):
+    monkeypatch.setattr(logs, "_LINES_BEFORE", 1)
+    journal(*(_line(line, "3") for line in [*TRACE, "fell"]))
+    read = logs._capture_entries("u", 1000, 2)
+    assert _texts(read) == ["ValueError: 12", "fell"] and read[1] == 2
+
+
+@pytest.mark.parametrize(
+    "asked, lines",
+    [(10**9, logs._MAX_CAPTURE_LINES)]
+    + [(bad, logs._DEFAULT_LINES) for bad in ("garbage", None, 0, -5)],
+)
+def test_capture_entries_clamps_lines(journal, asked, lines):
+    """What is held has a limit, whatever the backend asks for."""
+    fake = journal(*["{}"] * 12000)
+    logs._capture_entries("u", None, asked)
+    assert fake.given == min(12000, lines + logs._LINES_BEFORE + 1)
+
+
+def test_capture_entries_since(journal):
+    fake = journal()
+    for since, args in (
+        (1700000000, ["--since", "@1700000000"]),
+        ("2 hours ago", ["--since", "2 hours ago"]),
+        (True, []),
+        (None, []),
     ):
-        assert logs._capture_entries("u", None, 100) is None
+        assert logs._capture_entries("u", since, 100) == ([], None)
+        assert fake.args == ["-r", "-u", "u", *args]
 
 
-def test_capture_entries_nonzero_exit_returns_none():
-    with patch.object(
-        logs.subprocess, "run", return_value=_result(returncode=1, stderr="nope")
-    ):
-        assert logs._capture_entries("u", None, 100) is None
+@pytest.mark.parametrize(
+    "error, said",
+    [
+        (OutOfTime(), "journalctl capture timed out for 'u'"),
+        (Unread("journalctl ended with 1"), "failed for 'u': journalctl ended with 1"),
+        (RuntimeError("boom"), "failed for 'u': boom"),
+    ],
+)
+def test_a_capture_that_fails_has_no_entries(journal, monkeypatch, error, said):
+    """Whatever was read until then."""
+    told = []
+    monkeypatch.setattr(logs, "log", lambda text, level: told.append(text))
+    journal(_line("one"), error=error)
+    assert logs._capture_entries("u", None, 100) is None
+    assert len(told) == 1 and told[0].endswith(said)
 
 
-def test_capture_entries_generic_exception_returns_none():
-    with patch.object(logs.subprocess, "run", side_effect=OSError("boom")):
-        assert logs._capture_entries("u", None, 100) is None
+def test_a_capture_with_a_program(program):
+    """Left once it gave enough."""
+    program(
+        '[ "$1 $2 $3 $4 $5 $6" = "--no-pager -q -o json -r -u" ] || exit 1; '
+        'while :; do echo \'{"MESSAGE": "one"}\'; done'
+    )
+    entries, last_lines = logs._capture_entries("u", 1000, 10)
+    assert len(entries) == last_lines == 10
+    program("exec sleep 60")
+    assert logs._capture_entries("u", 1000, 10, timeout=0.2) is None
 
 
 # --- build_capture_bundle ---
@@ -405,7 +484,7 @@ def test_bundle_none_when_capture_fails():
 def test_bundle_empty_window_still_acks():
     bundle = build_capture_bundle(
         {"capture_id": "cap-1", "unit": "nginx.service", "since": 1000},
-        _entries_fn=lambda *a: [],
+        _entries_fn=lambda *a: ([], None),
     )
     assert bundle["capture_id"] == "cap-1"
     assert bundle["posture"] == "digest"
@@ -418,11 +497,12 @@ def test_bundle_empty_window_still_acks():
 def test_bundle_with_entries_builds_digest():
     entries = [{"priority": "3", "message": "kernel panic"}]
     bundle = build_capture_bundle(
-        {"capture_id": "cap-2", "unit": "u"}, _entries_fn=lambda *a: entries
+        {"capture_id": "cap-2", "unit": "u"}, _entries_fn=lambda *a: (entries, None)
     )
     assert bundle["digest"]["counts"]["error"] == 1
     assert bundle["digest"]["fingerprints"][0]["severity"] == "error"
     assert bundle["truncated"] is False
+    assert "last_lines" not in bundle["digest"]
 
 
 # --- fingerprint memo (identical repeated lines) ---
