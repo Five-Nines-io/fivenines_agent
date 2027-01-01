@@ -133,6 +133,8 @@ _SUFFIXES = ("_bucket", "_sum", "_count", "_total")
 
 # How far behind the present a VictoriaMetrics answers, unless it was told otherwise.
 _USUAL_LAG = 30
+# This machine's clock can move by 16 ms at a time.
+_TICK = 0.02
 
 
 class Question(NamedTuple):
@@ -315,6 +317,8 @@ class _Round:
         # Held while its clock is asked.
         self.time = threading.Lock()
         self.clock = None
+        # Why nothing there took a connection, once that is known.
+        self.lost = None
         # How far behind the present it answers, in seconds.
         self.lag = 0
         self._room = MAX_ROUND_BYTES
@@ -383,8 +387,7 @@ class _Source:
                     None if shown is None else shown.replace(":", "").lower()
                 )
             word = _WORDS.get(e.error, e.error)
-            if word == TIMEOUT and self._round.reached:
-                # It is there.
+            if word == TIMEOUT:
                 raise self._out_of_time() from None
             raise _Wrong(word, lost=not connected, **more) from None
 
@@ -392,7 +395,10 @@ class _Source:
         return self._deadline - time.monotonic()
 
     def _out_of_time(self):
-        """The question had its time, or the round had none left."""
+        """The question had its time, or the round had none left, or nothing is
+        there to answer."""
+        if not self._round.reached:
+            return _Wrong(TIMEOUT, lost=True)
         if self._cut_short:
             return _Wrong(NO_TIME, outcome=NOT_ASKED)
         return _Wrong(TOO_SLOW)
@@ -451,10 +457,14 @@ class _Source:
 
         A VictoriaMetrics answers for 30 seconds ago, time() included, so that the
         last samples are all there. `nocache` has it say the time it is, without
-        what is under a second."""
+        what is under a second.
+
+        Nobody waits for a connection that another question could not have."""
         if not self._round.time.acquire(timeout=max(self._left(), 0)):
             raise self._out_of_time()
         try:
+            if self._round.lost is not None:
+                raise self._round.lost
             if self._round.clock is None:
                 began = time.monotonic()
                 asked_for = self._one("time()", None)
@@ -464,6 +474,10 @@ class _Source:
                 self._round.lag = _lag(now - asked_for, time.monotonic() - began)
                 self._round.clock = asked_for, began - self._round.lag
             return self._round.clock
+        except _Wrong as e:
+            if e.lost:
+                self._round.lost = e
+            raise
         finally:
             self._round.time.release()
 
@@ -481,8 +495,8 @@ class _Source:
 def _lag(ahead, passed):
     """How far behind the present it answers, when the time it is there was `ahead`
     of the one it answers for, less than a second under the true one, and no more
-    than `passed` went by between the two."""
-    least = ahead - passed
+    than `passed` went by between the two, to the tick of our clock."""
+    least = ahead - passed - _TICK
     if least <= 0:
         return 0
     # The answers can take seconds to come: what is usual is right to the second.

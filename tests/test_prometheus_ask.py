@@ -317,7 +317,7 @@ def test_a_prometheus_that_answers_for_thirty_seconds_ago(part):
     assert all(30_000 <= age < 33_000 for age in ages[:2])
     # Its last slot is one that its answers are whole for.
     last = asked_for - 1798675200
-    assert 0 <= ages[2] - 30_000 - last * 1000 < 3000
+    assert -1 <= ages[2] - 30_000 - last * 1000 < 3000
 
 
 def test_what_passed_between_its_two_answers_is_no_lag():
@@ -340,6 +340,8 @@ def test_the_lag_is_right_even_when_the_answers_are_slow_to_come():
     "ahead, passed, lag",
     [
         *((0, 0.1, 0), (0.1, 0.1, 0), (4, 5, 0)),
+        # The clock of a Windows machine says a little less than what passed.
+        *((0.6, 0.585, 0), (30, 0, 30)),
         *((29.01, 0.01, 30), (30, 0.01, 30), (35, 5.1, 30), (30.2, 1, 30)),
         # Told otherwise.
         *((9.5, 0.1, 10), (59.2, 0.1, 60), (45, 0.2, 45)),
@@ -354,13 +356,13 @@ def test_numbers_are_dated_from_before_they_were_asked_for():
     known = {"/api/v1/labels": success([])}
     late = {**known, "/api/v1/query": slow(0.6, vector())}
     for one in (value(), METRIC):
-        assert 600 <= only(late, one)["age_ms"] < 3000
+        assert 580 <= only(late, one)["age_ms"] < 3000
     late = {**clock(1798675500, 1798675500), "/api/v1/query_range": slow(0.6, matrix())}
-    assert 600 <= only(late, past())["age_ms"] < 3000
+    assert 580 <= only(late, past())["age_ms"] < 3000
     # And its clock is of the moment that it was asked.
     late = clock(1798675500, 1798675500)
     late = {**ranged(), **late, at("time()"): slow(0.6, late[at("time()")])}
-    assert 600 <= only(late, past())["age_ms"] < 3000
+    assert 580 <= only(late, past())["age_ms"] < 3000
 
 
 # --- What there is ------------------------------------------------------------------
@@ -560,6 +562,8 @@ def test_the_machines_a_message_names_stay_there(said, kept):
         one * (60_000 // len(one))
         for one in ("a", "1", "1.2.3.", "a.:", ":", "a:", "1:")
     ],
+    # Windows has no room for these in the name of a test.
+    ids=range(7),
 )
 def test_a_long_message_is_read_at_once(said):
     started = time.monotonic()
@@ -599,7 +603,26 @@ def test_nothing_more_is_asked_of_a_machine_that_does_not_listen(monkeypatch):
     target = endpoint({**CONNECTION, "port": port}, "a/b")
     said = ask(reader, target, "127.0.0.1", questions, 10)
     assert said == {"outcome": "failed", "error": "refused"}
-    assert len(tried) <= asking.SIDE_BY_SIDE
+    # A machine can take seconds to refuse a connection: one waits, not four.
+    assert len(tried) == 1
+
+
+def test_a_machine_that_answers_nothing_is_not_a_slow_question(monkeypatch):
+    """Some of its questions had their whole time spent waiting for the first."""
+    tried = []
+
+    def silent(_target, _address, deadline, *_args):
+        tried.append(1)
+        time.sleep(max(deadline - time.monotonic(), 0) + 0.3)
+        raise Failed("timeout")
+
+    reader = Reader()
+    monkeypatch.setattr(reader, "ask", silent)
+    questions = [question({**value(), "id": str(n)}) for n in range(9)]
+    target = endpoint({**CONNECTION, "port": 9090, "timeout": 1}, "a/b")
+    said = ask(reader, target, "127.0.0.1", questions, 10)
+    assert said == {"outcome": "failed", "error": "timeout"}
+    assert len(tried) == 1
 
 
 def test_a_connection_lost_after_some_answers():
@@ -714,6 +737,7 @@ def test_a_prometheus_is_told_the_time_a_question_has_left():
 def test_nobody_waits_for_the_clock_past_its_own_time():
     target = endpoint({**CONNECTION, "port": 9090, "timeout": 1}, "a/b")
     of_the_round = asking._Round(None, target, "127.0.0.1", 10)
+    of_the_round.reached = True
     started = time.monotonic()
     with of_the_round.time, pytest.raises(asking._Wrong) as wrong:
         asking._Source(of_the_round).clock()
