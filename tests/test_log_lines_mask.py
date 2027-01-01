@@ -9,17 +9,8 @@ import pytest
 
 from fivenines_agent import log_lines_mask
 from fivenines_agent.log_lines_journal import read_entry
-from fivenines_agent.log_lines_mask import (
-    IDENT_CHARS,
-    SEAM_KEPT,
-    SEAM_MARGIN,
-    SEAMS_MAX,
-    Following,
-    cut,
-    ident,
-    plain,
-)
-from fivenines_agent.logs import redact
+from fivenines_agent.log_lines_mask import IDENT_CHARS, Following, cut, ident, plain
+from fivenines_agent.logs import SEAM_KEPT, SEAM_MARGIN, SEAMS_MAX, redact
 from tests.log_lines_world import World
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no journal")

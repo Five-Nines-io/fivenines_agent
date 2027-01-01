@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from itertools import chain, islice
 from typing import NamedTuple, Optional
 
-from fivenines_agent.logs import journal_key, journal_source
+from fivenines_agent.logs import is_cut, journal_source, journal_stream
 from fivenines_agent.subprocess_utils import get_clean_env
 
 # An entry longer than this, as journalctl writes it, is not read: LOST stands
@@ -45,11 +45,6 @@ FIELDS = (
 # What is asked of an entry whose place alone counts, whoever wrote it, and of
 # which line it is a part.
 PLACE_FIELDS = "_BOOT_ID,_PID,_STREAM_ID,CONTAINER_ID,PRIORITY"
-
-# journald before systemd 235 cuts a line of a program's output at so many
-# bytes and says nothing of it. It takes the blanks at both ends away.
-OLD_LINE_BYTES = 2048
-OLD_LINE_BLANKS = 128
 
 _BOOT_RE = re.compile(rb"[0-9a-f]{32}")
 
@@ -247,30 +242,6 @@ def _service(fields):
     return unit if isinstance(unit, str) else ""
 
 
-def _is_broken(fields, text, marked):
-    """Whether the next entry goes on with the line of this one. *marked*: this
-    systemd says so."""
-    if fields.get("_LINE_BREAK") in ("line-max", "pid-change"):
-        return True
-    if fields.get("CONTAINER_PARTIAL_MESSAGE") == "true":
-        return True
-    if marked or fields.get("_TRANSPORT") != "stdout":
-        return False
-    # U+FFFD stands for the bytes of a character that was cut.
-    size = len(text.encode("utf-8", errors="replace"))
-    return OLD_LINE_BYTES - OLD_LINE_BLANKS <= size <= OLD_LINE_BYTES + 8
-
-
-def _stream(fields):
-    if isinstance(fields.get("_STREAM_ID"), str):
-        return (journal_key(fields["_STREAM_ID"]),)
-    container = fields.get("CONTAINER_ID")
-    if container is None:
-        return (journal_key(fields.get("_PID")),)
-    # What a container writes on its two outputs differs by this alone.
-    return journal_key(container), journal_key(fields.get("PRIORITY"))
-
-
 def read_entry(line, boot_id, marked=True):
     """The Entry of a line of journalctl's, None for a line that is none."""
     try:
@@ -305,8 +276,8 @@ def read_entry(line, boot_id, marked=True):
         text=text,
         boot=boot if isinstance(boot, str) else "",
         up=since_boot,
-        stream=_stream(fields),
-        broken=_is_broken(fields, text, marked),
+        stream=journal_stream(fields),
+        broken=is_cut(fields, text, marked),
     )
 
 

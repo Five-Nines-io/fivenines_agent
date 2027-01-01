@@ -1092,6 +1092,142 @@ class KeyLines:
         return spans
 
 
+# journald before systemd 235 cuts a line of a program's output at so many
+# bytes and says nothing of it. It takes the blanks at both ends away.
+OLD_LINE_BYTES = 2048
+OLD_LINE_BLANKS = 128
+
+# A line in several entries: how much of it is kept to read its next part with,
+# what is always masked right before a cut, and how many are followed at once.
+SEAM_KEPT = 8192
+SEAM_MARGIN = 128
+SEAMS_MAX = 256
+_SEPARATORS = " \t\r\n\"',{}[]"
+# What a value under way may end with, to be read whole at the cut, and what
+# the text then holds.
+ENDS = (
+    ("", ""),
+    ('"', '"'),
+    ("'", "'"),
+    ('\\"', '\\"'),
+    ("\\'", "\\'"),
+    ("@h ", "://"),
+)
+
+
+def is_cut(fields, text, marked):
+    """Whether the next entry goes on with the line of this one. *marked*: this
+    systemd says so."""
+    if fields.get("_LINE_BREAK") in ("line-max", "pid-change"):
+        return True
+    if fields.get("CONTAINER_PARTIAL_MESSAGE") == "true":
+        return True
+    if marked or fields.get("_TRANSPORT") != "stdout":
+        return False
+    # U+FFFD stands for the bytes of a character that was cut.
+    size = len(text.encode("utf-8", errors="replace"))
+    return OLD_LINE_BYTES - OLD_LINE_BLANKS <= size <= OLD_LINE_BYTES + 8
+
+
+def journal_stream(fields):
+    """What a line in several entries is told by."""
+    if isinstance(fields.get("_STREAM_ID"), str):
+        return (journal_key(fields["_STREAM_ID"]),)
+    container = fields.get("CONTAINER_ID")
+    if container is None:
+        return (journal_key(fields.get("_PID")),)
+    # What a container writes on its two outputs differs by this alone.
+    return journal_key(container), journal_key(fields.get("PRIORITY"))
+
+
+def goes_on(before, text):
+    """The spans of *text* that are masked when it is read right after
+    *before*. journald takes the blanks away on both sides of a cut."""
+    spans = []
+    for joined in (before, before + " "):
+        hidden = redact_tracked(joined + text)[1]
+        for at in sorted(at - len(joined) for at in hidden if at >= len(joined)):
+            if spans and spans[-1][1] == at:
+                spans[-1] = (spans[-1][0], at + 1)
+            else:
+                spans.append((at, at + 1))
+    return spans
+
+
+def left_open(before, text):
+    """The span at the end of *text* that may be a part of what the next entry
+    goes on with: the value under way, read as if it ended there, and the last
+    word at least, with SEAM_MARGIN before."""
+    joined = (before + text)[-SEAM_KEPT:]
+    start = len(joined)
+    for end in (end for end, held in ENDS if held in joined):
+        hidden = redact_tracked(joined + end)[1]
+        at = len(joined)
+        while at and at - 1 in hidden:
+            at -= 1
+        start = min(start, at)
+    start = max(0, min(start, len(joined) - SEAM_MARGIN))
+    start = max(joined.rfind(char, 0, start) for char in _SEPARATORS) + 1
+    if not start:  # one word, longer than what is kept
+        return 0, len(text)
+    return max(0, len(text) - len(joined) + start), len(text)
+
+
+class CutLines:
+    """Follows what programs write in the journal: their private keys (KeyLines),
+    and the lines that the journal holds in several entries, since journald cuts
+    a long one, and so does the one who runs a container. Such a line is read as
+    one text on both sides of each cut, and where nobody can say what was under
+    way at the cut, all of its next part is masked."""
+
+    def __init__(self):
+        self._keys = KeyLines()
+        self._before = {}  # stream: the texts of its line so far, None: unknown
+
+    def hidden(self, entry, message):
+        """KeyLines.hidden() of an entry of journalctl's. *message* is its text,
+        "" when there is none: journalctl gives none of over 4,096 bytes.
+
+        A part of a line is one more span, (start, end, the texts before it,
+        whether the line goes on): what it hides is told by redact_excerpt(),
+        since few of them are sent and that takes some milliseconds."""
+        # Of systemd 235 too: from then on, a cut is marked.
+        is_open = is_cut(entry, message, "_STREAM_ID" in entry)
+        stream = journal_stream(entry)
+        before = self._before.pop(stream, ())
+        if is_open:
+            texts = None if before is None or not message else (*before, message)
+            if texts and sum(map(len, texts)) > SEAM_KEPT:
+                texts = None
+            while len(self._before) >= SEAMS_MAX:
+                del self._before[next(iter(self._before))]
+            self._before[stream] = texts
+        if not message:
+            return []
+        spans = self._keys.hidden(journal_source(entry), message)
+        if before is None:
+            return [(0, len(message))]
+        if before or is_open:
+            return [*spans, (0, len(message), before, is_open)]
+        return spans
+
+
+def _spans_told(text, spans):
+    """*spans* of *text*, with what each part of a line hides in its place."""
+    told = []
+    for start, end, *part in spans or []:
+        if not part:
+            told.append((start, end))
+            continue
+        before, own, hidden = "".join(part[0]), text[start:end], []
+        if part[1]:
+            hidden.append(left_open(before, own))
+        if before:
+            hidden += goes_on(before, own)
+        told += [(a + start, b + start) for a, b in hidden]
+    return told
+
+
 def _hidden_spans(text):
     """What is masked of `text` besides what _REDACTIONS masks: the spans of
     its quoted values, of _more_values, of _MORE_KEYS, of the known tokens, of
@@ -1151,9 +1287,9 @@ def redact_excerpt(text, limit, spans=None, escaped=False):
     whole takes its place in the excerpt, so an excerpt ends at the same
     character of *text* whatever the spans hide.
 
-    *spans* are masked too. *escaped* counts a character as scrub.log_safe
-    writes it."""
-    spans = _hidden_spans(text) + (spans or [])
+    *spans* are masked too (CutLines). *escaped* counts a character as
+    scrub.log_safe writes it."""
+    spans = _hidden_spans(text) + _spans_told(text, spans)
     if not spans:
         return _rules_alone(text)[:limit]
     return _redact_union(text, spans, limit, escaped)[0][:limit]
@@ -1370,7 +1506,7 @@ class Assembler:
     come.
 
     Entries and groups have the same {priority, message, hidden} shape (hidden:
-    the spans of the message that are a private key's, if any); a group keeps
+    the spans of the message that CutLines says, if any); a group keeps
     the worst severity seen across its lines and joins messages with newlines
     (text capped at _MAX_ASSEMBLED_LINES; grouping itself never stops, so an
     oversized trace still yields ONE entry with a deterministic fingerprint).
@@ -1393,7 +1529,9 @@ class Assembler:
                     if hidden:
                         shift = len(group["message"]) + 1
                         group.setdefault("hidden", [])
-                        group["hidden"] += [(a + shift, b + shift) for a, b in hidden]
+                        for start, end, *part in hidden:
+                            span = (start + shift, end + shift, *part)
+                            group["hidden"].append(span)
                     group["message"] = group["message"] + "\n" + message
                 self._lines += 1
                 new_sev = severity_from_priority(e.get("priority"))
@@ -1480,15 +1618,17 @@ def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
         log(f"journalctl capture failed for {unit!r}: {e}", "error")
         return None
     entries = []
-    keys = KeyLines()
+    followed = CutLines()
     for line in reversed(read):
         obj = json_entry(line)
-        message = entry_message(obj) if obj else ""
+        if obj is None:
+            continue
+        message = entry_message(obj)
+        # Before the assembly: a key is written by one program, a line an entry.
+        hidden = followed.hidden(obj, message)
         if not message:
             continue
         entry = {"priority": obj.get("PRIORITY"), "message": message}
-        # Before the assembly: a key is written by one program, a line an entry.
-        hidden = keys.hidden(journal_source(obj), message)
         if hidden:
             entry["hidden"] = hidden
         entries.append(entry)
