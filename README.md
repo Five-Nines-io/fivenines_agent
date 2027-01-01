@@ -2866,8 +2866,10 @@ variable parts masked out, so "connection refused to 10.0.0.7:5432" and
 "connection refused to 10.0.0.9:5432" collapse to one recurring signal instead
 of two novel ones. The agent stays deliberately stateless here: it reports this
 window's counts and the backend derives new-vs-recurring from its own history.
-Units are capped at 12 per tick and each unit's scan is bounded and isolated, so
-one noisy or wedged unit never blanks the others.
+Up to 400 units are read together, in two reads of the journal of 3 seconds each,
+and each unit has its own limit, so a noisy one leaves room to the others. A unit
+that was not read is absent from the report, never sent with zeros. Each has its 20
+most frequent fingerprints at most; what another limit cut says so (`truncated`).
 
 **Incident capture.** When the backend needs context for an incident it can ask
 for a bounded retroactive slice of a unit's journal. The agent runs one capped
@@ -3011,7 +3013,7 @@ A refused unit is reported once, at error level, rather than on every tick:
 ```
 
 For the log lines, refused units are reported in the payload alone, in
-`log_lines.vetoed`, and not in the agent's journal. Names past the first 200 the
+`log_lines.vetoed`, and not in the agent's journal. Names past the first 400 the
 server sends are ignored.
 
 ### Redaction

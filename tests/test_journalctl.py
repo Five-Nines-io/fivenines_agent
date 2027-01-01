@@ -1,5 +1,6 @@
 """Programs of ours in place of journalctl, which are run and killed."""
 
+import signal
 import time
 
 import pytest
@@ -19,6 +20,19 @@ def lines(journal):
         return list(journal.lines(args, time.monotonic() + deadline))
 
     return read
+
+
+@pytest.fixture
+def children(monkeypatch):
+    """The programs that were started."""
+    started = []
+    real = journalctl.subprocess.Popen
+    monkeypatch.setattr(
+        journalctl.subprocess,
+        "Popen",
+        lambda *a, **k: started.append(real(*a, **k)) or started[-1],
+    )
+    return started
 
 
 def test_the_lines_of_a_program(program, lines):
@@ -49,15 +63,10 @@ def test_a_program_that_fails(program, monkeypatch, tmp_path, lines):
     ["exec sleep 60", "while :; do echo line; done", "exec >&-; exec sleep 60"],
     ids=["silent", "endless", "its output closed"],
 )
-def test_a_program_that_does_not_end(program, monkeypatch, text, journal, lines):
+def test_a_program_that_does_not_end(
+    program, monkeypatch, text, children, journal, lines
+):
     monkeypatch.setattr(journalctl, "KILL_WAIT", 0.3)
-    children = []
-    real = journalctl.subprocess.Popen
-    monkeypatch.setattr(
-        journalctl.subprocess,
-        "Popen",
-        lambda *a, **k: children.append(real(*a, **k)) or children[-1],
-    )
     program(text)
     before = time.monotonic()
     with pytest.raises(OutOfTime):
@@ -78,12 +87,13 @@ def test_the_time_of_the_reader_counts(program, journal):
     assert len(read) < 50
 
 
-def test_one_that_is_left_kills_it(program, journal):
-    program("while :; do echo line; done")
+def test_one_that_is_left_kills_it(program, children, journal):
+    """Though it writes nothing more, and waits."""
+    program("echo line; exec sleep 60")
     reader = journal.lines([], time.monotonic() + 5)
     assert next(reader) == b"line"
     reader.close()
-    assert journal._stuck is None
+    assert children[0].returncode == -signal.SIGKILL and journal._stuck is None
 
 
 def test_none_is_started_beside_one_that_the_kernel_holds(

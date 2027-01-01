@@ -254,7 +254,7 @@ def test_a_capture_holds_no_line_of_a_key(pems, monkeypatch):
         monkeypatch.setattr(
             log_signals, "_run", lambda *a, given=given: (x for x in given)
         )
-        signals = log_signals.collect_log_signals(units=["a.service"])
+        signals = log_signals.collect_log_signals(["a.service"], _now=lambda: 2)
         for sent in (bundle, signals):
             text = json.dumps(sent)
             assert not _shows(text, pem)

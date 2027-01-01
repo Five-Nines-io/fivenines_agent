@@ -458,7 +458,7 @@ def test_a_capture_that_fails_has_no_entries(journal, monkeypatch, error, said):
 
 
 def test_a_capture_with_a_program(program):
-    """Killed once it gave enough."""
+    """Left once it gave enough."""
     program(
         '[ "$1 $2 $3 $4 $5 $6" = "--no-pager -q -o json -r -u" ] || exit 1; '
         'while :; do echo \'{"MESSAGE": "one"}\'; done'

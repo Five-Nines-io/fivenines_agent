@@ -1,7 +1,7 @@
 """Counts the errors and warnings that the services logged in the last window,
 with a masked sample of the most frequent ones: `data["logs"]`.
 
-Two journalctl at most for all the services, run on the collection loop:
+Two reads of the journal for all the services, on the collection loop:
 
     1. the warnings and errors of every service, without their text. It gives
        the counts, and tells which services have any: the others are silent.
@@ -9,14 +9,21 @@ Two journalctl at most for all the services, run on the collection loop:
        begin, in lines that are neither: the counts of a service that is read
        to the end are those of its traces, not of their lines.
 
-Each has READ_SECONDS. Both are read as a stream: each line is given to its
-service, masked with what that service wrote before and counted, and only the
-errors that differ are held, HELD_MAX bytes of them at most.
+Each has READ_SECONDS, however many journalctl it takes: one more when a
+service reaches its limit, for the others. Both are read as a stream: each line
+is given to its service, masked with what that service wrote before and
+counted, and only the errors that differ are held, HELD_MAX bytes of them at
+most.
+
+journalctl is not told where the window ends: it would stop at the first entry
+dated after it, and a clock that was set back leaves some before the last ones.
+Each entry's own time is compared with the window.
 
 What was not read whole says `truncated`: on the block, the counts cover only
 the first `window_s` seconds; on a service, its counts are whole and its
 samples come from a part of its lines, or some were left out. A service that
-was not read is not in `units`; a silent one is, with two zeros.
+was not read, one that the machine's own list refuses by then included, is not
+in `units`; a silent one is, with two zeros.
 """
 
 import json
@@ -77,40 +84,59 @@ class _Service:
         self.lines = {"error": 0, "warn": 0}
         # By the second one, traces put together.
         self.counts = {"error": 0, "warn": 0}
-        self.is_whole = False  # whether the second one read it to the end
+        self.is_whole = False  # whether the second one read all of them
+        self.lacks_text = False  # whether one came without its text
         self.held = 0
+        self._seen = {"error": 0, "warn": 0}  # by the second one, each alone
         self._read = 0
         self._kept = 0
         self._keys = KeyLines()
         self._assembler = Assembler()
+        self._is_in = False  # whether a line of its group is in the window
         self._fingerprints = {}
         self._groups = {}
 
-    @property
-    def was_read(self):
-        return self._read > 0
+    def end(self):
+        """The second read is over. The journal can have changed since the
+        first one: this service is whole when both gave the same lines."""
+        self.is_whole = self._seen == self.lines
 
     def is_full(self):
         return self._read >= SERVICE_LINES or self.held >= SERVICE_HELD
 
-    def read(self, entry):
+    def read(self, entry, is_counted=True):
+        """One that is not counted goes on with a key, or a trace, all the same."""
         self._read += 1
+        severity = severity_from_priority(entry.get("PRIORITY"))
         message = entry_message(entry)
+        if is_counted and severity in self._seen:
+            self._seen[severity] += 1
+            if entry.get("MESSAGE") is None:
+                # journalctl gives no text of over 4,096 bytes.
+                self.counts[severity] += 1
+                self.lacks_text = True
         if not message:
             return
         line = {"priority": entry.get("PRIORITY"), "message": message}
         # Before the assembly: a key is written by one program, a line an entry.
         line["hidden"] = self._keys.hidden(journal_source(entry), message)
-        self._count(self._assembler.add(line))
+        ended = self._assembler.add(line)
+        if ended is not None:
+            self._end_group(ended)
+        self._is_in = self._is_in or is_counted
         self.held = self._kept + sys.getsizeof(self._assembler.group["message"])
 
     def close(self):
         """Nothing goes on with its last line."""
-        self._count(self._assembler.group)
+        if self._assembler.group is not None:
+            self._end_group(self._assembler.group)
+
+    def _end_group(self, group):
+        is_in, self._is_in = self._is_in, False
+        if is_in:
+            self._count(group)
 
     def _count(self, group):
-        if group is None:
-            return
         severity = severity_from_priority(group["priority"])
         if severity not in self.counts:
             return
@@ -142,13 +168,16 @@ def _sample(group):
 def _owners(entry):
     """The units that `journalctl -u` gives an entry for: the one that wrote
     it, the one systemd or another program of root's says something of, the one
-    that crashed."""
+    that crashed, which systemd-coredump says as root or as its own user."""
     fields = ["_SYSTEMD_UNIT", "_SYSTEMD_SLICE"]
     if entry.get("_PID") == "1":
         fields.append("UNIT")
     if entry.get("_UID") == "0":
         fields.append("OBJECT_SYSTEMD_UNIT")
-        if _COREDUMP in _values(entry, "MESSAGE_ID"):
+    if _COREDUMP in _values(entry, "MESSAGE_ID"):
+        by = entry.get("_SYSTEMD_UNIT")
+        by_its_service = isinstance(by, str) and by.startswith("systemd-coredump@")
+        if by_its_service or entry.get("_UID") == "0":
             fields.append("COREDUMP_UNIT")
     return {value for field in fields for value in _values(entry, field)}
 
@@ -161,16 +190,18 @@ def _values(entry, field):
 
 
 def _entries(args, units, fields, deadline):
-    """The entries of *units*, those that this machine lets the agent read."""
-    allowed = [unit for unit in units if journal_policy.unit_allowed(unit)]
-    if not allowed:
-        return
-    args = [*args, *(word for unit in allowed for word in ("-u", unit))]
+    """The entries of *units*. Those that this machine does not let the agent
+    read are taken out of it."""
     given = False
     # journalctl of before systemd 236 refuses the first way.
     for more in ([f"--output-fields={fields}"], []):
+        for unit in [u for u in units if not journal_policy.unit_allowed(u)]:
+            del units[unit]
+        if not units:
+            return
+        asked = [word for unit in units for word in ("-u", unit)]
         try:
-            with closing(_run([*more, *args], deadline)) as lines:
+            with closing(_run([*more, *args, *asked], deadline)) as lines:
                 for line in lines:
                     given = True
                     entry = json_entry(line)
@@ -180,6 +211,10 @@ def _entries(args, units, fields, deadline):
         except Unread:
             if given or not more:
                 raise
+
+
+def _time(entry):
+    return int(entry["__REALTIME_TIMESTAMP"]) / 1_000_000
 
 
 def _count_lines(services, since, until):
@@ -196,11 +231,13 @@ def _count_lines(services, since, until):
                 found[name].lines[severity] += lines
         pending.clear()
 
-    args = [f"--since=@{since}", f"--until=@{until:.6f}", "-p", "4"]
+    args = [f"--since=@{since}", "-p", "4"]
     deadline = time.monotonic() + READ_SECONDS
     try:
         for entry in _entries(args, services, _COUNTED, deadline):
-            at = int(entry["__REALTIME_TIMESTAMP"]) // 1_000_000 - since
+            if not since <= _time(entry) <= until:
+                continue
+            at = int(_time(entry)) - since
             if at > second:
                 count()
                 second = at
@@ -220,8 +257,7 @@ def _read_lines(services, since, until):
     deadline = time.monotonic() + READ_SECONDS
     while left:
         full = []
-        args = [start, f"--until=@{until:.6f}"]
-        with closing(_entries(args, left, _READ, deadline)) as entries:
+        with closing(_entries([start], left, _READ, deadline)) as entries:
             for entry in entries:
                 owners = _owners(entry) & left.keys()
                 full = [name for name in owners if left[name].is_full()]
@@ -232,13 +268,13 @@ def _read_lines(services, since, until):
                 for name in owners:
                     service = left[name]
                     before = service.held
-                    service.read(entry)
+                    service.read(entry, since <= _time(entry) <= until)
                     held += service.held - before
                 if held > HELD_MAX:
                     return
         if not full:
             for service in left.values():
-                service.is_whole = service.was_read
+                service.end()
             return
         for name in full:
             del left[name]
@@ -254,7 +290,9 @@ def _choose_samples(units):
     for service in {id(service): service for _, service in units}.values():
         if time.monotonic() > deadline:
             service.is_whole = False
-        else:
+        if service.is_whole:
+            # Else its last line can be the beginning of one, whose sample
+            # would be masked without the rest: it has none.
             service.close()
     for unit, service in units:
         for rank, group in enumerate(service.top()):
@@ -281,7 +319,7 @@ def _report(service, samples, is_short):
         "warn_rate": counts["warn"],
         "fingerprints": samples,
     }
-    if is_short or not service.is_whole:
+    if is_short or service.lacks_text or not service.is_whole:
         report["truncated"] = True
     return report
 
@@ -350,6 +388,8 @@ def collect_log_signals(
     samples, short = _choose_samples(some)
     silent = {"error_rate": 0, "warn_rate": 0}
     for unit, name in names.items():
+        if name not in services:
+            continue  # refused since
         if name in found:
             report = _report(found[name], samples[unit], unit in short)
         else:
