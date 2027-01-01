@@ -117,6 +117,12 @@ def empty(box):
     return messages
 
 
+def outputs(text):
+    """What a recording shows, in one piece: a line of it can be in two writes."""
+    lines = [reference.event(line) for line in text.splitlines()[1:]]
+    return "".join(data for kind, data in lines if kind == "o")
+
+
 class Both:
     """A session, with a page and a store that answer at once."""
 

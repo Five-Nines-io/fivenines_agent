@@ -44,7 +44,7 @@ from tests import remote_shell_fakes as fakes
 from tests import remote_shell_reference as reference
 from tests.shell_agent import Agent, children, here, is_alive, lost, wait_for, way_back
 from tests.shell_machine import WORKS, FakeMachine, endless
-from tests.test_shell_session import outputs
+from tests.shell_page import outputs
 
 ACCOUNT = "shell-seb"
 AUDIT = 4_000_000_001
@@ -330,7 +330,7 @@ def test_what_the_terminal_still_holds_at_an_end_is_recorded(
     assert (agent.program._leave_at < float("inf")) == (end == "term")
     verdict, text = agent.store.verdict()[:2]
     assert verdict == "whole" and b"last" not in agent.page.shown
-    assert b"last\\r\\n" in text
+    assert "last\r\n" in outputs(text)
 
 
 def test_the_recording_is_sealed_once_nothing_runs(agent, monkeypatch):
@@ -877,7 +877,7 @@ def test_a_package_manager_finishes(fake, agent, lock, ends):
     assert any(f"process {pid} is waited for no more" in x for x in agent.lines)
     if ends is not ENDS["not stored"]:
         verdict, text = agent.store.verdict()[:2]
-        assert verdict == "whole" and b"all is set up" in text
+        assert verdict == "whole" and "all is set up" in outputs(text)
     nothing_is_left(fake)
 
 
@@ -901,7 +901,7 @@ def test_the_agent_starts_again_while_a_package_manager_finishes(
     wait_for(lambda: os.path.exists(lock + ".done"))
     agent.end()
     verdict, text = agent.store.verdict()[:2]
-    assert verdict == "whole" and b"all is set up" in text
+    assert verdict == "whole" and "all is set up" in outputs(text)
     assert outputs(text).count("more" * 50_000) == 1 and agent.page.closed == 2
     nothing_is_left(fake)
 
@@ -2549,7 +2549,7 @@ def test_what_runs_beside_a_package_manager(fake, cleaning, lock):
     cleaning.lasted()
     assert os.path.exists(lock + ".done") and cleaning.is_done("back")
     verdict, text = agent.store.verdict()[:2]
-    assert verdict == "whole" and b"all is set up" in text
+    assert verdict == "whole" and "all is set up" in outputs(text)
     nothing_is_left(fake)
 
 

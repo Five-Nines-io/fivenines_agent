@@ -11,17 +11,19 @@ from fivenines_agent.shell import forms, frames, handshake, recording
 from fivenines_agent.shell import session as module
 from fivenines_agent.shell.webauthn import Site
 from tests import remote_shell_reference as reference
-from tests.shell_page import ALIVE_BODY, KIND, Both, Page, empty, open_session
+from tests.shell_page import (
+    ALIVE_BODY,
+    KIND,
+    Both,
+    Page,
+    empty,
+    open_session,
+    outputs,
+)
 from tests.test_remote_shell_vectors import VECTORS
 from tests.test_shell_vectors import key_of
 
 STORED_0 = struct.pack(">BQ", reference.STORED, 0)
-
-
-def outputs(text):
-    """What a recording shows."""
-    lines = [reference.event(line) for line in text.splitlines()[1:]]
-    return "".join(data for kind, data in lines if kind == "o")
 
 
 def marks(text):
