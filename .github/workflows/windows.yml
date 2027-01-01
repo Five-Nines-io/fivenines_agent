@@ -36,6 +36,14 @@ on:
         description: "Also run the MSI E2E on real domain controllers (Server 2019 VMs, English and German, about 25 minutes)"
         type: boolean
         default: false
+      published:
+        description: "The published release the 'over a published release' jobs start from"
+        type: choice
+        options: ["1.25.2", "1.25.1"]
+      take:
+        description: "A published version which that release installs by itself, in place of this build's packages (empty: this build's)"
+        type: string
+        default: ""
 
 # A literal group, not github.workflow: in a called workflow that names the
 # CALLER, and sharing build-release.yml's group would make the call wait for
@@ -5215,6 +5223,80 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # This build over a published release, on each Windows Server GitHub offers
+  # (ci/windows-over-published.ps1 says how).
+  smoke-msi-over-published:
+    name: E2E smoke (over a published release, ${{ matrix.os }})
+    needs: build-msi
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the updater E2E packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-ci-updater-e2e
+          path: updater-e2e
+
+      - name: Download the published MSI
+        shell: powershell
+        env:
+          PUBLISHED: ${{ inputs.published || '1.25.2' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:PUBLISHED
+          $sha256 = @{
+            "1.25.1" = "41B01FEA8D20BAC287CC37658C87EE6FEAE1F7C3079FD0655436952051A77EDF"
+            "1.25.2" = "60FC5D4F817701C6AD131857BA01AE920BD1FC9CC55F50DC8FD77AB2EC297587"
+          }[$version]
+          if (-not $sha256) { throw "no hash is written here for $version" }
+          New-Item -ItemType Directory -Force -Path published | Out-Null
+          curl.exe -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o published\agent.msi "https://github.com/Five-Nines-io/fivenines_agent/releases/download/v$version/fivenines-agent-windows-amd64.msi"
+          if ($LASTEXITCODE -ne 0) { throw "the download of $version ended with $LASTEXITCODE" }
+          $read = (Get-FileHash -LiteralPath published\agent.msi -Algorithm SHA256).Hash
+          if ($read -ne $sha256) { throw "the MSI of $version has the hash $read" }
+
+      # As in the smoke-msi job: nothing may look a group up by its English
+      # name.
+      - name: Rename the built-in groups as a German Windows names them
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Rename-LocalGroup -SID "S-1-5-32-558" -NewName "Leistungsueberwachungsbenutzer"
+          Rename-LocalGroup -SID "S-1-5-32-545" -NewName "Benutzer"
+          Rename-LocalGroup -SID "S-1-5-32-544" -NewName "Administratoren"
+
+      - name: Setup Python (the mirror and the mock API)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      # Value: protects=a host of a published release: the next one installs over it and keeps its account, its TOKEN and its settings, its updater goes on with the state directory the published updater made, whose rights stay the same, and installs the release after, and an uninstall leaves nothing; fails_when=the updater refuses or replaces that directory, a run leaves other rights on it or holds it open, a file of the configuration changes, or the uninstall leaves the service, a task or a folder; why_new=the other jobs start from a build of this commit or from older releases, and run on one Windows Server; seam=the packages' throwaway release key; no_claim=the published updater installing a release by itself, which takes a published one: a run started by hand, with `take`, plays that
+      - name: Install this build over the published release
+        shell: powershell
+        env:
+          TAKE: ${{ inputs.take }}
+        run: |
+          $next = if ($env:TAKE) { "-Take", $env:TAKE } else { "-Packages", "updater-e2e" }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File ci\windows-over-published.ps1 -Published published\agent.msi @next -Logs over-published-logs
+          exit $LASTEXITCODE
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi-logs-over-published-${{ matrix.os }}
+          path: over-published-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
   # Whether the domain controllers run: on request, else when what their E2E
   # tests changed: the MSI sources (windows/installer/, and windows/winsw/ for
   # the service it installs), the bootstrap scripts, the DC harness (with
@@ -5394,7 +5476,7 @@ jobs:
       && (github.event_name == 'pull_request' && 'Windows checks' ||
       'Windows checks (no pull request)') || 'Windows checks (tests only)'
       }}
-    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, smoke-msi-own-server, smoke-msi-updater-cut, installer-changed, smoke-msi-domain-controller]
+    needs: [test-windows, build-windows-binary, build-msi, smoke-msi, smoke-msi-upgrade, smoke-msi-updater, smoke-msi-helper, smoke-msi-folder, smoke-msi-own-server, smoke-msi-updater-cut, smoke-msi-over-published, installer-changed, smoke-msi-domain-controller]
     # Also when a job failed or the run was cancelled: a skipped check counts
     # as passed. All but a draft's cancelled run, which a newer push or
     # somebody's hand ended: nobody reads a red there.
