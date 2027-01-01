@@ -39,10 +39,9 @@ from fivenines_agent.logs import (
     MAX_EXCERPT,
     SEVERITY_RANK,
     Assembler,
-    KeyLines,
+    CutLines,
     entry_message,
     fingerprint,
-    journal_source,
     json_entry,
     redact_excerpt,
     severity_from_priority,
@@ -63,7 +62,10 @@ _OWNER = (
     "MESSAGE_ID,COREDUMP_UNIT"
 )
 _COUNTED = f"PRIORITY,{_OWNER}"
-_READ = f"MESSAGE,SYSLOG_IDENTIFIER,CONTAINER_ID,{_COUNTED}"
+_READ = (
+    "MESSAGE,SYSLOG_IDENTIFIER,CONTAINER_ID,_TRANSPORT,_STREAM_ID,_LINE_BREAK,"
+    f"CONTAINER_PARTIAL_MESSAGE,{_COUNTED}"
+)
 _COREDUMP = "fc2e22bc6ee647b6b90729ab34a250b1"  # the MESSAGE_ID of a crash
 
 _run = Journalctl().lines
@@ -90,7 +92,7 @@ class _Service:
         self._seen = {"error": 0, "warn": 0}  # by the second one, each alone
         self._read = 0
         self._kept = 0
-        self._keys = KeyLines()
+        self._followed = CutLines()
         self._assembler = Assembler()
         self._is_in = False  # whether a line of its group is in the window
         self._fingerprints = {}
@@ -105,7 +107,8 @@ class _Service:
         return self._read >= SERVICE_LINES or self.held >= SERVICE_HELD
 
     def read(self, entry, is_counted=True):
-        """One that is not counted goes on with a key, or a trace, all the same."""
+        """One that is not counted goes on with a key, a line or a trace, all the
+        same."""
         self._read += 1
         severity = severity_from_priority(entry.get("PRIORITY"))
         message = entry_message(entry)
@@ -115,11 +118,12 @@ class _Service:
                 # journalctl gives no text of over 4,096 bytes.
                 self.counts[severity] += 1
                 self.lacks_text = True
+        # Before the assembly: a key is written by one program, a line an entry.
+        hidden = self._followed.hidden(entry, message)
         if not message:
             return
         line = {"priority": entry.get("PRIORITY"), "message": message}
-        # Before the assembly: a key is written by one program, a line an entry.
-        line["hidden"] = self._keys.hidden(journal_source(entry), message)
+        line["hidden"] = hidden
         ended = self._assembler.add(line)
         if ended is not None:
             self._end_group(ended)

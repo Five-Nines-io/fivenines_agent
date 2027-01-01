@@ -266,6 +266,7 @@ class Server:
     def __init__(self, world):
         self.world = world
         self.requests = []
+        self.after = []  # of each one, how many entries were written before it
         self.stored = []
         self.holes = []
         self.taken = {}
@@ -278,6 +279,7 @@ class Server:
         request = json.loads(gzip.decompress(data))
         request["token"], request["address"] = token, address
         request["at"] = self.world.clock.up
+        self.after.append(len(self.world.written))
         self.requests.append(request)
         answer = self.next.pop(0) if len(self.next) > 1 else self.next[0]
         if callable(answer):

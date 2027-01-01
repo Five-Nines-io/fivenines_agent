@@ -54,7 +54,7 @@ from fivenines_agent.cgroup import detect_hierarchy, read_unit_resources
 from fivenines_agent.cgroup import reset_cache as cgroup_reset_cache
 from fivenines_agent.debug import debug, log
 from fivenines_agent.env import dry_run
-from fivenines_agent.logs import KeyLines, journal_source, redact_excerpt
+from fivenines_agent.logs import CutLines, redact_excerpt
 from fivenines_agent.subprocess_utils import get_clean_env
 
 # Subprocess timeouts (seconds)
@@ -483,7 +483,7 @@ def _parse_journalctl_failed(stdout):
     messages = []
     if not stdout:
         return messages
-    keys = KeyLines()
+    followed = CutLines()
     for line in stdout.splitlines():
         line = line.strip()
         if not line:
@@ -498,9 +498,11 @@ def _parse_journalctl_failed(stdout):
                 msg = bytes(msg).decode("utf-8", errors="replace")
             except (TypeError, ValueError):
                 msg = ""
+        # The lines before the tail are read for the keys, and for the lines in
+        # several entries, alone.
+        hidden = followed.hidden(entry, msg if isinstance(msg, str) else "")
         if msg:
-            # The lines before the tail are read for the keys alone.
-            messages.append((msg, keys.hidden(journal_source(entry), msg)))
+            messages.append((msg, hidden))
     return [
         # Journal tails ship in the /collect payload, so scrub secrets/PII
         # with the same best-effort redaction as the log-monitoring digests

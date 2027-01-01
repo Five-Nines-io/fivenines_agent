@@ -52,6 +52,7 @@ from fivenines_agent.prometheus_read import (
     _items,
     _Json,
     _NotPrometheus,
+    _OtherType,
     _Partial,
     _pieces,
     _side_by_side,
@@ -153,7 +154,7 @@ class Question(NamedTuple):
 
 class _Wrong(Exception):
     """The question has no answer: why, in the payload's words. `lost`: nothing
-    there took the connection, so nothing else is asked."""
+    there took the connection, or the sign-in, so nothing else is asked."""
 
     def __init__(self, error, lost=False, **more):
         super().__init__(error)
@@ -317,7 +318,7 @@ class _Round:
         # Held while its clock is asked.
         self.time = threading.Lock()
         self.clock = None
-        # Why nothing there took a connection, once that is known.
+        # Why nothing else is asked there, once that is known.
         self.lost = None
         # How far behind the present it answers, in seconds.
         self.lag = 0
@@ -377,6 +378,8 @@ class _Source:
             raise _Wrong(NOT_PROMETHEUS) from None
         except _Partial:
             raise _Wrong(PARTIAL) from None
+        except _OtherType:
+            raise _Wrong(NOT_NUMBERS) from None
         except _Stopped as e:
             raise _Wrong(e.error) from None
         except Failed as e:
@@ -407,7 +410,9 @@ class _Source:
         """Fill `rows` with what `query` answers now, `lag` seconds ago."""
 
         def read(response, deadline):
-            items = _whole_items(response, deadline, MAX_VALUE_BYTES, "result")
+            items = _whole_items(
+                response, deadline, MAX_VALUE_BYTES, "result", ("vector", "scalar")
+            )
             _read_values(items, rows)
 
         return self.get(
@@ -426,7 +431,9 @@ class _Source:
 
     def query_range(self, one, start, rows):
         def read(response, deadline):
-            for item in _whole_items(response, deadline, MAX_PAST_BYTES, "result"):
+            for item in _whole_items(
+                response, deadline, MAX_PAST_BYTES, "result", ("matrix",)
+            ):
                 rows.add(item, lambda item: _slots(item, start, one))
 
         self.get(
@@ -459,7 +466,8 @@ class _Source:
         last samples are all there. `nocache` has it say the time it is, without
         what is under a second.
 
-        Nobody waits for a connection that another question could not have."""
+        Nobody waits for a connection that another question could not have, and a
+        sign-in that is refused here is tried once a round."""
         if not self._round.time.acquire(timeout=max(self._left(), 0)):
             raise self._out_of_time()
         try:
@@ -475,6 +483,7 @@ class _Source:
                 self._round.clock = asked_for, began - self._round.lag
             return self._round.clock
         except _Wrong as e:
+            e.lost = e.lost or e.answer["error"] == AUTH_FAILED
             if e.lost:
                 self._round.lost = e
             raise
@@ -503,8 +512,8 @@ def _lag(ahead, passed):
     return _USUAL_LAG if least <= _USUAL_LAG < ahead + 1 else math.ceil(least)
 
 
-def _whole_items(response, deadline, most, name):
-    return _items(response, deadline, most, name, in_part=False)
+def _whole_items(response, deadline, most, name, types=None):
+    return _items(response, deadline, most, name, in_part=False, types=types)
 
 
 def _refused(response, deadline):
@@ -605,7 +614,7 @@ def _counted(one, fill, count):
 def _read_values(items, rows):
     for item in items:
         if isinstance(item, float):
-            # Not a series: the two halves of a scalar, or of a text.
+            # Not a series: the two halves of a scalar.
             text = next(items, None)
             rows.count += 1
             rows.hold({}, _number(text))
