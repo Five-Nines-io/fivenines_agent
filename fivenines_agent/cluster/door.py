@@ -376,7 +376,7 @@ def _collect_order(status, body):
     if status == 403 and body.get("error") == "no_room":
         return Order(
             PERSON,
-            f"The Fivenines plan has no room left for this cluster; {_AGAIN}",
+            f"Fivenines has no room left for this cluster; {_AGAIN}",
         )
     if status == 409:
         return Order(
