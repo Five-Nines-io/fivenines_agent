@@ -27,6 +27,7 @@ COPY fivenines_agent/agent_update.py \
      fivenines_agent/env.py \
      fivenines_agent/http_body.py \
      fivenines_agent/journal_policy.py \
+     fivenines_agent/journalctl.py \
      fivenines_agent/logs.py \
      fivenines_agent/machine_identity.py \
      fivenines_agent/scrub.py \
