@@ -25,6 +25,7 @@ import json
 import re
 import time
 from array import array
+from bisect import bisect_left
 from contextlib import closing
 from itertools import compress, islice
 from typing import NamedTuple
@@ -1102,6 +1103,9 @@ OLD_LINE_BLANKS = 128
 SEAM_KEPT = 8192
 SEAM_MARGIN = 128
 SEAMS_MAX = 256
+# How many parts of a line an excerpt is read with: the next ones that it shows
+# are masked whole.
+PARTS_TOLD = 4
 _SEPARATORS = " \t\r\n\"',{}[]"
 # What a value under way may end with, to be read whole at the cut, and what
 # the text then holds.
@@ -1178,7 +1182,8 @@ class CutLines:
     and the lines that the journal holds in several entries, since journald cuts
     a long one, and so does the one who runs a container. Such a line is read as
     one text on both sides of each cut, and where nobody can say what was under
-    way at the cut, all of its next part is masked."""
+    way at the cut, all of its next part is masked. So is the part that makes it
+    longer than SEAM_KEPT, whose start is out of sight at its end."""
 
     def __init__(self):
         self._keys = KeyLines()
@@ -1190,7 +1195,7 @@ class CutLines:
 
         A part of a line is one more span, (start, end, the texts before it,
         whether the line goes on): what it hides is told by redact_excerpt(),
-        since few of them are sent and that takes some milliseconds."""
+        since few of them are shown and that takes some milliseconds."""
         # Of systemd 235 too: from then on, a cut is marked.
         is_open = is_cut(entry, message, "_STREAM_ID" in entry)
         stream = journal_stream(entry)
@@ -1198,7 +1203,7 @@ class CutLines:
         if is_open:
             texts = None if before is None or not message else (*before, message)
             if texts and sum(map(len, texts)) > SEAM_KEPT:
-                texts = None
+                before = texts = None
             while len(self._before) >= SEAMS_MAX:
                 del self._before[next(iter(self._before))]
             self._before[stream] = texts
@@ -1212,15 +1217,23 @@ class CutLines:
         return spans
 
 
-def _spans_told(text, spans):
-    """*spans* of *text*, with what each part of a line hides in its place."""
-    told = []
-    for start, end, *part in spans or []:
-        if not part:
+def _spans_told(text, parts, shown):
+    """What the *parts* of lines that *text* holds hide in it. *shown*: the
+    positions that can be seen. A part that has none there is not read, and no
+    more than PARTS_TOLD are: reading one takes some milliseconds."""
+    shown = sorted(shown)
+    told, read = [], 0
+    for start, end, texts, is_open in parts:
+        is_seen = bisect_left(shown, start) < bisect_left(shown, end)
+        # One that is all of *text* can hide the markers in it too.
+        if not is_seen and (start, end) != (0, len(text)):
+            continue
+        read += 1
+        if read > PARTS_TOLD:
             told.append((start, end))
             continue
-        before, own, hidden = "".join(part[0]), text[start:end], []
-        if part[1]:
+        before, own, hidden = "".join(texts), text[start:end], []
+        if is_open:
             hidden.append(left_open(before, own))
         if before:
             hidden += goes_on(before, own)
@@ -1289,10 +1302,13 @@ def redact_excerpt(text, limit, spans=None, escaped=False):
 
     *spans* are masked too (CutLines). *escaped* counts a character as
     scrub.log_safe writes it."""
-    spans = _hidden_spans(text) + _spans_told(text, spans)
-    if not spans:
+    parts = [span for span in spans or [] if len(span) > 2]
+    spans = _hidden_spans(text) + [span for span in spans or [] if len(span) == 2]
+    if not spans and not parts:
         return _rules_alone(text)[:limit]
-    return _redact_union(text, spans, limit, escaped)[0][:limit]
+    kept, origins = _ruled(text, limit, escaped)
+    spans += _spans_told(text, parts, (at for at in origins if at >= 0))
+    return _covered(text, spans, kept, origins)[0][:limit]
 
 
 def _fitting(text, limit, escaped):
@@ -1325,7 +1341,7 @@ def redact_tracked(text, spans=None):
     return shown, set(range(len(text))).difference(origins)
 
 
-def _redact_union(text, spans, limit=None, escaped=False):
+def _redact_union(text, spans):
     """*text* with the UNION of what _REDACTIONS and *spans* mask, and the
     positions in *text* of the characters it still shows: neither of the two
     shows what the other hides.
@@ -1341,18 +1357,13 @@ def _redact_union(text, spans, limit=None, escaped=False):
     marker it touches; one marker is all that is left of a text hidden
     whole.
 
-    *limit* and *escaped* are redact_excerpt's: what the rules leave is cut
-    there before the spans are masked."""
-    if text and (0, len(text)) in spans:
-        return "[REDACTED]", []
-    # One more item than positions: the one a marker's -1 reads.
-    states = bytearray(len(text)) + bytes([_MARKER])
-    painted = 0
-    for start, end in sorted(spans):
-        # each position once, however many spans hold it
-        start, end = max(start, painted), min(end, len(text))
-        painted = max(end, painted)
-        states[start:end] = bytes([_HIDDEN]) * (end - start)
+    redact_excerpt cuts between the two steps, _ruled and _covered."""
+    return _covered(text, spans, *_ruled(text))
+
+
+def _ruled(text, limit=None, escaped=False):
+    """What the rules leave of *text*, cut at redact_excerpt's *limit*, and the
+    position in *text* of each of its characters."""
     # An array holds a position in 4 bytes, a list of integers in 36.
     origins = array("i", range(len(text)))
     for pattern, replacement in _rules_for(text):
@@ -1381,6 +1392,22 @@ def _redact_union(text, spans, limit=None, escaped=False):
     if limit is not None:
         kept = _fitting(text, limit, escaped)
         text, origins = text[:kept], origins[:kept]
+    return text, origins
+
+
+def _covered(whole, spans, text, origins):
+    """*text* and *origins*, which _ruled made of *whole*, without what the
+    *spans* of *whole* hide."""
+    if whole and (0, len(whole)) in spans:
+        return "[REDACTED]", []
+    # One more item than positions: the one a marker's -1 reads.
+    states = bytearray(len(whole)) + bytes([_MARKER])
+    painted = 0
+    for start, end in sorted(spans):
+        # each position once, however many spans hold it
+        start, end = max(start, painted), min(end, len(whole))
+        painted = max(end, painted)
+        states[start:end] = bytes([_HIDDEN]) * (end - start)
     found = bytes(map(states.__getitem__, origins))
     shown, at = [], 0
     for run in _HIDDEN_RUN.finditer(found):

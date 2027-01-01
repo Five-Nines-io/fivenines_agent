@@ -160,13 +160,20 @@ def test_the_end_of_a_part_is_masked(read):
     assert read(marked(first, False)) == {fingerprint(first): first}
 
 
-def test_a_line_longer_than_what_is_kept(read):
-    """Past SEAM_KEPT characters nobody looks at how it began."""
-    parts = [f"{word} {FILL * 90}"[:3000] for word in ("one", "two", "three")]
-    parts += ["was given", "ready"]
-    shown = read(*(marked(part, n < 3) for n, part in enumerate(parts)))
-    assert shown[fingerprint(parts[2])].startswith(f"three {FILL}")
-    assert shown[fingerprint("was given")] == "[REDACTED]"
+@pytest.mark.parametrize("size", [3000, 4000])
+def test_a_line_longer_than_what_is_kept(read, size):
+    """Past SEAM_KEPT characters nobody sees where a value was opened: the part
+    that goes past them is masked whole, and so is the next one."""
+    names = ("one", "two", "three")
+    parts = [f"{name} {WORD} {FILL * 120}"[:size] for name in names]
+    parts[0] = f'one {{"{NAMED[:-1]}": "{WORD} {FILL * 120}'[:size]
+    parts += [f'to {WORD}"}} was given', "ready"]
+    last = len(names)
+    shown = read(*(marked(part, n < last) for n, part in enumerate(parts)))
+    assert shown[fingerprint(parts[0])].startswith("one ")
+    assert not any(WORD in text or FILL in text for text in shown.values())
+    for part in parts[1:-1]:
+        assert shown[fingerprint(part)] == "[REDACTED]"
     assert shown[fingerprint("ready")] == "ready"
 
 
@@ -201,6 +208,59 @@ def test_what_is_not_sent_is_not_read_twice(monkeypatch, reader):
     parts = [marked(f"{FILL} {NAMED}{WORD}", n % 2 == 0) for n in range(400)]
     count, shown = reader(monkeypatch, journal(*parts))
     assert count == 400 and len(shown) == 1 and len(asked) <= 1
+
+
+def told(monkeypatch):
+    """What left_open and goes_on are asked from now on."""
+    asked = []
+
+    def spy(name, real):
+        return lambda *args: asked.append((name, args[1])) or real(*args)
+
+    for name in ("left_open", "goes_on"):
+        monkeypatch.setattr(logs, name, spy(name, getattr(logs, name)))
+    return asked
+
+
+@pytest.mark.parametrize("reader", [capture, signals])
+@pytest.mark.parametrize("size, read", [(700, 1), (200, 3), (12, 4)])
+def test_how_many_parts_of_a_trace_are_read(monkeypatch, reader, size, read):
+    """Those that its 500 characters show, and never more than PARTS_TOLD."""
+    monkeypatch.setattr(journal_policy, "unit_allowed", lambda unit: True)
+    start = {"MESSAGE": "Traceback (most recent call last):"}
+    parts = [f"  {n:02} {FILL * 30}"[:size] for n in range(48)]  # of one line
+    asked = told(monkeypatch)
+    written = [marked(part, n < 47) for n, part in enumerate(parts)]
+    reader(monkeypatch, journal(start, *written))
+    assert [text for name, text in asked if name == "left_open"] == parts[:read]
+    assert [text for name, text in asked if name == "goes_on"] == parts[1:read]
+
+
+@pytest.mark.parametrize("limit, read", [(299, 0), (300, 0), (301, 1), (9000, 1)])
+def test_a_part_is_read_from_its_first_character_shown(monkeypatch, limit, read):
+    first, second = f"{FILL * 9}"[:300], f"{WORD} was given"
+    spans = [(0, 300, (), False), (300, 300 + len(second), (NAMED,), False)]
+    asked = told(monkeypatch)
+    shown = logs.redact_excerpt(first + second, limit, spans)
+    assert len(asked) == read
+    assert shown == (first + "[REDACTED] was given")[:limit]
+
+
+def test_the_parts_past_those_read_are_masked_whole():
+    texts = [f"part {n} done. " for n in range(logs.PARTS_TOLD + 3)]
+    starts = [sum(map(len, texts[:n])) for n in range(len(texts) + 1)]
+    spans = [(*at, ("of before ",), False) for at in zip(starts, starts[1:])]
+    shown = logs.redact_excerpt("".join(texts), 500, spans)
+    assert shown == "".join(texts[: logs.PARTS_TOLD]) + "[REDACTED]"
+    # One that does not show counts for nothing.
+    spans.insert(0, (0, 0, ("of before ",), False))
+    assert logs.redact_excerpt("".join(texts), 500, spans) == shown
+
+
+def test_a_part_that_the_rules_hide_is_masked_as_a_whole_text():
+    mail = "someone@host.example"
+    assert logs.redact_excerpt(mail, 500, [(0, len(mail), (), False)]) != "[REDACTED]"
+    assert logs.redact_excerpt(mail, 500, [(0, len(mail), (), True)]) == "[REDACTED]"
 
 
 def ordinary(rnd):
