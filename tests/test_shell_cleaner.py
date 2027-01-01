@@ -684,7 +684,7 @@ def test_what_it_answers(fake, every, monkeypatch, capsys):
     assert "chmod go-w" in lines.pop() and not lines
     assert cleaner.main(["reap", "a", "b"]) == 2
     assert "usage" in capsys.readouterr().err
-    monkeypatch.setattr(cleaner, "reap", lambda machine: machine.root + 7)
+    monkeypatch.setattr(cleaner, "reap", lambda machine, instance: machine.root + 7)
     assert cleaner.main(["reap"]) == cleaner.main(["reap", "0-12-0"]) == 7
 
 

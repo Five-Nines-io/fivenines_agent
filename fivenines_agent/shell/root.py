@@ -6,28 +6,31 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import NamedTuple
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from fivenines_agent.shell import units
-from fivenines_agent.shell.files import open_lock, write_file
+from fivenines_agent.shell import proof, units
+from fivenines_agent.shell.files import Unusable, open_lock, write_file
 from fivenines_agent.shell.forms import CURVE, fingerprint, machine_code, point_of
 from fivenines_agent.shell.machine import SUDO, Machine
 from fivenines_agent.shell.processes import started_at
 from fivenines_agent.shell.settings import (
+    UNITS,
     read_identity,
     read_people,
     read_settings,
     why_not,
     write_identity,
 )
+from fivenines_agent.shell.systems import ours
 
 LOG = f"{SUDO}journalctl _UID=0 -u 'fivenines-shell*'"
 LINK = f"{SUDO}/opt/fivenines/fivenines_agent shell"
 # The updater runs once right after an installation or an update, for a few seconds.
 INSTALLER_LIMIT = 30.0
+TRY_LIMIT = 30.0  # for a machine that is slow: root is there to wait
 
 
 def say(text: str = "") -> None:
@@ -48,7 +51,7 @@ def ask(question: str) -> str:
     print(question, end=" ", flush=True)
     try:
         return sys.stdin.readline().strip()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, OSError):  # an error: the terminal is gone
         say()
         raise Refusal("nothing was changed") from None
 
@@ -165,6 +168,118 @@ def write(machine: Machine, name: str, data: bytes, mode: int = 0o644) -> None:
 
 
 # --- the machine's key, and its listener ----------------------------------------------
+
+
+def _stop_if_off(machine: Machine, mark: Mark) -> None:
+    if mark_of(machine).off != mark.off:
+        units.stop_listening()
+
+
+def check_answer(machine: Machine, command: str, yes: bool) -> None:
+    """Before any other question: on a system that root has to say yes to, somebody can
+    answer. `command`: what to type where one can."""
+    system = proof.here(machine)
+    if not (proof.has_agreed(machine, system) or yes or sys.stdin.isatty()):
+        raise Refusal(
+            f"this system, {system.called}, needs an answer of root's, and nobody can "
+            f"answer here: type `{command}` at a terminal of this machine"
+        )
+
+
+def _whole(work: Callable[[], None], undo: Callable[[], None]) -> None:
+    """All of `work`, or `undo`. A Ctrl-C, a login that closes and a TERM end it alike, as
+    a no. The first of them stops all the others before it is heard: so one at most comes,
+    at any instant, also right after another error, and `undo` is never cut short."""
+    ends = [
+        number
+        for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM)
+        if signal.getsignal(number) != signal.SIG_IGN  # `nohup`
+    ]
+    before = {number: signal.getsignal(number) for number in (*ends, signal.SIGTSTP)}
+
+    def in_peace() -> None:
+        for number in ends:
+            signal.signal(number, signal.SIG_IGN)
+
+    def stop(*_: object) -> None:
+        in_peace()
+        raise KeyboardInterrupt
+
+    try:
+        try:
+            # A Ctrl-Z would keep the sessions that are being opened waiting.
+            signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+            for number in ends:
+                signal.signal(number, stop)
+            work()
+        finally:
+            in_peace()
+    except BaseException:
+        undo()
+        raise
+    finally:
+        for number, was in before.items():
+            signal.signal(number, was)
+
+
+def _try(machine: Machine) -> str:
+    """Root waits longer than a session can: the first time, nothing of the program is in
+    the machine's memory yet. Then it has to answer as fast as a session asks."""
+    began = time.monotonic()
+    why = proof.prove(machine, TRY_LIMIT)
+    if why or time.monotonic() - began <= proof.LIMIT:
+        return why
+    if why := proof.prove(machine, proof.LIMIT):
+        why += f", in the {proof.LIMIT:.0f} seconds that a session has"
+    return why
+
+
+def settle(
+    machine: Machine,
+    release: str,
+    mark: Mark,
+    yes: bool,
+    check: Callable[[], None] = lambda: None,
+) -> None:
+    """The last question, on a system that is not one of the first: the machine is tried
+    as it is, for real, with nobody let in, and then root is told and asked. Whatever
+    ends in a no leaves nothing behind, and an `off` that came meanwhile holds.
+    `check`: what else must not have changed meanwhile."""
+    system = proof.here(machine)
+    if system.first:
+        return
+    agreed = proof.has_agreed(machine, system)
+    check_mark(machine, mark)
+    listened = units.is_listening()
+    new = [
+        name for name in UNITS if not os.path.lexists(os.path.join(machine.units, name))
+    ]
+
+    def work() -> None:
+        say("Trying this machine, a few seconds.")
+        try:
+            units.listen(machine, release)
+            if why := _try(machine):
+                raise Unusable(f"this machine cannot have the shell: {why}")
+        except Unusable:  # an `off` closes the socket, and cancels its start
+            check_mark(machine, mark)
+            raise
+        if not agreed:
+            say(f"This system, {system.called}, passed every check. Systems we run it")
+            say(f"on ourselves: {ours()}.")
+            confirm("Allow the shell here?", yes)
+        check_mark(machine, mark)
+        check()
+        if not agreed:
+            write(machine, proof.AGREED, f"{system.kind}\n".encode("ascii"))
+
+    def undo() -> None:
+        if listened:
+            _stop_if_off(machine, mark)
+        else:
+            units.forget(machine, new)
+
+    _whole(work, undo)
 
 
 def new_key(machine: Machine) -> None:

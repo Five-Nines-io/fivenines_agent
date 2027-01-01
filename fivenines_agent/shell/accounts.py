@@ -39,6 +39,7 @@ from fivenines_agent.shell.settings import (
     read_accounts,
 )
 from fivenines_agent.shell.units import (
+    LATE,
     Who,
     must,
     only_root_writes,
@@ -277,7 +278,13 @@ def _fill(account: pwd.struct_passwd, fd: int) -> None:
         must("cp", "-ruT", SKELETON, home)
     run("restorecon", "-R", home)  # where there is SELinux
     owner = f"{account.pw_uid}:{account.pw_gid}"
-    if inside := [os.path.join(home, name) for name in os.listdir(fd)]:
+    # Opened again: on btrfs a directory shows what was there when it was opened.
+    now = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+    try:
+        names = os.listdir(now)
+    finally:
+        os.close(now)
+    if inside := [os.path.join(home, name) for name in names]:
         must("chown", "-R", "-h", owner, *inside)
     os.fchown(fd, account.pw_uid, account.pw_gid)
 
@@ -337,7 +344,15 @@ def has_rule(machine: Machine, user: str) -> bool:
 
 
 def can_have_sudo(machine: Machine) -> bool:
-    return os.path.isdir(machine.sudoers) and run("visudo", "-V")[0] == 0
+    return os.path.isdir(machine.sudoers) and _visudo("-V")[0] == 0
+
+
+def _visudo(*words: str) -> tuple[int, str]:
+    """A machine that is busy has a sudo all the same, and has not said what it knows."""
+    status, said = run("visudo", *words)
+    if status == LATE:
+        raise Unusable(f"{said}: type the same command again")
+    return status, said
 
 
 def _text(user: str, word: bool) -> bytes:
@@ -350,7 +365,7 @@ def _ask_visudo(machine: Machine, user: str, rule: bytes) -> tuple[int, str]:
     trial = os.path.join(machine.sudoers, f".fivenines-{user}.trial")
     write_file(trial, rule, 0o440, machine.top, machine.root)
     try:
-        return run("visudo", "-cf", trial)
+        return _visudo("-cf", trial)
     finally:
         os.unlink(trial)
 
@@ -378,6 +393,8 @@ def give_sudo(machine: Machine, account: pwd.struct_passwd, word: bool) -> None:
     status, said = run_with_terminal("sudo", "-n", "true", who=as_account(account))
     if status:
         os.unlink(path)
+        if status == LATE:
+            raise Unusable(f"{said}, and the rule of {user} is taken back")
         raise Unusable(
             f"sudo refuses {user} with its rule, which is taken back: {said or status} "
             f"(/etc/sudoers must have the line `#includedir {machine.sudoers}`)"
@@ -672,3 +689,12 @@ def delete_account(machine: Machine, account: pwd.struct_passwd) -> str | None:
         )
     must("groupdel", user)
     return None
+
+
+def name_mailbox(machine: Machine, account: pwd.struct_passwd) -> str | None:
+    """It stays: others can write in that directory, so root deletes nothing there by
+    its name."""
+    path = os.path.join(machine.mail, account.pw_name)
+    if not os.path.lexists(path):
+        return None
+    return f"Its mailbox, {path}, stays: look at it, then `rm` it."

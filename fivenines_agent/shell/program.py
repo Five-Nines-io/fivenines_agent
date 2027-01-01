@@ -40,6 +40,7 @@ class Program:
         say: Callable[[str], None] = log,
         clock: Callable[[], float] = now,
         network: int | None = None,
+        instance: str = "",
     ) -> None:
         self._connection = connection
         self._link: Link | None = Link(connection)
@@ -47,26 +48,30 @@ class Program:
         self._say = say
         self._clock = clock
         self._network = network
+        self._instance = instance
+        self._root = False  # whether it is root who connected
         self.wake = Wake()
         self._leave_at = float("inf")
 
-    def _agent_connected(self) -> bool:
+    def _may_ask(self) -> bool:
         """Only the agent's account may open a session. The mode of the socket
-        says so too, but this one asks the kernel who is there."""
+        says so too, but this one asks the kernel who is there. Root may ask what the
+        machine can do, and nothing else."""
         try:
             wanted = self._machine.user(self._machine.agent).pw_uid
         except KeyError:
             self._say(f"refused: no account {self._machine.agent} on this machine")
             return False
         found = local.peer_uid(self._connection)
-        if found != wanted:
+        self._root = found == self._machine.root != wanted
+        if found != wanted and not self._root:
             self._say(f"refused: the user {found} connected, not the agent")
             return False
         return True
 
     def run(self) -> None:
         try:
-            if self._link and self._agent_connected():
+            if self._link and self._may_ask():
                 self._open(self._link)
                 self._leave()
         finally:
@@ -75,7 +80,9 @@ class Program:
             self.wake.close()
 
     def _open(self, link: Link) -> None:
-        opening = Opening(self._machine, self._say, self._clock())
+        opening = Opening(
+            self._machine, self._say, self._clock(), self._instance, self._root
+        )
         while not opening.over:
             self._wait(link, opening.next_time())
             messages = link.heard()
@@ -134,6 +141,7 @@ def serve(
     machine: Machine,
     say: Callable[[str], None] = log,
     leave_network: Callable[[], int | None] = kernel.leave_network,
+    instance: str = "",
 ) -> int:
     """One session, from the connection that systemd accepted to its end."""
     if os.geteuid() != machine.root:
@@ -152,7 +160,8 @@ def serve(
         rehearse()
         refuse_imports(say)
         kernel.keep_descendants()
-        program = Program(connection, machine, say, network=leave_network())
+        network = leave_network()
+        program = Program(connection, machine, say, network=network, instance=instance)
         signal.signal(signal.SIGTERM, program.wake.stop)
         signal.signal(signal.SIGCHLD, program.wake.child)
         program.run()
@@ -165,8 +174,8 @@ def serve(
 
 def main(arguments: list[str]) -> int:
     """What follows `shell` on the command line. systemd adds the name of the
-    instance, which says nothing."""
+    instance."""
     if len(arguments) <= 2 and arguments[:1] == ["session"]:
-        return serve(CONNECTION, Machine())
+        return serve(CONNECTION, Machine(), instance="".join(arguments[1:]))
     sys.stderr.write("usage: fivenines_agent shell session\n")
     return 2

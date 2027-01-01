@@ -33,6 +33,7 @@ from fivenines_agent.shell.root import (
     Mark,
     Refusal,
     alone,
+    check_answer,
     check_installer,
     check_mark,
     confirm,
@@ -42,6 +43,7 @@ from fivenines_agent.shell.root import (
     say,
     say_machine,
     say_people,
+    settle,
     turn_on,
     wait_for_installer,
     write,
@@ -156,7 +158,7 @@ def _plan(machine: Machine, label: str, given: argparse.Namespace) -> Plan:
         raise Refusal(f"{user} has sudo today: say --sudo or --no-sudo with --yes")
     sudo = bool(given.sudo)
     if sudo and not accounts.can_have_sudo(machine):
-        raise Refusal("sudo is not installed here, and --sudo needs it")
+        raise Refusal("sudo is not installed here: install it, or leave --sudo out")
     word = sudo and accounts.sudo_knows(machine, user)
     opened = account is not None and takes_logins(machine, user)
     date = next(iter(dates_of(machine, user)), CLOSED)
@@ -335,10 +337,21 @@ def allow(machine: Machine, given: argparse.Namespace) -> int:
                 f"Warning:  {machine.agent}, the agent's account, is in the group "
                 f"{group}, which is as good as root"
             )
+        tries = not machine.is_off()  # else `on` does it
+        if tries:
+            sudo = {None: "", True: " --sudo", False: " --no-sudo"}[given.sudo]
+            command = f"{LINK} allow '{given.key.strip()}'{sudo}"
+            check_answer(machine, command, given.yes)
         confirm(
             "Is it the fingerprint that your page shows, and may it enter?", given.yes
         )
-        _check_same(machine, plan.user, plan.account or plan.old)
+
+        def check() -> None:
+            _check_same(machine, plan.user, plan.account or plan.old)
+
+        if tries:
+            settle(machine, release, mark, given.yes, check)
+        check()
         check_mark(machine, mark)
         keep_on()
         if new:
@@ -528,11 +541,17 @@ def _close_account(machine: Machine, account: struct_passwd, purge: bool) -> lis
         (accounts.end_jobs_again, both),
         (accounts.delete_home if purge else accounts.put_home_aside, both),
         (accounts.delete_account, both),
+        (accounts.name_mailbox, both),
     ]
 
 
 # These need all that comes before them.
-LAST = (accounts.delete_home, accounts.put_home_aside, accounts.delete_account)
+LAST = (
+    accounts.delete_home,
+    accounts.put_home_aside,
+    accounts.delete_account,
+    accounts.name_mailbox,
+)
 
 
 def _close_first(machine: Machine, account: struct_passwd) -> None:

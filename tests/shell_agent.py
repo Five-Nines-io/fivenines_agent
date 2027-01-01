@@ -2,6 +2,7 @@
 stores behind it: they answer by themselves, and the test says what else comes."""
 
 import base64
+import contextlib
 import json
 import os
 import select
@@ -51,7 +52,10 @@ class Agent:
     # --- what it says -----------------------------------------------------------------
 
     def send(self, *messages):
-        self.here.sendall(b"".join(local.pack(message) for message in messages))
+        # One that was killed takes nothing more. What it said before is read all the
+        # same, then that it is gone.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self.here.sendall(b"".join(local.pack(message) for message in messages))
 
     def _wait(self):
         """In short waits. On Python 3.11 a thread that is traced, as coverage does it,

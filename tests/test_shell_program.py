@@ -83,15 +83,33 @@ def test_a_request_that_is_refused(fake):
     assert "refused (key_unknown)" in agent.lines[0]
 
 
-def test_another_account_is_told_nothing(fake):
+def test_another_account_is_told_nothing(fake, monkeypatch):
     fake.accounts["fivenines"] = os.getuid() + 1
+    monkeypatch.setattr(local, "peer_uid", lambda connection: os.getuid() + 2)
     with Agent(fake) as agent:
         assert agent.next() is None
-    assert agent.lines == [f"refused: the user {os.getuid()} connected, not the agent"]
+    said = f"refused: the user {os.getuid() + 2} connected, not the agent"
+    assert agent.lines == [said]
     del fake.accounts["fivenines"]
     with Agent(fake) as agent:
         assert agent.next() is None
     assert agent.lines == ["refused: no account fivenines on this machine"]
+
+
+def test_root_opens_no_session(fake):
+    """It asks what the machine can do (`proof.py`), and nothing else is heard."""
+    fake.accounts["fivenines"] = os.getuid() + 1
+    for message in (start(), bytes([local.STATUS])):
+        with Agent(fake) as agent:
+            agent.send(message)
+            assert agent.next() is None
+        assert agent.lines == []
+
+
+def test_the_agent_does_not_ask_what_root_asks(fake):
+    with Agent(fake) as agent:
+        agent.send(bytes([local.PROVE]))
+    assert not agent.came and not os.path.exists(fake.path("run/proofs"))
 
 
 def test_an_agent_that_leaves(fake):
@@ -373,14 +391,14 @@ def test_a_rehearsal_that_fails_opens_nothing(fake, put_back, monkeypatch):
 def test_the_command_line(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(
-        program, "serve", lambda fd, machine: calls.append((fd, machine)) or 0
+        program, "serve", lambda *said, instance: calls.append((*said, instance)) or 0
     )
     assert program.main(["session"]) == program.main(["session", "0-12-0"]) == 0
     assert calls[0][0] == 3 and calls[0][1].top == "/" and calls[0][1].root == 0
     for wrong in ([], ["x"], ["session", "a", "b"], ["reap"]):
         assert program.main(wrong) == 2
         assert "usage" in capsys.readouterr().err
-    assert len(calls) == 2
+    assert [instance for *_, instance in calls] == ["", "0-12-0"]
 
 
 def test_the_agent_starts_it_before_anything_else(monkeypatch):

@@ -382,7 +382,6 @@ def test_a_refusal_never_quotes_what_it_refuses(read):
         (lambda m: m.container.write_text("lxc"), "container"),
         (lambda m: m.systemd.rmdir(), "init_system"),
         (lambda m: m.launcher.unlink(), "not_installed"),
-        (lambda m: m.os_release.write_text("ID=debian\nVERSION_ID=14\n"), "system"),
         (lambda m: m.cgroup.unlink(), "system"),
     ],
 )

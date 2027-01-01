@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from fivenines_agent.shell import cleaner, local
+from fivenines_agent.shell import cleaner, local, proof
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import Fault, fingerprint
 from fivenines_agent.shell.handshake import (
@@ -95,9 +95,16 @@ def why_stopped(machine: Machine, key: str) -> int:
 
 class Opening:
     def __init__(
-        self, machine: Machine, log: Callable[[str], None], now: float
+        self,
+        machine: Machine,
+        log: Callable[[str], None],
+        now: float,
+        instance: str = "",
+        root: bool = False,
     ) -> None:
         self._machine = machine
+        self._instance = instance  # of the unit
+        self._root = root  # who connected: root's own programs, and no agent
         self._say = log
         self._limit = now + FIRST_LIMIT
         self._session = ""
@@ -148,6 +155,12 @@ class Opening:
 
     def _read(self, now: float, message: bytes) -> None:
         kind = message[0]
+        if self._root:
+            if kind == local.PROVE:
+                said = proof.answer(self._machine, self._instance)
+                self.to_agent.append(bytes([local.REPORT]) + said)
+            self.over = True
+            return
         if kind > local.HANG_UP:
             return  # from a newer agent
         if not self._session:
@@ -229,6 +242,8 @@ class Opening:
         machine = self._machine
         if machine.is_off():
             raise self._off()
+        if why := proof.why_closed(machine):
+            raise Stop("error", f"this machine cannot have the shell: {why}")
         settings = read_settings(machine)
         people, wrong = read_people(machine)
         for note in wrong:

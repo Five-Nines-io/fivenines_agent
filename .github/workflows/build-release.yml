@@ -1123,7 +1123,7 @@ jobs:
       images: alpine:3.21
 
   # SELinux integration test (RockyLinux 9 VM with SELinux Enforcing), its
-  # three parts side by side, each in a VM of its own: in one VM it was the
+  # four parts side by side, each in a VM of its own: in one VM it was the
   # last job of every run. Each part fails when one of its tests did not run,
   # and tests/test_release_workflow.py checks that the parts hold every test.
   test-selinux-vm:
@@ -1133,9 +1133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `shell` is played for the systems that the shell takes (shell/systems.py):
-        # by hand until one with SELinux is among them.
-        part: [policy, updater-system, updater-user]
+        part: [policy, updater-system, updater-user, shell]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
