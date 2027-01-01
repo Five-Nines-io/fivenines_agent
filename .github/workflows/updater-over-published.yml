@@ -56,7 +56,11 @@ jobs:
           PUBLISHED: ${{ matrix.published || inputs.published }}
           AGENT: ${{ matrix.agent }}
         run: |
-          get() { curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 5 "$@"; }
+          # A slow download goes on, one that stops is asked again.
+          get() {
+            curl -fsSL --connect-timeout 15 --speed-limit 1000 --speed-time 30 --max-time 600 \
+              --retry 5 --retry-all-errors --retry-delay 5 "$@"
+          }
           if [ -z "$PUBLISHED" ]; then
             PUBLISHED="$(get https://releases.fivenines.io/latest/VERSION)"
           fi
