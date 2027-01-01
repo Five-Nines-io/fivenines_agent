@@ -37,7 +37,9 @@ from fivenines_agent.shell import local
 from fivenines_agent.shell.accounts import NUMBERS, UNFINISHED
 from fivenines_agent.shell.forms import fingerprint, write_key_line
 from fivenines_agent.shell.machine import Machine
+from fivenines_agent.shell.proof import NO_CLEANER
 from fivenines_agent.shell.settings import write_identity
+from fivenines_agent.shell.systems import which
 from tests import remote_shell_reference as reference
 from tests.shell_agent import Agent, wait_for
 from tests.shell_machine import RECORDING_KEY, connected, start
@@ -45,6 +47,7 @@ from tests.shell_machine import RECORDING_KEY, connected, start
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LAUNCHER = "/opt/fivenines/fivenines_agent"
 SETTINGS = pathlib.Path("/etc/fivenines_shell")
+KEY = pathlib.Path("/run/fivenines-shell-test.key")  # with which ssh lets us in
 RUN = pathlib.Path("/run/fivenines-shell")
 SYSTEMD = pathlib.Path("/etc/systemd/system")
 UNITS = (
@@ -95,6 +98,35 @@ def write(path, text, mode=0o644):
     path.chmod(mode)
 
 
+def what_is_left():
+    """Of a run, or of a test, that did not end as it should: what comes after it would
+    be refused, or count what is not its own."""
+    # Every number that these tests give a sleep.
+    sleeps = said("pgrep", "-fa", r"^(/[^ ]*/)?sleep [1-5]00[0-4]$")
+    return [one for one in (*instances(), *sleeps.split("\n")) if one]
+
+
+def starts_clean():
+    """Or stops there, with what is to be taken away first."""
+    in_time(lambda: not what_is_left())  # the end of the run before
+    left = what_is_left()
+    left += [f"the account {ACCOUNT}"] * bool(said("getent", "passwd", ACCOUNT))
+    left += [str(KEY)] * KEY.exists()
+    if left:
+        sys.exit("NOT PLAYED, this is left of a run before: " + "; ".join(left))
+
+
+def ends_clean():
+    """So that the next one can start. What a test left stays, to be looked at."""
+    in_time(lambda: not what_is_left())
+    left = what_is_left()
+    check("the run leaves nothing", not left, left)
+    if not left:
+        _forget()
+        there = said("getent", "passwd", ACCOUNT)
+        check("its account is gone", not there, there)
+
+
 def install():
     """What `shell allow` does."""
     if not said("getent", "passwd", ACCOUNT):
@@ -109,6 +141,7 @@ def install():
     write(
         SETTINGS / "accounts", f"{ACCOUNT} {pwd.getpwnam(ACCOUNT).pw_uid} sudo\n", 0o600
     )
+    write(SETTINGS / "system", which().kind + "\n")
     allow(reference.PASSKEY)
     key = write_identity(reference.IDENTITY, Machine().marks())
     write(SETTINGS / "machine_key", key.decode(), 0o600)
@@ -159,12 +192,18 @@ def comes_in(key=reference.PASSKEY, sudo=False):
     return agent.open({"sudo": sudo})
 
 
+# What systemd writes on the terminal around each sudo, and terminals do not show: its
+# pam_systemd does on Fedora 45 (systemd 262).
+CONTEXT = re.compile(rb"\x1b\]3008;[^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
 def runs(agent, command):
     """What a command prints in the person's shell."""
     agent.page.shown = b""
     agent.type("typed", b"echo '<''<'; " + command.encode() + b"; echo '>''>'\n")
     agent.until(lambda: b">>\r\n" in agent.page.shown)
     shown = agent.page.shown.split(b"<<\r\n", 1)[1].split(b">>\r\n")[0]
+    shown = CONTEXT.sub(b"", shown)
     return shown.decode("utf-8", "replace").replace("\r\n", "\n").strip()
 
 
@@ -310,8 +349,20 @@ STAYS = (
 NAMESPACE = "unshare --user --map-root-user --pid --fork"
 
 
+def stays_are_there(theirs, roots):
+    """Before the end: or else "nothing is left" could mean that none was seen."""
+
+    def seen():
+        found = _sleeps(1000, "-u", ACCOUNT), _sleeps(1000, "-u", "0")
+        return [len(pids.split()) for pids in found] == [theirs, roots]
+
+    there = in_time(seen)
+    check("what wants to stay is there", there, said("pgrep", "-fa", "sleep 1000"))
+
+
 def starts_what_stays(agent):
     runs(agent, STAYS)
+    stays_are_there(1, 2)
     seen = runs(agent, f"{NAMESPACE} true && echo allowed")
     if seen != "allowed":
         print(f"SKIP: this machine refuses {NAMESPACE}: {seen}", flush=True)
@@ -320,7 +371,7 @@ def starts_what_stays(agent):
     ours = os.readlink("/proc/self/ns/pid")
 
     def others():
-        every = said("pgrep", "-fx", "sleep 1000").split()
+        every = _sleeps(1000).split()
         return {_namespace(pid) for pid in every} - {ours, None}
 
     wait_for(others)
@@ -386,9 +437,12 @@ def a_program_that_cleans():
         agent.end()
         took = time.monotonic() - began
         check(f"{name}: it had the time", on and mark.with_suffix(".done").exists())
-        check(f"{name}: and no more than it took", took < most, took)
         heard = mark.with_suffix(".heard")
         times = heard.read_text().count("heard") if heard.exists() else 0
+        # Told twice (the terminal, us, or a sudo that hands it on), it cleans twice: one
+        # second more, and never the 5 that it is left.
+        limit = min(most + max(times - 1, 0), 4.9)
+        check(f"{name}: and no more than it took", took < limit, (took, limit))
         print(f"    {name}: told {times} times, over in {took:.2f} s", flush=True)
         leaves_nothing(name)
     for end in ("close", "exit"):
@@ -727,6 +781,57 @@ def _off_typed_in_a_session():
     leaves_nothing("after an `off` typed in a session")
 
 
+@contextlib.contextmanager
+def under_another_name():
+    with tempfile.NamedTemporaryFile("w", suffix="-os-release") as other:
+        other.write('ID=other\nVERSION_ID="1.2"\n')
+        other.flush()
+        shutil.copymode("/etc/os-release", other.name)
+        subprocess.run(["mount", "--bind", other.name, "/etc/os-release"], check=True)
+        try:
+            yield
+        finally:
+            subprocess.run(["umount", "/etc/os-release"], check=True)
+
+
+def a_system_that_we_do_not_know():
+    """This machine under another name: it is tried, then root has to say yes."""
+    print("=== a system that we do not know", flush=True)
+    more = SYSTEMD / f"{UNITS[1]}.d"
+    with a_release(), under_another_name():
+        (SETTINGS / "system").unlink()
+        agent = Agent(connect())
+        agent.send(start(uuid.uuid4().bytes), connected())
+        check("no session without root's yes", agent.answer() == "error")
+        agent.here.close()
+        shell("off")
+        status, text = shell("on")
+        right = status == 1 and "nobody can answer here" in text
+        check("nor an `on` that nobody can answer", right and is_refused(), text)
+        more.mkdir()
+        write(more / "test.conf", "[Service]\nExecStopPost=\n")
+        try:
+            status, text = shell("on", "--yes")
+            right = status == 1 and NO_CLEANER in text
+            check("one whose cleaner does not come is refused", right, text)
+            check("and nobody can ask", is_refused())
+        finally:
+            shutil.rmtree(more)
+            said("systemctl", "daemon-reload")
+        began_at = time.monotonic()
+        status, text = shell("on", "--yes")
+        print(f"    tried in {time.monotonic() - began_at:.1f} s", flush=True)
+        right = status == 0 and "other 1.2, passed every check" in text
+        check("one that can is let in", right, text)
+        for when in ("then", "after a boot"):  # which takes what was proved away
+            agent = session()
+            check(f"a session opens {when}", runs(agent, "echo here") == "here")
+            agent.type("close")
+            agent.end()
+            leaves_nothing(f"a session {when}")
+            (RUN / "proved").unlink()
+
+
 def a_person_comes_and_goes():
     print("=== a person comes and goes", flush=True)
     with a_release():
@@ -809,6 +914,8 @@ def _forget():
         shutil.rmtree(home)
     for path in (SUDO, RULE, SETTINGS / "accounts", SETTINGS / "authorized_keys"):
         path.unlink(missing_ok=True)
+    for path in (KEY, KEY.with_suffix(".key.pub")):  # the account knew it
+        path.unlink(missing_ok=True)
 
 
 RULE = pathlib.Path(f"/etc/sudoers.d/fivenines-{ACCOUNT}")
@@ -868,7 +975,7 @@ def _have_newuidmap():
 def _with_numbers(*numbers):
     """The processes of `OF_A_RANGE` that have one of these."""
     found = []
-    for pid in said("pgrep", "-fx", "(/usr/bin/)?sleep 1002").split():
+    for pid in _sleeps(1002).split():
         with contextlib.suppress(OSError):  # it ended meanwhile
             if os.stat(f"/proc/{pid}").st_uid in numbers:
                 found.append(int(pid))
@@ -1496,8 +1603,9 @@ def a_program_that_is_killed():
     leaves_nothing("after a kill")
 
 
-def _sleeps(number):
-    return said("pgrep", "-fx", f"(/usr/bin/)?sleep {number}")
+def _sleeps(number, *whose):
+    """With whatever path the system finds it by: /bin, /usr/bin, /usr/sbin."""
+    return said("pgrep", *whose, "-fx", f"(/[^ ]*/)?sleep {number}")
 
 
 def _in_time(number):
@@ -1536,7 +1644,9 @@ setsid sleep $1 > /dev/null 2>&1 < /dev/null &
 MACHINES, CONTROLS = ("2001", "2002"), ("3001", "3002")
 # A container that another user starts without root, in a unit of their own manager.
 BOB, CONTAINER = "fivenines-bob", "2003"
-AS_BOB = f"sudo -n -i -u {BOB} systemd-run --user --scope"
+# Where sudo opens no login (Debian 11), nothing else says where that manager is.
+ITS_MANAGER = f"XDG_RUNTIME_DIR=/run/user/$(id -u {BOB})"
+AS_BOB = f"sudo -n -i -u {BOB} env {ITS_MANAGER} systemd-run --user --scope"
 
 
 def _has_managers():
@@ -1591,20 +1701,29 @@ def a_cleaner_that_cannot_start():
     print("=== the unit of the cleaner is not there", flush=True)
     unit = pathlib.Path("/etc/systemd/system") / UNITS[2]
     text = unit.read_text()
+    agents = []
+    for _ in range(2):  # both places, before the machine is another one
+        agent = Agent(connect())
+        agent.send(agent.request({"sudo": True}, uuid.uuid4().bytes))
+        agent.type("resize", struct.pack(">HH", 80, 24))
+        agent.until(lambda: agent.page.shown[-2:] == b"$ ")
+        agents.append(agent)
     unit.unlink()
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     try:
-        for _ in range(2):  # both places
-            agent = Agent(connect())
-            agent.send(agent.request({"sudo": True}, uuid.uuid4().bytes))
-            agent.type("resize", struct.pack(">HH", 80, 24))
-            agent.until(lambda: agent.page.shown[-2:] == b"$ ")
-            main = show("MainPID", instances()[0])
-            os.kill(int(main), signal.SIGKILL)
+        for one in instances():
+            os.kill(int(show("MainPID", one)), signal.SIGKILL)
+        for agent in agents:
             agent.end()
-            wait_for(lambda: not instances(), 30)
+        wait_for(lambda: not instances(), 30)
+        since = f"@{int(time.time())}"
         word = _word_of_a_hello()
-        check("no place, and it says so", word == "not_cleaned", word)
+        if which().first:
+            check("no place, and it says so", word == "not_cleaned", word)
+        else:  # the machine is tried again first, and it has no cleaner any more
+            log = journal("--since", since, "-u", "fivenines-shell@*")
+            check("no session, and it says so", word == "error", word)
+            check("and root is told why", NO_CLEANER in log, log)
     finally:
         write(unit, text)
         subprocess.run(["systemctl", "daemon-reload"], check=True)
@@ -1620,13 +1739,16 @@ def a_cleaner_that_cannot_start():
 def the_second_way_to_the_cleaner():
     print("=== the unit's last command does not start it", flush=True)
     more = SYSTEMD / f"{UNITS[1]}.d"
+    agent = session()  # a machine that is so from the start opens none
+    starts_what_stays(agent)
+    unit = instances()[0]
     more.mkdir()
     write(more / "test.conf", "[Service]\nExecStopPost=\n")
     try:
         subprocess.run(["systemctl", "daemon-reload"], check=True)
-        agent = session()
-        starts_what_stays(agent)
-        os.kill(int(show("MainPID", instances()[0])), signal.SIGKILL)
+        command = show("ExecStopPost", unit)
+        check("the session's unit has no last command", command == "", command)
+        os.kill(int(show("MainPID", unit)), signal.SIGKILL)
         agent.end()
         place_is_free("after a kill")  # no opening asked for it
         leaves_nothing("after a kill")
@@ -1673,8 +1795,8 @@ BESIDE, IN_UNITS = "5001", ("5002", "5003", "5004")
 
 
 def _by_ssh(command):
-    key = "/run/fivenines-shell-test.key"
-    if not os.path.exists(key):
+    key = str(KEY)
+    if not KEY.exists():
         made = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key]
         subprocess.run(made, check=True)
         there = pathlib.Path(f"~{ACCOUNT}/.ssh").expanduser()
@@ -1682,7 +1804,10 @@ def _by_ssh(command):
         write(there / "authorized_keys", pathlib.Path(key + ".pub").read_text(), 0o600)
         for path in (there, there / "authorized_keys"):
             shutil.chown(path, ACCOUNT, ACCOUNT)
-        said("systemctl", "start", "ssh.service")
+        # Debian's name for it, and everybody else's.
+        names = "ssh.service", "sshd.service"
+        loaded = [name for name in names if show("LoadState", name) == "loaded"]
+        said("systemctl", "start", *loaded[:1])
     options = (
         "BatchMode=yes",
         "StrictHostKeyChecking=no",
@@ -1763,6 +1888,41 @@ def a_login_below_another_unit():
     finally:
         said("systemctl", "kill", "-s", "KILL", f"{unit}.scope")
         said("pkill", "-KILL", "-fx", "sleep 4001")
+
+
+def a_sudo_that_waits():
+    """What root has put elsewhere goes on though its sudo still waits for it: sudo hands
+    a hang-up on, and with a terminal of its own it ends the command of a sudo that is
+    gone. At a close, and when the program is killed and the cleaner ends the rest."""
+    rule = SUDO.read_text()
+    unit = "fivenines-test-4002"
+    waits = f"sudo -n systemd-run --scope --unit={unit} sleep 4002"
+    try:
+        for how in ("!use_pty", "use_pty") * 2:  # it can be a race
+            write(SUDO, f"Defaults:{ACCOUNT} {how}\n{rule}", 0o440)
+            for end in ("a close", "a kill"):
+                print(f"=== a sudo that waits, with {how}, after {end}", flush=True)
+                agent = session()
+                runs(agent, f"({waits} > /dev/null 2>&1 &)")
+                wait_for(lambda: _sleeps(4002), 60)
+                check("its sudo waits", said("pgrep", "-fx", waits))
+                if end == "a close":
+                    agent.type("close")
+                else:
+                    os.kill(int(show("MainPID", instances()[0])), signal.SIGKILL)
+                agent.end()
+                place_is_free(f"after {end}")
+                leaves_nothing(f"after {end}")
+                left = said("pgrep", "-fx", waits)
+                check("the sudo ended", not left, left)
+                check("the command goes on", _sleeps(4002))
+                said("systemctl", "kill", "-s", "KILL", f"{unit}.scope")
+                scope = f"{unit}.scope"
+                wait_for(lambda: show("ActiveState", scope) != "active", 30)
+                said("systemctl", "reset-failed", scope)
+    finally:
+        write(SUDO, rule, 0o440)
+        said("pkill", "-KILL", "-fx", "sleep 4002")
 
 
 def a_machine_that_stops_later():
@@ -1905,7 +2065,47 @@ def a_package_that_says_much():
 def a_package_outlives_the_program():
     """Nobody is there to wait for it but the cleaner. And nobody records what it says."""
     print("=== the program is killed while a package is installed", flush=True)
-    installation_goes_on("", killed=True)
+    # The terminal hangs up with the program, as when ssh is cut: apt gives dpkg one of its
+    # own, but nothing keeps rpm's scripts from it (`a_package_that_is_cut`).
+    installation_goes_on("", killed=True, first="trap '' HUP\n")
+
+
+def a_package_that_is_cut():
+    """The limit of the test before, where rpm installs: the package is there and whole,
+    its script is not at its end, and nothing stays locked."""
+    print("=== the same, when its script hears that the terminal is gone", flush=True)
+    if shutil.which("dpkg"):
+        print("    SKIP: this one is for a machine without dpkg", flush=True)
+        return
+    install, _, begun = a_slow_package()
+    agent = session()
+    agent.type("typed", WITH_SUDO.format(install=install).encode() + b"\n")
+    try:
+        wait_for(begun.exists, 90)
+        os.kill(int(show("MainPID", instances()[0])), signal.SIGKILL)
+        killed = time.monotonic()
+        agent.end()
+        name = install.split()[0]
+        over = in_time(lambda: not said("pgrep", "-x", name))
+        took = time.monotonic() - killed
+        print(f"    {name} is over {took:.1f} s after the kill", flush=True)
+        check("nothing of the installation is left", over)
+        place_is_free("after it")
+        leaves_nothing("after it")
+        root_has_none("after it")
+        status = said("rpm", "-q", PACKAGE)
+        check("it is installed", status == f"{PACKAGE}-1-1.noarch", status)
+        wrong = said("rpm", "-V", PACKAGE)
+        check("and whole", wrong == "", wrong)
+        path = next(p for p in Machine().package_locks if os.path.exists(p))
+        with open(path, "r+") as lock:
+            try:
+                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                check("the lock is free", True)
+            except OSError as error:
+                check("the lock is free", False, repr(error))
+    finally:
+        said("rpm", "-e", "--noscripts", PACKAGE)
 
 
 def a_package_in_a_tmux_outlives_the_program():
@@ -2007,24 +2207,38 @@ def a_deb(tree):
     return f"apt-get -o DPkg::Lock::Timeout=60 install -y {built}", f"dpkg -i {built}"
 
 
-def an_rpm(tree):
-    """It needs `rpmbuild`."""
-    write(tree / "a.spec", SPEC)
+def an_rpm(tree, first=""):
+    """It needs `rpmbuild`. `first`: the first line of its script."""
+    write(tree / "a.spec", SPEC.replace("%post\n", f"%post\n{first}"))
     where = ("--define", f"_rpmdir {tree}", "--define", f"_topdir {tree}/build")
     print(said("rpmbuild", "-bb", "--quiet", *where, str(tree / "a.spec")))
     built = f"/var/tmp/{PACKAGE}.rpm"
     shutil.copyfile(tree / f"noarch/{PACKAGE}-1-1.noarch.rpm", built)
-    return f"dnf install -y --disablerepo=* {built}", f"rpm -i {built}"
+    # rpm 6 takes no package without a signature, unless it is told to.
+    install = f"dnf install -y --disablerepo=* {built}"
+    return install, f"rpm -i --nosignature {built}"
 
 
-def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False, again=False):
-    debian = shutil.which("dpkg") is not None
+def a_slow_package(first=""):
+    """What installs it, and the file that its script makes once it runs."""
     tree = pathlib.Path("/root/fivenines-shell-test")
     shutil.rmtree(tree, ignore_errors=True)
     tree.mkdir(mode=0o755)
-    install, alone = a_deb(tree) if debian else an_rpm(tree)
+    built = a_deb(tree) if shutil.which("dpkg") else an_rpm(tree, first)
     begun = pathlib.Path("/run/fivenines-shell-test.begun")
     begun.unlink(missing_ok=True)
+    return *built, begun
+
+
+def is_dnf5():
+    return os.path.basename(os.path.realpath(shutil.which("dnf") or "")) == "dnf5"
+
+
+def installation_goes_on(
+    pipe, how=WITH_SUDO, key="", killed=False, again=False, first=""
+):
+    debian = shutil.which("dpkg") is not None
+    install, alone, begun = a_slow_package(first)
     agent = session()
     unit, terminal = instances()[0], runs(agent, "tty")
     who_waits = UNITS[2].replace("@", "@*") if killed else unit
@@ -2077,8 +2291,20 @@ def installation_goes_on(pipe, how=WITH_SUDO, key="", killed=False, again=False)
             check("it is installed", status == f"{PACKAGE}-1-1.noarch", status)
             if "{alone}" not in how and not killed:
                 status = said("dnf", "history", "info", "last", "--disablerepo=*")
-                whole = re.search(r"Return-Code\s*: Success", status)
+                # The second one is dnf5's.
+                words = r"^(Return-Code\s*: Success|Status\s*: Ok)$"
+                whole = re.search(words, status, re.M)
                 check("dnf says that it went to its end", whole, status)
+        if killed and how == WITH_SUDO and is_dnf5():
+            # A script that ignores the hang-up does not help: dnf5 itself ends of it,
+            # before the cleaner looks. Its history alone says so.
+            print("    dnf5 dies with its terminal, as under ssh", flush=True)
+            left = said("pgrep", "-x", name) + said("pgrep", "-fx", "sleep 8")
+            check("nothing of the installation is left", not left, left)
+            status = said("dnf", "history", "info", "last", "--disablerepo=*")
+            cut = re.search(r"^Status\s*: Started$", status, re.M)
+            check("dnf5 says that it did not go to its end", cut, status)
+            return
         log = journal(*f"--since {since} -u {who_waits}".split())
         check("the log says who was waited for", "it may finish" in log, log)
     finally:
@@ -2125,19 +2351,61 @@ def a_lock_of_no_package_manager():
     rule = SUDO.read_text()
     SUDO.unlink()
     try:
-        for how in ("read", "number") if readable else ("number",):
+        for program in programs * bool(readable):
+            _is_not_waited_for(f"read {path} {program}", program.split()[0], path)
+        with _a_number_within_reach(path):
             for program in programs:
                 # A new one counts its files from the first number.
                 said("mount", "-t", "tmpfs", "tmpfs", "/dev/shm")
                 try:
-                    if how == "number" and _is_past(path):
+                    if _is_past(path):
                         print("    SKIP: that number is given already", flush=True)
                         continue
-                    _is_not_waited_for(f"{how} {path} {program}", program.split()[0])
+                    what = f"number {path} {program}"
+                    _is_not_waited_for(what, program.split()[0], path)
                 finally:
                     said("umount", "-l", "/dev/shm")
     finally:
         write(SUDO, rule, 0o440)
+
+
+@contextlib.contextmanager
+def _a_number_within_reach(path):
+    """XFS has numbers of tens of millions, and as many files are to be made: hours on a
+    processor that qemu plays. The lock is then a file of a small disk, put over it."""
+    real = os.stat(path)
+    if real.st_ino < 1_000_000:
+        print(f"    with the lock itself, number {real.st_ino}", flush=True)
+        yield
+        return
+    there = pathlib.Path(tempfile.mkdtemp(prefix="fivenines-lock.", dir="/var/tmp"))
+    image, disk, mounted = there / "image", there / "disk", []
+    disk.mkdir()
+    image.touch()
+    os.truncate(image, 16 << 20)
+    try:
+        subprocess.run(["mkfs.ext4", "-q", image], check=True)
+        subprocess.run(["mount", "-o", "loop", image, disk], check=True)
+        mounted.append(disk)
+        shutil.copy2(path, disk / "lock")
+        subprocess.run(["mount", "--bind", disk / "lock", path], check=True)
+        mounted.append(path)
+        its = os.stat(path)
+        where = f"{os.major(its.st_dev)}:{os.minor(its.st_dev)}"
+        print(f"    with a small disk over the lock, number {real.st_ino}:", flush=True)
+        print(f"    a file that is number {its.st_ino} of the disk {where}", flush=True)
+        yield
+    finally:
+        # The disk takes its loop device away with it.
+        for one in reversed(mounted):
+            if subprocess.run(["umount", one]).returncode:
+                said("umount", "-l", one)
+        loops = said("losetup", "-j", image)
+        check("no disk is left over the lock", not loops, loops)
+        now = os.stat(path)
+        check("the real lock is there again", os.path.samestat(now, real), (now, real))
+        if not os.path.ismount(disk):
+            shutil.rmtree(there)
 
 
 def _is_past(path):
@@ -2146,15 +2414,24 @@ def _is_past(path):
         return os.stat(one.name).st_ino > os.stat(path).st_ino
 
 
-def _is_not_waited_for(what, name):
+def _is_not_waited_for(what, name, path):
     print(f"--- {what}", flush=True)
     agent = session()
     unit = instances()[0]
+    its = os.stat(f"/proc/{show('MainPID', unit)}/root{path}")
+    check("the program sees that lock", os.path.samestat(its, os.stat(path)), its)
     python = shutil.which("python3") or sys.executable
     before = set(said("pgrep", "-x", name).split())  # this can run by `sudo` itself
     agent.type("typed", f"{python} /var/tmp/nobody_s_lock.py {what}\n".encode())
-    wait_for(lambda: set(said("pgrep", "-x", name).split()) - before, 300)
-    [pid] = set(said("pgrep", "-x", name).split()) - before
+    new = []
+
+    def asks():
+        """Alone: PAM starts a program of its own, which has this name for a moment."""
+        new[:] = set(said("pgrep", "-x", name).split()) - before
+        return len(new) == 1
+
+    wait_for(asks, 300)
+    [pid] = new
     accounts = said("grep", "Uid", f"/proc/{pid}/status")
     rows = [r for r in said("cat", "/proc/locks").split("\n") if f" {pid} " in r]
     print(f"    {accounts}; {rows}", flush=True)
@@ -2363,7 +2640,7 @@ def main():
     if SETTINGS.exists() and "--again" not in sys.argv:
         sys.exit(f"{SETTINGS} is there already: only on a throwaway machine")
     print(said("systemctl", "--version").split("\n")[0], flush=True)
-    wait_for(lambda: not instances(), 60)  # those of the run before
+    starts_clean()
     install()
     tests = (
         the_socket,
@@ -2374,6 +2651,7 @@ def main():
         the_agent_holds_no_lock_of_ours,
         the_ends_from_root,
         the_commands,
+        a_system_that_we_do_not_know,
         the_installer_lets_a_key_in,
         a_person_comes_and_goes,
         a_key_that_was_lost,
@@ -2388,6 +2666,7 @@ def main():
         a_virtual_machine,
         a_package,
         a_package_outlives_the_program,
+        a_package_that_is_cut,
         a_package_that_says_much,
         a_package_under_a_terminal_of_sudo,
         a_frozen_package,
@@ -2398,6 +2677,7 @@ def main():
         a_package_on_btrfs,
         a_lock_of_no_package_manager,
         a_login_below_another_unit,
+        a_sudo_that_waits,
         units_of_the_account,
         a_machine_that_stops_later,
         a_burst,
@@ -2409,6 +2689,9 @@ def main():
         sys.exit(f"no such test: {', '.join(sorted(unknown))}")
     ran = [test for test in tests if test.__name__ in wanted or not wanted]
     for test in ran:
+        if not in_time(lambda: not what_is_left()):
+            check(f"{test.__name__} was NOT PLAYED", False, what_is_left())
+            continue
         try:
             test()
         except Exception as error:
@@ -2416,6 +2699,7 @@ def main():
             check(f"{test.__name__} ran to its end", False, repr(error))
     if failed:
         print(said("journalctl", "-u", "fivenines-shell*", "--no-pager", "-n", "80"))
+    ends_clean()
     print(f"{len(ran)} tests, {len(failed)} checks failed")
     sys.exit(bool(failed))
 

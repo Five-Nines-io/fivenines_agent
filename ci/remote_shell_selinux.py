@@ -31,7 +31,8 @@ def the_socket_starts():
 
 
 def the_label(when):
-    seen = said("ss", "-xlz", "src", str(real.RUN / "shell.sock"))
+    seen = said("ss", "-xlpz", "src", str(real.RUN / "shell.sock"))
+    # Without -p, the ss of Rocky 9 says nothing of a context.
     label = re.findall(r"sock_ctx=([^,)]+)", seen)
     check(f"the socket's label is its service's{when}", label == [DOMAIN], seen)
 
@@ -65,6 +66,7 @@ def a_session():
 def main():
     if os.geteuid() != 0 or said("getenforce") != "Enforcing":
         sys.exit("this runs as root, on a machine that enforces SELinux")
+    real.starts_clean()
     real.install()
     try:
         the_socket_starts()
@@ -76,6 +78,7 @@ def main():
         check("all of it ran", False, repr(error))
     if real.failed:
         print(said("journalctl", "-u", "fivenines-shell*", "--no-pager", "-n", "80"))
+    real.ends_clean()
     print(f"{len(real.failed)} checks failed")
     sys.exit(bool(real.failed))
 

@@ -360,8 +360,29 @@ def test_a_rule_that_sudo_refuses(fake, systemd, shell, monkeypatch):
 def test_no_sudo_on_this_machine(fake, systemd, shell):
     systemd.fails("visudo")
     status, said = shell("allow", write_key_line(NEW, "eve"), "--sudo", "--yes")
-    assert status == 1 and "sudo is not installed here" in said
+    assert status == 1 and "sudo is not installed here: install it, or" in said
     assert "useradd --create" not in str(systemd.said)
+
+
+def test_a_sudo_that_does_not_answer_in_time(fake, systemd, shell, monkeypatch):
+    """A Raspberry Pi whose card is busy: sudo is there, whatever that took."""
+    systemd.tool("visudo", "#!/bin/sh\nexec sleep 5\n")
+    monkeypatch.setattr(accounts, "run", functools.partial(units.run, limit=0.2))
+    status, said = shell("allow", write_key_line(NEW, "eve"), "--sudo", "--yes")
+    assert status == 1 and "visudo did not answer in 0 seconds: type the same" in said
+    assert "not installed" not in said and len(keys(fake)) == 2
+    assert "useradd --create" not in str(systemd.said)
+
+
+def test_a_rule_that_sudo_is_too_slow_for(fake, systemd, shell, monkeypatch):
+    """Taken back as one that it refuses, and root is not sent to look for a mistake."""
+    systemd.tool("sudo", "#!/bin/sh\nexec sleep 5\n")
+    monkeypatch.setattr(units, "RUN_LIMIT", 0.5)
+    status, said = shell("allow", write_key_line(NEW, "eve"), "--sudo", "--yes")
+    assert status == 1 and "setsid did not answer" not in said
+    assert "sudo did not answer in 0 seconds, and the rule of shell-eve is" in said
+    assert "includedir" not in said and len(keys(fake)) == 2
+    assert os.listdir(fake.path("etc/sudoers.d")) == ["fivenines-shell-ada"]
 
 
 def test_the_number_of_a_new_account(fake, systemd, monkeypatch):
@@ -908,6 +929,29 @@ def test_an_allow_that_was_stopped_while_it_made_the_home_again(
     assert sorted(os.listdir(home)) == [".bashrc", ".profile"]
 
 
+def test_a_home_on_btrfs_is_given_whole(fake, systemd, mine, monkeypatch):
+    """There, who has a directory open reads what was in it when it was opened."""
+    home = fake.path("home/shell-seb")
+    os.rmdir(home)
+    must, listdir, old, given = accounts.must, os.listdir, set(), []
+
+    def does(command, *rest):
+        if command == "cp":
+            fds = listdir("/proc/self/fd")  # the one that reads them is closed by now
+            old.update(int(fd) for fd in fds if os.path.isdir(f"/proc/self/fd/{fd}"))
+        if command == "chown":
+            given.extend(rest[3:])
+        return must(command, *rest)
+
+    monkeypatch.setattr(accounts, "must", does)
+    monkeypatch.setattr(os, "listdir", lambda at=".": [] if at in old else listdir(at))
+    monkeypatch.setattr(os, "fchown", lambda *_: None)
+    accounts.close_home(fake.machine, accounts.find(fake.machine, "shell-seb"))
+    names = {os.path.basename(path) for path in given}
+    assert names == {".bashrc", ".profile", accounts.UNFINISHED}
+    assert sorted(listdir(home)) == [".bashrc", ".profile"]
+
+
 def test_what_root_put_there_is_not_given_away(fake, systemd, mine, monkeypatch):
     """Nor written over, where it has a name of the skeleton."""
     skeleton = fake.path("skel")
@@ -1437,6 +1481,17 @@ def test_another_account_right_before_the_last_step(fake, systemd):
     with pytest.raises(Unusable, match="is not the account that it was"):
         accounts.delete_account(fake.machine, account)
     assert "userdel" not in str(systemd.said)
+
+
+def test_its_mailbox_stays_and_is_named(fake, systemd, shell):
+    for name in ("spool", "spool/mail"):
+        os.mkdir(fake.path(name))
+    box = fake.path("spool/mail/shell-seb")
+    fake.write("spool/mail/shell-seb", "")
+    status, said = shell("remove", "seb", "--yes")
+    assert status == 0 and f"Its mailbox, {box}, stays" in said, said
+    assert os.path.exists(box)
+    assert "Its mailbox" not in shell("remove", "ada", "--yes")[1]
 
 
 def test_the_account_was_deleted(fake, systemd, shell):

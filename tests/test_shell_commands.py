@@ -34,7 +34,7 @@ from fivenines_agent.shell import (
     units,
 )
 from fivenines_agent.shell.files import Unusable
-from fivenines_agent.shell.forms import fingerprint, machine_code, write_key_line
+from fivenines_agent.shell.forms import fingerprint, machine_code
 from fivenines_agent.shell.places import Places
 from tests import remote_shell_reference as reference
 from tests.shell_machine import FakeMachine
@@ -364,8 +364,12 @@ REFUSED = {
     "whether this is a container: 1": lambda f, s: s.tool(
         "systemd-detect-virt", "#!/bin/sh\nexit 1\n"
     ),
-    "and this is debian 14": lambda f, s: f.write(
+    "debian 14, needs an answer of root's": lambda f, s: f.write(
         "etc/os-release", 'ID=debian\nVERSION_ID="14"\n'
+    ),
+    "are not installed by dpkg or rpm": lambda f, s: (
+        f.write("etc/os-release", "ID=arch\n"),
+        f.write("etc/other-packages", ""),
     ),
     "needs cgroup version 2": lambda f, s: os.unlink(f.path("sys/cgroup")),
     "no number of its own": lambda f, s: s.patch.setattr(
@@ -864,13 +868,11 @@ def test_a_machine_that_was_upgraded_can_close_all(fake, systemd, shell):
     killed.leave(clean=False)
     fake.write("etc/os-release", 'ID=debian\nVERSION_ID="14"\n')
     status, said = shell("list")
-    [line] = [line for line in said.splitlines() if "debian 14" in line]
-    assert status == 3 and line.startswith("State:    unsupported: the shell is for")
-    assert asks(fake)[0] == {"state": "unsupported", "reason": "system"}
-    line = write_key_line(reference.point(reference.PASSKEY), "seb")
-    for words in (("on",), ("allow", line, "--no-sudo", "--yes")):
-        status, said = shell(*words)
-        assert status == 1 and "error: the shell is for" in said
+    assert status == 3 and "did not say yes" in said and "debian 14" in said
+    assert "State:    off: no session can open, see above" in said
+    assert asks(fake)[0] == {"state": "off", "reason": "not_listening"}
+    status, said = shell("on")  # and nobody to answer
+    assert status == 1 and f"type `{root.LINK} on`" in said
     assert cleaner.reap(fake.machine, lambda text: None) == 0
     status, said = shell("off")
     assert status == 0 and "Sessions ended: 1." in said
@@ -879,16 +881,16 @@ def test_a_machine_that_was_upgraded_can_close_all(fake, systemd, shell):
 def test_a_proxmox_ve(fake, systemd, shell, monkeypatch):
     kernel = SimpleNamespace(machine="x86_64", release="6.8.12-18-pve")
     monkeypatch.setattr(os, "uname", lambda: kernel)
-    refused = "and this is a Proxmox system that is not Proxmox VE"
+    refused = "the shell is not for a Proxmox system that is not Proxmox VE"
     status, said = shell("on")
     assert status == 1 and refused in said
-    assert refused in shell("list")[1]
-    assert asks(fake)[0] == {"state": "unsupported", "reason": "system"}
+    assert f"State:    unsupported: {refused}" in shell("list")[1]
+    assert asks(fake)[0] == {"state": "unsupported", "reason": "system", "why": refused}
     fake.write("etc/pveversion", "")
     assert shell("on")[0] == 0
     assert asks(fake)[0]["state"] == "ready"
     fake.write("etc/os-release", 'ID=debian\nVERSION_ID="14"\n')
-    assert "and this is Proxmox VE\n" in shell("list")[1]
+    assert "on this system, Proxmox VE: " in shell("list")[1]
 
 
 # --- all of them ------------------------------------------------------------------------

@@ -24,6 +24,7 @@ from fivenines_agent.shell.root import (
     Refusal,
     alone,
     ask,
+    check_answer,
     check_installer,
     check_mark,
     confirm,
@@ -32,6 +33,7 @@ from fivenines_agent.shell.root import (
     say,
     say_machine,
     say_people,
+    settle,
     turn_on,
     wait_for_installer,
     write,
@@ -42,10 +44,13 @@ from fivenines_agent.shell.settings import (
     read_settings,
     why_nobody,
 )
-from fivenines_agent.shell.systems import unsupported
 
 # With all that `off` does twice, it still ends within 2 minutes.
 BUSY_LIMIT = 5.0
+TRIED = (
+    "On a system that we do not run it on ourselves, the machine is tried first, "
+    "which takes a few seconds."
+)
 LEFT_LIMIT, ASK_LIMIT = 10.0, 5.0
 WHY = {
     "turned_off": f"off: root turned it off (`{LINK} on` brings it back)",
@@ -88,8 +93,7 @@ def list_all(machine: Machine, given: argparse.Namespace) -> int:
         )
         full = len(said["left"]) >= limits["max_sessions"]
     if said["state"] == "unsupported":
-        why = unsupported(machine.os_release, machine.cgroup, machine.pveversion)
-        say(f"State:    unsupported: {why}")
+        say(f"State:    unsupported: {said['why']}")
     elif ready and not listens:
         say(f"State:    off: {units.SOCKET} is not listening (`{LINK} on`)")
     elif full:
@@ -293,8 +297,11 @@ def on(machine: Machine, given: argparse.Namespace) -> int:
             raise Refusal(why)
         there = machine.read("machine_key", private=True) is not None
         new = not there or read_identity(machine)[1] is not None
+        named = f" --name {given.name}" if given.name else ""
+        check_answer(machine, f"{LINK} on{named}", given.yes)
         if new:
             _ask_who_enters(machine, given, there)
+        settle(machine, release, mark, given.yes)
         check_mark(machine, mark)
         if new:
             # The new key opens nothing before all is ready, though the socket listens.
@@ -317,11 +324,15 @@ def _arguments(given: Sequence[str]) -> argparse.Namespace:
     each.add_parser("list", help="who can enter, and who is there").set_defaults(
         does=list_all
     )
-    one = each.add_parser("on", help="let sessions open again", allow_abbrev=False)
+    one = each.add_parser(
+        "on", help="let sessions open again", description=TRIED, allow_abbrev=False
+    )
     one.add_argument("--name", help="the name of this machine, for its people")
     one.add_argument("--yes", action="store_true", help="ask nothing")
     one.set_defaults(does=on)
-    one = each.add_parser("allow", help="let a key in", allow_abbrev=False)
+    one = each.add_parser(
+        "allow", help="let a key in", description=TRIED, allow_abbrev=False
+    )
     one.add_argument("key", metavar="'p256:KEY PERSON'", help="as the page gives it")
     sudo = one.add_mutually_exclusive_group()
     sudo.add_argument("--sudo", action="store_true", default=None, help="as root too")

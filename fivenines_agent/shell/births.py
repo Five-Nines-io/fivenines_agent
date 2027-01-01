@@ -46,6 +46,19 @@ def _is_gone(error: OSError) -> bool:
     return isinstance(error, GONE) or error.errno == errno.ENODEV
 
 
+def limit(path: str, value: str = "") -> str:
+    """How many processes may be in a group. With a value, it is written."""
+    how = os.O_WRONLY | os.O_TRUNC if value else os.O_RDONLY
+    fd = os.open(path, how | os.O_CLOEXEC)
+    try:
+        if value:
+            os.write(fd, value.encode("ascii"))
+            return value
+        return os.read(fd, 32).decode("ascii").strip()
+    finally:
+        os.close(fd)
+
+
 class Births:
     def __init__(
         self, machine: Machine, places: Places, say: Callable[[str], None]
@@ -123,17 +136,7 @@ class Births:
         return None
 
     def _limit(self, group: str, value: str = "") -> str:
-        """How many processes may be there. With a value, it is written."""
-        path = os.path.join(self._top, group, "pids.max")
-        how = os.O_WRONLY | os.O_TRUNC if value else os.O_RDONLY
-        fd = os.open(path, how | os.O_CLOEXEC)
-        try:
-            if value:
-                os.write(fd, value.encode("ascii"))
-                return value
-            return os.read(fd, 32).decode("ascii").strip()
-        finally:
-            os.close(fd)
+        return limit(os.path.join(self._top, group, "pids.max"), value)
 
     def _stop(self, group: str, number: int, audits: set[int], known: str) -> str:
         """What it might have before, or nothing when nothing was written."""

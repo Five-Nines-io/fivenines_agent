@@ -86,6 +86,11 @@ def _place_of(pid: int | str) -> bytes:
     return found[1] if found else b"/"
 
 
+def own_group() -> str:
+    """Where systemd put this program."""
+    return os.fsdecode(_place_of("self"))
+
+
 def _login_of(pid: int) -> int:
     """The account that the audit names for every program of a session, under sudo too:
     only root changes it. Without an audit no session is opened."""
@@ -122,6 +127,7 @@ class Seen(NamedTuple):
     began: int
     runs: bool
     stopped: bool = False
+    session: int = 0  # the kernel's, of whoever has a terminal
 
 
 def _table() -> tuple[dict[int, Seen], bool, bool]:
@@ -150,7 +156,10 @@ def _table() -> tuple[dict[int, Seen], bool, bool]:
                 continue
             parent, group, began = int(fields[1]), int(fields[2]), int(fields[19])
             stopped = fields[0] == b"T"
-            table[pid] = Seen(parent, group, began, not _is_dead(fields), stopped)
+            session = int(fields[3])
+            table[pid] = Seen(
+                parent, group, began, not _is_dead(fields), stopped, session
+            )
         look = set(failed)
         for pid, one in table.items():
             above = table.get(one.parent)
@@ -385,10 +394,18 @@ def wake(found: dict[int, set[One]]) -> None:
 def hang_up() -> None:
     """What the kernel does for the programs of a terminal, for all that `end_all` would
     end, whatever their terminal is. Each one that is seen gets it once, but not one
-    that is another unit's by now: the look can take long."""
-    for pid, one in _below().ours.items():
+    that is another unit's by now: the look can take long. Nor one that has something
+    of another unit below it: a sudo that waits for its command hands the signal on."""
+    ours, others, _, _ = _below()
+    hands_on: set[int] = set()
+    for one in others.values():
+        pid = one.parent
+        while pid in ours and pid not in hands_on:
+            hands_on.add(pid)
+            pid = ours[pid].parent
+    for pid, one in ours.items():
         with contextlib.suppress(OSError):  # it ended, or cannot be asked
-            if one.runs and ends_with_sessions(pid):
+            if one.runs and pid not in hands_on and ends_with_sessions(pid):
                 _signal_seen(pid, signal.SIGHUP, {(pid, one.began)})
                 _signal_seen(pid, signal.SIGCONT, {(pid, one.began)})
 
@@ -408,24 +425,71 @@ def _take_away(pids: Collection[int]) -> None:
             pass  # another one's
 
 
+def _children(pid: int) -> list[int]:
+    with open(f"/proc/{pid}/task/{pid}/children", "rb") as f:
+        return [int(child) for child in f.read().split()]
+
+
+def _hands_on(pid: int, clear: set[int]) -> list[int]:
+    """This one and those below it, down to what is another unit's, or to what cannot be
+    asked: each one after its parent. None when nothing there is another unit's. A sudo
+    with a terminal of its own is two programs, and the second ends the command when it
+    sees the first one gone.
+
+    `clear`: those that hold nothing of the kind, for the time of one look. Each is
+    asked once then: a person can start thousands, each below the one before."""
+    if pid in clear:
+        return []
+    look, above = [pid], {pid: 0}
+    found = {0}
+    for one in look:  # it grows meanwhile
+        holds = False
+        try:
+            for child in _children(one):
+                if not _is_ours(child):
+                    holds = True
+                elif child not in above and child not in clear:
+                    above[child] = one
+                    look.append(child)
+        except GONE:
+            pass
+        except OSError:
+            holds = True
+        while holds and one not in found:
+            found.add(one)
+            one = above[one]
+    clear.update(one for one in look if one not in found)
+    return [one for one in look if one in found]
+
+
+def _is_ours(pid: int) -> bool:
+    """One that ended is nobody's, and does not count."""
+    try:
+        return ends_with_sessions(pid)
+    except GONE:
+        return True
+
+
 def _catch() -> None:
     """Kills our own children, again and again, faster than a look at every process.
 
     One that starts another and ends, each time in a group of its own, is gone when
     it is found in the whole table. But the one that it started is our child at that
-    moment, and the kernel lists those alone in some microseconds."""
+    moment, and the kernel lists those alone in some microseconds. One that holds
+    something of another unit is left to `end_all`, which stops all before it kills."""
     me = os.getpid()
     try:
         fd = os.open(f"/proc/self/task/{me}/children", os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
         return  # a kernel without this list: `end_all` looks at all of them
     keep: set[int] = set()
+    clear: set[int] = set()
     try:
         for _ in range(CATCH_ROUNDS):
             ours = {int(pid) for pid in os.pread(fd, 65_536, 0).split()[:TAKE_MOST]}
             for pid in ours - keep:
                 try:
-                    if not ends_with_sessions(pid):
+                    if not ends_with_sessions(pid) or _hands_on(pid, clear):
                         keep.add(pid)
                 except GONE:
                     pass
@@ -631,18 +695,44 @@ class Ending(Generic[T]):
         self._others: set[int] = set()
         self._told: set[tuple[int, int]] = set()
         self._waited = 0
+        self._clear: set[int] = set()  # of this look, for `_hands_on`
         self.many: dict[T, int] = {}  # how many were told
         self.still = False  # whatever is left was told, and nothing of it ends
 
     def _tell(self, one: T, pid: int, start: int) -> None:
+        """With each below it that would hand the signal on to another unit's command:
+        these are stopped first, and nobody stays stopped."""
+
         def is_one(pid: int) -> bool:
             """Asked again, and nothing of this look is believed."""
             return self._whose(pid, {}, self._quiet) == one
 
-        if signal_one(pid, signal.SIGKILL, is_one):
-            self._told.add((pid, start))
-            self.many[one] += 1
         self.still = False
+        line = [(pid, start)]
+        for other in _hands_on(pid, self._clear)[1:]:
+            if (began := started_at(other)) is not None:
+                line.append((other, began))
+        left: set[One] = set()
+        refused = None
+        try:
+            for other, began in line if len(line) > 1 else []:
+                left.add((other, began))
+                if not signal_one(other, signal.SIGSTOP, is_one, False):
+                    left.discard((other, began))
+            for other, began in reversed(line):  # as `end_all`, and why
+                try:
+                    if signal_one(other, signal.SIGKILL, is_one):
+                        left.discard((other, began))
+                        self._told.add((other, began))
+                        self.many[one] += 1
+                except OSError as error:  # the others end all the same
+                    refused = error
+        finally:
+            for other, began in left:  # it is another unit's by now, or refuses
+                if _signal_seen(other, signal.SIGCONT, {(other, began)}):
+                    _signal(other, signal.SIGCONT)  # as `end_all`
+        if refused:
+            raise refused
 
     def look(self, each: Collection[T]) -> set[T]:
         """Those of `each` of which nothing is left, for sure.
@@ -663,6 +753,7 @@ class Ending(Generic[T]):
         if self._waited == QUIET_LOOKS - 1:
             near.clear()
         self.still, waits = True, False
+        self._clear.clear()
         counts, runs = True, set()
         known: Known = {}
         try:
@@ -723,6 +814,45 @@ def end_those(is_one: Callable[[int], bool], limit: float) -> bool:
     return True
 
 
+def _last_first(ours: dict[int, Seen], groups: Collection[int]) -> list[int]:
+    """In which turn to kill them, now that they are stopped.
+
+    When one ends, the kernel hangs up each group that it leaves alone with a stopped
+    program in it, whoever else is there: the command of a sudo is in the group of that
+    sudo, and can be another unit's. What ties a group to a terminal is a member whose
+    parent is of another group of the same session, a job of a shell. So each one goes
+    after those that are below it, and the one that ties a group after the rest of that
+    group, but for the `groups` that are all ours."""
+    first: dict[int, list[int]] = {}  # of each one: whom it goes after
+    rest: dict[int, list[int]] = {}  # of each group
+    ties = set()
+    for pid, one in ours.items():
+        above = ours.get(one.parent)
+        if above:
+            first.setdefault(one.parent, []).append(pid)
+        if one.group in groups:
+            continue
+        if above and above.group != one.group and above.session == one.session:
+            ties.add(pid)
+        else:
+            rest.setdefault(one.group, []).append(pid)
+    turns: dict[int, None] = {}
+    begun = set()
+    for look in ours:
+        wait = [look]
+        while wait:  # a tree can be deeper than Python goes
+            pid = wait[-1]
+            if pid in begun:
+                turns.setdefault(wait.pop())
+                continue
+            begun.add(pid)
+            wait += [one for one in first.get(pid, ()) if one not in begun]
+            if pid in ties:
+                others = rest.pop(ours[pid].group, ())
+                wait += [one for one in others if one not in begun]
+    return [*turns]
+
+
 def end_all() -> int:
     """One round: how many there were, dead ones too. 0: nothing is left, for sure.
 
@@ -770,7 +900,9 @@ def end_all() -> int:
         for one in sorted(found - told):  # the groups first: that is many at once
             tell(one, signal.SIGSTOP)
         told |= found
-    refuse = {one for one in sorted(found) if tell(one, signal.SIGKILL)}
+    turns = {pid: turn for turn, pid in enumerate(_last_first(below, groups))}
+    ends = sorted(found, key=lambda one: turns.get(one[0], len(turns)))
+    refuse = {one for one in ends if tell(one, signal.SIGKILL)}
     for one in told - found | refuse:
         if tell(one, signal.SIGCONT):
             # It is not known whose it is now. The smaller harm: a stranger that somebody

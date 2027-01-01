@@ -2,6 +2,7 @@
 alone: a session never comes here.
 """
 
+import contextlib
 import os
 import re
 import signal
@@ -11,6 +12,7 @@ import time
 from collections.abc import Collection
 from typing import NamedTuple
 
+from fivenines_agent.shell import proof
 from fivenines_agent.shell.files import Unusable, read_file, write_file
 from fivenines_agent.shell.machine import Machine
 from fivenines_agent.shell.places import Places
@@ -37,6 +39,7 @@ END_LIMIT, KILL_LIMIT = 20.0, 5.0
 # `off` ends within 2 minutes, and a systemd that hangs fails it. At the worst, one that
 # answers `show` and hangs on `stop`, it takes 155 s: the uninstaller cuts it at 120.
 RUN_LIMIT = 20.0
+LATE = 124  # what `timeout` says of one that did not answer
 
 
 def run(*command: str, limit: float | None = RUN_LIMIT) -> tuple[int, str]:
@@ -50,7 +53,9 @@ def run(*command: str, limit: float | None = RUN_LIMIT) -> tuple[int, str]:
             env=ENVIRONMENT,
             timeout=limit,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except subprocess.TimeoutExpired:
+        return LATE, f"{command[0]} did not answer in {limit:.0f} seconds"
+    except OSError as error:
         return 127, f"{command[0]}: {error}"
     return done.returncode, done.stdout.decode("utf-8", "replace").strip()
 
@@ -78,6 +83,8 @@ def run_with_terminal(*command: str, who: Who) -> tuple[int, str]:
             group=who.group,
             extra_groups=who.groups,
         )
+    except subprocess.TimeoutExpired:
+        return LATE, f"{command[0]} did not answer in {RUN_LIMIT:.0f} seconds"
     except (OSError, subprocess.SubprocessError) as error:
         return 127, f"{command[0]}: {error}"
     finally:
@@ -145,6 +152,8 @@ def check_installation(machine: Machine) -> str:
         raise Unusable(f"nothing says whether this is a container: {said or status}")
     if why := unsupported(machine.os_release, machine.cgroup, machine.pveversion):
         raise Unusable(why)
+    if not proof.here(machine).first and (why := proof.why_not(machine)):
+        raise Unusable(f"this machine cannot have the shell: {why}")
     if not gives_a_number():
         raise Unusable(NO_NUMBER)
     shown = _show(AGENT, "LoadState", "User", "Group")
@@ -208,6 +217,15 @@ def stop_listening() -> None:
                 wrong.append(str(error))
     if wrong:
         raise Unusable("; ".join(wrong))
+
+
+def forget(machine: Machine, names: Collection[str]) -> None:
+    """After a try that ends in a no: these were not there before it."""
+    stop_listening()
+    for name in names:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(machine.units, name))
+    must("systemctl", "daemon-reload")
 
 
 def instances() -> list[str]:

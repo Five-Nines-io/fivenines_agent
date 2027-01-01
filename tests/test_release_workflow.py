@@ -1498,13 +1498,11 @@ def test_the_selinux_vms_hold_every_test():
     job = _code(_job("test-selinux-vm"))
     matrix = re.search(r"(?m)^        part: \[(.*)\]$", job).group(1).split(", ")
     assert "bash ci/test-selinux-vm.sh ${{ matrix.part }}\n" in job
-    # `shell` is played by hand while the shell takes no system with SELinux.
-    assert sorted(matrix) == sorted(set(parts) - {"all", "shell"})
+    assert sorted(matrix) == sorted(set(parts) - {"all"})
     named = _numbered_calls(text, "begin_test")
     assert named == parts["all"]
     held = {n for part in matrix for n in parts[part]}
-    assert held | set(parts["shell"]) == set(named)
-    assert set(named) - held == {"9"}
+    assert held == set(named)
 
 
 def test_the_real_updater_parts_hold_every_step():
