@@ -3193,6 +3193,29 @@ never looks by itself.
   100,000 targets, and reports what it found until then. Five connections at
   once to that Prometheus, once its list is read.
 
+**Asking your Prometheus for your own metrics.** For the metrics you add in
+fivenines, the agent puts your questions to your Prometheus (or VictoriaMetrics)
+and sends back the answers. The queries run there, never at fivenines.
+
+- **What it asks.** `GET` alone, to five pages: `/api/v1/query` and
+  `/api/v1/query_range` with the queries you chose or wrote, and, while you look
+  for a metric, `/api/v1/label/<name>/values`, `/api/v1/labels` and
+  `/api/v1/metadata`. The addresses it refuses and the rules for passwords are
+  those above.
+- **What it sends to fivenines.** The numbers of the answer, with the labels the
+  question keeps. While you look for a metric: the names of the metrics seen in
+  the last hour, what your Prometheus says of each (type, unit, help), and for one
+  metric its labels, with 20 values of each at most. When a question fails, why: a
+  code, an HTTP status, the fingerprint of the certificate it refused, or your
+  Prometheus's own words when it cannot read the query (the addresses in them left out,
+  and all of them when they hold a URL). A number that is not there is
+  sent as missing, never as 0.
+- **Limits.** 20 Prometheus per agent, and 10 more while you add some, 100
+  questions each, four at a time, once every 30 seconds at the most. 1,000 series
+  an answer: with more, the question is refused with their number, never cut. A
+  question has 30 seconds at the most, all its requests together, and your
+  Prometheus is told to stop there too.
+
 To refuse all of this on a machine, whatever the dashboard says, add
 `NODE_EXPORTER_TARGETS=off`, on a line of its own, to the agent's `.env`
 (`/etc/fivenines_agent/.env`, `~/.config/fivenines_agent/.env` for a user-level
