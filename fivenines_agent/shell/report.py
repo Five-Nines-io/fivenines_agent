@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from fivenines_agent.shell import proof
 from fivenines_agent.shell.files import Unusable, read_file
 from fivenines_agent.shell.forms import fingerprint
 from fivenines_agent.shell.handshake import VERSION
@@ -25,6 +26,11 @@ from fivenines_agent.shell.systems import unsupported
 
 def _off(reason: str) -> dict[str, Any]:
     return {"state": "off", "reason": reason}
+
+
+def _unsupported(why: str) -> dict[str, Any]:
+    """The words that the agent says by itself. The page is not told `why`."""
+    return {"state": "unsupported", "reason": "system", "why": why}
 
 
 def left(machine: Machine) -> list[dict[str, int]]:
@@ -63,8 +69,8 @@ def lost_units(machine: Machine) -> list[str]:
 def report(machine: Machine, say: Callable[[str], None]) -> dict[str, Any]:
     """Whether a session would open now. Root's mistake in a file is said in the
     system log: the page is not told more than that nothing listens."""
-    if unsupported(machine.os_release, machine.cgroup, machine.pveversion):
-        return {"state": "unsupported", "reason": "system"}  # as the agent says
+    if why := unsupported(machine.os_release, machine.cgroup, machine.pveversion):
+        return _unsupported(why)
     try:
         if machine.is_off():
             return _off("turned_off")
@@ -78,6 +84,9 @@ def report(machine: Machine, say: Callable[[str], None]) -> dict[str, Any]:
         if why := why_nobody(machine, people):
             raise Unusable(why)
         changed = read_identity(machine)[1]
+        if not changed and (why := proof.why_closed(machine)):
+            say(f"no session can open: {why}")
+            return _unsupported(why)
         taken = left(machine)
     except (Unusable, OSError) as error:
         say(f"no session can open: {error}")

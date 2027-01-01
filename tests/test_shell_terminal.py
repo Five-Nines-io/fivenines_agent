@@ -1,6 +1,7 @@
 """The parts under a session with a shell: the terminal, the processes, the way
 back, and the three calls of the kernel."""
 
+import contextlib
 import errno
 import os
 import re
@@ -749,9 +750,9 @@ def test_very_many_are_asked_once_for_each_signal(monkeypatch):
     monkeypatch.setattr(processes, "_below", lambda: all_of_it)
     assert processes.end_all() == 1000
     each = [-7, *range(2, 1002)]  # the group first: that is all of them at once
-    assert signals == [
-        (pid, number) for number in (signal.SIGSTOP, signal.SIGKILL) for pid in each
-    ]
+    stopped = [(pid, signal.SIGSTOP) for pid in each]
+    killed = [(pid, signal.SIGKILL) for pid in [*each[1:], -7]]
+    assert signals == stopped + killed
 
 
 def test_nobody_is_in_the_background_any_more(monkeypatch):
@@ -951,6 +952,298 @@ def test_who_is_hung_up(monkeypatch):
     monkeypatch.setattr(processes, "ends_with_sessions", ends_with_us)
     processes.hang_up()
     assert them.heard == [(5, 1, signal.SIGHUP), (5, 1, signal.SIGCONT)]
+
+
+def test_a_job_of_a_shell_that_lives(scopes, slowly):
+    """A job whose group holds something of another unit, as the command of a sudo is.
+    When a shell ends and one of its jobs is stopped, the kernel hangs up the whole
+    group of that job: so the job ends before its shell."""
+    kernel.keep_descendants()
+    job = f"(exec -a {MACHINE} sleep 60) & exec -a {PROGRAM} sleep 60"
+    code = f"set -m; bash -c '{job}' & wait"
+    child = subprocess.Popen(["bash", "-c", code], start_new_session=True)
+    child.returncode = 0
+    wait_for(lambda: of_name(MACHINE) and of_name(PROGRAM))
+    [machine], [program] = of_name(MACHINE), of_name(PROGRAM)
+    assert os.getpgid(machine) == program != os.getpgid(child.pid)
+    try:
+        wait_for(lambda: processes.end_all() == 0)
+        assert not of_name(PROGRAM) and not is_alive(child.pid)
+        assert goes_on(machine)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(machine, signal.SIGKILL)
+    wait_for(lambda: processes.end_all() == 0)
+
+
+def test_who_would_hand_the_hang_up_on(monkeypatch):
+    """A sudo (10) with its second program (11), whose command (12) is in another unit,
+    and the script that typed it (8). Not their neighbours."""
+
+    def seen(parent):
+        return processes.Seen(parent, 5, 1, True)
+
+    ours = {8: seen(1), 9: seen(8), 10: seen(8), 11: seen(10), 14: seen(1)}
+    others = {12: seen(11), 13: seen(12), 15: seen(1)}
+    them = Numbers(monkeypatch, processes.Below(ours, others, {5}, True))
+    them.has = dict.fromkeys((*ours, *others), (1, 5))
+    monkeypatch.setattr(processes, "ends_with_sessions", lambda pid: True)
+    processes.hang_up()
+    assert [pid for pid, _, number in them.heard if number == signal.SIGHUP] == [9, 14]
+
+
+@pytest.fixture
+def slowly(monkeypatch):
+    """Each has time to hear that another one is gone."""
+
+    def late(real):
+        def signals(pid, number, *more, **how):
+            told = real(pid, number, *more, **how)
+            time.sleep(0.1 * (number == signal.SIGKILL))
+            return told
+
+        return signals
+
+    for name in ("signal_one", "_signal_seen", "_signal"):  # a group, a child of ours
+        monkeypatch.setattr(processes, name, late(getattr(processes, name)))
+
+
+@pytest.fixture
+def waits(scopes, tmp_path):
+    """Two programs, as sudo is with a terminal of its own: the second one hands a
+    hang-up on, and ends the command when the first one is gone. The command."""
+    kernel.keep_descendants()
+    code = tmp_path / "sudo.py"
+    code.write_text(
+        "import os, signal, subprocess, sys\n"
+        "here, there = os.pipe()\n"
+        "if os.fork():\n"
+        "    os.close(here)\n"
+        "    signal.signal(signal.SIGHUP, lambda *_: os.write(there, b'h'))\n"
+        "    while True: signal.pause()\n"
+        "os.close(there)\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        "command = subprocess.Popen([sys.argv[1], '60'], executable='/bin/sleep',\n"
+        "    start_new_session=True)\n"
+        "os.read(here, 1)\n"
+        "command.kill()\n"
+    )
+    waits = [sys.executable, str(code), MACHINE]
+    # In a group of its own: the kernel hangs up one that has a stopped program in it.
+    sudo = subprocess.Popen(waits, start_new_session=True)
+    sudo.returncode = 0
+
+    def both():
+        """The two that wait, the first one before the other."""
+        done = subprocess.run(["pgrep", "-fx", " ".join(waits)], capture_output=True)
+        found = {int(pid) for pid in done.stdout.split() if is_alive(int(pid))}
+        return [sudo.pid] * (sudo.pid in found) + [*(found - {sudo.pid})]
+
+    wait_for(lambda: of_name(MACHINE))
+    [machine] = of_name(MACHINE)
+    yield machine, both
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(machine, signal.SIGKILL)
+    wait_for(lambda: processes.end_all() == 0)
+
+
+def goes_on(machine):
+    time.sleep(0.3)  # what ends it can take a moment
+    return state(machine) == b"S"
+
+
+@pytest.mark.parametrize("ends", ["at once", "after a hang-up"])
+def test_a_sudo_that_waits_for_its_command(waits, slowly, ends):
+    machine, both = waits
+    if ends == "after a hang-up":
+        processes.hang_up()
+        assert goes_on(machine) and len(both()) == 2
+    wait_for(lambda: processes.end_all() == 0)
+    assert not both() and goes_on(machine)
+
+
+def test_the_cleaner_and_a_sudo_that_waits(waits, slowly):
+    """Nobody is above them any more. Each is told once, and the last one first: the
+    second one cannot hear then that the first is gone."""
+    machine, both = waits
+    there = both()
+    assert processes._hands_on(there[0], set()) == there and len(there) == 2
+    ending = processes.Ending(lambda pid, *_: 7 if pid in there else None)
+    assert ending.look({7}) == set() and ending.many == {7: 2}
+    wait_for(lambda: not both())
+    assert goes_on(machine)
+
+
+def test_a_job_that_another_sudo_was_left_in(scopes, slowly, tmp_path):
+    """A shell that lives has two jobs. The first one is a sudo that waits. The second
+    is a script at work, in whose group a sudo waits that is nobody's child any more:
+    the script alone ties that group to the shell."""
+    kernel.keep_descendants()
+    sudo, script = tmp_path / "sudo", tmp_path / "script"
+    sudo.write_text(f"(exec -a {MACHINE} sleep 60) & exec -a {PROGRAM} sleep 60\n")
+    script.write_text(f"(bash {sudo} &); exec -a {PROGRAM} sleep 60\n")
+    code = f"set -m; bash {sudo} & bash {script} & wait"
+    child = subprocess.Popen(["bash", "-c", code], start_new_session=True)
+    child.returncode = 0
+    wait_for(lambda: len(of_name(MACHINE)) == 2 and len(of_name(PROGRAM)) == 3)
+    machines = of_name(MACHINE)
+    try:
+        wait_for(lambda: processes.end_all() == 0)
+        assert not of_name(PROGRAM) and not is_alive(child.pid)
+        assert all(map(goes_on, machines))
+    finally:
+        for machine in of_name(MACHINE):
+            os.kill(machine, signal.SIGKILL)
+    wait_for(lambda: processes.end_all() == 0)
+
+
+def test_in_which_turn_they_end():
+    """A shell (2) with two jobs, 3 and 5, each in a group of its own. In the group of 5
+    there is 9 too, which our program (1) has now, and below it 10."""
+
+    def seen(parent, group, session=2):
+        return processes.Seen(parent, group, 1, True, True, session)
+
+    ours = {2: seen(1, 2), 9: seen(1, 5), 3: seen(2, 3), 5: seen(2, 5), 10: seen(9, 9)}
+    for mixed, turns in (
+        ({5}, [10, 9, 5, 3, 2]),
+        ({2, 3, 5, 9}, [10, 9, 5, 3, 2]),
+        (set(), [5, 3, 2, 10, 9]),  # nobody else is in any: from the last one up
+    ):
+        assert processes._last_first(ours, {2, 3, 5, 9} - mixed) == turns
+    # One whose parent is of another session ties nothing to it.
+    ours[5] = seen(2, 5, 5)
+    assert processes._last_first(ours, set()) == [5, 3, 2, 10, 9]
+    deep = {pid: seen(pid - 1, 2) for pid in range(2, 20_000)}
+    assert processes._last_first(deep, set()) == [*reversed(deep)]
+
+
+@pytest.mark.parametrize("ends", ["the program", "the cleaner"])
+def test_a_deep_tree_is_walked_once(monkeypatch, ends):
+    """Each below the one before, and each refuses a hang-up."""
+    kernel.keep_descendants()
+    deep, asked = 60, []
+    code = (
+        "import os, signal, sys\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        f"for _ in range({deep - 1}):\n"
+        "    if os.fork(): break\n"
+        "signal.pause()\n"
+    )
+    top = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    top.returncode = 0
+
+    def chain():
+        line = [top.pid]
+        with contextlib.suppress(OSError):
+            while under := real(line[-1]):
+                line += under
+        return line
+
+    real = processes._children
+    wait_for(lambda: len(chain()) == deep)
+    there = set(chain())
+    monkeypatch.setattr(
+        processes, "_children", lambda pid: asked.append(pid) or real(pid)
+    )
+    if ends == "the program":
+        processes._catch()
+    else:
+        ending = processes.Ending(lambda pid, *_: 7 if pid in there else None)
+        ending.look({7})
+        assert ending.many == {7: deep}
+    assert len(asked) <= 2 * deep
+    monkeypatch.undo()
+    wait_for(lambda: processes.end_all() == 0)
+
+
+def test_the_cleaner_has_no_file_left(waits, monkeypatch):
+    """Both are stopped, then nothing can be opened any more: they go on, by number."""
+    machine, both = waits
+    first, second = both()
+    real, heard = processes.signal_one, []
+
+    def signals(pid, number, is_one, traces=True):
+        if number != signal.SIGSTOP:
+            raise OSError(24, "Too many open files")
+        return real(pid, number, is_one, traces)
+
+    ending = processes.Ending(lambda pid, *_: 7 if pid in (first, second) else None)
+    with monkeypatch.context() as patch:
+        patch.setattr(processes, "signal_one", signals)
+        patch.setattr(processes, "_signal", lambda *one: heard.append(one))
+        assert ending.look({7}) == set()
+    assert {(first, signal.SIGCONT), (second, signal.SIGCONT)} <= set(heard)
+
+
+def test_who_was_not_stopped_is_not_told_to_go_on(monkeypatch):
+    """The second one is not of this session: its owner can have stopped it."""
+    line, heard = {5: [6], 6: [7]}, []
+    monkeypatch.setattr(processes, "_children", lambda pid: line.get(pid, []))
+    stand_in(monkeypatch, {7: False})
+    monkeypatch.setattr(processes, "_numbers", lambda: {5})
+    monkeypatch.setattr(processes, "started_at", lambda pid: 1)
+    monkeypatch.setattr(processes, "_fields", lambda pid: [b"1"] * 20)
+    monkeypatch.setattr(
+        processes,
+        "signal_one",
+        lambda pid, *a, **_: heard.append((pid, a[0])) or pid == 5,
+    )
+    processes.Ending(lambda pid, *_: 7 if pid == 5 else None).look({7})
+    stop, end = signal.SIGSTOP, signal.SIGKILL
+    assert heard == [(5, stop), (6, stop), (6, end), (5, end)]
+
+
+@pytest.mark.parametrize("why", ["it is another unit's by now", "it refuses"])
+def test_the_cleaner_leaves_nobody_stopped(waits, monkeypatch, why):
+    """The second one is not ended, after it was stopped: it goes on."""
+    machine, both = waits
+    first, second = both()
+    real, heard = processes.signal_one, []
+
+    def signals(pid, number, is_one, traces=True):
+        heard.append((pid, number))
+        if (pid, number) == (second, signal.SIGKILL):
+            if heard.count((second, signal.SIGKILL)) == 1:
+                wait_for(lambda: state(second) == b"T")
+            if why == "it refuses":
+                raise PermissionError(1, "Operation not permitted")
+            return False
+        return real(pid, number, is_one, traces)
+
+    ending = processes.Ending(lambda pid, *_: 7 if pid in (first, second) else None)
+    with monkeypatch.context() as patch:
+        patch.setattr(processes, "signal_one", signals)
+        ending.look({7})
+    assert heard[:3] == [
+        (first, signal.SIGSTOP),
+        (second, signal.SIGSTOP),
+        (second, signal.SIGKILL),
+    ]
+    assert (second, signal.SIGCONT) in heard
+    wait_for(lambda: first not in both() and state(second) != b"T")
+
+
+def test_who_hands_a_signal_on(monkeypatch):
+    """A script (2) with a sudo (3, 4) whose command (5) is another unit's; beside them
+    what has nothing of the kind (6, 7), and one that cannot be asked (8)."""
+    below = {1: [2, 6, 8], 2: [3, 7], 3: [4], 4: [5], 5: [9], 6: [], 7: []}
+
+    def children(pid):
+        if pid == 8:
+            raise OSError(24, "Too many open files")
+        if pid not in below:
+            raise ProcessLookupError(3, "No such process")
+        return below[pid]
+
+    monkeypatch.setattr(processes, "_children", children)
+    stand_in(monkeypatch, {5: False})
+    for pid, line in {1: [1, 2, 8, 3, 4], 2: [2, 3, 4], 6: [], 8: [8]}.items():
+        assert processes._hands_on(pid, set()) == line
+    stand_in(monkeypatch, {5: ProcessLookupError()})
+    assert processes._hands_on(2, set()) == []  # it ended meanwhile
+    stand_in(monkeypatch, {5: OSError(24, "Too many open files")})
+    assert processes._hands_on(2, set()) == [2, 3, 4]
 
 
 def test_whether_anybody_is_left(monkeypatch):

@@ -103,8 +103,8 @@ def test_the_program_of_the_same_release_knows_each_word(monkeypatch, capsys):
     from fivenines_agent import __main__ as entry
     from fivenines_agent.shell import cleaner, program
 
-    monkeypatch.setattr(program, "serve", lambda *_: 0)
-    monkeypatch.setattr(cleaner, "reap", lambda *_: 0)
+    monkeypatch.setattr(program, "serve", lambda *_, instance: 0)
+    monkeypatch.setattr(cleaner, "reap", lambda *_, instance: 0)
     monkeypatch.setattr(entry.os, "environ", {})
     known = {}
     for unit in (SERVICE, CLEANER):
@@ -120,15 +120,16 @@ def test_the_program_of_the_same_release_knows_each_word(monkeypatch, capsys):
 
 
 def test_the_end_of_a_session_only_asks_for_the_cleaner():
-    """As an opening does (`cleaner.ask`). "-": it is no failure of the session."""
+    """As an opening does (`cleaner.ask`). "-": it is no failure of the session. And
+    `sh`, which SELinux lets systemd start in the domain of the unit."""
     said = settings(SERVICE, "Service")["ExecStopPost"]
     unit = CLEANER.name.replace("@", "@%i")
-    assert said == f"-/bin/systemctl start --no-block {unit}"
+    assert said == f"-/bin/sh -c 'exec /bin/systemctl start --no-block {unit}'"
 
 
 def test_a_program_that_is_killed_has_a_second_way_to_the_cleaner():
     """The same unit, so that both ways start one cleaner, not two."""
-    asked = settings(SERVICE, "Service")["ExecStopPost"].split()[-1]
+    asked = settings(SERVICE, "Service")["ExecStopPost"].split()[-1].rstrip("'")
     assert settings(SERVICE, "Unit")["OnFailure"] == asked
 
 

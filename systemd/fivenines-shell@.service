@@ -24,7 +24,9 @@ ExecStart=/opt/fivenines/fivenines_agent shell session %i
 # the bus are both dead, the end of the unit is held 20 s, the journal says only that
 # the last step timed out, and OnFailure, or the next opening, is what starts it.
 # "-": a cleaner that cannot be started is no failure of the session.
-ExecStopPost=-/bin/systemctl start --no-block fivenines-shell-reap@%i.service
+# Through `sh`: systemd runs this line in the domain below, and SELinux lets a shell
+# begin there, not `systemctl` itself, whatever it may do once it is there.
+ExecStopPost=-/bin/sh -c 'exec /bin/systemctl start --no-block fivenines-shell-reap@%i.service'
 WorkingDirectory=/
 # The library reads its settings, when it is loaded, at a path nobody owns.
 Environment=OPENSSL_CONF=/dev/null

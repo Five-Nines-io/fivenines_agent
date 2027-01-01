@@ -103,6 +103,7 @@ def main():
     if not tags:
         print("No release carries the remote shell yet.")
         return
+    real.starts_clean()
     real.install()
     for tag in tags:
         try:
@@ -112,6 +113,7 @@ def main():
             check(f"{tag}: all of it ran", False, repr(error))
     if real.failed:
         print(said("journalctl", "-u", "fivenines-shell*", "--no-pager", "-n", "80"))
+    real.ends_clean()
     print(f"{len(tags)} releases, {len(real.failed)} checks failed")
     sys.exit(bool(real.failed))
 

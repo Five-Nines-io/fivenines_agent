@@ -33,6 +33,7 @@ if sys.platform != "linux":  # the protocol alone loads there
             "places",
             "processes",
             "program",
+            "proof",
             "report",
             "root",
             "running",

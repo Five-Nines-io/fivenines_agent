@@ -69,12 +69,21 @@ class Machine:
         "/var/lib/rpm/.rpm.lock",
         "/usr/lib/sysimage/rpm/.rpm.lock",
     )
+    # Of those whose work we could not see: Arch, Gentoo, Void, NixOS, Solus.
+    other_packages: tuple[str, ...] = (
+        "/var/lib/pacman/local",
+        "/var/db/pkg",
+        "/var/db/xbps",
+        "/etc/NIXOS",
+        "/var/lib/eopkg",
+    )
     program: str = "/opt/fivenines/fivenines_agent"
     units: str = "/etc/systemd/system"
     booted: str = "/run/systemd/system"
     os_release: tuple[str, ...] = OS_RELEASE
     cgroup: str = CGROUP
     pveversion: str = PVEVERSION
+    systemd: str = "/proc/1/exe"  # the one that runs
     selinux: str = "/sys/fs/selinux/context"  # it is asked whether a domain exists
     sudoers: str = "/etc/sudoers.d"
     crontabs: tuple[str, ...] = (
@@ -87,6 +96,7 @@ class Machine:
         "/var/spool/atjobs",
         "/var/spool/at",
     )
+    mail: str = "/var/mail"
     mounts: str = "/proc/self/mountinfo"
     agent: str = "fivenines"
     user: Callable[[str], pwd.struct_passwd] = pwd.getpwnam

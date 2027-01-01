@@ -15,6 +15,7 @@ from fivenines_agent.shell.forms import Fault
 
 LOCAL = 0x80
 START, STATUS, REPORT, CONNECTED, LOST, DIAL, HANG_UP = range(LOCAL, LOCAL + 7)
+PROVE = LOCAL + 7  # never the agent's: root's own programs ask it (`proof.py`)
 
 # The two connections of a session that the agent holds.
 MACHINE, RECORDING = 1, 2

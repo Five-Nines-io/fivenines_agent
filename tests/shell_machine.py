@@ -100,16 +100,19 @@ class FakeMachine:
             languages=(self.path("etc/locale.conf"), self.path("etc/default/locale")),
             setup_lock=self.path("run/setup.lock"),
             package_locks=(self.path("etc/lock-frontend"),),
+            other_packages=(self.path("etc/other-packages"),),
             program=self.path("opt/fivenines_agent"),
             units=self.path("etc/units"),
             booted=self.path("run/systemd"),
             os_release=(self.path("etc/none"), self.path("etc/os-release")),
             cgroup=self.path("sys/cgroup"),
             pveversion=self.path("etc/pveversion"),
+            systemd=self.path("sys/init"),
             selinux=self.path("sys/selinux"),
             sudoers=self.path("etc/sudoers.d"),
             crontabs=(self.path("spool/none"), self.path("spool/cron")),
             at_jobs=(self.path("spool/none"), self.path("spool/at")),
+            mail=self.path("spool/mail"),
             mounts=self.path("run/mounts"),
             users=lambda: [self._user(name) for name in self.accounts],
             groups=lambda account: self.groups,
@@ -119,6 +122,7 @@ class FakeMachine:
         )
         self.write("etc/os-release", 'ID=debian\nVERSION_ID="12"\n')
         self.write("sys/cgroup", "cpu memory pids\n")
+        self.write("sys/init", "systemd")
         self.write("etc/machine-id", MARKS["machine_id"] + "\n")
         self.write("sys/product_uuid", MARKS["product_uuid"].upper() + "\n")
         rows = [

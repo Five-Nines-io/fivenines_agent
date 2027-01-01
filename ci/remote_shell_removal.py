@@ -28,6 +28,8 @@ LAUNCHER = pathlib.Path(real.LAUNCHER)
 RELEASE = LAUNCHER.parent / "releases/9.9.9-0123456789ab"
 AT = pathlib.Path("/var/spool/at/a00001")
 CRONTAB = pathlib.Path("/var/spool/cron/crontabs") / ACCOUNT
+if not CRONTAB.parent.is_dir():  # Debian's place, then everybody else's
+    CRONTAB = CRONTAB.parent.parent / ACCOUNT
 SUDO = pathlib.Path(f"/etc/sudoers.d/fivenines-{ACCOUNT}")
 # In a process group and a session of its own, as root.
 STAYS = "(setsid sudo -n sleep 1000 > /dev/null 2>&1 &)"
@@ -64,6 +66,7 @@ def the_release_is_deleted(what, end, reason):
     seen = runs(agent, "sleep 10; seq 1 20000 | tail -1; sudo -n id -u")
     check("the shell goes on", seen == "20000\n0", seen)
     runs(agent, STAYS)
+    real.stays_are_there(0, 1)
     end(agent, unit)
     agent.end()
     check("the page is told", agent.page.closed == reason, agent.page.closed)
@@ -261,6 +264,22 @@ def install_again(tree):
     real.install()
 
 
+def nobody_gets_in():
+    """With a key of the person's own, by ssh: where it asks PAM, and where it does not."""
+    with real._ssh() as ports:
+        real._somebody_enters(ports)
+        ssh, who = HOME / ".ssh", pwd.getpwnam(ACCOUNT)
+        ssh.mkdir(mode=0o700, exist_ok=True)
+        real.write(ssh / "authorized_keys", (real.WAY / "key.pub").read_text(), 0o600)
+        for path in (ssh, ssh / "authorized_keys"):
+            os.chown(path, who.pw_uid, who.pw_gid)
+        real._nobody_enters(ports, "after the uninstall")
+    # On Rocky, PAM lets root through before it looks at the account.
+    if "uid = 0" not in pathlib.Path("/etc/pam.d/su").read_text():
+        seen = said("su", "-", ACCOUNT, "-c", "echo in")
+        check("nobody gets in", "in" not in seen.split("\n"), seen)
+
+
 def the_uninstall_by_hand(tree):
     print("=== the uninstaller, when the program cannot end it all", flush=True)
     install_again(tree)
@@ -280,8 +299,7 @@ def the_uninstall_by_hand(tree):
     shadow = said("getent", "shadow", ACCOUNT).split(":")
     check("the account is locked", shadow[1].startswith("!"), shadow[1][:1])
     check("and expired", shadow[7] == "1", shadow[7])
-    seen = said("su", "-", ACCOUNT, "-c", "echo in")
-    check("nobody gets in", "in" not in seen.split("\n"), seen)
+    nobody_gets_in()
     check("its home is as it was", (HOME / "mine").read_text() == "# mine\n")
     check(
         "the end says it stays",
@@ -300,6 +318,7 @@ def uninstall(agent):
     """With a session open, and beside it what must end and what must go on."""
     runs(agent, STAYS)
     runs(agent, "(setsid sleep 1000 > /dev/null 2>&1 &)")
+    real.stays_are_there(1, 1)
     there = beside_the_session()
     run = start_uninstall()
     agent.end()
@@ -328,7 +347,12 @@ def uninstall(agent):
 def the_uninstall_again():
     print("=== the uninstaller, once the account is deleted", flush=True)
     number = pwd.getpwnam(ACCOUNT).pw_uid
-    subprocess.run(["userdel", "-r", ACCOUNT], check=True, stderr=subprocess.DEVNULL)
+    told = said("userdel", "-r", ACCOUNT).splitlines()
+    # Where `useradd` makes a mailbox, the one of the account before it is still there,
+    # with a number that is not this one's.
+    other = [x for x in told if "/mail/" not in x and "mail spool" not in x]
+    gone = not said("getent", "passwd", ACCOUNT) and not HOME.exists()
+    check("what the uninstaller says to type deletes it", gone and not other, told)
     run = start_uninstall()
     text = run.communicate(timeout=300)[0]
     check("it ends well", run.returncode == 0, text)
@@ -361,7 +385,7 @@ def the_uninstall_with_a_group_that_stays(tree):
 def main():
     if os.geteuid() != 0 or not os.access(LAUNCHER, os.X_OK):
         sys.exit(f"this runs as root, with {LAUNCHER} there")
-    wait_for(lambda: not instances(), 60)
+    real.starts_clean()
     real.install()
     tree = tempfile.mkdtemp(prefix="agent.", dir="/root") + "/tree"
     shutil.copytree(LAUNCHER.parent, tree, symlinks=True)
@@ -378,6 +402,7 @@ def main():
     if real.failed:
         print(said("journalctl", "-u", "fivenines-shell*", "--no-pager", "-n", "80"))
     shutil.rmtree(tree, ignore_errors=True)
+    real.ends_clean()
     print(f"{len(real.failed)} checks failed")
     sys.exit(bool(real.failed))
 

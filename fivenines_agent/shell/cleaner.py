@@ -16,6 +16,7 @@ import errno
 import functools
 import math
 import os
+import re
 import resource
 import signal
 import sys
@@ -32,6 +33,8 @@ from fivenines_agent.shell.places import Places, since_boot
 from fivenines_agent.shell.processes import Ending, killed_session, of_killed
 
 SYSTEMCTL = "/bin/systemctl"
+PROOFS = "proofs"  # what `proof.py` waits for the end of
+INSTANCE = re.compile(r"[\w:-][\w:.-]{0,127}", re.ASCII)
 MINUTE, HOUR = 60.0, 3600.0
 TRY_EVERY, TRY_MOST = 10.0, 600.0  # when a try fails
 FREE_LOOKS = 10  # without a pause
@@ -390,7 +393,7 @@ def _can_pass(error: BaseException | None) -> bool:
     return short or isinstance(error, MemoryError)
 
 
-def reap(machine: Machine, say: Callable[[str], None] = log) -> int:
+def reap(machine: Machine, say: Callable[[str], None] = log, instance: str = "") -> int:
     """2 when a new try finds the same until root changes something: systemd does not
     start it again by itself then, the next session or opening asks for one."""
     if os.geteuid() != machine.root:
@@ -400,6 +403,9 @@ def reap(machine: Machine, say: Callable[[str], None] = log) -> int:
     try:
         os.chdir("/")
         places = Places(machine.run, machine.top, machine.root, say)
+        if INSTANCE.fullmatch(instance):  # somebody can be waiting to see us come
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(machine.run, PROOFS, instance))
         turn = places.turn()
     except Exception as error:
         why = f"{type(error).__name__}: {error}"  # one that lacks memory has no text
@@ -419,8 +425,8 @@ def reap(machine: Machine, say: Callable[[str], None] = log) -> int:
 
 
 def main(arguments: list[str]) -> int:
-    """`reap`, and the name of the instance, which says nothing."""
+    """`reap`, and the name of the instance, that of the session which asked for it."""
     if len(arguments) > 2:
         sys.stderr.write("usage: fivenines_agent shell reap\n")
         return 2
-    return reap(Machine())
+    return reap(Machine(), instance="".join(arguments[1:]))
