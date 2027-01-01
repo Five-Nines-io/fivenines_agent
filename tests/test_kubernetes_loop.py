@@ -39,7 +39,6 @@ from tests import kubernetes_objects as k
 from tests.kubernetes_stub import ANSWERS, KubernetesStub, load
 from tests.test_cluster_reading import one_of_each
 
-
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "example-key-planted"
 TOKEN = "pod-token-planted"
@@ -1188,7 +1187,7 @@ def test_no_enrollment_without_a_key(world, key):
         ("401_unauthorized", HOUR, "will not enroll again by itself"),
         ("402_subscription_inactive", PERSON, "subscription"),
         ("403_disabled", PERSON, "disabled"),
-        ("collect_403_no_room", PERSON, "no room"),
+        ("collect_403_no_room", PERSON, "Fivenines has no room left for this cluster;"),
         ("410_ignored", DAY, "ignored"),
         ("413_too_large", MINUTE, "8 MB"),
         ("422_invalid", MINUTE, "(invalid): /"),
