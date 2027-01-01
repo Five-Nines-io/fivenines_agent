@@ -296,6 +296,31 @@ function Get-Runs([string]$like) {
 }
 $OwnRun = "*fivenines_updater.ps1*-Once*"
 $RecoveryRun = "*recovery.ps1*-Recover*"
+# The seconds until the task's next turn: it starts by itself every five
+# minutes. Read in its trigger: the task is off while the trial waits.
+function Get-SecondsToTurn([string]$name, [datetime]$now = (Get-Date)) {
+    $trigger = @((Get-Task $name).Triggers | Where-Object { $_.Repetition.Interval })[0]
+    $every = [System.Xml.XmlConvert]::ToTimeSpan($trigger.Repetition.Interval).TotalSeconds
+    return $every - ($now - [datetime]$trigger.StartBoundary).TotalSeconds % $every
+}
+# Whether a run started now is cut, and the tasks off, before that turn. Not in
+# the first seconds after one either.
+function Test-FarFromTurn([string]$name, [datetime]$now = (Get-Date)) {
+    $left = Get-SecondsToTurn $name $now
+    return $left -ge 120 -and $left -le 295
+}
+# Both tasks off, and no run of theirs left: a run goes on when its task is
+# turned off, and would do the work that the trial looks at.
+function Stop-BothTasks {
+    foreach ($name in $RecoveryName, $TaskName) {
+        if (Get-Task $name) { Disable-ScheduledTask -TaskPath $TaskPath -TaskName $name | Out-Null }
+    }
+    foreach ($look in 1..3) {
+        $alive = @(@(Get-Runs $OwnRun) + @(Get-Runs $RecoveryRun) | ForEach-Object { "PID {0} since {1:HH:mm:ss.fff}: {2}" -f $_.ProcessId, $_.CreationDate, $_.CommandLine })
+        if ($alive.Count -gt 0) { throw "a run of the updater that is not the one cut goes on: $($alive -join '; ')" }
+        Start-Sleep -Seconds 1
+    }
+}
 function Wait-Until([string]$what, [int]$seconds, [scriptblock]$held) {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     while (-not (& $held)) {
@@ -415,6 +440,8 @@ function Invoke-CutUpdate([string]$moment) {
     $retry = "cut-$($script:Number)"
     Set-Control @{ agent_update = @{ version = $B; retry = $retry } }
     Wait-Until "the agent's request for $B" 180 { (Get-Text (Join-Path $Config "update_request")) -match "(?s)^version=$([regex]::Escape($B))\r?\nretry=$retry\r?\n" }
+    # Off until then: that turn's own run would be the update.
+    Wait-Until "the updater's task is far from its next turn" 300 { Test-FarFromTurn $TaskName }
     Enable-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName | Out-Null
     Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
     Wait-Until "the updater runs" 60 { @(Get-Runs $OwnRun).Count -eq 1 }
@@ -422,9 +449,7 @@ function Invoke-CutUpdate([string]$moment) {
         $ServicePath, "$UninstallPath\$CodeA", "$UninstallPath\$CodeB", $Folder, 900)
     $script:CutAt = Get-Date
     Set-Control @{}
-    foreach ($name in $RecoveryName, $TaskName) {
-        if (Get-Task $name) { Disable-ScheduledTask -TaskPath $TaskPath -TaskName $name | Out-Null }
-    }
+    Stop-BothTasks
     if ($null -eq $ended) { throw "the updater ended before the moment came" }
     Assert-Ended $ended ($moment -ne "after")
     if ($moment -eq "placed") {
@@ -441,7 +466,8 @@ function Assert-Ended([string[]]$ended, [bool]$installing) {
 }
 
 # The recovery task's run that installs A again, cut when A has just been
-# listed. The runs before it end without a change.
+# listed. The runs before it end without a change. None is started here when
+# the task's own turn is near: that turn starts one.
 function Invoke-CutRecovery {
     if (-not (Get-Task $RecoveryName)) { throw "there is no recovery task" }
     Enable-ScheduledTask -TaskPath $TaskPath -TaskName $RecoveryName | Out-Null
@@ -451,14 +477,14 @@ function Invoke-CutRecovery {
         if ($watch.Elapsed.TotalSeconds -gt 1200) { throw "the recovery task did not install $A" }
         $runs = @(Get-Runs $RecoveryRun)
         if ($runs.Count -eq 0) {
-            if ([int](Get-Task $RecoveryName).State -ne 4) { try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $RecoveryName } catch { } }
+            if ([int](Get-Task $RecoveryName).State -ne 4) { try { if (Test-FarFromTurn $RecoveryName) { Start-ScheduledTask -TaskPath $TaskPath -TaskName $RecoveryName } } catch { } }
             Start-Sleep -Milliseconds 500
             continue
         }
         $ended = [Cut]::At("commit", $runs[0].ProcessId, (Join-Path $State "journal"), (Join-Path $State "msi-$A.log"), $ServicePath, "$UninstallPath\$CodeB", "$UninstallPath\$CodeA", $Folder, 900)
     }
     $script:CutAt = Get-Date
-    Disable-ScheduledTask -TaskPath $TaskPath -TaskName $RecoveryName | Out-Null
+    Stop-BothTasks
     Assert-Ended $ended $true
 }
 

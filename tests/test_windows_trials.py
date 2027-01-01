@@ -1,0 +1,289 @@
+"""The functions of the Windows trials (ci/windows-*.ps1 and a step of
+windows.yml) that decide what a trial looks at, played by PowerShell with
+stand-ins for Windows' own commands: what it looks at is the work of the
+program it started, and of no other."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import textwrap
+from pathlib import Path
+
+import pytest
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CUT = "ci/windows-updater-cut.ps1"
+OVER = "ci/windows-over-published.ps1"
+PRIVILEGES = "ci/windows-token-privileges.ps1"
+POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+
+# GitHub's runners all have one: there, a missing one is red, not skipped.
+pytestmark = pytest.mark.skipif(
+    not POWERSHELL and not os.environ.get("GITHUB_ACTIONS"), reason="PowerShell"
+)
+
+
+def _function(path, name):
+    """A function of a script, as it is written there."""
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    found = re.findall(r"(?ms)^function %s\b.*?^\}\n" % re.escape(name), text)
+    assert len(found) == 1, (path, name)
+    return found[0]
+
+
+def _play(tmp_path, *parts):
+    """What the script made of these parts prints, as JSON."""
+    script = tmp_path / "play.ps1"
+    text = '$ErrorActionPreference = "Stop"\n' + "\n".join(
+        textwrap.dedent(part) for part in parts
+    )
+    script.write_text(text, encoding="ascii")
+    done = subprocess.run(
+        [POWERSHELL, "-NoProfile", "-NonInteractive"]
+        + (["-ExecutionPolicy", "Bypass"] if os.name == "nt" else [])
+        + ["-File", str(script)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout)
+
+
+# Value: protects=the privileges the agent's job measures are those of the service's own processes; fails_when=an older process, whose ended parent had the number the service was then given, counts as its child, or a child of the service does not; why_new=no test played the choice; seam=the processes, made here; no_claim=what Windows lists
+def test_an_older_process_of_the_same_parent_number_is_no_child(tmp_path):
+    found = _play(
+        tmp_path,
+        _function(PRIVILEGES, "Select-Family"),
+        """
+        function New-Entry($Name, $Id, $Parent, $Second) {
+            [pscustomobject]@{ Name = $Name; ProcessId = [uint32]$Id; ParentProcessId = [uint32]$Parent; CreationDate = ([datetime]"2027-01-01T19:37:00").AddMilliseconds($Second * 1000) }
+        }
+        $all = @(
+            (New-Entry "services.exe" 700 600 0),
+            (New-Entry "csrss.exe" 8092 8076 20.1),
+            (New-Entry "winlogon.exe" 8152 8076 20.2),
+            (New-Entry "WinSW.exe" 8076 700 24),
+            (New-Entry "agent.exe" 8200 8076 24),
+            (New-Entry "conhost.exe" 8204 8076 24.5),
+            (New-Entry "other.exe" 8300 8200 25)
+        )
+        $names = @(Select-Family $all ([uint32]8076) | ForEach-Object { $_.Name })
+        # The service has ended since its number was read.
+        $none = @(Select-Family $all ([uint32]9999)).Count
+        ConvertTo-Json -Compress @{ names = $names; none = $none }
+        """,
+    )
+    assert found == {
+        "names": ["WinSW.exe", "agent.exe", "conhost.exe"],
+        "none": 0,
+    }
+
+
+def test_the_privileges_say_each_process_s_parent_and_start():
+    script = (REPO_ROOT / PRIVILEGES).read_text(encoding="utf-8")
+    assert "parent = [int]$p.ParentProcessId; started = $started; privileges" in script
+    assert "@(Select-Family @(Get-CimInstance Win32_Process) $service.Pro" in script
+    workflow = (REPO_ROOT / ".github/workflows/windows.yml").read_text(encoding="utf-8")
+    said = re.findall(r'"\[\{0\}\] \{1\} \(PID \{2\}.*', workflow)
+    assert len(said) == workflow.count("& ./ci/windows-token-privileges.ps1") == 2
+    for line in said:
+        assert line.startswith(
+            '"[{0}] {1} (PID {2}, started by {3} at {4}): {5}{6}" -f $Label,'
+            " $p.name, $p.pid, $p.parent, $p.started, "
+        )
+
+
+_TASK = """
+    # As the updater registers both: when the machine starts, and every five
+    # minutes from a minute after midnight.
+    function Get-Task([string]$name) {
+        [pscustomobject]@{ State = 3; Triggers = @(
+            [pscustomobject]@{ Repetition = [pscustomobject]@{ Interval = $null }; StartBoundary = $null },
+            [pscustomobject]@{ Repetition = [pscustomobject]@{ Interval = "PT5M" }; StartBoundary = "2027-01-01T00:01:00" }
+        ) }
+    }
+"""
+
+
+# Value: protects=the cut comes before the updater's task starts by itself, and that run is not the one that undoes what was cut; fails_when=an update starts less than two minutes before a turn of the task, or within one; why_new=the wait is new; seam=the task's trigger, as the updater registers it; no_claim=how long a cut takes on a slow machine, which the look after it covers
+@pytest.mark.parametrize(
+    "now, far",
+    [
+        ("21:50:20", False),  # 40 s before the turn of 21:51:00
+        ("21:50:59.9", False),
+        ("21:51:00", False),
+        ("21:51:03", False),
+        ("21:51:05", True),
+        ("21:53:59", True),
+        ("21:54:00", True),
+        ("21:54:01", False),
+        ("22:35:30", False),
+        ("00:00:30", False),  # the day's first turn has not come
+    ],
+)
+def test_an_update_to_cut_starts_far_from_the_task_s_turn(tmp_path, now, far):
+    found = _play(
+        tmp_path,
+        _TASK,
+        _function(CUT, "Get-SecondsToTurn"),
+        _function(CUT, "Test-FarFromTurn"),
+        f"""ConvertTo-Json (Test-FarFromTurn "any" ([datetime]"2027-01-01T{now}"))""",
+    )
+    assert found is far
+
+
+# Value: protects=what the trial finds after a cut is the cut's own work; fails_when=a run of either task, still alive once both are off, goes unseen, or its message does not name it; why_new=the look is new; seam=the processes, made here; no_claim=that no run starts after the last look
+@pytest.mark.parametrize("alive", ["", "own", "recovery", "late"])
+def test_a_run_that_goes_on_after_the_cut_is_named(tmp_path, alive):
+    found = _play(
+        tmp_path,
+        """
+        $TaskPath = "\\Fivenines\\"; $TaskName = "own"; $RecoveryName = "recovery"
+        $OwnRun = "own-run"; $RecoveryRun = "recovery-run"
+        $script:Off = @(); $script:Looks = 0; $script:Fault = ""
+        function Get-Task($name) { $true }
+        function Disable-ScheduledTask($TaskPath, $TaskName) { $script:Off += $TaskName }
+        function Start-Sleep($Seconds) { $script:Looks++ }
+        """,
+        f"""
+        function Get-Runs($like) {{
+            if ($script:Off.Count -ne 2) {{ throw "looked before both were off" }}
+            if ($like -ne "{alive}-run" -and -not ("{alive}" -eq "late" -and $script:Looks -eq 2 -and $like -eq $OwnRun)) {{ return @() }}
+            return @([pscustomobject]@{{ ProcessId = 9376; CreationDate = [datetime]"2027-01-01T21:51:00.25"; CommandLine = "the command" }})
+        }}
+        """,
+        _function(CUT, "Stop-BothTasks"),
+        """
+        try { Stop-BothTasks } catch { $script:Fault = "$_" }
+        ConvertTo-Json -Compress @{ off = $script:Off; error = $script:Fault }
+        """,
+    )
+    said = "a run of the updater that is not the one cut goes on: "
+    said += "PID 9376 since 21:51:00.250: the command"
+    assert found == {"off": ["recovery", "own"], "error": said if alive else ""}
+
+
+def test_every_cut_waits_for_its_turn_and_looks_after_it():
+    update = _function(CUT, "Invoke-CutUpdate")
+    wait, start, cut, off = (
+        update.index(part)
+        for part in (
+            "{ Test-FarFromTurn $TaskName }\n    Enable-ScheduledTask ",
+            "\n    Start-ScheduledTask ",
+            "[Cut]::At($moment, ",
+            "\n    Stop-BothTasks\n",
+        )
+    )
+    assert wait < start < cut < off
+    # No moment is left out.
+    assert "if (" not in update[wait:start]
+    assert update.index('if ($moment -eq "placed")') > off
+    again = _function(CUT, "Invoke-CutRecovery")
+    assert re.findall(r"(.*)Start-ScheduledTask ", again) == [
+        "            if ([int](Get-Task $RecoveryName).State -ne 4) { try { "
+        "if (Test-FarFromTurn $RecoveryName) { "
+    ]
+    assert again.index('[Cut]::At("commit", ') < again.index("\n    Stop-BothTasks\n")
+    script = (REPO_ROOT / CUT).read_text(encoding="utf-8")
+    assert script.count("[Cut]::At(") == 2
+
+
+# Value: protects=the status the trial reads is the one of the run it started; fails_when=a status written by the run before, or one that names no time, is taken for it; why_new=the check is new; seam=the scheduled task, made here; no_claim=that each updater writes it, read in both published ones
+@pytest.mark.parametrize(
+    "wrote, error",
+    [
+        ("$script:Now", ""),
+        ("$script:Now + 40", ""),
+        ("$script:Now - 1", "the status is of a run at 1798761599, not of this one"),
+        ("''", "the status is of a run at , not of this one"),
+        ("$null", "the status is of a run at (not said), not of this one"),
+    ],
+)
+def test_a_status_of_the_run_before_is_not_this_one_s(tmp_path, wrote, error):
+    found = _play(
+        tmp_path,
+        f"""
+        $TaskPath = "\\Fivenines\\"; $TaskName = "own"; $State = "."
+        $script:Now = 1798761600; $script:Fault = ""
+        $wrote = {wrote}
+        function Get-Now {{ $script:Now + 0.9 }}
+        function Get-Text($path) {{ if ($null -eq $wrote) {{ "updater=windows`n" }} else {{ "updater=windows`nlast_run=$wrote`nhigh_water=`n" }} }}
+        function Get-Task {{ [pscustomobject]@{{ State = "Ready"; Principal = [pscustomobject]@{{ UserId = "SYSTEM" }} }} }}
+        function Start-ScheduledTask($TaskPath, $TaskName) {{ }}
+        function Get-ScheduledTaskInfo($TaskPath, $TaskName) {{ [pscustomobject]@{{ LastRunTime = (Get-Date); LastTaskResult = 0 }} }}
+        function Wait-Until($what, $seconds, $held) {{ if (-not (& $held)) {{ throw "not held: $what" }} }}
+        function Write-Host($text) {{ }}
+        """,
+        _function(OVER, "Get-StatusValue"),
+        _function(OVER, "Invoke-Updater"),
+        """
+        try { Invoke-Updater "a run" } catch { $script:Fault = "$_" }
+        ConvertTo-Json $script:Fault
+        """,
+    )
+    if error:
+        error += ", started at 1798761600 (a run)"
+    assert found == error
+
+
+# Value: protects=the step that fills the System log ends only when the log refuses an entry for a whole minute; fails_when=an entry after the first is not tried again, shares the first one's minute, is written twice, or the log's own error is replaced; why_new=the function is new; seam=the log's write and the clock, made here; no_claim=how long Windows refuses a new source
+@pytest.mark.parametrize(
+    "refused, for_seconds, written, error",
+    [
+        (1, 30, 400, ""),
+        (200, 30, 400, ""),
+        (200, 600, 199, "Cannot open log for source"),
+    ],
+)
+def test_each_entry_of_the_full_log_has_its_own_minute(
+    tmp_path, refused, for_seconds, written, error
+):
+    workflow = (REPO_ROOT / ".github/workflows/windows.yml").read_text(encoding="utf-8")
+    found = re.findall(
+        r"(?m)^( +)function Write-OrdinaryEntry \{\n(?:\1 .*\n)+\1\}\n", workflow
+    )
+    assert len(found) == 1
+    start = workflow.index(found[0] + "function Write-OrdinaryEntry {")
+    end = workflow.index("\n%s}\n" % found[0], start)
+    function = workflow[start:end] + "\n}"
+    write = (
+        "[System.Diagnostics.EventLog]::WriteEntry($source, $message,"
+        " [System.Diagnostics.EventLogEntryType]::Information, 1000)"
+    )
+    # The step writes its entries through it, and in no other way.
+    step = workflow[start:].split("\n      - name:")[0]
+    assert step.count("[System.Diagnostics.EventLog]::WriteEntry(") == 1
+    assert "\n            Write-OrdinaryEntry\n" in step
+    assert "foreach ($n in 1..2000) { Write-OrdinaryEntry }\n" in step
+    assert function.count(write) == 1
+    found = _play(
+        tmp_path,
+        f"""
+        $script:Clock = [datetime]"2027-01-01T22:34:00"
+        $script:Written = 0; $script:Since = $null; $script:Fault = ""
+        function Get-Date {{ $script:Clock }}
+        function Start-Sleep($Seconds) {{ $script:Clock = $script:Clock.AddSeconds($Seconds) }}
+        function Write-Entry {{
+            # Half a second each: the first entry's minute is long gone.
+            $script:Clock = $script:Clock.AddSeconds(0.5)
+            if ($script:Written + 1 -eq {refused}) {{
+                if ($null -eq $script:Since) {{ $script:Since = $script:Clock }}
+                if (($script:Clock - $script:Since).TotalSeconds -lt {for_seconds}) {{ throw "Cannot open log for source" }}
+            }}
+            $script:Written++
+        }}
+        """,
+        function.replace(write, "Write-Entry"),
+        """
+        try { foreach ($n in 1..400) { Write-OrdinaryEntry } } catch { $script:Fault = "$_" }
+        $waited = if ($script:Since) { ($script:Clock - $script:Since).TotalSeconds } else { 0 }
+        ConvertTo-Json -Compress @{ written = $script:Written; error = $script:Fault; long = ($waited -ge 59) }
+        """,
+    )
+    assert (found["written"], found["error"]) == (written, error)
+    if error:
+        assert found["long"] is True

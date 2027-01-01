@@ -292,11 +292,9 @@ def test_release_waits_for_the_windows_e2e():
     release = _read(RELEASE_WORKFLOW)
     call_start = release.index("  windows-e2e:")
     call = release[call_start:].split("\n  release:\n", 1)[0]
-    assert "if: startsWith(github.ref, 'refs/tags/v')" in call
     assert "uses: ./.github/workflows/windows.yml" in call
-    needs = re.search(r"\n  release:\n(?:    #.*\n)*    needs: \[([^\]]*)\]", release)
-    assert needs, "release job lost its needs list"
-    assert "windows-e2e" in [n.strip() for n in needs.group(1).split(",")]
+    for publisher in ("release", "pre-release"):
+        assert "windows-e2e" in _job_needs(_job(release, publisher)), publisher
 
     workflow = _read(WINDOWS_WORKFLOW)
     on_start = workflow.index("\non:\n")
@@ -398,7 +396,7 @@ def _job_condition(job):
     if not match:
         return "success()"
     value = match.group(1).strip()
-    if value in (">", ">-"):
+    if value in (">", ">-", "|"):
         folded = []
         end = match.end()
         for line in job[end:].splitlines()[1:]:
@@ -717,7 +715,7 @@ def test_which_events_start_the_workflow():
     triggers = workflow.split("\non:\n")[1].split("\n# A literal group")[0]
     triggers = "".join(re.findall(r"(?m)^ *[^ #\n].*\n?", triggers + "\n"))
     assert triggers.startswith(
-        "  push:\n    branches:\n      - main\n      - 'release/**'\n"
+        "  push:\n    branches:\n      - main\n"
         "  pull_request:\n"
         "    types: [opened, synchronize, reopened, ready_for_review]\n"
         "  workflow_call:\n  workflow_dispatch:\n"
@@ -806,6 +804,42 @@ def _step_script(step):
             break
         lines.append(line[10:])
     return "\n".join(lines).rstrip() + "\n"
+
+
+# Value: protects=a release and a pre-release published only after the Windows trials, the one over a published release included, and no second run of them for one push; fails_when=one of the two starts where windows.yml is not called, the call leaves the trial out, windows.yml also starts by itself on such a push, or a run that publishes nothing calls it; why_new=the pre-release waits for them too; seam=the evaluator above, for GitHub's; no_claim=GitHub's own evaluation
+@pytest.mark.parametrize(
+    "event, ref, publisher",
+    [
+        ("push", "refs/tags/v1.27.0", "release"),
+        ("push", "refs/heads/release/1.27", "pre-release"),
+        ("push", "refs/heads/feature/x", "pre-release"),
+        ("push", "refs/heads/main", None),
+        (DISPATCH, "refs/heads/feature/x", None),
+        ("pull_request", PULL, None),
+        ("schedule", "refs/heads/main", None),
+    ],
+)
+def test_what_publishes_waits_for_the_windows_trials(event, ref, publisher):
+    release = _read(RELEASE_WORKFLOW)
+    contexts = _contexts(event, ref, draft=False)
+    called = _job_starts(_job(release, "windows-e2e"), contexts, {})
+    assert called is (publisher is not None)
+    for name in ("release", "pre-release"):
+        job = _job(release, name)
+        for result in ("success", "failure", "cancelled", "skipped"):
+            needs = {n: {"result": "success", "outputs": {}} for n in _job_needs(job)}
+            needs["windows-e2e"]["result"] = result
+            starts = _job_starts(job, contexts, needs)
+            assert starts is (name == publisher and result == "success"), result
+    windows = _read(WINDOWS_WORKFLOW)
+    if called:
+        pushed = windows.split("\n  push:\n")[1].split("\n  # A pull request")[0]
+        assert pushed == "    branches:\n      - main"
+        trial = _job(windows, "smoke-msi-over-published")
+        assert _job_condition(trial) == "success()"
+        assert _job_needs(trial) == ["build-msi"]
+        # The call says nothing of the inputs: the trial of this build.
+        assert "\n    with:" not in _job(release, "windows-e2e")
 
 
 # The DC job's path filter, file by file: what a push changing it decides.

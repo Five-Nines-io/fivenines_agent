@@ -96,12 +96,14 @@ function Get-DirectoryId([string]$path) {
 }
 
 # One run of the updater's task, as SYSTEM, started here, after any run in
-# progress.
+# progress. Each run writes its status, one that finds nothing to do too: one
+# written before this run started is not its own.
 function Invoke-Updater([string]$label) {
     $as = (Get-Task).Principal.UserId
     if ($as -notin "SYSTEM", "S-1-5-18", "NT AUTHORITY\SYSTEM") { throw "the updater's task runs as $as ($label)" }
     Wait-Until "the run in progress has ended ($label)" 900 { (Get-Task).State -ne "Running" }
     $before = (Get-Date).AddSeconds(-2)
+    $second = [long][Math]::Floor((Get-Now))
     Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
     Wait-Until "the updater's task has run ($label)" 1200 {
         # 267009 and 267045: still running, or started or queued again by its
@@ -114,6 +116,8 @@ function Invoke-Updater([string]$label) {
     Get-Content -LiteralPath (Join-Path $State "updater.log") -Tail 12 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
     Write-Host ("  status: " + ((Get-Text (Join-Path $State "status")) -replace "\r?\n", " "))
     if ($script:Run.LastTaskResult -ne 0) { throw "the updater's run ended with $($script:Run.LastTaskResult) ($label)" }
+    $wrote = Get-StatusValue "last_run"
+    if ($wrote -notmatch "^\d+$" -or [long]$wrote -lt $second) { throw "the status is of a run at $wrote, not of this one, started at $second ($label)" }
 }
 
 # The updater's task off, and its runs ended. A disabled task does not say that

@@ -4,9 +4,10 @@ name: Windows Build
 # end-to-end install smoke (D14 + D20 - CI is the quality gate for the
 # single combined release).
 #
-# build-release.yml calls this workflow on a v* tag (workflow_call) and its
-# release job waits for it, so a release whose MSI fails the member-server
-# E2E is never published. It therefore does not trigger on tags itself.
+# build-release.yml calls this workflow on a v* tag and on a push to release/**
+# or feature/** (workflow_call), and its release and pre-release jobs wait for
+# it, so a release whose MSI fails the member-server E2E is never published. It
+# therefore does not trigger on those itself.
 #
 # Coverage: pytest runs with --cov but NOT --cov-fail-under. The 100% is
 # build-release.yml's test-linux job's to check: Windows alone cannot reach it,
@@ -17,7 +18,6 @@ on:
   push:
     branches:
       - main
-      - 'release/**'
   # A pull request run tests the branch JOINED to main, which no push run does:
   # two branches green on their own can break each other. A draft runs the tests
   # alone (`whole` below), one that is ready runs everything. Nothing here has
@@ -2713,7 +2713,7 @@ jobs:
           function Get-ServicePrivileges($Label) {
             $processes = @(& ./ci/windows-token-privileges.ps1 | ConvertFrom-Json | ForEach-Object { $_ })
             foreach ($p in $processes) {
-              Write-Host ("[{0}] {1} (PID {2}): {3}{4}" -f $Label, $p.name, $p.pid, ($p.privileges -join ", "), $(if ($p.error) { " ERROR " + $p.error } else { "" }))
+              Write-Host ("[{0}] {1} (PID {2}, started by {3} at {4}): {5}{6}" -f $Label, $p.name, $p.pid, $p.parent, $p.started, ($p.privileges -join ", "), $(if ($p.error) { " ERROR " + $p.error } else { "" }))
             }
             if ($processes.Count -lt 2 -or @($processes | Where-Object { $_.error }).Count) { throw "could not read the tokens of the service's processes" }
             return $processes
@@ -2924,17 +2924,20 @@ jobs:
             # Ordinary entries until the log drops its oldest: it is full.
             if (-not [System.Diagnostics.EventLog]::SourceExists($source)) { [System.Diagnostics.EventLog]::CreateEventSource($source, "System") }
             $message = "An ordinary entry. " * 15
-            # A source just created is refused for a moment: its first entry is
-            # tried again, for a minute at most.
-            $ready = (Get-Date).AddMinutes(1)
-            while ($true) {
-              try { [System.Diagnostics.EventLog]::WriteEntry($source, $message, [System.Diagnostics.EventLogEntryType]::Information, 1000); break }
-              catch { if ((Get-Date) -gt $ready) { throw }; Start-Sleep -Seconds 1 }
+            # A source just created can be refused for a moment, also after a
+            # first entry: each one is tried again, for a minute of its own.
+            function Write-OrdinaryEntry {
+              $limit = (Get-Date).AddMinutes(1)
+              while ($true) {
+                try { [System.Diagnostics.EventLog]::WriteEntry($source, $message, [System.Diagnostics.EventLogEntryType]::Information, 1000); return }
+                catch { if ((Get-Date) -gt $limit) { throw }; Start-Sleep -Seconds 1 }
+              }
             }
+            Write-OrdinaryEntry
             $oldest = (Get-WinEvent -ListLog System).OldestRecordNumber
             $deadline = (Get-Date).AddMinutes(6)
             do {
-              foreach ($n in 1..2000) { [System.Diagnostics.EventLog]::WriteEntry($source, $message, [System.Diagnostics.EventLogEntryType]::Information, 1000) }
+              foreach ($n in 1..2000) { Write-OrdinaryEntry }
             } until ((Get-WinEvent -ListLog System).OldestRecordNumber -gt $oldest -or (Get-Date) -gt $deadline)
             $last = "CI R&D <last> update (KB5000001)"
             Write-UpdateEntry 19 $last
@@ -3804,7 +3807,7 @@ jobs:
           function Get-AgentPrivileges($Label) {
             $processes = @(& ./ci/windows-token-privileges.ps1 | ConvertFrom-Json | ForEach-Object { $_ })
             foreach ($p in $processes) {
-              Write-Host ("[{0}] {1} (PID {2}): {3}{4}" -f $Label, $p.name, $p.pid, ($p.privileges -join ", "), $(if ($p.error) { " ERROR " + $p.error } else { "" }))
+              Write-Host ("[{0}] {1} (PID {2}, started by {3} at {4}): {5}{6}" -f $Label, $p.name, $p.pid, $p.parent, $p.started, ($p.privileges -join ", "), $(if ($p.error) { " ERROR " + $p.error } else { "" }))
             }
             if ($processes.Count -lt 2 -or @($processes | Where-Object { $_.error }).Count) { throw "could not read the tokens of the service's processes" }
             return $processes
@@ -5375,7 +5378,7 @@ jobs:
   # (ci/windows-dc/stage2.ps1). About 25 minutes, so it runs only when the
   # installer changed (installer-changed above), never on a draft, or on request:
   #   gh workflow run windows.yml --ref <branch> -f domain_controller=true
-  # A release never waits for it: it downloads Microsoft's evaluation ISOs,
+  # A v* tag never waits for it: it downloads Microsoft's evaluation ISOs,
   # which can change or disappear without any change here.
   smoke-msi-domain-controller:
     name: E2E on a domain controller (Server 2019 ${{ matrix.lang }})
