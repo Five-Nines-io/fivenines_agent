@@ -42,7 +42,7 @@ import re
 import time
 import uuid
 from collections import deque
-from itertools import chain, islice, takewhile
+from itertools import chain, islice, takewhile, zip_longest
 from threading import Event, Lock, Thread
 from typing import NamedTuple, Optional
 
@@ -56,6 +56,7 @@ from fivenines_agent.log_lines_journal import (
     JournalError,
     Moment,
     Place,
+    TooLong,
     span,
 )
 from fivenines_agent.log_lines_mask import Following, ident, shortened
@@ -255,6 +256,7 @@ class LogLines(Thread):
         self._offs = 0
         self._can_read = None  # None: not said yet
         self._paused = False
+        self._host_off = False  # said by the last answer
 
         # What report() reads, each replaced whole by the thread.
         self._state = "ok"
@@ -294,6 +296,10 @@ class LogLines(Thread):
         under the synchronizer's lock. Returns what is to be logged."""
         with self._lock:
             self._answers += 1
+            # update() may still hold the answer of before.
+            self._host_off = not config.get("enabled", True)
+            # Until update() says that it is on.
+            self._paused = self._paused or self._host_off
             refusal = self._ask(config.get("log_lines"))
             if self._on_from_start is None:
                 self._on_from_start = self._asked is not None
@@ -306,7 +312,7 @@ class LogLines(Thread):
         the server switched the whole host off, so nothing is read nor sent,
         and the place stays."""
         with self._lock:
-            now = bool(can_read), paused
+            now = bool(can_read), paused or self._host_off
             changed = now != (self._can_read, self._paused)
             self._can_read, self._paused = now
         if changed:
@@ -660,6 +666,7 @@ class LogLines(Thread):
         elif self._from_present:
             self._to_present()
             self._settle(self._place)
+            self._from_present = False
             self._save()
         elif self._place is None:
             self._move_to(self._kept)
@@ -696,8 +703,12 @@ class LogLines(Thread):
         came_after, holes = [], []
         if any(moment.boot != now.boot for moment in moments):
             for boot in found[:BOOTS_NEW]:
-                first = self._journal.first_from(None, boot)
-                last = self._journal.last_of(boot)
+                try:
+                    first = self._journal.first_from(None, boot)
+                    last = self._journal.last_of(boot)
+                except TooLong:  # nobody can say when it was
+                    holes.append(self._dates(self._kept, now))
+                    continue
                 if None in (first, last):  # deleted meanwhile
                     continue
                 if now.boot in known or first.t <= max(self._times):
@@ -856,7 +867,14 @@ class LogLines(Thread):
         if good and asked.turned_on not in (None, turned_on):
             self._start_over(asked)
         elif good:
-            self._kept, self._units = Place(cursor, t, boot, up), units
+            # One taken back and named again since this agent started, or
+            # refused here and allowed again, counts from then.
+            self._units = {
+                unit: self._came[unit] if self._came_late(unit, asked) else since
+                for unit, since in units.items()
+            }
+            self._kept = Place(cursor, t, boot, up)
+            self._from_present = kept.get("from_present") is True
             self._set_boots(boots)
             self._holes, self._holes_wait = holes, wait
             self._owed = [list(hole) for hole in holes]
@@ -864,6 +882,10 @@ class LogLines(Thread):
             self._saved, self._turned_on = saved, turned_on
             self._is_loaded = True
         return bool(good)
+
+    def _came_late(self, unit, asked):
+        came = self._came.get(unit)
+        return came is not None and came.up > asked.said_at.up
 
     def _settle(self, place):
         """The server has all that is before *place*, or it is in a hole."""
@@ -898,6 +920,7 @@ class LogLines(Thread):
             "saved": self._saved,
             "set_at": self._set_at,
             "turned_on": self._turned_on,
+            "from_present": self._from_present,
             "key": self._saved_under,
         }
         data = json.dumps(kept).encode()
@@ -989,33 +1012,50 @@ class LogLines(Thread):
         if not new or cursor is None:
             self._unread.clear()
             return
-        before = self._last_before(self._journal.before(cursor, new, boot))
-        seen = {entry.stream for entry in before}
+        before = self._last_before(cursor, new, boot)
+        seen = {entry.stream for entry, _ in before}
         # A line that was cut can go on much later.
         for marks in CUT_LINES:
-            cut = self._journal.before(cursor, new, boot, *marks)
-            for entry in self._last_before(cut, seen):
-                self._following.read(entry)
-        for entry in reversed(before):
+            for entry, is_read in self._last_before(cursor, new, boot, *marks):
+                if entry.stream not in seen:
+                    seen.add(entry.stream)
+                    self._go_on_after(entry, is_read)
+        for entry, is_read in reversed(before):
             self._share.keep()
-            self._following.read(entry)
+            self._go_on_after(entry, is_read)
         self._unread.clear()
 
-    def _last_before(self, entries, but=None):
-        """The first ENTRIES_BEFORE of *entries*; with *but*, the first one of
-        each stream, and none of these streams."""
-        before = []
+    def _go_on_after(self, entry, is_read):
+        if is_read:
+            self._following.read(entry)
+        else:
+            self._following.lose(entry.stream)
+
+    def _last_before(self, *of):
+        """The ENTRIES_BEFORE entries of before a place, the last one first, and
+        whether each was read. One too long for that is known by its place
+        alone, and left out when nobody can say that one."""
+        before = self._first_of(self._journal.before(*of))
+        places = []
+        if LOST in before:
+            places = self._first_of(self._journal.places_before(*of))
+        found = [
+            (entry, True) if entry is not LOST else (place, False)
+            for entry, place in zip_longest(before, places[: len(before)])
+        ]
+        return [one for one in found if one[0] not in (None, LOST)]
+
+    def _first_of(self, entries):
+        first = []
         try:
             for entry in islice(entries, ENTRIES_BEFORE):
                 self._share.keep()
-                if entry is LOST or but is not None and entry.stream in but:
-                    continue
-                if but is not None:
-                    but.add(entry.stream)
-                before.append(entry._replace(text=shortened(entry.text)))
+                if entry is not LOST:
+                    entry = entry._replace(text=shortened(entry.text))
+                first.append(entry)
         finally:
             entries.close()
-        return before
+        return first
 
     def _look_for_deleted(self, over):
         """What the machine deleted after the place, before we read it: a hole.
@@ -1023,8 +1063,12 @@ class LogLines(Thread):
         its boot is."""
         place = self._place
         boot = place.boot
-        left = self._journal.first_from(place.cursor, boot)
-        if left is None and (over or place.cursor is not None):
+        try:
+            left = self._journal.first_from(place.cursor, boot)
+            is_empty = left is None
+        except TooLong:  # not the one of the place, which was read
+            left, is_empty = None, False
+        if is_empty and (over or place.cursor is not None):
             # Nothing of that boot is as late as the place.
             if over:
                 self._to_next_boot(True)
@@ -1035,10 +1079,11 @@ class LogLines(Thread):
             files = self._journal.files()
             self._told |= {file.id for file in files}
             return True
-        gone = left is not None and place.cursor and not place.is_of(left)
+        gone = not is_empty and place.cursor and not (left and place.is_of(left))
         if gone and place.cursor not in self._told:
             self._told.add(place.cursor)
-            self._add_hole(self._dates(place, left.moment()), "rotated")
+            until = left.moment() if left else self._journal.now()
+            self._add_hole(self._dates(place, until), "rotated")
         self._look_at_files(place, left)
         return False
 
@@ -1100,11 +1145,18 @@ class LogLines(Thread):
         place, now = self._place, self._journal.now()
         rank = self._ranks.get(place.boot, -1)
         for boot in self._boots[rank + 1 :]:  # noqa: E203
-            first = self._journal.first_from(None, boot)
+            since = now.set
+            try:
+                first = self._journal.first_from(None, boot)
+            except TooLong:  # it is not empty: after this one, nobody knows when
+                since = since if boot == now.boot else place.t
+                break
+            if first is not None:
+                since = first.set
             if first is not None or boot == now.boot:
                 break
             lost = True
-        self._move_to(Place(None, (now if first is None else first).set, boot, 0))
+        self._move_to(Place(None, since, boot, 0))
         if lost:
             # When that boot ended nobody knows, for the clock can be behind
             # after a power cut.
@@ -1151,7 +1203,10 @@ class LogLines(Thread):
             self._add_hole(span(place.moment(), *others), "refused")
             return place
         over = boot != until.boot
-        last = self._journal.last_of(boot) if over else self._last(until)[0]
+        try:
+            last = self._journal.last_of(boot) if over else self._last(until)[0]
+        except TooLong:  # one of these, and that boot is over
+            last = None
         if last is None or (last.up or 0) <= (place.up or 0):
             if over:
                 self._add_hole(self._dates(place, until), "refused")
@@ -1368,6 +1423,8 @@ class LogLines(Thread):
             self._halve(batch)
             return 0
         del data, body
+        if not self._is_still_asked(units, answers):
+            return 0  # the next step looks at what changed
         self._active = True
         answer = self._door.post(packed, self._token(), asked.address)
         if self.stopped():
@@ -1376,6 +1433,15 @@ class LogLines(Thread):
                 self._stored(batch, answer)
             return 0
         return self._heard(answer, batch, asked, answers)
+
+    def _is_still_asked(self, units, answers):
+        """Whether neither the server nor this machine said anything since this
+        step began, for a question to the journal can take long."""
+        with self._lock:
+            if self._answers != answers:
+                return False
+            asked = self._asked
+        return allowed_units(asked.units)[0] == units
 
     def _leave_old(self, batch, born):
         """Its lines written before *born*, the first ones, may not leave any
@@ -1435,7 +1501,10 @@ class LogLines(Thread):
                 carried = [hole for batch in self._todo for hole in batch.holes]
                 self._holes = carried + self._holes
                 self._leave_batch()
+                # The place is not read from again: they are not found twice.
+                self._owed = [list(hole) for hole in self._holes]
                 self._from_present, usual = True, DAY_WAIT
+                self._save()  # an agent that starts again keeps to it
             if wait is None or wait >= RETRY_FIRST:
                 return self._hold(min(wait or usual, DAY_WAIT_MOST))
             # "At once", again and again, would be a loop: as without an answer.

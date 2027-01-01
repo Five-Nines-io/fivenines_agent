@@ -12,32 +12,26 @@ import re
 from functools import lru_cache
 from typing import NamedTuple, Optional
 
-from fivenines_agent.logs import KeyLines, redact, redact_excerpt, redact_tracked
+from fivenines_agent.logs import (
+    ENDS,
+    SEAM_KEPT,
+    SEAMS_MAX,
+    KeyLines,
+    goes_on,
+    left_open,
+    redact,
+    redact_excerpt,
+    redact_tracked,
+)
 
 MASK_MAX_CHARS = 131_072  # read of one text; more than a cut line holds
 MASK_MARGIN = 8192  # not sent, at the end of a text read in part
 IDENT_CHARS = 128
 IDENT_READ, IDENT_MARGIN = 1024, 256  # the same two, of a program's name
 
-# A line in several entries: how much of it is kept to read its next part with,
-# what is always masked right before a cut, and how many are followed at once.
-SEAM_KEPT = 8192
-SEAM_MARGIN = 128
-SEAMS_MAX = 256
-_SEPARATORS = " \t\r\n\"',{}[]"
-# What a value under way may end with, to be read whole at the cut, and what
-# the text then holds.
-_ENDS = (
-    ("", ""),
-    ('"', '"'),
-    ("'", "'"),
-    ('\\"', '\\"'),
-    ("\\'", "\\'"),
-    ("@h ", "://"),
-)
-
-# What closes each of the quotes above. A value whose quote is not closed in the
-# last SEAM_KEPT characters may have begun before them.
+# What closes each of the quotes of ENDS. A value whose quote is not closed in
+# the last SEAM_KEPT characters may have begun before them, and so may one
+# without quotes.
 _CLOSED = {
     quote: re.compile(rf"(?<!\\){re.escape(quote)}(?=[\s,;|)\]}}\"'])")
     for quote in ('"', "'", '\\"', "\\'")
@@ -104,50 +98,18 @@ class _Seam(NamedTuple):
 _UNKNOWN = _Seam(None, "")
 
 
-def _goes_on(before, text):
-    """The spans of *text* that are masked when it is read right after
-    *before*. journald takes the blanks away on both sides of a cut."""
-    spans = []
-    for joined in (before, before + " "):
-        hidden = redact_tracked(joined + text)[1]
-        for at in sorted(at - len(joined) for at in hidden if at >= len(joined)):
-            if spans and spans[-1][1] == at:
-                spans[-1] = (spans[-1][0], at + 1)
-            else:
-                spans.append((at, at + 1))
-    return spans
-
-
-def _left_open(before, text):
-    """The span at the end of *text* that may be a part of what the next entry
-    goes on with: the value under way, read as if it ended there, and the last
-    word at least, with SEAM_MARGIN before."""
-    joined = (before + text)[-SEAM_KEPT:]
-    start = len(joined)
-    for end in (end for end, held in _ENDS if held in joined):
-        hidden = redact_tracked(joined + end)[1]
-        at = len(joined)
-        while at and at - 1 in hidden:
-            at -= 1
-        start = min(start, at)
-    start = max(0, min(start, len(joined) - SEAM_MARGIN))
-    start = max(joined.rfind(char, 0, start) for char in _SEPARATORS) + 1
-    if not start:  # one word, longer than what is kept
-        return 0, len(text)
-    return max(0, len(text) - len(joined) + start), len(text)
-
-
 def _began_before(before, text):
-    """Where the quoted value under way at the end of *text* began, when that
-    is before the last SEAM_KEPT characters, else None."""
+    """Where the value under way at the end of *text* began, when that is
+    before the last SEAM_KEPT characters, else None."""
     whole = before + text
     kept = len(whole) - SEAM_KEPT
     if kept <= 0:
         return None
-    for quote, closed in _CLOSED.items():
-        if whole.find(quote, 0, kept) < 0 or closed.search(whole, kept):
+    for end, held in ENDS:
+        closed = _CLOSED.get(end)
+        if whole.find(held, 0, kept) < 0 or closed and closed.search(whole, kept):
             continue
-        hidden = redact_tracked(f"{whole}x{quote}")[1]
+        hidden = redact_tracked(f"{whole}x{end}")[1]
         at = len(whole)
         while at and at - 1 in hidden:
             at -= 1
@@ -210,9 +172,9 @@ class Following:
             if began is None:
                 last = (before + text)[-SEAM_KEPT:]
                 self._cut_at(entry.stream, _Seam(last, escape[0] if escape else ""))
-                spans.append(_left_open(before, text))
+                spans.append(left_open(before, text))
             else:
                 spans.append((began, len(text)))
         if before:
-            spans += _goes_on(before, text)
+            spans += goes_on(before, text)
         return Text(text, spans, whole)
