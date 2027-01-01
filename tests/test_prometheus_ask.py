@@ -224,6 +224,10 @@ def test_a_count_is_more_than_what_was_read(counted, series):
     "data, error",
     [
         ({"resultType": "string", "result": [NOW, "text"]}, "not_numbers"),
+        ({"resultType": "string", "result": [NOW, "42"]}, "not_numbers"),
+        ({"result": [NOW, "42"], "resultType": "string"}, "not_numbers"),
+        ({"resultType": "matrix", "result": []}, "not_numbers"),
+        ({"resultType": ["vector"], "result": []}, "not_numbers"),
         ({"result": [{"metric": {}, "values": [[NOW, "1"]]}]}, "not_numbers"),
         ({"result": [{"metric": {}, "histogram": [NOW, {}]}]}, "not_numbers"),
         ({"result": [{"metric": {}, "value": 1}]}, "not_prometheus"),
@@ -237,6 +241,14 @@ def test_a_count_is_more_than_what_was_read(counted, series):
 )
 def test_an_answer_that_is_no_number_per_series(data, error):
     assert only({"/api/v1/query": success(data)}, value())["error"] == error
+
+
+def test_a_number_of_its_own_is_a_row_without_labels():
+    said = only(
+        {"/api/v1/query": success({"resultType": "scalar", "result": [NOW, "42"]})},
+        value(),
+    )
+    assert (said["labels"], said["rows"]) == ([], [[42]])
 
 
 # --- The past ---------------------------------------------------------------------
@@ -257,6 +269,12 @@ def test_a_moment_without_a_sample_is_null():
     assert 12_500 <= said["age_ms"] < 20_000
     asked = server[0].requests[-1].split(" ")[1]
     assert f"start={end - 600}&end={end}&step=300" in asked
+
+
+def test_a_past_is_a_list_of_numbers_for_each_series():
+    answers = {"/api/v1/query_range": success({"resultType": "vector", "result": []})}
+    assert only(answers, past())["error"] == "not_numbers"
+    assert only(ranged(), past())["rows"] == []
 
 
 @pytest.mark.parametrize("which", clock())
@@ -605,6 +623,22 @@ def test_nothing_more_is_asked_of_a_machine_that_does_not_listen(monkeypatch):
     assert said == {"outcome": "failed", "error": "refused"}
     # A machine can take seconds to refuse a connection: one waits, not four.
     assert len(tried) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_sign_in_that_is_refused_is_tried_once_a_round(status):
+    server = []
+    answers = dict.fromkeys([*clock(), "/api/v1/query"], ok(b"", status=status))
+    said = put(answers, *[value(f"up{n}") for n in range(50)], server=server)
+    assert said == {"outcome": "failed", "error": "auth_failed", "http_status": status}
+    assert len(server[0].requests) == 1
+
+
+def test_a_query_that_is_refused_leaves_the_others():
+    answers = {at("mine"): vector(({}, "1")), at("theirs"): ok(b"", status=403)}
+    said = put(answers, value("theirs"), *[value("mine")] * 8)
+    words = [(one["outcome"], one.get("error")) for one in said["answers"]]
+    assert words == [("failed", "auth_failed"), *[("answered", None)] * 8]
 
 
 def test_a_machine_that_answers_nothing_is_not_a_slow_question(monkeypatch):
