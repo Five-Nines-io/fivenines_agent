@@ -723,7 +723,21 @@ def test_which_events_start_the_workflow():
         "  workflow_call:\n  workflow_dispatch:\n"
         "    inputs:\n      domain_controller:\n        description: "
     )
-    assert triggers.endswith("\n        type: boolean\n        default: false\n")
+    # By hand only: the domain controllers, and which published release a job
+    # starts from and takes. Left empty, a run is the one a push starts.
+    inputs = triggers.split("    inputs:\n")[1]
+    assert re.findall(r"(?m)^      (\w+):$", inputs) == [
+        "domain_controller",
+        "published",
+        "take",
+    ]
+    assert re.findall(r"(?m)^        default: (.*)$", inputs) == ["false", '""']
+    options = re.findall(r'(?m)^        options: \["([\d.]+)", "([\d.]+)"\]$', inputs)
+    assert options == [("1.25.2", "1.25.1")]
+    job = _job(workflow, "smoke-msi-over-published")
+    assert "PUBLISHED: ${{ inputs.published || '1.25.2' }}\n" in job
+    for version in options[0]:
+        assert re.search(rf'(?m)^            "{version}" = "[0-9A-F]{{64}}"$', job)
     # A stranger's pull request runs these jobs: nothing to take, nothing that
     # a run with more rights would trust.
     code = re.sub(r"(?m)^\s*#.*$", "", workflow)
@@ -2365,6 +2379,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "smoke-msi-folder": "- name: Install, upgrade and remove the agent in named",
         "smoke-msi-own-server": "- name: Install, update, roll back and remove with",
         "smoke-msi-updater-cut": "- name: Cut an update in the middle, and let",
+        "smoke-msi-over-published": "- name: Install this build over the published",
     }
     for name, step in first_install.items():
         job = _job(workflow, name)
@@ -2378,6 +2393,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "msi-logs",
         "msi-logs-folder-${{ matrix.part }}",
         "msi-logs-helper",
+        "msi-logs-over-published-${{ matrix.os }}",
         "msi-logs-own-server",
         "msi-logs-updater",
         "msi-logs-updater-cut",
@@ -2915,6 +2931,9 @@ LOOKS_AT_RUNNING = {
     # Its agent is held 10 seconds on one process; the other two are the
     # updater's task.
     "ci/windows-own-server.ps1": 3,
+    # The updater's task, before a run and at its end. The agent is
+    # Get-AgentFault's, and a tick since.
+    "ci/windows-over-published.ps1": 2,
 }
 
 
