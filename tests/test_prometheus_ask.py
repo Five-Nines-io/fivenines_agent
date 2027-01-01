@@ -601,6 +601,29 @@ def test_an_answer_that_some_of_its_machines_did_not_give():
             assert word == ("partial" if partial else None)
 
 
+@pytest.mark.parametrize(
+    "warnings, error",
+    [
+        (["receive series from a store: rpc error: code = Unavailable"], "partial"),
+        (["PromQL info: no counter", "remote_read: connection refused"], "partial"),
+        ([{"PromQL warning": 1}], "partial"),
+        (["PromQL warning: quantile value should be between 0 and 1"], None),
+        (["PromQL info: no counter", "12 more annotations omitted"], None),
+        (["PromQL info: no counter", "2 more warning annotations omitted"], None),
+        ([], None),
+        (None, None),
+        ("a text", None),
+    ],
+)
+def test_a_store_that_did_not_answer_is_no_remark_on_the_query(warnings, error):
+    data = {"resultType": "vector", "result": [{"metric": {}, "value": [NOW, "1"]}]}
+    for members in (("data", "warnings"), ("warnings", "data")):
+        said = {"data": data, "warnings": warnings}
+        body = {"status": "success", **{name: said[name] for name in members}}
+        answers = {"/api/v1/query": ok(json.dumps(body).encode())}
+        assert only(answers, value()).get("error") == error
+
+
 def test_when_nothing_there_is_a_prometheus_it_is_said_once():
     answers = dict.fromkeys([*clock(), "/api/v1/query"], ok(b"", status=502))
     assert put(answers, value("a"), value("b")) == {
