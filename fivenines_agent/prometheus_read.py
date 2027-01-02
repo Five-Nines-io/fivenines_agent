@@ -86,11 +86,10 @@ _BLANKS = re.compile(r"[ \t\r\n]*")
 # What `warnings` says that is not of a store that did not answer: a remark on the
 # query, and the words a Prometheus has beside a list when it reads a remote store,
 # which is asked for no list: that one is of its own store. Figures never come with
-# them, and a remote read that fails has other words.
-_REMARK = re.compile(
-    r"PromQL (?:info|warning)\b|\d+ more (?:\w+ )?annotations omitted"
-    r"|not implemented\Z"
-)
+# them, and a remote read that fails has other words. NOT HERE: "3 more warning
+# annotations omitted". A Prometheus sends ten, whichever they are, and counts the
+# others: a store that did not answer may be one of those.
+_REMARK = re.compile(r"PromQL (?:info|warning)\b|not implemented\Z")
 # WHAT LEAVES IS MADE OF SIGNS ON A LIST, never of all but a few: a password can
 # be in any text, written in more ways than one thinks of. In a page, no '/'
 # follows a ':', so it holds no address.

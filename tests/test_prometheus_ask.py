@@ -602,6 +602,9 @@ def test_an_answer_that_some_of_its_machines_did_not_give():
             assert word == ("partial" if partial else None)
 
 
+TEN_REMARKS = [f'PromQL warning: no bucket label "le" for "m{i}"' for i in range(10)]
+
+
 @pytest.mark.parametrize(
     "warnings, error",
     [
@@ -609,8 +612,11 @@ def test_an_answer_that_some_of_its_machines_did_not_give():
         (["PromQL info: no counter", "remote_read: connection refused"], "partial"),
         ([{"PromQL warning": 1}], "partial"),
         (["PromQL warning: quantile value should be between 0 and 1"], None),
-        (["PromQL info: no counter", "12 more annotations omitted"], None),
-        (["PromQL info: no counter", "2 more warning annotations omitted"], None),
+        # Ten at most are sent, whichever they are: all of them read, or not.
+        (TEN_REMARKS, None),
+        ([*TEN_REMARKS, "1 more warning annotations omitted"], "partial"),
+        ([*TEN_REMARKS, "3 more annotations omitted"], "partial"),
+        ([*TEN_REMARKS[1:], "remote_read: connection refused"], "partial"),
         ([], None),
         (None, None),
         ("a text", None),
