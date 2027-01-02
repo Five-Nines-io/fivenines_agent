@@ -266,6 +266,9 @@ httpd.serve_forever()
     Write-Step "the published $Old is installed"
     if (@(Get-Products).Count -gt 0) { throw "an agent is already installed here" }
     foreach ($dir in $State, $Config) { if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force } }
+    # The published MSI starts its service while it installs, before .env is
+    # written: that first start reads the release's own default address, with a
+    # token made up here.
     Invoke-Msi "/i `"$Published`" TOKEN=ci-over-published-token" "install-published.log"
     [System.IO.File]::WriteAllText((Join-Path $Config ".env"), "API_URL=localhost:$ApiPort`r`n")
     $began = Get-Date
