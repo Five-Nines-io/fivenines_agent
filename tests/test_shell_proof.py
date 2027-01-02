@@ -511,6 +511,9 @@ def test_no_session_on_one_that_cannot(fake, running, monkeypatch):
     assert report(fake) == ("off", "not_listening")
     fake.write("etc/other-packages", "")
     assert report(fake) == ("unsupported", "system")
+    message, lines = hello(fake)
+    assert message == b"\x03error" and "cannot have the shell: " in lines[0]
+    assert "asks again" not in lines[0]
     os.unlink(fake.path("etc/other-packages"))
     running.cleans = True
     assert report(fake) == ("ready", None)
