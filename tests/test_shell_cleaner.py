@@ -644,7 +644,7 @@ def test_a_place_that_cannot_be_said_late(fake, every, monkeypatch, who):
 def test_it_leaves_when_two_are_there(fake, every, monkeypatch):
     killed(every)
     first = every.turn()
-    monkeypatch.setattr(Places, "turn", lambda self: None)
+    monkeypatch.setattr(Places, "turn", lambda self, **_: None)
     monkeypatch.setattr(cleaner, "clean", None)
     assert cleaner.reap(fake.machine, None) == 0
     os.close(first)
@@ -661,7 +661,7 @@ def test_what_it_answers(fake, every, monkeypatch, capsys):
 
     for error in OSError(24, "Too many open files"), MemoryError():
 
-        def full(self, error=error):
+        def full(self, error=error, **_):
             raise error
 
         with monkeypatch.context() as patch:
@@ -828,7 +828,7 @@ here = machine.Machine(top=top, root=os.getuid(), run=run, agent=sys.argv[4])
 cleaner.Machine = lambda: here
 if turns == "it leaves":
     cleaner.clean = None
-    cleaner.Places.turn = lambda self: None
+    cleaner.Places.turn = lambda self, **_: None
 if turns == "it fails":
     cleaner.Ending = None
 status = entry.shell(["reap", "0-12-0"])

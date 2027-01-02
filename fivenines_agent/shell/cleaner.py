@@ -400,13 +400,17 @@ def reap(machine: Machine, say: Callable[[str], None] = log, instance: str = "")
         say("this runs as root, started by fivenines-shell-reap@.service")
         return 2
     places = None
+
+    def began() -> None:
+        """Somebody can be waiting to see us come, and not for what we wait for."""
+        if INSTANCE.fullmatch(instance):
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(machine.run, PROOFS, instance))
+
     try:
         os.chdir("/")
         places = Places(machine.run, machine.top, machine.root, say)
-        if INSTANCE.fullmatch(instance):  # somebody can be waiting to see us come
-            with contextlib.suppress(OSError):
-                os.unlink(os.path.join(machine.run, PROOFS, instance))
-        turn = places.turn()
+        turn = places.turn(began=began)
     except Exception as error:
         why = f"{type(error).__name__}: {error}"  # one that lacks memory has no text
         say(f"what a session left cannot be looked for: {why}")

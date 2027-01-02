@@ -395,11 +395,14 @@ class Places:
 
         self._of(number, says)
 
-    def turn(self, wait: bool = True) -> int | None:
+    def turn(
+        self, wait: bool = True, began: Callable[[], None] = lambda: None
+    ) -> int | None:
         """One cleaner works, and holds what this returns until it ends. A second one
         waits for it here, and a third has nothing to do, None: the one that waits
         reads the places after it. So it must let go of its own turn to wait before it
-        reads anything."""
+        reads anything. `began` is called once
+        both locks are open: it then works, or waits, or two others do."""
         directory = self._directory()
         fds = []
         try:
@@ -407,6 +410,7 @@ class Places:
                 flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
                 fds.append(os.open(name, flags, 0o600, dir_fd=directory))
             work, after = fds
+            began()
             if not _lock(work):
                 if not wait or not _lock(after):
                     return None

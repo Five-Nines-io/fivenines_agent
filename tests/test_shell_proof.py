@@ -32,6 +32,7 @@ from fivenines_agent.shell import (
 )
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import write_key_line
+from fivenines_agent.shell.places import Places
 from fivenines_agent.shell.settings import UNITS
 from tests import remote_shell_reference as reference
 from tests import test_shell_people
@@ -227,6 +228,31 @@ def test_the_cleaner_of_another_session_proves_nothing(fake, running):
         assert cleaner.reap(fake.machine, print, name) == 0
     asks.join(20)
     assert done == [proof.NO_CLEANER]
+
+
+def test_a_cleaner_that_cannot_work_proves_nothing(fake, running):
+    running.cleans = False
+    os.makedirs(fake.path("run/places/work"), 0o700)
+    done = []
+    asks = threading.Thread(
+        target=lambda: done.append(proof.prove(fake.machine, 1.0)), daemon=True
+    )
+    asks.start()
+    while asks.is_alive():
+        if os.path.exists(fake.path(f"run/proofs/{HERE}")):
+            assert cleaner.reap(fake.machine, print, HERE) == 2
+        asks.join(0.05)
+    assert done == [proof.NO_CLEANER]
+
+
+def test_a_cleaner_that_waits_for_another_one_has_come(fake, running):
+    """It is at work for what another session left, for as long as that lasts."""
+    machine = fake.machine
+    at_work = Places(machine.run, machine.top, machine.root).turn()
+    try:
+        assert proof.prove(machine) == ""
+    finally:
+        os.close(at_work)
 
 
 def test_a_program_that_does_not_answer(fake, running):
