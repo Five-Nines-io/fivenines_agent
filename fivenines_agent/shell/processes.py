@@ -742,8 +742,13 @@ class Ending(Generic[T]):
         refused = None
         try:
             for other, began in line if len(line) > 1 else []:
-                left.add((other, began))
-                if not signal_one(other, signal.SIGSTOP, is_one, False):
+                left.add((other, began))  # before: a Ctrl-C can come right after it
+                try:
+                    stopped = signal_one(other, signal.SIGSTOP, is_one, False)
+                except OSError:
+                    left.discard((other, began))
+                    raise
+                if not stopped:
                     left.discard((other, began))
             for other, began in reversed(line):  # as `end_all`, and why
                 try:
