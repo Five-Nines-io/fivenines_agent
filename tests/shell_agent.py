@@ -5,6 +5,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import select
 import socket
 import struct
@@ -33,6 +34,9 @@ def keys_of(hello, request):
     once = base64.urlsafe_b64decode(json.loads(hello[65:])["once_key"] + "=")
     challenge = reference.sha(reference.LABEL_REQUEST + text)
     return reference.derive(reference.PAGE_KEY, once, challenge)
+
+
+LOOKS = re.compile(rb"\x1b\[[0-9;]*m")  # the colour of a text
 
 
 class Agent:
@@ -94,8 +98,13 @@ class Agent:
         """Up to a terminal."""
         self.send(self.request(values, session))
         self.type("resize", struct.pack(">HH", *size))
-        self.until(lambda: self.page.shown[-2:] in (b"$ ", b"# "))  # its prompt
+        self.until(self.is_asked)
         return self
+
+    def is_asked(self):
+        """The shell's prompt is the last thing shown. Some end with the code that takes
+        the colour away, between the sign and the blank."""
+        return LOOKS.sub(b"", self.page.shown)[-2:] in (b"$ ", b"# ")
 
     def type(self, kind, body=b""):
         message = self.page.make(kind, body)
