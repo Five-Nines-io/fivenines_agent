@@ -556,6 +556,19 @@ def test_the_one_tree_is_read_where_there_is_one(monkeypatch, tmp_path):
     assert processes.ends_with_sessions(5)
 
 
+def test_the_row_of_the_kernel_is_read_where_systemd_names_no_tree(
+    monkeypatch, tmp_path
+):
+    """Without the one tree: 0:: says the unit when no row has systemd's name."""
+    texts = {
+        "/proc/5/cgroup": "4:memory:/\n0::/system.slice/run-r12.scope\n",
+        "/proc/self/cgroup": f"0::{SESSION_UNIT}.service\n",
+    }
+    reads_from(monkeypatch, tmp_path, texts)
+    monkeypatch.setattr(processes, "ONE_TREE", str(tmp_path / "none"))
+    assert not processes.ends_with_sessions(5)
+
+
 def stand_in(monkeypatch, places):
     """Which places others than the session's processes are in."""
 
