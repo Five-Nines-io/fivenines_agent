@@ -292,11 +292,9 @@ def test_release_waits_for_the_windows_e2e():
     release = _read(RELEASE_WORKFLOW)
     call_start = release.index("  windows-e2e:")
     call = release[call_start:].split("\n  release:\n", 1)[0]
-    assert "if: startsWith(github.ref, 'refs/tags/v')" in call
     assert "uses: ./.github/workflows/windows.yml" in call
-    needs = re.search(r"\n  release:\n(?:    #.*\n)*    needs: \[([^\]]*)\]", release)
-    assert needs, "release job lost its needs list"
-    assert "windows-e2e" in [n.strip() for n in needs.group(1).split(",")]
+    for publisher in ("release", "pre-release"):
+        assert "windows-e2e" in _job_needs(_job(release, publisher)), publisher
 
     workflow = _read(WINDOWS_WORKFLOW)
     on_start = workflow.index("\non:\n")
@@ -398,7 +396,7 @@ def _job_condition(job):
     if not match:
         return "success()"
     value = match.group(1).strip()
-    if value in (">", ">-"):
+    if value in (">", ">-", "|"):
         folded = []
         end = match.end()
         for line in job[end:].splitlines()[1:]:
@@ -712,18 +710,44 @@ def test_the_final_check_runs_whatever_failed_and_its_name_tells_the_run():
                 assert starts == (whole or not cancelled), (event, draft, result)
 
 
+# Value: protects=what starts windows.yml, and a run by hand that names a version to take plays the published updater; fails_when=a trigger or an input is added or lost, or the version is not handed to the trial, which then plays this build; why_new=nothing read how the trial gets its arguments; seam=none; no_claim=what the trial does with them (ci/windows-over-published.ps1)
 def test_which_events_start_the_workflow():
     workflow = _read(WINDOWS_WORKFLOW)
     triggers = workflow.split("\non:\n")[1].split("\n# A literal group")[0]
     triggers = "".join(re.findall(r"(?m)^ *[^ #\n].*\n?", triggers + "\n"))
     assert triggers.startswith(
-        "  push:\n    branches:\n      - main\n      - 'release/**'\n"
+        "  push:\n    branches:\n      - main\n"
         "  pull_request:\n"
         "    types: [opened, synchronize, reopened, ready_for_review]\n"
         "  workflow_call:\n  workflow_dispatch:\n"
         "    inputs:\n      domain_controller:\n        description: "
     )
-    assert triggers.endswith("\n        type: boolean\n        default: false\n")
+    # By hand only: the domain controllers, and which published release a job
+    # starts from and takes. Left empty, a run is the one a push starts.
+    inputs = triggers.split("    inputs:\n")[1]
+    assert re.findall(r"(?m)^      (\w+):$", inputs) == [
+        "domain_controller",
+        "published",
+        "take",
+    ]
+    assert re.findall(r"(?m)^        default: (.*)$", inputs) == ["false", '""']
+    options = re.findall(r'(?m)^        options: \["([\d.]+)", "([\d.]+)"\]$', inputs)
+    assert options == [("1.25.2", "1.25.1")]
+    job = _job(workflow, "smoke-msi-over-published")
+    assert "PUBLISHED: ${{ inputs.published || '1.25.2' }}\n" in job
+    for version in options[0]:
+        assert re.search(rf'(?m)^            "{version}" = "[0-9A-F]{{64}}"$', job)
+    step = job.split("- name: Install this build over the published release\n")[1]
+    step = step.split("\n      - name: ")[0]
+    assert "        env:\n          TAKE: ${{ inputs.take }}\n        run: |\n" in step
+    assert _step_script(step).splitlines() == [
+        '$next = if ($env:TAKE) { "-Take", $env:TAKE }'
+        ' else { "-Packages", "updater-e2e" }',
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass"
+        " -File ci\\windows-over-published.ps1 -Published published\\agent.msi"
+        " @next -Logs over-published-logs",
+        "exit $LASTEXITCODE",
+    ]
     # A stranger's pull request runs these jobs: nothing to take, nothing that
     # a run with more rights would trust.
     code = re.sub(r"(?m)^\s*#.*$", "", workflow)
@@ -737,18 +761,24 @@ def test_which_events_start_the_workflow():
     assert not re.search(r"(?m)^\s+ref:", code)
 
 
-# Value: protects=a draft made ready keeps its short run's green check, a newer push still cancels the run before it, and a tag's run is never cancelled; fails_when=a draft and the same pull request made ready share a group, two pushes to one of them do not, a push or a tag changes group, or a tag's run can be cancelled; why_new=nothing read the concurrency group; seam=none; no_claim=GitHub's own queueing
+# Value: protects=a draft made ready keeps its short run's green check, a newer push still cancels the run before it, a run by hand and a push's run leave each other alone, and a tag's run is never cancelled; fails_when=a draft and the same pull request made ready share a group, a run by hand shares the one of a push, two pushes to one of them do not, a push or a tag changes group, or a tag's run can be cancelled; why_new=nothing read the concurrency group; seam=none; no_claim=GitHub's own queueing
 @pytest.mark.parametrize(
     "event, ref, draft, group, cancels",
     [
         ("pull_request", PULL, True, PULL + "-draft", True),
         ("pull_request", PULL, False, PULL, True),
         ("push", "refs/heads/main", None, "refs/heads/main", True),
-        (DISPATCH, "refs/heads/ci-x", None, "refs/heads/ci-x", True),
+        (DISPATCH, "refs/heads/ci-x", None, "by-hand-refs/heads/ci-x", True),
+        ("push", "refs/heads/feature/x", None, "refs/heads/feature/x", True),
         ("push", "refs/tags/v1.23.0", None, "refs/tags/v1.23.0", False),
     ],
 )
 def test_which_run_a_newer_one_cancels(event, ref, draft, group, cancels):
+    assert _concurrency(event, ref, draft) == ("windows-build-" + group, cancels)
+
+
+def _concurrency(event, ref, draft=None):
+    """The group of such a run, and whether a newer one of it cancels it."""
     block = _read(WINDOWS_WORKFLOW).split("\nconcurrency:\n")[1].split("\n\n")[0]
     lines = dict(line.strip().split(": ", 1) for line in block.splitlines())
     assert set(lines) == {"group", "cancel-in-progress"}
@@ -759,8 +789,14 @@ def test_which_run_a_newer_one_cancels(event, ref, draft, group, cancels):
         return _expression(text)(contexts)
 
     named = re.sub(r"\$\{\{ (.*?) \}\}", lambda m: value(m[1]), lines["group"])
-    assert named == "windows-build-" + group
-    assert value(lines["cancel-in-progress"][4:-3]) is cancels
+    return named, value(lines["cancel-in-progress"][4:-3])
+
+
+# Value: protects=a run by hand never cancels the run of another branch's push, which a pre-release waits for; fails_when=the word of a run by hand comes after the branch's name, where a branch's own name can end with it; why_new=the rows above look at one run at a time; seam=none; no_claim=GitHub's own queueing
+def test_a_run_by_hand_and_another_branch_s_push_have_two_groups():
+    by_hand = _concurrency(DISPATCH, "refs/heads/feature/x")
+    pushed = _concurrency("push", "refs/heads/feature/x-by-hand")
+    assert by_hand[0] != pushed[0]
 
 
 def test_no_job_hides_a_failure_nor_waits_for_nothing():
@@ -792,6 +828,42 @@ def _step_script(step):
             break
         lines.append(line[10:])
     return "\n".join(lines).rstrip() + "\n"
+
+
+# Value: protects=a release and a pre-release published only after the Windows trials, the one over a published release included, and no second run of them for one push; fails_when=one of the two starts where windows.yml is not called, the call leaves the trial out, windows.yml also starts by itself on such a push, or a run that publishes nothing calls it; why_new=the pre-release waits for them too; seam=the evaluator above, for GitHub's; no_claim=GitHub's own evaluation
+@pytest.mark.parametrize(
+    "event, ref, publisher",
+    [
+        ("push", "refs/tags/v1.27.0", "release"),
+        ("push", "refs/heads/release/1.27", "pre-release"),
+        ("push", "refs/heads/feature/x", "pre-release"),
+        ("push", "refs/heads/main", None),
+        (DISPATCH, "refs/heads/feature/x", None),
+        ("pull_request", PULL, None),
+        ("schedule", "refs/heads/main", None),
+    ],
+)
+def test_what_publishes_waits_for_the_windows_trials(event, ref, publisher):
+    release = _read(RELEASE_WORKFLOW)
+    contexts = _contexts(event, ref, draft=False)
+    called = _job_starts(_job(release, "windows-e2e"), contexts, {})
+    assert called is (publisher is not None)
+    for name in ("release", "pre-release"):
+        job = _job(release, name)
+        for result in ("success", "failure", "cancelled", "skipped"):
+            needs = {n: {"result": "success", "outputs": {}} for n in _job_needs(job)}
+            needs["windows-e2e"]["result"] = result
+            starts = _job_starts(job, contexts, needs)
+            assert starts is (name == publisher and result == "success"), result
+    windows = _read(WINDOWS_WORKFLOW)
+    if called:
+        pushed = windows.split("\n  push:\n")[1].split("\n  # A pull request")[0]
+        assert pushed == "    branches:\n      - main"
+        trial = _job(windows, "smoke-msi-over-published")
+        assert _job_condition(trial) == "success()"
+        assert _job_needs(trial) == ["build-msi"]
+        # The call says nothing of the inputs: the trial of this build.
+        assert "\n    with:" not in _job(release, "windows-e2e")
 
 
 # The DC job's path filter, file by file: what a push changing it decides.
@@ -2365,6 +2437,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "smoke-msi-folder": "- name: Install, upgrade and remove the agent in named",
         "smoke-msi-own-server": "- name: Install, update, roll back and remove with",
         "smoke-msi-updater-cut": "- name: Cut an update in the middle, and let",
+        "smoke-msi-over-published": "- name: Install this build over the published",
     }
     for name, step in first_install.items():
         job = _job(workflow, name)
@@ -2378,6 +2451,7 @@ def test_the_e2e_jobs_start_together_and_rename_the_groups_first():
         "msi-logs",
         "msi-logs-folder-${{ matrix.part }}",
         "msi-logs-helper",
+        "msi-logs-over-published-${{ matrix.os }}",
         "msi-logs-own-server",
         "msi-logs-updater",
         "msi-logs-updater-cut",
@@ -2915,6 +2989,9 @@ LOOKS_AT_RUNNING = {
     # Its agent is held 10 seconds on one process; the other two are the
     # updater's task.
     "ci/windows-own-server.ps1": 3,
+    # The updater's task, before a run and at its end. The agent is
+    # Get-AgentFault's, and a tick since.
+    "ci/windows-over-published.ps1": 2,
 }
 
 

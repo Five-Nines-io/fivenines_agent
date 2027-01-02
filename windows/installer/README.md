@@ -261,9 +261,9 @@ This directory builds the Windows MSI installer for the fivenines agent.
   `smoke-msi-domain-controller` job (about 25 minutes) installs Windows Server 2019
   in English and German in QEMU/KVM, promotes it, reproduces v1.22.0's failure
   and plays every account scenario (`ci/windows-dc/`). It runs on a pull request
-  that is not a draft, and on a push to main or a release branch, when
-  `windows/installer/` or `windows/winsw/`, a `fivenines_*.ps1` bootstrap
-  script, `ci/windows-dc/` or `windows.yml` changed (Markdown aside) since a
+  that is not a draft, and on a push to main, a `release/**` or a `feature/**`
+  branch, when `windows/installer/` or `windows/winsw/`, a `fivenines_*.ps1`
+  bootstrap script, `ci/windows-dc/` or `windows.yml` changed (Markdown aside) since a
   cumulative base: main's latest v* tag, the branch a pull request goes into,
   or where any other branch left main. So once a branch changes one of them,
   every such run of the branch includes it, and on main every push does until

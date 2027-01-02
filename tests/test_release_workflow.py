@@ -1517,6 +1517,489 @@ def test_the_real_updater_parts_hold_every_step():
     assert re.findall(r"(?m)^  run_updater_steps ([a-z]+) ", vm) == ["system", "user"]
 
 
+# Value: protects=the published release's own updater takes each build on both init systems, and the run by hand plays our mirrors; fails_when=one of the two init systems leaves the matrix, the job waits for no build, or a run by hand is given this run's build instead of the published release; why_new=the workflow is new; seam=the files, read as YAML; no_claim=what the trial finds (ci/test-updater-over-published.sh)
+def test_a_published_release_is_updated_on_both_init_systems():
+    called = _parsed()["updater-over-published"]
+    assert called["needs"] == ["build-amd64", "build-alpine-amd64"]
+    assert called["uses"] == "./.github/workflows/updater-over-published.yml"
+    for publisher in ("release", "pre-release"):
+        assert "updater-over-published" in _needs(_job(publisher))
+    path = REPO_ROOT / ".github" / "workflows" / "updater-over-published.yml"
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # PyYAML reads the key "on" as true.
+    assert workflow[True]["workflow_call"] is None
+    asked = workflow[True]["workflow_dispatch"]["inputs"]
+    assert asked["take"]["required"] and asked["published"]["required"]
+    job = workflow["jobs"]["over-published"]
+    assert job["strategy"]["matrix"] == {
+        "init": ["systemd", "openrc"],
+        "published": '${{ fromJSON(inputs.take && \'[""]\' || \'["", "1.24.16"]\') }}',
+        "include": [
+            {"init": "systemd", "agent": "fivenines-agent-linux-amd64"},
+            {"init": "openrc", "agent": "fivenines-agent-alpine-amd64"},
+        ],
+    }
+    steps = {step["name"]: step for step in job["steps"]}
+    assert steps["Download this run's build"]["if"] == "${{ !inputs.take }}"
+    update = steps["Update the published release"]
+    assert "if" not in update and update["env"] == {
+        "INIT": "${{ matrix.init }}",
+        "AGENT": "${{ matrix.agent }}",
+        "TAKE": "${{ inputs.take }}",
+    }
+    lines = [line.strip() for line in update["run"].splitlines()]
+    assert lines == [
+        'if [ -n "$TAKE" ]; then',
+        'what=(published --take "$TAKE")',
+        "else",
+        'what=(published "artifacts/$AGENT.tar.gz")',
+        "fi",
+        'if [ "$INIT" = openrc ]; then',
+        'docker exec -w /src openrc sh ci/test-updater-over-published.sh "${what[@]}"',
+        "else",
+        'sudo sh ci/test-updater-over-published.sh "${what[@]}"',
+        "fi",
+    ]
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    assert set(re.findall(r'STEPS_EXPECTED="([0-9 ]+)"', script)) == {
+        "1 2 3 4 5",
+        "1 3 4 5",
+    }
+    assert _numbered_calls(script, "step") == "1 2 3 4 5".split()
+
+
+# Value: protects=a run by hand with a version that cannot work says so at once; fails_when=a start from a release without MIN_VERSION, or a version the agent ignores, reaches a download; why_new=only the trial on GitHub played this step; seam=the step as written, a curl of this test's; no_claim=what the mirrors serve
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="bash")
+@pytest.mark.parametrize(
+    "published, take, said",
+    [
+        ("1.24.12", "1.25.2", "a run by hand starts from 1.24.13 or later: 1.24.12"),
+        ("1.9.30", "1.25.2", "a run by hand starts from 1.24.13 or later: 1.9.30"),
+        ("1.25.1", "1.26.01", "not a version: 1.26.01"),
+        ("1.25.1", "1.26.10000", "not a version: 1.26.10000"),
+        ("1.25", "1.25.2", "not a version: 1.25"),
+        ("1.24.13", "1.25.2", None),
+        ("1.25.1", "1.25.2", None),
+        ("2.0.0", "2.0.1", None),
+        ("1.24.16", "", None),
+    ],
+)
+def test_a_run_by_hand_refuses_a_version_before_any_download(
+    tmp_path, published, take, said
+):
+    path = REPO_ROOT / ".github" / "workflows" / "updater-over-published.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (step,) = [
+        step
+        for step in steps["jobs"]["over-published"]["steps"]
+        if step["name"] == "Download the published release"
+    ]
+    assert step["env"]["TAKE"] == "${{ inputs.take }}"
+    curl = tmp_path / "curl"
+    curl.write_text("#!/bin/sh\necho asked >> asked\nexit 22\n", encoding="utf-8")
+    curl.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": "%s:/usr/bin:/bin" % tmp_path,
+            "PUBLISHED": published,
+            "TAKE": take,
+            "AGENT": "fivenines-agent-linux-amd64",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode != 0  # without a mirror, no download ends well
+    assert (tmp_path / "asked").exists() is (said is None)
+    assert done.stdout.startswith("::error::%s" % said if said else "")
+    assert ("::error::" in done.stdout) is (said is not None)
+
+
+# Value: protects=a release is not held by one mirror that does not answer: the trial takes the published files from the other, as the updater does; fails_when=the second mirror is not asked, is asked although the first one served everything, or a file of each is mixed; why_new=the second mirror is new; seam=the step as written, a curl of this test's; no_claim=what the mirrors serve
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="bash")
+@pytest.mark.parametrize("published", ["", "1.24.16"])
+@pytest.mark.parametrize("down", ["none", "first", "first, half-way", "both"])
+def test_the_published_files_come_from_either_mirror(tmp_path, published, down):
+    path = REPO_ROOT / ".github" / "workflows" / "updater-over-published.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (step,) = [
+        step
+        for step in steps["jobs"]["over-published"]["steps"]
+        if step["name"] == "Download the published release"
+    ]
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/bin/sh
+out=/dev/stdout
+while [ $# -gt 1 ]; do
+    [ "$1" = -o ] && out=$2
+    shift
+done
+echo "$1" >> asked
+case "$DOWN:$1" in
+    both:* | first:https://releases.fivenines.io/*) exit 22 ;;
+    "first, half-way:https://releases.fivenines.io/"*.tar.gz) exit 22 ;;
+esac
+case "$1" in
+    */latest/*) echo 1.26.0 ;;
+    */VERSION) basename "$(dirname "$1")" | tr -d v ;;
+    *) echo "$1" ;;
+esac > "$out"
+""",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": "%s:/usr/bin:/bin" % tmp_path,
+            "PUBLISHED": published,
+            "TAKE": "",
+            "AGENT": "fivenines-agent-linux-amd64",
+            "DOWN": down,
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (done.returncode == 0) is (down != "both"), done.stdout + done.stderr
+    first = "https://releases.fivenines.io/"
+    second = "https://github.com/Five-Nines-io/fivenines_agent/releases/"
+    asked = (tmp_path / "asked").read_text(encoding="utf-8").splitlines()
+    assert any(url.startswith(second) for url in asked) is (down != "none")
+    assert ("::warning::" in done.stdout) is (down != "none")
+    if down == "both":
+        return
+    version = published or "1.26.0"
+    taken = "%sv%s/" % (first if down == "none" else second + "download/", version)
+    files = {f.name: f.read_text().strip() for f in (tmp_path / "published").iterdir()}
+    assert files.pop("VERSION") == version
+    assert len(files) == 9
+    assert files == {name: taken + name for name in files}
+
+
+# Value: protects=a version typed wrong ends the trial at once, not after the wait for its install; fails_when=the script takes a version the agent ignores; why_new=the script had its own wider grammar; seam=the script as it is, before it asks for root; no_claim=what follows a right version
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "version",
+    ["1.26.01", "1.26.10000", "1.26", "v1.26.0", "1.26.0\n", "1.26.0\nnotes"],
+)
+def test_the_trial_refuses_a_version_the_agent_ignores(tmp_path, version):
+    script = REPO_ROOT / "ci/test-updater-over-published.sh"
+    done = subprocess.run(
+        ["sh", str(script), str(tmp_path), "--take", version],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 2
+    assert done.stdout.startswith("usage: ")
+
+
+# Value: protects=the trial asks for the next release once the updater is at rest, also after a run that went back; fails_when=a unit that ended with 1 counts as running, one that runs as at rest, or a request that is still there is not looked at; why_new=only the trial on GitHub played this wait; seam=the function as written, a systemctl of this test's; no_claim=what systemd says after a real run
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "state, asked, rests",
+    [
+        ("inactive", False, True),
+        ("failed", False, True),
+        ("activating", False, False),
+        ("", False, False),
+        ("inactive", True, False),
+    ],
+)
+def test_the_trial_knows_an_updater_at_rest(tmp_path, state, asked, rests):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    function = re.search(r"(?ms)^updater_rests\(\) \{\n.*?^\}\n", script).group(0)
+    request = "/etc/fivenines_agent/update_request"
+    assert function.count(request) == 1
+    if asked:
+        (tmp_path / "update_request").write_text("version=1.26.0\n", encoding="utf-8")
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            "INIT=systemd\nsleep() { :; }\n"
+            f"systemctl() {{ echo 'ActiveState={state}'; }}\n"
+            + function.replace(request, str(tmp_path / "update_request"))
+            + "updater_rests",
+        ],
+        timeout=30,
+    )
+    assert (done.returncode == 0) is rests
+
+
+# Value: protects=the trial's made-up releases are ones the updater takes, whatever the number of the release before; fails_when=a number goes over four digits, or the next version is not a higher one; why_new=a run of the trial only plays the numbers of its day; seam=the functions as written, the updater's own check of a version; no_claim=none
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "version, following",
+    [
+        ("1.26.0", "1.26.1"),
+        ("1.26.9", "1.26.10"),
+        ("1.26.9998", "1.26.9999"),
+        ("1.26.9999", "1.27.0"),
+        ("1.9999.9999", "2.0.0"),
+    ],
+)
+def test_the_version_after_another_is_one_the_updater_takes(version, following):
+    trial, updater = (
+        (REPO_ROOT / name).read_text(encoding="utf-8")
+        for name in ("ci/test-updater-over-published.sh", "fivenines_updater.sh")
+    )
+    functions = "".join(
+        re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, text).group(0)
+        for name, text in (
+            ("after", trial),
+            ("newer", trial),
+            ("valid_version", updater),
+        )
+    )
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            functions + 'next=$(after "$1")\necho "$next"\n'
+            'valid_version "$next" && newer "$next" "$1"',
+            "sh",
+            version,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (done.returncode, done.stdout) == (0, following + "\n"), done.stderr
+
+
+# Value: protects=the trial asks the updater for two versions it can answer for, and says at once which one is none; fails_when=an empty or malformed version is asked for, and waited for until the limit; why_new=the test of the version after another gives it good versions alone; seam=the lines as written, the version of the build and a wrong one after it made here, and no awk, which busybox has its own of; no_claim=what a build says of its version
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "built, following, last",
+    [
+        ("1.27.0", None, "asks for 1.27.0 and 1.27.1"),
+        ("1.26.0", None, "asks for 1.26.1 and 1.26.2"),
+        ("1.26.0", "", "stopped: not a version: NEXT is ''"),
+        ("1.27.0rc1", "1.27.1", "stopped: not a version: NEXT is '1.27.0rc1'"),
+        ("1.27.0", "", "stopped: not a version: BAD is ''"),
+        ("1.27.0", "1.27.10000", "stopped: not a version: BAD is '1.27.10000'"),
+    ],
+)
+def test_the_trial_asks_for_no_version_that_is_none(tmp_path, built, following, last):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    functions = "".join(
+        re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, script).group(0)
+        for name in ("after", "newer")
+    )
+    if following is not None:
+        functions += f"after() {{ echo '{following}'; }}\n"
+    start = script.index('    NEXT=$(version_in "$T/build/$BIN")\n')
+    end = script.index('    make_release "$PUBLISHED/$BIN.tar.gz"')
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'set -u\nT="$1"\nBUILT="$2"\nBIN=agent\nFROM=1.26.0\n'
+            'version_in() { echo "$BUILT"; }\nawk() { return 127; }\n'
+            'stop() { echo "stopped: $1"; exit 1; }\n'
+            + functions
+            + script[start:end]
+            + 'echo "asks for $NEXT and $BAD"',
+            "sh",
+            str(tmp_path),
+            built,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.stdout == last + "\n", done.stderr
+    assert done.returncode == (1 if last.startswith("stopped: ") else 0)
+
+
+# Value: protects=the trial starts from the files our release key signed, and from no others; fails_when=a manifest with another signature, or a file that differs or that it does not list once, is accepted; why_new=a good run of the trial shows good files alone; seam=the lines as written, a key of this test's; no_claim=what the mirrors serve
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "change, said",
+    [
+        (":", "accepted 1.26.0"),
+        ("echo >> published/SHA256SUMS", "the published manifest is not signed"),
+        ("sign other", "the published manifest is not signed"),
+        ("echo >> published/fivenines_setup.sh", "fivenines_setup.sh is not the one"),
+        ("echo >> published/$BIN.tar.gz", "$BIN.tar.gz is not the one"),
+        ("sed -i /MIN_/d published/SHA256SUMS; sign ours", "MIN_VERSION is not the"),
+        ("sed -i /MIN_/p published/SHA256SUMS; sign ours", "MIN_VERSION is not the"),
+        ("rm published/$BIN.tar.gz", "published holds no agent tarball"),
+    ],
+)
+def test_the_trial_refuses_files_our_key_did_not_sign(tmp_path, change, said):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    start = script.index('BIN=""\n')
+    end = script.index("\n", script.index('FROM=$(cat "$PUBLISHED/VERSION")'))
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'set -u\ncd "$1"\nmkdir src published\nBIN=fivenines-agent-linux-amd64\n'
+            "for key in ours other; do\n"
+            " openssl ecparam -name prime256v1 -genkey -noout -out $key.key\n"
+            "done\n"
+            "sign() { openssl dgst -sha256 -sign $1.key"
+            " -out published/SHA256SUMS.sig published/SHA256SUMS; }\n"
+            "openssl ec -in ours.key -pubout -out src/fivenines_setup.sh 2> /dev/null\n"
+            "for f in MIN_VERSION fivenines-agent.service fivenines-agent.openrc"
+            " fivenines_script.sh fivenines_setup.sh fivenines_uninstall.sh"
+            " $BIN.tar.gz; do echo $f > published/$f; done\n"
+            "echo 1.26.0 > published/VERSION\n"
+            "(cd published && sha256sum * > ../sums && mv ../sums SHA256SUMS)\n"
+            "sign ours\n"
+            + change
+            + '\nSRC="$1/src"\nPUBLISHED="$1/published"\nT="$1"\n'
+            'stop() { echo "stopped: $1"; exit 1; }\n'
+            + script[start:end]
+            + '\necho "accepted $FROM"',
+            "sh",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    last = done.stdout.splitlines()[-1]
+    said = said.replace("$BIN", "fivenines-agent-linux-amd64")
+    assert said in last, done.stdout + done.stderr
+    assert last.startswith("accepted " if change == ":" else "stopped: ")
+
+
+# Value: protects=an agent counts as at work on its own record alone, and alone; fails_when=the record of an agent that ended, one of another version, or two agents pass; why_new=the test of the restart stands in for this look; seam=the functions as written, the agents and the record made here; no_claim=how the trial finds the agents in /proc
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "agents, record, works",
+    [
+        ("34", "version=1.26.1\npid=34\n", True),
+        ("34", "version=1.26.1\npid=12\n", False),
+        ("34", "version=1.26.0\npid=34\n", False),
+        ("34", "", False),
+        ("", "version=1.26.1\npid=\n", False),
+        ("12\n34", "version=1.26.1\npid=34\n", False),
+    ],
+)
+def test_an_agent_at_work_wrote_the_last_record(tmp_path, agents, record, works):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    functions = "".join(
+        re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, script).group(0)
+        for name in ("reported_version", "at_work")
+    )
+    path = "/etc/fivenines_agent/progress"
+    assert functions.count(path) == 2
+    (tmp_path / "progress").write_text(record, encoding="utf-8")
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'agents() { [ -z "$1" ] || echo "$1"; }\n'.replace("$1", agents)
+            + functions.replace(path, str(tmp_path / "progress"))
+            + "at_work 1.26.1",
+        ],
+        timeout=30,
+    )
+    assert (done.returncode == 0) is works
+
+
+# Value: protects=the trial's restarted agent is one the server hears; fails_when=what the API received before the restart counts for it, or nothing is asked of the API; why_new=a good run of the trial shows an agent that is heard; seam=the step as written, the service and the API's record made here; no_claim=what the agent sends
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "received, heard",
+    [('{"version": "1.26.1"}', True), ('{"version": "1.26.0"}', False), ("", False)],
+)
+def test_the_restarted_agent_is_heard_by_the_server(tmp_path, received, heard):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    step = script.split('\nstep 4 "')[1].split('\nstep 5 "')[0]
+    (tmp_path / "agent_update").write_text('{"version": "1.26.1"}', encoding="utf-8")
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'set -u\nAPI="$1"\nRECEIVED="$2"\nNEXT=1.26.1\npid=12\n'
+            "step() { :; }\nagent_log() { :; }\nnever_two() { :; }\n"
+            'agents() { echo "$pid"; }\nat_work() { [ -n "$pid" ]; }\n'
+            'wait_for() { eval "$2"; }\n'
+            'check() { if eval "$2"; then echo "ok"; else echo "red: $1"; fi; }\n'
+            'service() { [ "$1" = stop ] && pid="" && return\n pid=34\n'
+            ' [ -z "$RECEIVED" ] || echo "$RECEIVED" > "$API/agent_update"; }\n'
+            'step 4 "' + step,
+            "sh",
+            str(tmp_path),
+            received,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    lines = [line for line in done.stdout.splitlines() if not line.startswith("  ")]
+    red = [line for line in lines if line != "ok"]
+    assert red == ([] if heard else ["red: the API receives its rounds"]), done.stderr
+    assert len(lines) == 6
+
+
+# Value: protects=the trial ends red when two agents ran at once, or when nothing looked for them until the end; fails_when=two agents at one look are not kept, one agent counts as two, or a look that never came or stopped long ago is taken for a good one; why_new=a good run of the trial shows one agent alone; seam=the functions as written, the agents of each look made here; no_claim=how the trial finds the agents in /proc
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "looks, last, alone",
+    [
+        (["", "12", "34"], "", True),
+        (["12", "12 34", "34"], "", False),
+        ([], "", False),
+        (["12"], 'echo $(($(date +%s) - 60)) > "$T/last-look"', False),
+    ],
+)
+def test_the_trial_sees_two_agents_at_once(tmp_path, looks, last, alone):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    watch, never = (
+        re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, script).group(0)
+        for name in ("watch_agents", "never_two")
+    )
+    for number, pids in enumerate(looks):
+        lines = "".join(pid + "\n" for pid in pids.split())
+        (tmp_path / ("agents.%d" % number)).write_text(lines, encoding="utf-8")
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            # The watcher ends with the last look.
+            'set -u\nT="$1"\nlook=0\nagents() { cat "$T/agents.$look"; }\n'
+            'sleep() { look=$((look + 1)); [ -e "$T/agents.$look" ] || exit 0; }\n'
+            + watch
+            + never
+            + ("(watch_agents)\n" if looks else "")
+            + last
+            + "\nnever_two",
+            "sh",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (done.returncode == 0) is alone, done.stderr
+    assert ("12 34" in done.stdout) is ("12 34" in looks)
+
+
 # --- the Kubernetes agent: its image, then what installs it -------------------
 
 _KUBERNETES = {

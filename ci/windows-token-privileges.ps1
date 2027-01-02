@@ -1,6 +1,7 @@
 # The privileges in the tokens of the running fivenines-agent service's
 # processes (WinSW and the agent), as JSON:
-# [{name, pid, privileges: ["SeChangeNotifyPrivilege (enabled)", ...], error}].
+# [{name, pid, parent, started, privileges: ["SeChangeNotifyPrivilege (enabled)",
+# ...], error}].
 # Run without -Out (windows.yml), it runs itself as SYSTEM through a
 # scheduled task and prints that JSON: another account's process token is
 # opened for querying, which an administrator's own token is not always
@@ -87,10 +88,21 @@ public static class FnCiTokenPrivileges {
 }
 "@
 
+# That process and the ones it started. Windows gives the number of a process
+# that has ended to a new one: a process older than this one, whose parent had
+# the same number, is another's child.
+function Select-Family($Processes, $Id) {
+    $own = $Processes | Where-Object { $_.ProcessId -eq $Id }
+    if (-not $own) { return }
+    $own
+    $Processes | Where-Object { $_.ParentProcessId -eq $Id -and $_.ProcessId -ne $Id -and $_.CreationDate -ge $own.CreationDate }
+}
+
 $service = Get-CimInstance Win32_Service -Filter "Name='fivenines-agent'"
 $result = @()
-foreach ($p in @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq $service.ProcessId -or $_.ParentProcessId -eq $service.ProcessId })) {
-    $entry = [ordered]@{ name = $p.Name; pid = [int]$p.ProcessId; privileges = $null; error = $null }
+foreach ($p in @(Select-Family @(Get-CimInstance Win32_Process) $service.ProcessId)) {
+    $started = if ($p.CreationDate) { $p.CreationDate.ToString("yyyy-MM-dd HH:mm:ss.fff") } else { $null }
+    $entry = [ordered]@{ name = $p.Name; pid = [int]$p.ProcessId; parent = [int]$p.ParentProcessId; started = $started; privileges = $null; error = $null }
     try {
         $entry.privileges = @([FnCiTokenPrivileges]::Of([int]$p.ProcessId))
     } catch {

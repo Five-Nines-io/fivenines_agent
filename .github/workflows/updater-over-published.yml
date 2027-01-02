@@ -1,0 +1,134 @@
+name: Updater Over a Published Release
+
+# A published release, updated by its own updater, on a real systemd and a real
+# OpenRC (ci/test-updater-over-published.sh says how). build-release.yml calls
+# it with its builds. By hand, it makes the published updater take a published
+# release, from our mirrors and by our signature.
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      take:
+        description: 'The published release its updater installs (X.Y.Z)'
+        required: true
+        type: string
+      published:
+        description: 'The published release to start from (X.Y.Z, 1.24.13 or later), older than the one to install'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  over-published:
+    name: ${{ matrix.init }}, from ${{ matrix.published || inputs.published || 'the latest release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        init: [systemd, openrc]
+        # The latest release and an older one; by hand, the one it names alone.
+        published: ${{ fromJSON(inputs.take && '[""]' || '["", "1.24.16"]') }}
+        include:
+          - init: systemd
+            agent: fivenines-agent-linux-amd64
+          - init: openrc
+            agent: fivenines-agent-alpine-amd64
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download this run's build
+        if: ${{ !inputs.take }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.agent }}
+          path: artifacts
+
+      # Nothing is trusted here: the script checks the signature of the
+      # manifest, then every file against it.
+      - name: Download the published release
+        env:
+          PUBLISHED: ${{ matrix.published || inputs.published }}
+          TAKE: ${{ inputs.take }}
+          AGENT: ${{ matrix.agent }}
+        run: |
+          # A version as the agent and its updater read one.
+          check() {
+            [[ "$1" =~ ^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}$ ]] || { echo "::error::not a version: $1"; return 1; }
+          }
+          if [ -n "$TAKE" ]; then
+            check "$TAKE"
+            check "$PUBLISHED"
+            if [ "$(printf '%s\n' 1.24.13 "$PUBLISHED" | sort -V | head -n 1)" != 1.24.13 ]; then
+              echo "::error::a run by hand starts from 1.24.13 or later: $PUBLISHED has no MIN_VERSION file"
+              exit 1
+            fi
+          fi
+          # A slow download goes on, one that stops is asked again.
+          get() {
+            curl -fsSL --connect-timeout 15 --speed-limit 1000 --speed-time 30 --max-time 600 \
+              --retry 5 --retry-all-errors --retry-delay 5 "$@"
+          }
+          # fetch LATEST RELEASES: the whole release from one mirror, by its two
+          # addresses.
+          fetch() {
+            local version="$PUBLISHED" file
+            if [ -z "$version" ]; then
+              version="$(get "$1/VERSION")" || return 1
+            fi
+            check "$version" || return 1
+            for file in SHA256SUMS SHA256SUMS.sig VERSION MIN_VERSION "$AGENT.tar.gz" fivenines-agent.service \
+              fivenines-agent.openrc fivenines_script.sh fivenines_setup.sh fivenines_uninstall.sh; do
+              get -o "published/$file" "$2/v$version/$file" || return 1
+            done
+            [ "$(cat published/VERSION)" = "$version" ]
+          }
+          mkdir -p published artifacts
+          # The two mirrors of the updater, in its order.
+          releases=https://github.com/Five-Nines-io/fivenines_agent/releases
+          if ! fetch https://releases.fivenines.io/latest https://releases.fivenines.io; then
+            echo "::warning::releases.fivenines.io did not serve the release: taken from GitHub"
+            fetch "$releases/latest/download" "$releases/download"
+          fi
+
+      # As in test-updater-real-systemd.
+      - name: Drop the runner's toolchains from /etc/skel
+        if: matrix.init == 'systemd'
+        run: sudo find /etc/skel -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+
+      - name: Boot an Alpine container with OpenRC
+        if: matrix.init == 'openrc'
+        run: |
+          docker run -d --name openrc --cap-add SYS_PTRACE -v "$PWD:/src:ro" \
+            alpine:3.21 sh /src/ci/openrc-container-init.sh
+          for _ in $(seq 1 60); do
+            if docker exec openrc test -e /run/openrc/ready; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs openrc
+          exit 1
+
+      # Value: protects=a host of the published release: its own updater installs this build, one agent at a time, and keeps its token, its identity and its settings, and goes back to the published agent when the server refuses the new one; fails_when=the published updater refuses this build, two agents run at once, a file of the host changes, the way back leaves another agent, or the uninstall leaves something; why_new=the other updater tests start from a build of this commit, and no machine of ours has one; seam=this test's key and addresses in the published updater's copy; no_claim=a reboot, or our own mirrors: a run started by hand, with `take`, plays those mirrors
+      - name: Update the published release
+        env:
+          INIT: ${{ matrix.init }}
+          AGENT: ${{ matrix.agent }}
+          TAKE: ${{ inputs.take }}
+        run: |
+          if [ -n "$TAKE" ]; then
+            what=(published --take "$TAKE")
+          else
+            what=(published "artifacts/$AGENT.tar.gz")
+          fi
+          if [ "$INIT" = openrc ]; then
+            docker exec -w /src openrc sh ci/test-updater-over-published.sh "${what[@]}"
+          else
+            sudo sh ci/test-updater-over-published.sh "${what[@]}"
+          fi
