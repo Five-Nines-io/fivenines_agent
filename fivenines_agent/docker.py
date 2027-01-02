@@ -6,11 +6,12 @@ Emits ``data["docker"] = {"containers": {<full-64-hex-id>: {...}}}``, plus
 Every container -- any status, from its FIRST sighting -- ships an unconditional
 identity + state block (name, image, status, exit_code, oom_killed,
 restart_count, started_at/finished_at, health). Running containers additionally
-ship resource stats (CPU/memory/block-I/O/networks), but only once a previous
-stats sample exists (CPU percent needs a delta), so a running container's first
-tick is state-only too. A figure Docker does not give is left out, never the
-container. This is the contract the fivenines-server DockerContainer
-ingester relies on; see tests/fixtures/docker_contract_payload.json.
+ship resource stats (CPU/memory/block-I/O/networks), but only once they were read
+before (CPU percent needs a delta), so a running container's first tick is
+state-only too; the first tick after it was started again has them without the
+CPU figures. A figure Docker does not give is left out, never the container.
+This is the contract the fivenines-server DockerContainer ingester relies on;
+see tests/fixtures/docker_contract_payload.json.
 
 Failure vs empty are distinct signals:
 
@@ -116,10 +117,13 @@ _MAX_UNREAD = 500
 # to null so the server does not read it as a real 1-CE date.
 _ZERO_TIMESTAMP = "0001-01-01T00:00:00Z"
 
-# Last stats sample per running container id, for the CPU-delta warm-up. Pruned
-# every tick to the set of containers actually seen, so removed containers do
-# not leak entries.
+# What the next CPU figures of each container are computed from: {"started_at",
+# "cpu_stats"}, the start of the run it is of and the counters then read. {} for
+# a container read before that has ended since (_prune_previous_stats).
 previous_stats = {}
+
+# The states, in Docker's list, of a container whose run goes on.
+_ALIVE = ("running", "paused")
 
 # The containers whose last read failed, in whole or for their stats (_say_failing).
 _failing = set()
@@ -337,7 +341,8 @@ _FIGURES = {
 
 
 def _computed_stats(stats, prev):
-    """The running-container stats block, computed against the prior sample.
+    """The running-container stats block, computed against the prior sample
+    (empty: no CPU figure).
 
     A figure Docker gave no number for is left out: ``memory_stats`` has no
     ``usage`` nor ``limit`` on a host whose kernel does not account containers'
@@ -368,13 +373,22 @@ def _computed_stats(stats, prev):
 
 
 def _merge_stats(entry, container):
-    """Attach the stats block to a running container's entry when a prior sample
-    exists, and record this sample for the next tick's delta."""
+    """Attach the stats block to a running container's entry when it was read
+    before, and record this sample for the next tick's delta.
+
+    Docker counts from 0 at each start: without a sample of this very run the
+    CPU figures are left out.
+    """
     stats = container.stats(stream=False, one_shot=True)
+    started_at = entry["started_at"]
     prev = previous_stats.get(container.id)
     if prev is not None:
-        entry.update(_computed_stats(stats, prev))
-    previous_stats[container.id] = stats
+        same_run = prev.get("started_at") == started_at
+        entry.update(_computed_stats(stats, prev if same_run else {}))
+    previous_stats[container.id] = {
+        "started_at": started_at,
+        "cpu_stats": stats.get("cpu_stats"),
+    }
 
 
 def _say_failing(cid, message):
@@ -402,7 +416,7 @@ def _build_entry(container, client, cache):
     """Build one container's payload entry from its full inspect attrs.
 
     The identity + state block is unconditional; stats are added only for a
-    running container (and only when a prior sample exists, inside _merge_stats).
+    running container (and only when it was read before, see _merge_stats).
     Stats that cannot be read leave the state block alone.
     """
     import docker
@@ -474,15 +488,19 @@ def _cap_containers(containers):
     return capped, ranked[_MAX_CONTAINERS:]
 
 
-def _prune_previous_stats(listed_ids):
-    """Drop warm-up samples for containers Docker no longer lists (fixes the leak
-    of removed containers, and restarts warm-up for recreated ids), and what
-    _say_failing keeps of them. At every listing: a pass that fails later must
+def _prune_previous_stats(containers):
+    """Drop what is kept of the containers Docker no longer lists, _say_failing's
+    included, and the sample of each one that has ended: only the mark that it
+    was read before stays, so that it has its memory, disk and network figures
+    as soon as it runs again. At every listing: a pass that fails later must
     not keep the ones of containers long gone."""
-    _failing.intersection_update(listed_ids)
-    for cid in list(previous_stats.keys()):
-        if cid not in listed_ids:
+    states = {c.id: (c.attrs or {}).get("State") for c in containers}
+    _failing.intersection_update(states)
+    for cid in list(previous_stats):
+        if cid not in states:
             del previous_stats[cid]
+        elif states[cid] not in _ALIVE:
+            previous_stats[cid] = {}
 
 
 def _read_containers(socket_url=None):
@@ -512,7 +530,7 @@ def _read_containers(socket_url=None):
         invalidate_docker_client()
         return None
 
-    _prune_previous_stats({container.id for container in containers})
+    _prune_previous_stats(containers)
     containers, left_out = _cap_containers(containers)
 
     deadline = time.monotonic() + COLLECT_DEADLINE

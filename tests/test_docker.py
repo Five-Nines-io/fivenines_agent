@@ -124,9 +124,12 @@ def _stats(
     return s
 
 
-def _prev_stats(total=1000, kernel=100, user=400, system=5000):
-    """A prior CPU sample (only cpu_stats is read from the previous sample)."""
+def _prev_stats(
+    total=1000, kernel=100, user=400, system=5000, started="2026-01-01T00:00:00Z"
+):
+    """A prior CPU sample, of the run _attrs() gives a container."""
     return {
+        "started_at": started,
         "cpu_stats": {
             "cpu_usage": {
                 "total_usage": total,
@@ -134,7 +137,7 @@ def _prev_stats(total=1000, kernel=100, user=400, system=5000):
                 "usage_in_usermode": user,
             },
             "system_cpu_usage": system,
-        }
+        },
     }
 
 
@@ -146,7 +149,8 @@ def _make_container(cid, full_attrs, sparse_attrs=None, stats=None, reload_error
     """
     c = MagicMock()
     c.id = cid
-    c.attrs = sparse_attrs if sparse_attrs is not None else {"Id": cid}
+    status = full_attrs["State"]["Status"]
+    c.attrs = sparse_attrs if sparse_attrs is not None else {"Id": cid, "State": status}
 
     if reload_error is not None:
         c.reload.side_effect = reload_error
@@ -738,12 +742,14 @@ class TestDockerContainersErrors:
     @pytest.mark.parametrize("at_stats", [False, True])
     def test_a_container_that_stays_unread_is_said_once(self, at_stats):
         """Value: protects=the journal and the errors sent of a host with one container Docker cannot read, for months; fails_when=the same error line at every report, or none when it fails again after a good read; survives=the message"""
-        bad = _make_container("bad", _attrs(status="running"))
+        bad = _make_container("bad", _attrs(status="running"), stats=_stats())
         good = _make_container("good", _attrs(status="exited"))
+        target = bad.stats if at_stats else bad.reload
+        answer = target.side_effect
         with patch("fivenines_agent.docker.log") as log:
             for error in ("500", "500", None, "500"):
-                target = bad.stats if at_stats else bad.reload
-                target.side_effect = error and docker_lib.errors.APIError(error)
+                refused = docker_lib.errors.APIError(error)
+                target.side_effect = refused if error else answer
                 self._block([bad, good])
         said = [c.args[1] for c in log.call_args_list if "container bad" in c.args[0]]
         assert said == ["error", "debug", "error"]
@@ -791,6 +797,63 @@ class TestPreviousStatsLifecycle:
             result = docker_containers()
         assert "cpu_percent" in result["same"]
         assert "same" in seed
+
+    def _ticks(self, *ticks):
+        """The one container's entry at each tick, and what is kept after it.
+        A tick: the state Docker lists, StartedAt, the CPU time used, and what
+        its read raises. The machine's own CPU time goes up by 10000 a tick."""
+        seen, kept = [], {}
+        for number, (state, started, total, error) in enumerate(ticks):
+            stats = _stats(total=total, system=10000 * (number + 1))
+            c = _make_container(
+                "c1", _attrs(status=state, started=started), None, stats, error
+            )
+            other = _make_container("other", _attrs(status="exited"))
+            client = _make_client([c, other], {"sha256:img": _make_image()})
+            with patch(
+                "fivenines_agent.docker.get_docker_client", return_value=client
+            ), patch("fivenines_agent.docker.previous_stats", kept):
+                seen.append((docker_containers().get("c1"), dict(kept["c1"])))
+        return seen
+
+    def test_a_container_started_again_has_no_cpu_for_one_tick(self):
+        """Value: protects=the CPU figures of a container stopped and started between two ticks, whose counters began again; fails_when=they are worked out from the run before, 0 or too low, or the other figures wait with them; why_new=a sample does not say which run it is of; seam=the Docker SDK mocked; no_claim=a start between the inspect and the stats"""
+        first, second = "2026-01-01T00:00:00Z", "2026-01-01T00:01:30Z"
+        ticks = self._ticks(
+            ("running", first, 1000, None),
+            ("running", first, 2000, None),
+            ("running", second, 4000, None),
+            ("running", second, 9000, None),
+        )
+        entries = [entry for entry, _ in ticks]
+        cpu = ("cpu_percent", "cpu_kernelmode_percent", "cpu_usermode_percent")
+        assert [e.get("cpu_percent") for e in entries] == [None, 10.0, None, 50.0]
+        assert set(entries[1]) - set(entries[2]) == set(cpu)
+        assert entries[2]["memory_usage"] == 500
+
+    def test_an_ended_container_keeps_no_sample(self):
+        """Value: protects=the agent's memory on a machine that never removes its ended containers; fails_when=the last sample of each stays as long as Docker lists it, or one started again sends no memory figure at its first tick; why_new=only a removal let go of a sample; seam=the Docker SDK mocked; no_claim=the memory of docker-py"""
+        for state in ("exited", "created", "dead", "restarting", "removing"):
+            ticks = self._ticks(
+                ("running", "1", 1000, None),
+                (state, "1", 0, None),
+                ("running", "2", 5000, None),
+            )
+            assert ticks[1][1] == {}
+            assert ticks[2][0]["memory_usage"] == 500
+            assert "cpu_percent" not in ticks[2][0]
+
+    @pytest.mark.parametrize(
+        "state, error", [("paused", None), ("running", RuntimeError("500"))]
+    )
+    def test_a_live_container_without_stats_keeps_its_rate(self, state, error):
+        """Value: protects=the CPU rate of a container paused, or that Docker could not describe, at one tick; fails_when=its sample goes with those of the ended ones; why_new=samples go by the listed state; seam=the Docker SDK mocked; no_claim=none"""
+        ticks = self._ticks(
+            ("running", "1", 1000, None),
+            (state, "1", 0, error),
+            ("running", "1", 5000, None),
+        )
+        assert ticks[2][0]["cpu_percent"] == 20.0
 
     def test_recreate_new_id_restarts_warmup(self):
         # Old id vanished, new id first-sighted -> new entry is state-only and
@@ -1003,7 +1066,8 @@ class TestDockerMetrics:
 # with the byte-identical copy in the server's spec/fixtures/.
 
 _CONTRACT_FIXTURE_PATH = os.path.join(
-    os.path.dirname(__file__), "fixtures", "docker_contract_payload.json"
+    os.path.dirname(os.path.dirname(__file__)),
+    "tests/fixtures/docker_contract_payload.json",
 )
 
 with open(_CONTRACT_FIXTURE_PATH) as _f:
@@ -1053,7 +1117,8 @@ def _container_from_spec(spec):
     c = MagicMock()
     c.id = spec["id"]
     full = spec.get("attrs")
-    c.attrs = {"Id": spec["id"], **spec.get("list_attrs", {})}
+    state = (full or {}).get("State", {}).get("Status")
+    c.attrs = {"Id": spec["id"], "State": state, **spec.get("list_attrs", {})}
 
     def _reload(_c=c, _full=full):
         if "inspect_error" in spec:
@@ -1089,7 +1154,10 @@ def test_contract_fixture_scenarios(scenario_name):
     scenario = _CONTRACT_SCENARIOS[scenario_name]
     sdk = scenario["sdk"]
     seed = {
-        c["id"]: c["previous_stats"]
+        c["id"]: {
+            **c["previous_stats"],
+            "started_at": c["attrs"]["State"]["StartedAt"],
+        }
         for c in sdk.get("containers", [])
         if "previous_stats" in c
     }
