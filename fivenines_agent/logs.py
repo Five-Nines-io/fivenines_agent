@@ -43,12 +43,15 @@ _DEFAULT_LINES = 1000
 # The backend is trusted-but-verify: enforce our own resource bound regardless
 # of what it asks for.
 _MAX_CAPTURE_LINES = 10000
-# Read before those: a private key, or a trace, can begin there.
-_LINES_BEFORE = 200
+# Read before those: a private key can begin there.
+_LINES_BEFORE = 1000
+# Of which a trace is taken up from its first line: one that begins further
+# back would lose its last line, the error itself (_MAX_ASSEMBLED_LINES).
+_TRACE_BEFORE = 200
 _MAX_FINGERPRINTS = 50
 MAX_EXCERPT = 500
 # Raise it when the rules change what is masked.
-REDACTION_VERSION = 3
+REDACTION_VERSION = 4
 
 _journalctl = Journalctl()
 
@@ -324,15 +327,22 @@ def _whole_quoted(name):
     )
 
 
+# The blanks at the start of a value, encoded ones too.
+_SPACES = r"(?:[^\S\r\n]|\\+(?-i:[nrt])(?!\w))*+"
+
+
 def _opens(own):
     """Lookahead for how a value that _FIRST refuses can start (a blank, a `,`,
     a backslash before `n`), or any other: not when nothing but blanks, encoded
     ones too, and punctuation come before the next blank or quote
     (`"password:", "x"`, `"password: " + x`)."""
-    return (
-        r"(?!(?:[^\S\r\n]|\\+(?-i:[nrt])(?!\w))*+[,;:|)}\]>.+\-]*+"
-        rf"(?:\s|\\*{own}|\Z))"
-    )
+    return rf"(?!{_only_punctuation(own)})"
+
+
+def _only_punctuation(own):
+    """Regex for nothing but blanks and punctuation before the next blank or
+    quote."""
+    return rf"{_SPACES}[,;:|)}}\]>.+\-]*+(?:\s|\\*{own}|\Z)"
 
 
 # A quoted value whose start or whose backslashes the patterns above refuse,
@@ -346,10 +356,23 @@ _LOOSE = "|".join(
 )
 
 
+# The quoted values that _opens refuses (`". x"`), whole, those of blanks alone
+# left out. Their quote may as well close a string that ends with the label:
+# _quote_opens() tells.
+_ODD = "|".join(
+    rf"{own}{odd}{_rest_of_value(own, other, bare=True, loose=True)}"
+    rf"|{_escaped_value(own, run, other, bare=True, loose=odd)}"
+    for own, other, run, odd in (
+        (*names, rf"(?!{_SPACES}\\*{names[0]})(?={_only_punctuation(names[0])})")
+        for names in (('"', "'", "odd_dq"), ("'", '"', "odd_sq"))
+    )
+)
+
+
 # The value of a bare key in quotes, whole, for the labels of the generic
 # assignment rule, which reads it up to its first blank or quote; then the
-# same, _LOOSE.
-_QUOTED_VALUE, _LOOSE_VALUE = (
+# same, _LOOSE, and _ODD.
+_QUOTED_VALUE, _LOOSE_VALUE, _ODD_VALUE = (
     re.compile(
         r"(?i)"
         + _LABEL_START
@@ -360,7 +383,7 @@ _QUOTED_VALUE, _LOOSE_VALUE = (
         + value
         + ")"
     )
-    for value in (_whole_quoted("bare"), _LOOSE)
+    for value in (_whole_quoted("bare"), _LOOSE, _ODD)
 )
 
 
@@ -448,6 +471,12 @@ _LOOSE_KEYS = re.compile(
 # reads one, with the scheme before it on the same line.
 _MORE_QUOTED = re.compile(r"(?i)" + _whole_quoted("more"))
 _MORE_LOOSE = re.compile(r"(?i)" + _LOOSE)
+_MORE_ODD = re.compile(r"(?i)" + _ODD)
+# What a match of _ODD_VALUE or _MORE_ODD holds, looked for first.
+_ODD_START = re.compile(
+    r"[=:>\[]\s*+(?:\\+[nrt]\s*+)*+\\*+[\"']"
+    r"(?:[^\S\r\n]|\\+[nrt])*+[,;:|)}\]>.+\-]*+(?<![\"'])[\s\\\"']"
+)
 _SCHEME = re.compile(r"(?i)(?:basic|bearer|negotiate|ntlm)[^\S\r\n]+(?=\"?'?[^\s\"'])")
 # An opening quote here is one _MORE_QUOTED refused: it opens a value only when
 # a word follows its punctuation, else it closes a message (`"passphrase:"}`).
@@ -468,6 +497,9 @@ _QUOTED_ASSIGNMENT = re.compile(r"[=:]\s*\\*[\"']")
 _MORE_HINTS = ("=>", ":=", "pass", "rediscli_auth")
 _KEY_QUOTE = re.compile(r"[\"']" + _BLANKS + "[=:]")
 _OPENING_QUOTE = re.compile(r"\\*[\"']|")
+# The quotes _quote_opens counts, with the backslashes before each, and the line
+# ends it starts again at. One between two letters is an apostrophe.
+_COUNTED_QUOTE = re.compile(r"(?<!\\)\\*+(?:\"|(?<!\w)'|'(?!\w))|[\r\n]")
 
 # Where a credential written bare may start: not inside a longer word; the
 # end of a percent escape (`%3A`) or of an encoded tab or line end is none.
@@ -827,26 +859,53 @@ def _repeated_passwords(text):
     return spans
 
 
-def _values(pattern, text):
+def _quote_opens(text):
+    """A function telling whether the quote at a place of `text` opens a value:
+    those of its kind (the same quote behind as many backslashes) before it on
+    its line close each other two by two, so it closes none. Asked from left
+    to right, it reads each character once."""
+    counts, at = {}, 0
+
+    def opens(start):
+        nonlocal at
+        for match in _COUNTED_QUOTE.finditer(text, at, start):
+            if match[0] in "\r\n":
+                counts.clear()
+            else:
+                counts[match[0]] = counts.get(match[0], 0) + 1
+        at = start
+        return counts.get(_OPENING_QUOTE.match(text, start)[0], 0) % 2 == 0
+
+    return opens
+
+
+def _values(pattern, text, opens=None):
     """The spans of the values `pattern` reads, the blanks before each
     included, so that they read as one with the marker the generic rule leaves
     for the `>` of an arrow, and the closing quote left out: `password="x"`
-    reads as it does with several words."""
+    reads as it does with several words. `opens` (_quote_opens) tells whether
+    the quote of each opens it: the text is read again from one that does
+    not."""
     spans = []
-    for match in pattern.finditer(text):
-        start, end = match.span("value")
-        opening = _OPENING_QUOTE.match(text, start)[0]
-        if opening and text.endswith(opening, start + len(opening), end):
-            end -= len(opening)
-        spans.append((match.start("gap"), end))
+    match = pattern.search(text)
+    while match:
+        start, after = match.span("value")
+        if opens and not opens(start):
+            after = start
+        else:
+            opening = _OPENING_QUOTE.match(text, start)[0]
+            closed = opening and text.endswith(opening, start + len(opening), after)
+            end = after - len(opening) if closed else after
+            spans.append((match.start("gap"), end))
+        match = pattern.search(text, after)
     return spans
 
 
-def _more_values(text, pattern):
+def _more_values(text, pattern, opens=None):
     """The spans of the values of _MORE_ASSIGNMENT, each with the blanks before
-    it, as _values gives them, the quoted ones as `pattern` reads them. The
-    next assignment is looked for after a quoted value, but from the start of a
-    bare one, which can hold it or only its label
+    it, as _values gives them, the quoted ones as `pattern` and `opens` read
+    them. The next assignment is looked for after a quoted value, but from the
+    start of a bare one, which can hold it or only its label
     (`token=>{:password => "x y"}`); a run of bare characters is read once,
     whatever the assignments it holds, so this stays linear."""
     spans, run_end, alone, hidden_end = [], 0, False, 0
@@ -858,7 +917,7 @@ def _more_values(text, pattern):
             match = _MORE_ASSIGNMENT.search(text, start)
             continue
         quoted = pattern.match(text, start)
-        if quoted:
+        if quoted and (not opens or opens(start)):
             after = quoted.end()
             opening = _OPENING_QUOTE.match(text, start)[0]
             closed = text.endswith(opening, start + len(opening), after)
@@ -889,10 +948,10 @@ _KEY_RUN_END = re.compile(r"\s*\Z|\\*[\"']")
 _KEY_RUN_CLOSED = re.compile(r"\s*\Z|\\*[\"'](?=[\s,;|)\]}]|\Z)")
 # A full line of a body, on its own or in a logger's line: 64, 70 or 76
 # characters in base64, capitals and small letters, so no digest.
-_KEY_FULL_LINE = re.compile(
-    r"(?<![A-Za-z0-9+/])(?=[a-z0-9+/]*[A-Z])(?=[A-Z0-9+/]*[a-z])"
-    r"[A-Za-z0-9+/]{64,76}(?![A-Za-z0-9+/=])"
+_KEY_FULL_RUN = (
+    r"(?=[a-z0-9+/]*[A-Z])(?=[A-Z0-9+/]*[a-z])[A-Za-z0-9+/]{64,76}(?![A-Za-z0-9+/=])"
 )
+_KEY_FULL_LINE = re.compile(r"(?<![A-Za-z0-9+/])" + _KEY_FULL_RUN)
 _KEY_FULL = 64
 # A body on the line of its first line, each line end written `\\n` or a blank,
 # after the headers an encrypted key has (`DEK-Info: ...`): its full lines and
@@ -912,6 +971,15 @@ _KEY_LAST_RUN = re.compile(
     rf"(?:{_LINE_END})?+)\Z"
 )
 _KEY_LAST_REACH = 200
+# The last line of a body after a full one, from the line end between them,
+# written `\\n`, in a text that holds neither end of the key; and that full line.
+# What is public says so at its end.
+_KEY_WRITTEN_END = re.compile(
+    rf"\\(?<=[A-Za-z0-9+/]{{64}}\\)\\*+[nr](?:{_LINE_END})?+"
+    r"(?P<last>[A-Za-z0-9+/]{1,63}+={0,2})(?=[^\S\r\n]*(?:[\r\n\\\"']|\Z))"
+    rf"(?!{_LINE_END}-----END (?:CERTIFICATE|PUBLIC KEY))"
+)
+_KEY_FULL_BEFORE = re.compile(rf"(?:(?<![A-Za-z0-9+/\\])|(?<=\\[nr])){_KEY_FULL_RUN}\Z")
 # A number, with the blanks that pad it (`[   9]`, `[  10]`).
 _DIGITS = re.compile(r"(?<!\s)\s*+\d++")
 # How many lines of one program are read for the rest of a key whose first line
@@ -1045,6 +1113,20 @@ def _key_spans(text, key=None):
         key, at, opened = None, end, 0
     rest, key = _key_lines(text, at, len(text), key)
     return spans + rest, key
+
+
+def _written_ends(text):
+    """The spans of the last lines _KEY_WRITTEN_END reads, when they have the
+    length of one: base64 writes four characters for three bytes, and the full
+    lines of OpenSSH have 70."""
+    spans = []
+    for match in _KEY_WRITTEN_END.finditer(text):
+        at, (start, end) = match.start(), match.span("last")
+        full = _KEY_FULL_BEFORE.search(text, max(0, at - 76), at)
+        width = len(full[0]) if full else 0
+        if width and (width + end - start) % (2 if width == 70 else 4) == 0:
+            spans.append((start, end))
+    return spans
 
 
 def journal_key(value):
@@ -1271,9 +1353,9 @@ def _spans_told(text, parts, shown):
 def _hidden_spans(text):
     """What is masked of `text` besides what _REDACTIONS masks: the spans of
     its quoted values, of _more_values, of _MORE_KEYS, of the known tokens, of
-    the repeated passwords and of the private keys. All are read on the text as it was given, so
-    that no rule takes a part of one first, and none changes what a rule
-    reads."""
+    the repeated passwords and of the private keys. All are read on the text as
+    it was given, so that no rule takes a part of one first, and none changes
+    what a rule reads."""
     spans = [
         match.span()
         for match in _KNOWN_TOKEN.finditer(text)
@@ -1285,9 +1367,13 @@ def _hidden_spans(text):
         labelled = True
     if labelled and _QUOTED_ASSIGNMENT.search(text):
         spans += _values(_QUOTED_VALUE, text) + _values(_LOOSE_VALUE, text)
+        if _ODD_START.search(text):
+            spans += _values(_ODD_VALUE, text, _quote_opens(text))
     more = any(hint in lowered for hint in _MORE_HINTS)
     if more and _MORE_ASSIGNMENT.search(text):
         spans += _more_values(text, _MORE_QUOTED) + _more_values(text, _MORE_LOOSE)
+        if _ODD_START.search(text):
+            spans += _more_values(text, _MORE_ODD, _quote_opens(text))
     if (more or labelled) and _KEY_QUOTE.search(text):
         for pattern in (_MORE_KEYS, _MORE_WHOLE_KEYS) if more else ():
             spans += [match.span("value") for match in pattern.finditer(text)]
@@ -1296,6 +1382,8 @@ def _hidden_spans(text):
         spans += _repeated_passwords(text)
     if "PRIVATE KEY" in text or "\n" in text:
         spans += _key_spans(text)[0]
+    if "\\n" in text or "\\r" in text:
+        spans += _written_ends(text)
     return spans
 
 
@@ -1695,9 +1783,12 @@ def _capture_entries(unit, since, lines, timeout=_CAPTURE_TIMEOUT):
 
 def _first_kept(entries, at):
     """Where the trace begins that the entry *at* is a part of, *at* for one
-    that begins there: a piece of a trace would be another error."""
-    assembler, first = Assembler(), 0
-    for n, entry in enumerate(entries[: max(at, 0) + 1]):
+    that begins there: a piece of a trace would be another error. Of one that
+    begins more than _TRACE_BEFORE before, the piece from there."""
+    at = max(at, 0)
+    first = max(at - _TRACE_BEFORE, 0)
+    assembler = Assembler()
+    for n, entry in enumerate(entries[first : at + 1], first):
         if assembler.add(entry) is not None:
             first = n
     return first

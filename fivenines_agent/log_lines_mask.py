@@ -139,6 +139,10 @@ class Following:
         not known."""
         self._cut_at(stream, _UNKNOWN)
 
+    def under_way(self):
+        """The streams whose last entry was cut."""
+        return set(self._seams)
+
     def _cut_at(self, stream, seam):
         self._seams.pop(stream, None)
         while len(self._seams) >= SEAMS_MAX:

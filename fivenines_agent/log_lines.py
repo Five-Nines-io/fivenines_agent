@@ -1012,6 +1012,7 @@ class LogLines(Thread):
         if not new or cursor is None:
             self._unread.clear()
             return
+        held = self._following.under_way()
         before = self._last_before(cursor, new, boot)
         seen = {entry.stream for entry, _ in before}
         # A line that was cut can go on much later.
@@ -1023,6 +1024,10 @@ class LogLines(Thread):
         for entry, is_read in reversed(before):
             self._share.keep()
             self._go_on_after(entry, is_read)
+        # Held since its service left the list: what was read again is a part of
+        # what came since, or what was read already.
+        for stream in held & seen & self._following.under_way():
+            self._following.lose(stream)
         self._unread.clear()
 
     def _go_on_after(self, entry, is_read):

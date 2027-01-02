@@ -25,10 +25,9 @@ from tests.log_lines_world import ALL_ON, BOOT, World, number
 # (test_log_lines_agent.py).
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no journal")
 
+ROOT = Path(__file__).parents[1]
 CONTRACT = json.loads(
-    (Path(__file__).parent / "fixtures" / "log_lines_contract.json").read_text(
-        encoding="utf-8"
-    )
+    (ROOT / "tests/fixtures/log_lines_contract.json").read_text(encoding="utf-8")
 )
 LIMITS = CONTRACT["limits"]
 HOUR = 3600
@@ -2597,6 +2596,84 @@ def test_a_batch_that_is_taken_gives_back_the_steps_at_once(world):
     world.run(20)
     assert len(world.texts()) == 3 * log_lines.BARREN_MAX
     assert world.server.requests[-1]["at"] - before < 16
+
+
+@pytest.mark.parametrize("by", ["the server", "the machine"])
+@pytest.mark.parametrize("start", ["secret: ", "token='", "api_key=Ab3"])
+@pytest.mark.parametrize("parts", [2, 3, 4])
+@pytest.mark.parametrize("away", [False, True])
+@pytest.mark.parametrize("between", [0, log_lines.ENTRIES_BEFORE + 1])
+def test_a_line_goes_on_when_its_service_is_back(
+    world, allow, by, start, parts, away, between
+):
+    """Its first parts written before its service left the list, or all but the
+    first one while it was away, and the last one after."""
+    gone, other = ALL_ON["units"]
+
+    def watch(*units):
+        if by == "the server":
+            world.config["log_lines"]["units"] = [*units]
+        else:
+            allow(*units)
+        world.run(70)
+
+    of = {"unit": gone, "_TRANSPORT": "stdout", "_STREAM_ID": "a" * 32}
+    world.run(20)
+    world.write(start, _LINE_BREAK="pid-change", **of)
+    world.run(20)
+    if away:
+        watch(other)
+    for part in range(1, parts):
+        for n in range(between):
+            world.write(f"line {n}", unit=gone)
+        if part < parts - 1:
+            world.write("Vb8" + "Kd5", _LINE_BREAK="pid-change", **of)
+    world.run(20)
+    if not away:
+        watch(other)
+    watch(gone, other)
+    world.write("Xq4" + "Zj7" + "Wk2", pid="813", **of)
+    world.write("after", unit=gone)
+    world.write("next one", pid="813", **of)
+    world.run(200)
+    shown = str(world.texts())
+    assert "after" in shown and "next one" in shown
+    assert not [part for part in ("Ab3", "Vb8", "Xq4") if part in shown]
+
+
+def test_a_line_that_ended_while_its_service_was_away(world):
+    """The next one of its stream is another line, shown as it is."""
+    gone, other = ALL_ON["units"]
+    of = {"unit": gone, "_TRANSPORT": "stdout", "_STREAM_ID": "a" * 32}
+    world.run(20)
+    world.write("secret: ", _LINE_BREAK="pid-change", **of)
+    world.run(20)
+    world.config["log_lines"]["units"] = [other]
+    world.run(70)
+    world.write("Xq4" + "Zj7" + "Wk2", **of)
+    world.run(20)
+    world.config["log_lines"]["units"] = [gone, other]
+    world.run(70)
+    world.write("another line", **of)
+    world.run(200)
+    shown = str(world.texts())
+    assert "another line" in shown and "Xq4" not in shown
+
+
+def test_a_line_of_a_service_that_stays_while_another_is_back(world):
+    """It goes on as it began: nothing of it was missed."""
+    gone, stays = ALL_ON["units"]
+    of = {"unit": stays, "_TRANSPORT": "stdout", "_STREAM_ID": "a" * 32}
+    world.run(20)
+    world.config["log_lines"]["units"] = [stays]
+    world.run(70)
+    world.write("read the ", _LINE_BREAK="pid-change", **of)
+    world.run(20)
+    world.config["log_lines"]["units"] = [gone, stays]
+    world.run(70)
+    world.write("whole table", pid="813", **of)
+    world.run(200)
+    assert "whole table" in str(world.texts())
 
 
 @pytest.mark.parametrize("then", ["", "restart", "reboot", "two reboots"])
