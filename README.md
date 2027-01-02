@@ -2881,13 +2881,13 @@ collection or trip the systemd watchdog. Each request carries a nonce that is
 persisted to disk, so a capture fires exactly once and never replays after a
 service restart.
 
-**Log lines.** From the first release whose README has this paragraph, the agent
-can also follow the journal of the systemd services the server names, mask each
-line, and send it over HTTPS. It does so only while the server asks for it: while
-**Keep the logs** is on for the host. Where fivenines.io offers that setting, it is
-on by default for a host whose systemd collector is on, unless somebody turned log
-monitoring off there. Turn it off in the dashboard, for a service, a host or your
-whole organization, or bound it on the host with
+**Log lines.** From agent version **1.26.0**, the agent can also follow the
+journal of the systemd services the server names, mask each line, and send it over
+HTTPS. It does so only while the server asks for it: while **Keep the logs** is on
+for the host. On fivenines.io that is the default for a host whose systemd
+collector is on, unless somebody turned log monitoring off there. Lines are kept 30
+days. Turn it off in the dashboard, for a service, a host or your whole
+organization, or bound it on the host with
 [`journal_units.allow`](#locally-enforced-unit-allowlist). Turning it off for the
 organization does not stop a host where somebody turned it on: turn that one off
 too. It starts from the moment it is turned on: nothing logged before is sent.
