@@ -133,6 +133,18 @@ def test_dependabot_sees_the_base_images():
     assert "dependency-name: python\n" in entry and "semver-minor" in entry
 
 
+def test_the_notices_are_those_of_the_python_of_the_image():
+    """Another Python: its source is read again before this is green."""
+    text = _dockerfile()
+    python = re.search(r"(?m)^FROM python:(3\.11\.\d+)-", text)[1]
+    notices = (IMAGE / "PYTHON_NOTICES").read_text(encoding="utf-8")
+    first = notices.partition("\n")[0]
+    assert first == f"THE NOTICES OF WHAT OTHERS WROTE IN PYTHON {python}"
+    copied = f"COPY kubernetes/image/PYTHON_NOTICES /{images.NOTICES}"
+    # Of the last stage, the one that is published.
+    assert copied in text.split("\nFROM ")[1].splitlines()
+
+
 def test_the_agent_gets_its_version(tmp_path, monkeypatch):
     app = tmp_path / "app"
     (app / "bin").mkdir(parents=True)
@@ -226,11 +238,12 @@ def _archive(
     omit=(),
     altered=(None, (), None),
     layer=None,
+    notices=b"What others wrote",
     **changes,
 ):
     """An OCI archive that is right, but for the changes. `altered` is (which of
     its three texts, where in it, the value put there), `layer` the bytes of one
-    more layer."""
+    more layer, `notices` those of NOTICES (None: no such file)."""
     altered, where, value = altered
 
     def written(what, tree):
@@ -245,6 +258,8 @@ def _archive(
     files[images.SITE + "fivenines_agent/__pycache__/cli.cpython-311.pyc"] = b""
     for name in omit:
         del files[images.SITE + name]
+    if notices is not None:
+        files[images.NOTICES] = notices
     blobs = {}
 
     def descriptor(data, kind):
@@ -318,6 +333,8 @@ KEY = ec.generate_private_key(ec.SECP256R1()).private_bytes(
         ({"hidden": {"etc/fivenines_agent/TOKEN": b"x"}}, "like a secret"),
         ({"hidden": {SITE + "notes": b"x\n" + KEY}}, "like a secret"),
         ({"hidden": {"etc/it": b"ghp_" + b"a1" * 18}}, "like a secret"),
+        ({"notices": None}, "python3.11/copyright is not in the image"),
+        ({"notices": b"\n"}, "python3.11/copyright is not in the image"),
         ({"User": "nonroot"}, "User is nonroot"),
         ({"User": ""}, "User is"),
         ({"Entrypoint": ["python3.11"]}, "Entrypoint is"),

@@ -58,6 +58,8 @@ PACKAGES = {
 }
 SITE = "usr/local/lib/python3.11/site-packages/"
 PYTHON = "usr/local/bin/python3.11"
+# Of what others wrote in Python: their licences ask that they go with it.
+NOTICES = "usr/share/doc/python3.11/copyright"
 
 INDEX = "application/vnd.oci.image.index.v1+json"
 LABEL = "org.opencontainers.image."
@@ -249,6 +251,7 @@ _LEFT_BEHIND = re.compile(
 
 def _faults_of_files(archive):
     ours, packages, faults = set(), set(), []
+    notices = False
     for path, entry, data in archive.files():
         if entry.mode & 0o6000:
             faults.append(f"{path} runs as its owner")
@@ -262,6 +265,8 @@ def _faults_of_files(archive):
         program = data.startswith(b"\x7fELF") and ".so" not in path
         if (in_bin or program) and path != PYTHON:
             faults.append(f"{path} is a program")
+        if path == NOTICES:
+            notices = bool(data.strip())
         if path.startswith(SITE):
             name = path.removeprefix(SITE)
             top = name.partition("/")[0]
@@ -274,6 +279,8 @@ def _faults_of_files(archive):
     faults += [f"{path} is not in the image" for path in sorted(wanted - ours)]
     if packages != PACKAGES | {"fivenines_agent"}:
         faults.append(f"its packages are {', '.join(sorted(packages))}")
+    if not notices:
+        faults.append(f"{NOTICES} is not in the image, or empty")
     return faults
 
 

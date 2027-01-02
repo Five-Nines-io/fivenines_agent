@@ -45,6 +45,13 @@ FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868e
 
 COPY --from=build /python /usr/local
 COPY --from=build /app /usr/local/lib/python3.11/site-packages
+# What others wrote in Python, whose notices its own image leaves out. Read in
+# the source of that very version: Doc/license.rst, Modules/expat/COPYING,
+# Modules/_sha3/LICENSE, and the first comment of Modules/_blake2/blake2module.c,
+# Modules/_blake2/impl/blake2.h, Modules/_localemodule.c, Modules/_sre/sre.c,
+# Modules/binascii.c, Modules/syslogmodule.c, Objects/unicodeobject.c and
+# Python/getopt.c. Another Python: read them again.
+COPY kubernetes/image/PYTHON_NOTICES /usr/share/doc/python3.11/copyright
 
 # A number: Kubernetes cannot tell that a name is not root (runAsNonRoot).
 USER 65532:65532
