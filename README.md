@@ -2344,7 +2344,10 @@ That is deliberately unconditional: "why did this container die" needs the exit
 code and the OOM flag of a container that is no longer running, so state is not
 gated behind the resource stats. **Running** containers additionally report CPU,
 memory, block I/O and per-network counters -- but only from their second tick,
-since CPU percent needs a delta between two samples.
+since CPU percent needs a delta between two samples. They are read after every
+state, in what is left of the 25 seconds of a tick: with a Docker before 24.0.7,
+which answers more slowly, and hundreds of running containers, one container's
+figures can come every two or three ticks.
 
 Failure and emptiness are distinct signals, which is what keeps a daemon hiccup
 from looking like a mass deletion: a genuinely empty host reports zero
