@@ -1177,6 +1177,30 @@ def left_open(before, text):
     return max(0, len(text) - len(joined) + start), len(text)
 
 
+class _Before:
+    """The texts of a line before one of its parts. The parts of a line share
+    one list, which only grows, and each reads it up to its own place: a copy
+    for each would take the square of their number."""
+
+    __slots__ = ("_texts", "_count", "size")
+
+    def __init__(self, texts=None, size=0):
+        self._texts = [] if texts is None else texts
+        self._count = len(self._texts)
+        self.size = size
+
+    def __iter__(self):
+        return islice(self._texts, self._count)
+
+    def __len__(self):
+        return self._count
+
+    def then(self, text):
+        """What is before the next part. Asked once, of the last one."""
+        self._texts.append(text)
+        return _Before(self._texts, self.size + len(text))
+
+
 class CutLines:
     """Follows what programs write in the journal: their private keys (KeyLines),
     and the lines that the journal holds in several entries, since journald cuts
@@ -1187,7 +1211,7 @@ class CutLines:
 
     def __init__(self):
         self._keys = KeyLines()
-        self._before = {}  # stream: the texts of its line so far, None: unknown
+        self._before = {}  # stream: its line so far (_Before), None: unknown
 
     def hidden(self, entry, message):
         """KeyLines.hidden() of an entry of journalctl's. *message* is its text,
@@ -1199,11 +1223,14 @@ class CutLines:
         # Of systemd 235 too: from then on, a cut is marked.
         is_open = is_cut(entry, message, "_STREAM_ID" in entry)
         stream = journal_stream(entry)
-        before = self._before.pop(stream, ())
+        before = self._before.pop(stream, _Before())
         if is_open:
-            texts = None if before is None or not message else (*before, message)
-            if texts and sum(map(len, texts)) > SEAM_KEPT:
-                before = texts = None
+            texts = None
+            if before is not None and message:
+                if before.size + len(message) > SEAM_KEPT:
+                    before = None
+                else:
+                    texts = before.then(message)
             while len(self._before) >= SEAMS_MAX:
                 del self._before[next(iter(self._before))]
             self._before[stream] = texts

@@ -4,6 +4,7 @@ counted and the tail of a service that failed."""
 
 import json
 import random
+import tracemalloc
 
 import pytest
 
@@ -293,3 +294,24 @@ def test_a_line_in_one_entry_is_masked_as_it_is_alone():
         assert followed.hidden(entry, text) == spans
         hidden += bool(spans)
     assert hidden > 100
+
+
+def test_a_line_in_thousands_of_parts_takes_no_more_than_they_do():
+    """All its parts are kept until the capture is put together. A copy of what
+    is before each of them took 250 MB here."""
+    parts = [forked(f"{n % 10}", True) for n in range(logs.SEAM_KEPT)]
+    followed = CutLines()
+    tracemalloc.start()
+    try:
+        kept = [followed.hidden(entry, entry["MESSAGE"]) for entry in parts]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 10_000_000
+    whole = "".join(entry["MESSAGE"] for entry in parts)
+    for n in (0, 1, 4000, len(parts) - 1):
+        # What came after a part is not read before it.
+        [(start, end, before, is_open)] = kept[n]
+        assert (start, end, "".join(before), is_open) == (0, 1, whole[:n], True)
+    # One more, and its start is out of sight.
+    assert followed.hidden(forked("x", True), "x") == [(0, 1)]
