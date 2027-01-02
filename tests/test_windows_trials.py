@@ -191,7 +191,7 @@ def test_every_cut_waits_for_its_turn_and_looks_after_it():
     assert script.count("[Cut]::At(") == 2
 
 
-# Value: protects=the trial goes on only after a run of the updater that it started, as SYSTEM, that ended with 0 and wrote its status; fails_when=a status written by the run before, or one that names no time, is taken for it, it is started in the seconds after another, or a run that ended with an error or a task of another account goes on; why_new=the checks are new; seam=the scheduled task, made here; no_claim=that each updater writes it, read in both published ones
+# Value: protects=the trial goes on only after a run of the updater that it started, as SYSTEM, that ended with 0 and wrote its status; fails_when=a status written by the run before, or one that names no time, is taken for it, it is started in the seconds after another, a run that still goes on is read as ended, or a run that ended with an error or a task of another account goes on; why_new=the checks are new; seam=the scheduled task, made here; no_claim=that each updater writes it, read in both published ones
 @pytest.mark.parametrize(
     "wrote, result, account, last, error",
     [
@@ -206,6 +206,9 @@ def test_every_cut_waits_for_its_turn_and_looks_after_it():
         ("$script:Now", 0, "SYSTEM", 1, "not held: the run in progress has ended"),
         ("$script:Now", 0, "SYSTEM", 3, "not held: the run in progress has ended"),
         ("$script:Now", 0, "SYSTEM", 6, ""),
+        # Still running, and queued: not results.
+        ("$script:Now", 267009, "SYSTEM", 300, "not held: the updater's task has run"),
+        ("$script:Now", 267045, "SYSTEM", 300, "not held: the updater's task has run"),
     ],
 )
 def test_a_status_of_the_run_before_is_not_this_one_s(
@@ -240,6 +243,97 @@ def test_a_status_of_the_run_before_is_not_this_one_s(
     if error.startswith("not held: "):
         error += " (a run)"
     assert found == error
+
+
+# Value: protects=no run of the updater is left when this build is installed over the published one; fails_when=an instance or a process is not counted, or a quiet look before it counts still; why_new=only the other trial's look was played; seam=Task Scheduler and the processes, made here; no_claim=what Windows answers
+@pytest.mark.parametrize(
+    "instances, processes, looks",
+    [
+        ("0", "$false", 10),
+        ("[int]($script:Looks -le 5)", "$false", 15),
+        ("0", "$script:Looks -eq 8", 18),
+        ("0", "$true", None),
+        ("1", "$false", None),
+    ],
+)
+def test_a_run_of_the_updater_left_is_waited_for(tmp_path, instances, processes, looks):
+    found = _play(
+        tmp_path,
+        f"""
+        $TaskPath = "\\Fivenines\\"; $TaskName = "own"
+        $script:Looks = 0; $script:Off = $false; $script:Fault = ""
+        function Get-Task {{ "own" }}
+        function Disable-ScheduledTask {{ $script:Off = $true }}
+        function New-Object($ComObject) {{
+            $it = [pscustomobject]@{{}}
+            $it | Add-Member ScriptMethod Connect {{ }}
+            $it | Add-Member ScriptMethod GetFolder {{ $this }}
+            $it | Add-Member ScriptMethod GetTask {{ $this }}
+            $it | Add-Member ScriptMethod GetInstances {{ $script:Looks++; [pscustomobject]@{{ Count = {instances} }} }}
+            $it
+        }}
+        function Get-CimInstance($Class, $Filter) {{
+            [pscustomobject]@{{ CommandLine = "powershell.exe -File other.ps1" }}
+            if ({processes}) {{ [pscustomobject]@{{ CommandLine = "powershell.exe -File fivenines_updater.ps1 -Once" }} }}
+        }}
+        function Wait-Until($what, $seconds, $held) {{
+            while (-not (& $held)) {{ if ($script:Looks -ge 40) {{ throw "not held: $what" }} }}
+        }}
+        """,
+        _function(OVER, "Stop-Updater"),
+        """
+        try { Stop-Updater } catch { $script:Fault = "$_" }
+        ConvertTo-Json -Compress @{ off = $script:Off; looks = $script:Looks; error = $script:Fault }
+        """,
+    )
+    error = "" if looks else "not held: no run of the updater is left"
+    assert found == {"off": True, "looks": looks or 40, "error": error}
+
+
+# Value: protects=the trial ends red when the updater's state directory has other rights than it is given; fails_when=another owner, inherited rights, or one right more or less than meant passes; why_new=a good run of the trial shows the good rights alone; seam=the directory's rights, made here; no_claim=what Windows writes
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ("", ""),
+        ('$script:Owner = "S-1-5-32-544"', ""),
+        ('$script:Owner = "S-1-5-21-7"', "state is owned by S-1-5-21-7 (a look)"),
+        ("$script:Protected = $false", "state inherits rights (a look)"),
+        ("$script:Attributes = 0x410", "state is not a plain directory (a look)"),
+        ("$script:Plain = $false", "state is not a plain directory (a look)"),
+        ('$script:Rules += New-Rule "S-1-1-0" $Read 0', "the rights of state are "),
+        ("$script:Rules[2] = New-Rule $Sid $Full 0", "the rights of state are "),
+        ("$script:Rules = $script:Rules[0..1]", "the rights of state are "),
+    ],
+)
+def test_other_rights_on_the_state_directory_end_the_trial(tmp_path, change, error):
+    found = _play(
+        tmp_path,
+        """
+        $State = "state"; $script:Sid = $Sid = "S-1-5-21-9"; $script:Fault = ""
+        $Full = [System.Security.AccessControl.FileSystemRights]::FullControl
+        $Read = [System.Security.AccessControl.FileSystemRights]"ReadAndExecute, Synchronize"
+        function New-Rule($Who, $Rights, $Inherit) {
+            [pscustomobject]@{ IdentityReference = [pscustomobject]@{ Value = $Who }; AccessControlType = "Allow"; FileSystemRights = $Rights; InheritanceFlags = $Inherit; PropagationFlags = 0 }
+        }
+        $script:Owner = "S-1-5-18"; $script:Protected = $true; $script:Plain = $true; $script:Attributes = 0x10
+        $script:Rules = @((New-Rule "S-1-5-18" $Full 3), (New-Rule "S-1-5-32-544" $Full 3), (New-Rule $Sid $Read 0))
+        function Get-Item { [pscustomobject]@{ PSIsContainer = $script:Plain; Attributes = $script:Attributes } }
+        function Get-Acl {
+            $acl = [pscustomobject]@{ Sddl = ""; AreAccessRulesProtected = $script:Protected }
+            $acl | Add-Member ScriptMethod GetOwner { [pscustomobject]@{ Value = $script:Owner } }
+            $acl | Add-Member ScriptMethod GetAccessRules { $script:Rules }
+            $acl
+        }
+        function Write-Host($text) { }
+        """,
+        change,
+        _function(OVER, "Assert-Rights"),
+        """
+        try { Assert-Rights "a look" } catch { $script:Fault = "$_" }
+        ConvertTo-Json $script:Fault
+        """,
+    )
+    assert found.startswith(error) if error else found == ""
 
 
 # Value: protects=the trial ends red when an agent used another token than the one the server gave it, since the first agent settled; fails_when=such a request is not counted, one from before that moment is, or the letters' case is not compared; why_new=a good run of the trial shows the same token alone; seam=the requests the server keeps, written here; no_claim=what the agent sends

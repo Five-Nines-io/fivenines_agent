@@ -1774,6 +1774,99 @@ def test_the_version_after_another_is_one_the_updater_takes(version, following):
     assert (done.returncode, done.stdout) == (0, following + "\n"), done.stderr
 
 
+# Value: protects=the trial starts from the files our release key signed, and from no others; fails_when=a manifest with another signature, or a file that differs or that it does not list once, is accepted; why_new=a good run of the trial shows good files alone; seam=the lines as written, a key of this test's; no_claim=what the mirrors serve
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "change, said",
+    [
+        (":", "accepted 1.26.0"),
+        ("echo >> published/SHA256SUMS", "the published manifest is not signed"),
+        ("sign other", "the published manifest is not signed"),
+        ("echo >> published/fivenines_setup.sh", "fivenines_setup.sh is not the one"),
+        ("echo >> published/$BIN.tar.gz", "$BIN.tar.gz is not the one"),
+        ("sed -i /MIN_/d published/SHA256SUMS; sign ours", "MIN_VERSION is not the"),
+        ("sed -i /MIN_/p published/SHA256SUMS; sign ours", "MIN_VERSION is not the"),
+        ("rm published/$BIN.tar.gz", "published holds no agent tarball"),
+    ],
+)
+def test_the_trial_refuses_files_our_key_did_not_sign(tmp_path, change, said):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    start = script.index('BIN=""\n')
+    end = script.index("\n", script.index('FROM=$(cat "$PUBLISHED/VERSION")'))
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'set -u\ncd "$1"\nmkdir src published\nBIN=fivenines-agent-linux-amd64\n'
+            "for key in ours other; do\n"
+            " openssl ecparam -name prime256v1 -genkey -noout -out $key.key\n"
+            "done\n"
+            "sign() { openssl dgst -sha256 -sign $1.key"
+            " -out published/SHA256SUMS.sig published/SHA256SUMS; }\n"
+            "openssl ec -in ours.key -pubout -out src/fivenines_setup.sh 2> /dev/null\n"
+            "for f in MIN_VERSION fivenines-agent.service fivenines-agent.openrc"
+            " fivenines_script.sh fivenines_setup.sh fivenines_uninstall.sh"
+            " $BIN.tar.gz; do echo $f > published/$f; done\n"
+            "echo 1.26.0 > published/VERSION\n"
+            "(cd published && sha256sum * > ../sums && mv ../sums SHA256SUMS)\n"
+            "sign ours\n"
+            + change
+            + '\nSRC="$1/src"\nPUBLISHED="$1/published"\nT="$1"\n'
+            'stop() { echo "stopped: $1"; exit 1; }\n'
+            + script[start:end]
+            + '\necho "accepted $FROM"',
+            "sh",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    last = done.stdout.splitlines()[-1]
+    said = said.replace("$BIN", "fivenines-agent-linux-amd64")
+    assert said in last, done.stdout + done.stderr
+    assert last.startswith("accepted " if change == ":" else "stopped: ")
+
+
+# Value: protects=an agent counts as at work on its own record alone, and alone; fails_when=the record of an agent that ended, one of another version, or two agents pass; why_new=the test of the restart stands in for this look; seam=the functions as written, the agents and the record made here; no_claim=how the trial finds the agents in /proc
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "agents, record, works",
+    [
+        ("34", "version=1.26.1\npid=34\n", True),
+        ("34", "version=1.26.1\npid=12\n", False),
+        ("34", "version=1.26.0\npid=34\n", False),
+        ("34", "", False),
+        ("", "version=1.26.1\npid=\n", False),
+        ("12\n34", "version=1.26.1\npid=34\n", False),
+    ],
+)
+def test_an_agent_at_work_wrote_the_last_record(tmp_path, agents, record, works):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    functions = "".join(
+        re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, script).group(0)
+        for name in ("reported_version", "at_work")
+    )
+    path = "/etc/fivenines_agent/progress"
+    assert functions.count(path) == 2
+    (tmp_path / "progress").write_text(record, encoding="utf-8")
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'agents() { [ -z "$1" ] || echo "$1"; }\n'.replace("$1", agents)
+            + functions.replace(path, str(tmp_path / "progress"))
+            + "at_work 1.26.1",
+        ],
+        timeout=30,
+    )
+    assert (done.returncode == 0) is works
+
+
 # Value: protects=the trial's restarted agent is one the server hears; fails_when=what the API received before the restart counts for it, or nothing is asked of the API; why_new=a good run of the trial shows an agent that is heard; seam=the step as written, the service and the API's record made here; no_claim=what the agent sends
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
 @pytest.mark.parametrize(
