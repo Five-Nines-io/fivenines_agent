@@ -1777,6 +1777,53 @@ def test_the_version_after_another_is_one_the_updater_takes(version, following):
     assert (done.returncode, done.stdout) == (0, following + "\n"), done.stderr
 
 
+# Value: protects=the trial asks the updater for two versions it can answer for, and says at once which one is none; fails_when=an empty or malformed version is asked for, and waited for until the limit; why_new=the test of the version after another gives it good versions alone; seam=the lines as written, the version of the build and a wrong one after it made here, and no awk, which busybox has its own of; no_claim=what a build says of its version
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "built, following, last",
+    [
+        ("1.27.0", None, "asks for 1.27.0 and 1.27.1"),
+        ("1.26.0", None, "asks for 1.26.1 and 1.26.2"),
+        ("1.26.0", "", "stopped: not a version: NEXT is ''"),
+        ("1.27.0rc1", "1.27.1", "stopped: not a version: NEXT is '1.27.0rc1'"),
+        ("1.27.0", "", "stopped: not a version: BAD is ''"),
+        ("1.27.0", "1.27.10000", "stopped: not a version: BAD is '1.27.10000'"),
+    ],
+)
+def test_the_trial_asks_for_no_version_that_is_none(tmp_path, built, following, last):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    functions = "".join(
+        re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, script).group(0)
+        for name in ("after", "newer")
+    )
+    if following is not None:
+        functions += f"after() {{ echo '{following}'; }}\n"
+    start = script.index('    NEXT=$(version_in "$T/build/$BIN")\n')
+    end = script.index('    make_release "$PUBLISHED/$BIN.tar.gz"')
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'set -u\nT="$1"\nBUILT="$2"\nBIN=agent\nFROM=1.26.0\n'
+            'version_in() { echo "$BUILT"; }\nawk() { return 127; }\n'
+            'stop() { echo "stopped: $1"; exit 1; }\n'
+            + functions
+            + script[start:end]
+            + 'echo "asks for $NEXT and $BAD"',
+            "sh",
+            str(tmp_path),
+            built,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.stdout == last + "\n", done.stderr
+    assert done.returncode == (1 if last.startswith("stopped: ") else 0)
+
+
 # Value: protects=the trial starts from the files our release key signed, and from no others; fails_when=a manifest with another signature, or a file that differs or that it does not list once, is accepted; why_new=a good run of the trial shows good files alone; seam=the lines as written, a key of this test's; no_claim=what the mirrors serve
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
 @pytest.mark.parametrize(

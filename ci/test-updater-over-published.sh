@@ -282,12 +282,22 @@ FROM=$(cat "$PUBLISHED/VERSION")
 echo "$FROM" | grep -Eqx '(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}' || stop "not a version: $FROM"
 
 # after VERSION: the version right after it. The agent and its updater read
-# numbers of four digits at most: after 1.26.9999 comes 1.27.0.
+# numbers of four digits at most: after 1.26.9999 comes 1.27.0. In the shell's
+# own arithmetic, which dash and busybox read alike.
 after() {
-    echo "$1" | awk -F. -v OFS=. '{
-        if (++$3 > 9999) { $3 = 0; if (++$2 > 9999) { $2 = 0; $1++ } }
-        print
-    }'
+    a_major=${1%%.*}
+    a_minor=${1#*.}
+    a_minor=${a_minor%.*}
+    a_patch=$((${1##*.} + 1))
+    if [ "$a_patch" -gt 9999 ]; then
+        a_patch=0
+        a_minor=$((a_minor + 1))
+    fi
+    if [ "$a_minor" -gt 9999 ]; then
+        a_minor=0
+        a_major=$((a_major + 1))
+    fi
+    echo "$a_major.$a_minor.$a_patch"
 }
 
 # newer A B: is A a higher version than B?
@@ -399,6 +409,12 @@ else
     # Nothing to download here: two starts of 300 s, and a round of each agent.
     LIMIT=1200
     BAD=$(after "$NEXT")
+    # The versions the server asks for: the updater never answers for one that
+    # it does not read as a version.
+    for asked in "NEXT $NEXT" "BAD $BAD"; do
+        echo "${asked#* }" | grep -Eqx '(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}' \
+            || stop "not a version: ${asked%% *} is '${asked#* }'"
+    done
     make_release "$PUBLISHED/$BIN.tar.gz" "$FROM" "$PUBLISHED"
     make_release "$BUILD" "$NEXT" "$SRC"
     make_release "$BUILD" "$BAD" "$SRC"
