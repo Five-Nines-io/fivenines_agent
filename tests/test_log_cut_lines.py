@@ -4,10 +4,13 @@ counted and the tail of a service that failed."""
 
 import json
 import random
+import tracemalloc
+from types import SimpleNamespace
 
 import pytest
 
 from fivenines_agent import journal_policy, log_signals, logs, systemd
+from fivenines_agent.log_lines_mask import Following
 from fivenines_agent.logs import CutLines, KeyLines, fingerprint, journal_source
 from tests.fake_journalctl import FakeJournalctl
 
@@ -93,6 +96,36 @@ def read(request, monkeypatch):
         return dict(shown)
 
     return read
+
+
+def _whole_lines():
+    """Lines each holding one value, which has no character of the rest."""
+    value = "Zj7" + "Xq4 j9" + "Zz2 X5" + "qj8"
+    rest, key = "the order was read, ", "pass" + "word"
+    for start in (" ", "!", ", ", ". ", "- ", "\\n"):
+        for label in (key + "=", "PG" + key.upper() + ": ", ":token => "):
+            yield f'{rest}{label}"{start}{value}" was given'
+        member = json.dumps({"n": "on", key: start + value, "user": "ann"})
+        yield rest + json.dumps({"msg": member})
+        yield rest + json.dumps({"msg": f"{key}='{start}{value}' on"})
+    lines = [("Zj7Xq4j9" * 9)[at:][:64] for at in range(3)] + ["Zj7XqjX9" + "qj8="]
+    for end in ("\\n", "\\r\\n"):
+        yield rest + '"' + end.join(lines) + '" done'
+
+
+@pytest.mark.parametrize("line", _whole_lines(), ids=lambda line: len(line))
+def test_a_value_is_masked_wherever_the_line_is_cut(line):
+    """In both parts, as CutLines reads them and as log_lines.py does."""
+    first = min(map(line.find, "ZXj"))
+    for at in range(first - 12, len(line)):
+        parts = line[:at].strip(), line[at:].strip()
+        followed, following, shown = CutLines(), Following(), []
+        for part, goes in zip(parts, (True, False)):
+            spans = followed.hidden(marked(part, goes), part)
+            shown.append(logs.redact_excerpt(part, 500, spans))
+            entry = SimpleNamespace(stream="1", source="1", text=part, broken=goes)
+            shown.append(following.read(entry).masked(500)[0])
+        assert not {*"ZXqj7498"} & {*"".join(shown).replace("PASSWORD", "")}
 
 
 def up_to(size, end, start=""):
@@ -293,3 +326,24 @@ def test_a_line_in_one_entry_is_masked_as_it_is_alone():
         assert followed.hidden(entry, text) == spans
         hidden += bool(spans)
     assert hidden > 100
+
+
+def test_a_line_in_thousands_of_parts_takes_no_more_than_they_do():
+    """All its parts are kept until the capture is put together. A copy of what
+    is before each of them took 250 MB here."""
+    parts = [forked(f"{n % 10}", True) for n in range(logs.SEAM_KEPT)]
+    followed = CutLines()
+    tracemalloc.start()
+    try:
+        kept = [followed.hidden(entry, entry["MESSAGE"]) for entry in parts]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 10_000_000
+    whole = "".join(entry["MESSAGE"] for entry in parts)
+    for n in (0, 1, 4000, len(parts) - 1):
+        # What came after a part is not read before it.
+        [(start, end, before, is_open)] = kept[n]
+        assert (start, end, "".join(before), is_open) == (0, 1, whole[:n], True)
+    # One more, and its start is out of sight.
+    assert followed.hidden(forked("x", True), "x") == [(0, 1)]

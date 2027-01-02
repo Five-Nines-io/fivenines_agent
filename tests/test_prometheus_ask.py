@@ -602,6 +602,9 @@ def test_an_answer_that_some_of_its_machines_did_not_give():
             assert word == ("partial" if partial else None)
 
 
+TEN_REMARKS = [f'PromQL warning: no bucket label "le" for "m{i}"' for i in range(10)]
+
+
 @pytest.mark.parametrize(
     "warnings, error",
     [
@@ -609,8 +612,13 @@ def test_an_answer_that_some_of_its_machines_did_not_give():
         (["PromQL info: no counter", "remote_read: connection refused"], "partial"),
         ([{"PromQL warning": 1}], "partial"),
         (["PromQL warning: quantile value should be between 0 and 1"], None),
-        (["PromQL info: no counter", "12 more annotations omitted"], None),
-        (["PromQL info: no counter", "2 more warning annotations omitted"], None),
+        # Ten at most are sent, whichever they are: all of them read, or not.
+        (TEN_REMARKS, None),
+        ([*TEN_REMARKS, "1 more warning annotations omitted"], "partial"),
+        ([*TEN_REMARKS, "3 more annotations omitted"], "partial"),
+        ([*TEN_REMARKS[1:], "remote_read: connection refused"], "partial"),
+        # What a Prometheus says beside a list, and never beside figures.
+        (["not implemented"], "partial"),
         ([], None),
         (None, None),
         ("a text", None),
@@ -623,6 +631,39 @@ def test_a_store_that_did_not_answer_is_no_remark_on_the_query(warnings, error):
         body = {"status": "success", **{name: said[name] for name in members}}
         answers = {"/api/v1/query": ok(json.dumps(body).encode())}
         assert only(answers, value()).get("error") == error
+
+
+@pytest.mark.parametrize(
+    "warnings, error",
+    [
+        # A Prometheus that reads a remote store, which it asks for no list.
+        (["not implemented"], None),
+        (["not implemented", "PromQL info: a remark"], None),
+        # The same words of a store that was asked, and did not answer.
+        (["fetch label names from store a: not implemented"], "partial"),
+        (["not implemented", "fetch label names from store a: gone"], "partial"),
+        (["not implemented: a store"], "partial"),
+        (["not implemented\n"], "partial"),
+    ],
+)
+def test_the_lists_beside_a_remote_read_are_answered(warnings, error):
+    def listed(*data):
+        body = {"status": "success", "data": data, "warnings": warnings}
+        return ok(json.dumps(body).encode())
+
+    answers = {
+        NAMES: listed("up"),
+        "/api/v1/query": vector(({}, "3")),
+        "/api/v1/labels": listed("__name__", "job"),
+        "/api/v1/label/job/values": listed("a", "b"),
+    }
+    said = only(answers, names())
+    assert (said.get("error"), said.get("count")) == (error, None if error else 1)
+    said = only(answers, {"kind": "metric", "query": "up"})
+    assert (said.get("error"), said.get("rows")) == (
+        error,
+        None if error else [["job", 2, ["a", "b"]]],
+    )
 
 
 def test_when_nothing_there_is_a_prometheus_it_is_said_once():

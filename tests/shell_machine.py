@@ -105,7 +105,7 @@ class FakeMachine:
             units=self.path("etc/units"),
             booted=self.path("run/systemd"),
             os_release=(self.path("etc/none"), self.path("etc/os-release")),
-            cgroup=self.path("sys/cgroup"),
+            cgroups=(self.path("sys/cgroup"), self.path("sys/pids")),
             pveversion=self.path("etc/pveversion"),
             systemd=self.path("sys/init"),
             selinux=self.path("sys/selinux"),

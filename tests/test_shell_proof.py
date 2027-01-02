@@ -32,6 +32,7 @@ from fivenines_agent.shell import (
 )
 from fivenines_agent.shell.files import Unusable
 from fivenines_agent.shell.forms import write_key_line
+from fivenines_agent.shell.places import Places
 from fivenines_agent.shell.settings import UNITS
 from tests import remote_shell_reference as reference
 from tests import test_shell_people
@@ -40,6 +41,8 @@ from tests.shell_root import content, ctrl_c, types
 
 ROCKY = 'ID="rocky"\nVERSION_ID="9.7"\n'
 HERE = "0-77-0"
+GROUP = rf"system.slice/system-fivenines\x2dshell.slice/fivenines-shell@{HERE}.service"
+PIDS = f"{GROUP}/pids.max"
 HELLO = b"\x01"
 systemd = test_shell_people.systemd  # the fixture
 
@@ -94,16 +97,19 @@ def fake(tmp_path, monkeypatch):
         return pwd.struct_passwd((*one[:3], os.getgid(), *one[4:]))
 
     object.__setattr__(fake.machine, "user", in_our_group)
-    fake.write("sys/pids.max", "max\n")
+    os.makedirs(fake.path(f"sys/{GROUP}"))
+    fake.write(f"sys/{PIDS}", "max\n")
     fork = os.fork
 
     def forks():
-        limits = pathlib.Path(fake.path("sys/pids.max"))
-        if limits.exists() and limits.read_text() == "0":
+        limits = [
+            pathlib.Path(fake.path(tree + PIDS)) for tree in ("sys/", "sys/pids/")
+        ]
+        if any(one.exists() and one.read_text() == "0" for one in limits):
             raise BlockingIOError
         return fork()
 
-    monkeypatch.setattr(proof, "own_group", lambda: "/")
+    monkeypatch.setattr(proof, "own_group", lambda: f"/{GROUP}")
     monkeypatch.setattr(os, "fork", forks)
     real, main = signal.signal, threading.main_thread()
 
@@ -133,7 +139,7 @@ def test_a_machine_that_can(fake, running):
     assert not proof.is_proved(fake.machine)
     assert proof.prove(fake.machine) == ""
     assert proof.is_proved(fake.machine)
-    assert content(fake, "sys/pids.max") == "max"  # as it was
+    assert content(fake, f"sys/{PIDS}") == "max"  # as it was
     assert os.listdir(fake.path("run/proofs")) == [] and running.lines == []
 
 
@@ -203,10 +209,17 @@ def test_another_one_asks_for_too_long(fake, running):
     assert proof.prove(fake.machine) == ""
 
 
+def too_late(fake, limit):
+    """What is said then, which is no word about the machine."""
+    with pytest.raises(Unusable) as error:
+        proof.prove(fake.machine, limit)
+    return str(error.value)
+
+
 def test_a_cleaner_that_does_not_come(fake, running):
     """The end of the unit asks for it, and it never starts."""
     running.cleans = False
-    assert proof.prove(fake.machine, 1.0) == proof.NO_CLEANER
+    assert too_late(fake, 1.0) == proof.NO_CLEANER
     assert not proof.is_proved(fake.machine)
     assert os.listdir(fake.path("run/proofs")) == []
 
@@ -215,13 +228,38 @@ def test_the_cleaner_of_another_session_proves_nothing(fake, running):
     running.cleans = False
     done = []
     asks = threading.Thread(
-        target=lambda: done.append(proof.prove(fake.machine, 1.0)), daemon=True
+        target=lambda: done.append(too_late(fake, 1.0)), daemon=True
     )
     asks.start()
     for name in ("0-78-0", "", "../0-77-0", "a" * 200):
         assert cleaner.reap(fake.machine, print, name) == 0
     asks.join(20)
     assert done == [proof.NO_CLEANER]
+
+
+def test_a_cleaner_that_cannot_work_proves_nothing(fake, running):
+    running.cleans = False
+    os.makedirs(fake.path("run/places/work"), 0o700)
+    done = []
+    asks = threading.Thread(
+        target=lambda: done.append(too_late(fake, 1.0)), daemon=True
+    )
+    asks.start()
+    while asks.is_alive():
+        if os.path.exists(fake.path(f"run/proofs/{HERE}")):
+            assert cleaner.reap(fake.machine, print, HERE) == 2
+        asks.join(0.05)
+    assert done == [proof.NO_CLEANER]
+
+
+def test_a_cleaner_that_waits_for_another_one_has_come(fake, running):
+    """It is at work for what another session left, for as long as that lasts."""
+    machine = fake.machine
+    at_work = Places(machine.run, machine.top, machine.root).turn()
+    try:
+        assert proof.prove(machine) == ""
+    finally:
+        os.close(at_work)
 
 
 def test_a_program_that_does_not_answer(fake, running):
@@ -233,7 +271,7 @@ def test_one_that_answers_too_late(fake):
     with socket.socket(socket.AF_UNIX) as silent:
         silent.bind(fake.path("run/shell.sock"))
         silent.listen(1)
-        assert "does not answer" in proof.prove(fake.machine, 0.1)
+        assert too_late(fake, 0.1) == proof.NO_ANSWER
 
 
 def test_nothing_listens(fake):
@@ -246,23 +284,142 @@ def test_a_unit_that_does_not_say_its_name(fake, running):
     assert "does not know its name" in proof.prove(fake.machine)
 
 
+def old_groups(fake):
+    """The machine has version 1: the limit is in a tree of its own."""
+    os.unlink(fake.path("sys/cgroup"))
+    os.makedirs(fake.path(f"sys/pids/{GROUP}"))
+    fake.write(f"sys/pids/{PIDS}", "max\n")
+
+
+def test_one_of_the_first_with_the_old_groups_is_asked(fake, running):
+    """As Ubuntu 22.04 started with cgroup version 1. Root is asked first."""
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="12"\n')
+    assert proof.why_closed(fake.machine) == "" and running.many == 0
+    old_groups(fake)
+    with pytest.raises(Unusable, match="did not say yes"):
+        proof.why_closed(fake.machine)
+    agrees(fake, "debian 12\n")
+    assert proof.why_closed(fake.machine) == "" and running.many == 1
+    assert content(fake, f"sys/pids/{PIDS}") == "max"
+
+
+def test_one_that_comes_with_the_old_groups(fake, running, systemd, shell):
+    """`on` and what tells the agent take it as they take the others."""
+    fake.write("etc/os-release", 'ID="rocky"\nVERSION_ID="8.10"\n')
+    old_groups(fake)
+    status, said = shell("on")
+    assert status == 0 and "passed every check" not in said and running.many == 1
+    assert "State:    on" in shell("list")[1]
+    assert content(fake, f"sys/pids/{PIDS}") == "max"
+
+
 # --- each question ------------------------------------------------------------------
+
+
+def test_the_group_of_this_program(monkeypatch, tmp_path):
+    """In the tree that has the limit, and nowhere when that one does not say."""
+    rows = tmp_path / "cgroup"
+    monkeypatch.setattr(
+        processes, "open", lambda path, how: rows.open(how), raising=False
+    )
+    monkeypatch.setattr(processes, "ONE_TREE", str(tmp_path / "one"))
+    (tmp_path / "one").touch()
+    rows.write_text(f"9:name=systemd:/\n4:pids:/x\n0::/{GROUP}\n")
+    assert processes.own_group() == f"/{GROUP}"
+    (tmp_path / "one").unlink()
+    for text, group in (
+        (f"4:pids:/{GROUP}\n1:name=systemd:/y\n0::/z\n", f"/{GROUP}"),
+        (f"9:memory:/x\n1:name=systemd:/{GROUP}\n0::/{GROUP}\n", "/"),
+    ):
+        rows.write_text(text)
+        assert processes.own_group() == group
+
+
+def test_nobody_is_left_of_a_program_that_is_killed(monkeypatch):
+    """It is killed after it made the one that it holds, and before it ends it."""
+    monkeypatch.setattr(proof, "HELD_LIMIT", -2.0)  # the child has a second then
+    says, told = os.pipe()
+
+    def is_killed(child, *_):
+        os.write(told, str(child).encode("ascii"))
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    monkeypatch.setattr(proof, "signal_one", is_killed)
+    if (program := os.fork()) == 0:
+        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        proof._why_no_signal()
+        os._exit(1)
+    assert os.waitpid(program, 0)[1] == signal.SIGKILL
+    child = int(os.read(says, 20))
+    os.close(says)
+    os.close(told)
+    until = time.monotonic() + 10
+    while (began := processes.started_at(child)) and time.monotonic() < until:
+        time.sleep(0.05)
+    if began:
+        os.kill(child, signal.SIGKILL)
+    assert began is None
 
 
 def test_births_that_go_on(fake, running, monkeypatch):
     """A kernel that has the file, and starts a program all the same."""
     monkeypatch.setattr(proof.births, "NONE", "7")
     assert "from starting others" in proof.prove(fake.machine)
-    assert content(fake, "sys/pids.max") == "max"
+    assert content(fake, f"sys/{PIDS}") == "max"
 
 
 def test_where_this_program_is():
-    mine = os.fsdecode(processes._place_of(os.getpid()))
-    assert processes.own_group() == mine and mine.startswith("/")
+    """Asked of the real kernel, whichever version it has."""
+    mine = processes.own_group()
+    assert mine.startswith("/")
+    if os.path.exists(processes.ONE_TREE):
+        assert mine == os.fsdecode(processes._place_of(os.getpid()))
+
+
+@pytest.mark.parametrize(
+    "group",
+    [
+        "/",
+        "/system.slice",  # version 1, and systemd counts nobody's programs
+        f"/{GROUP}/below",
+        f"/mine.slice/fivenines-shell@{HERE}.service",
+        "/" + GROUP.replace("shell@", "shell-reap@"),
+    ],
+)
+def test_a_unit_without_a_group_of_its_own(fake, running, monkeypatch, group):
+    """A limit there would be one for others, and the cleaner would never find it."""
+    os.makedirs(fake.path("sys" + group), exist_ok=True)
+    fake.write(f"sys{group}/pids.max", "max\n")
+    monkeypatch.setattr(proof, "own_group", lambda: group)
+    written = []
+    monkeypatch.setattr(proof.births, "limit", lambda *given: written.append(given))
+    why = proof.prove(fake.machine)
+    assert f"counts the programs of a session in {group}, and not in" in why
+    assert written == []
+
+
+def test_a_group_with_a_longer_name_than_the_unit_was_told(fake, running, monkeypatch):
+    """Ubuntu 20.04 and Rocky Linux 8: the program is told 2, and is in 2-4179-0."""
+    longer = GROUP.replace(HERE, f"{HERE}-4179-0")
+    os.rename(fake.path(f"sys/{GROUP}"), fake.path(f"sys/{longer}"))
+    monkeypatch.setattr(proof, "own_group", lambda: f"/{longer}")
+    written, limit = [], proof.births.limit
+
+    def writes(path, *value):
+        if value:
+            written.append((path, *value))
+        return limit(path, *value)
+
+    monkeypatch.setattr(proof.births, "limit", writes)
+    monkeypatch.setattr(proof, "_why_births", lambda: "")
+    assert proof.prove(fake.machine) == ""
+    its = fake.path(f"sys/{longer}/pids.max")
+    assert written == [(its, "0"), (its, "max")]
 
 
 def test_no_limit_of_processes(fake, running):
-    os.unlink(fake.path("sys/pids.max"))
+    os.unlink(fake.path(f"sys/{PIDS}"))
     assert "has no limit of processes" in proof.prove(fake.machine)
 
 
@@ -300,6 +457,7 @@ def test_a_child_that_is_told_to_wait_ends(monkeypatch):
     monkeypatch.setattr(os, "fork", lambda: 0)
     monkeypatch.setattr(os, "_exit", leaves)
     monkeypatch.setattr(signal, "pause", lambda: None)
+    monkeypatch.setattr(signal, "alarm", lambda seconds: None)
     for child in (proof._why_no_signal, proof._why_births):
         with pytest.raises(SystemExit):
             child()
@@ -347,9 +505,17 @@ def test_no_session_on_one_that_cannot(fake, running, monkeypatch):
     agrees(fake)
     running.cleans = False
     message, lines = hello(fake)
-    assert message == b"\x03error" and proof.NO_CLEANER in lines[0]
+    assert message == b"\x03error"
+    assert f"{proof.NO_CLEANER}. The next opening asks again" in lines[0]
+    # It was too slow now, or cannot: the app is not told that it never will.
+    assert report(fake) == ("off", "not_listening")
+    fake.write("etc/other-packages", "")
     assert report(fake) == ("unsupported", "system")
-    running.cleans = True  # an update has put it right
+    message, lines = hello(fake)
+    assert message == b"\x03error" and "cannot have the shell: " in lines[0]
+    assert "asks again" not in lines[0]
+    os.unlink(fake.path("etc/other-packages"))
+    running.cleans = True
     assert report(fake) == ("ready", None)
 
 
@@ -399,7 +565,8 @@ def test_a_system_that_we_play_since(fake, running, systemd, shell, monkeypatch)
 def test_a_yes_on_the_command_line(fake, running, systemd, shell):
     """What an installation writes in its log is the same."""
     status, said = shell("on", "--yes")
-    assert status == 0 and "Systems we run it" in said and "Proxmox VE 9." in said
+    assert status == 0 and "Systems we run it" in said
+    assert "Proxmox VE 9, Rocky Linux 8 and Ubuntu 20.04." in " ".join(said.split())
     assert content(fake, "etc/shell/system") == "rocky 9\n"
 
 
@@ -521,7 +688,7 @@ def test_nohup_is_left_as_it_is(fake, running, systemd, shell):
     assert shell("on", answers=[closes])[0] == 0 and systemd.listens
 
 
-@pytest.mark.parametrize("second", ["", "no answer"])
+@pytest.mark.parametrize("second", ["", "a no", proof.NO_ANSWER])
 def test_a_machine_that_is_slow_the_first_time(
     fake, running, systemd, shell, monkeypatch, second
 ):
@@ -531,6 +698,8 @@ def test_a_machine_that_is_slow_the_first_time(
 
     def proves(machine, limit):
         limits.append(limit)
+        if len(limits) == 2 and second == proof.NO_ANSWER:
+            raise proof.Late(second)
         if len(limits) == 2:
             return second
         time.sleep(0.3)
@@ -540,8 +709,9 @@ def test_a_machine_that_is_slow_the_first_time(
     status, said = shell("on", "--yes")
     assert limits == [root.TRY_LIMIT, 0.2] and status == bool(second)
     assert systemd.listens == (not second)
-    if second:
-        assert "no answer, in the 0 seconds that a session has" in said
+    assert second in said and "asks again" not in said
+    told = f"{proof.NO_ANSWER} (a session has 0 seconds)" in said
+    assert told == (second == proof.NO_ANSWER)
 
 
 def test_a_machine_that_cannot_any_more(fake, running, systemd, shell, monkeypatch):

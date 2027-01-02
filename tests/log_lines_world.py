@@ -10,7 +10,6 @@ import heapq
 import json
 import re
 import sys
-import time as real_time
 from bisect import bisect_left, bisect_right
 from functools import cmp_to_key
 from itertools import islice
@@ -196,7 +195,8 @@ class Clock:
     def __init__(self):
         self.up = 100_000.0
         self.offset = 1_798_570_000.0 - self.up
-        self.thread_time = real_time.thread_time
+        # No processor is used: a slow machine would make the agent wait.
+        self.thread_time = lambda: 0.0
         self.slept = 0.0
 
     def monotonic(self):

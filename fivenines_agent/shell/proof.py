@@ -4,7 +4,7 @@ A system that is not one of the first (`systems.SYSTEMS`) says it itself. What c
 little is asked at each opening. What a unit alone can answer is asked once, then again
 after a boot, an update of the agent or of systemd, or a new SELinux policy: a session's
 unit is started that opens nothing, and its end has to bring the cleaner, as the end of a session whose
-program was killed. No answer, or none in time, is a no.
+program was killed. None in time opens nothing either, and is an error: it can pass.
 
 The program of that unit leaves a file named after its instance, and the cleaner that
 its end started takes it away (`cleaner.py`).
@@ -34,13 +34,18 @@ EVERY = 0.05
 HELD_LIMIT = 2.0
 AGREED = "system"  # root's file: the systems that root said yes to
 NO_CLEANER = (
-    "the end of a session does not start the cleaner here, which ends what a killed "
-    "session leaves"
+    "this machine is too slow now, or it cannot have the shell: the end of a session "
+    "did not start in time the cleaner, which ends what a killed session leaves"
 )
+NO_ANSWER = "the program of a session did not answer in time"
+
+
+class Late(Unusable):
+    """No word about the machine: it can pass."""
 
 
 def here(machine: Machine) -> Here:
-    return which(machine.os_release, machine.pveversion)
+    return which(machine.os_release, machine.cgroups, machine.pveversion)
 
 
 def has_agreed(machine: Machine, system: Here) -> bool:
@@ -68,6 +73,10 @@ def _why_no_signal() -> str:
     child = os.fork()
     if child == 0:
         try:
+            # Nobody is left to end it when our program is killed right here.
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+            signal.alarm(round(HELD_LIMIT) + 3)
             signal.pause()
         finally:
             os._exit(1)
@@ -86,7 +95,7 @@ def _why_no_signal() -> str:
 def why_not(machine: Machine) -> str:
     """What any process of root can ask, or nothing."""
     return (
-        unsupported(machine.os_release, machine.cgroup, machine.pveversion)
+        unsupported(machine.os_release, machine.cgroups, machine.pveversion)
         or _why_no_packages(machine)
         or _why_no_signal()
     )
@@ -107,9 +116,18 @@ def _why_births() -> str:
 
 
 def _why_no_limit(machine: Machine) -> str:
-    """In the group of this very unit, for the time of one try."""
-    group = own_group().lstrip("/")
-    path = os.path.join(os.path.dirname(machine.cgroup), group, "pids.max")
+    """In the group of this very unit, for the time of one try, and only where the cleaner
+    looks for it (`births.py`). In another, nothing could start meanwhile: in any service
+    of the machine, for one. The instance is not compared: systemd 245 names the unit
+    `2`, tells it that, then names it `2-PID-UID`, its group too."""
+    group = own_group()
+    above, name = os.path.split(group)
+    if above != f"/{births.OWN}" or not births.UNIT.fullmatch(name):
+        return (
+            f"systemd counts the programs of a session in {group}, and not in a group of "
+            "its own: it needs DefaultTasksAccounting=yes, and no Slice= for that unit"
+        )
+    path = os.path.join(machine.groups_of_processes(), group[1:], "pids.max")
     try:
         before = births.limit(path)
         try:
@@ -124,8 +142,9 @@ def _why_no_limit(machine: Machine) -> str:
 def answer(machine: Machine, instance: str) -> bytes:
     """In the unit that `prove` started: what the machine says, then our end does the
     rest."""
-    why = why_not(machine) or _why_no_limit(machine)
-    if not (why or INSTANCE.fullmatch(instance)):
+    if INSTANCE.fullmatch(instance):
+        why = why_not(machine) or _why_no_limit(machine)
+    else:
         why = "the unit of a session does not know its name"
     if not why:
         directory = os.path.join(machine.run, PROOFS)
@@ -203,7 +222,9 @@ def _ask(machine: Machine, until: float) -> dict[str, str]:
                 messages = reader.feed(data)
                 connection.settimeout(max(EVERY, until - time.monotonic()))
     if not messages:
-        return {"why": "the program of a session does not start, or does not answer"}
+        if time.monotonic() >= until:
+            raise Late(NO_ANSWER)
+        return {"why": "the program of a session does not start"}
     said: dict[str, str] = json.loads(messages[0][1:])
     return said
 
@@ -231,9 +252,9 @@ def _alone(machine: Machine, until: float) -> Iterator[None]:
 
 
 def prove(machine: Machine, limit: float = LIMIT, *, afresh: bool = True) -> str:
-    """Why this machine cannot have the shell, or nothing. What it said before counts no
-    more, whatever it says now; without `afresh`, what it said to another one that
-    asked just before us does."""
+    """Why this machine cannot have the shell, or nothing. An error: it did not say in
+    time, which can pass. What it said before counts no more, whatever it says now;
+    without `afresh`, what it said to another one that asked just before us does."""
     until = time.monotonic() + limit
     with _alone(machine, until):
         if not afresh and is_proved(machine):
@@ -253,7 +274,7 @@ def _prove(machine: Machine, until: float) -> str:
         if time.monotonic() >= until:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(left)
-            return NO_CLEANER
+            raise Late(NO_CLEANER)
         time.sleep(EVERY)
     write_file(_stamp(machine), now, 0o600, machine.top, machine.root)
     return ""
@@ -272,4 +293,7 @@ def why_closed(machine: Machine) -> str:
         )
     if why := why_not(machine):
         return why
-    return "" if is_proved(machine) else prove(machine, afresh=False)
+    try:
+        return "" if is_proved(machine) else prove(machine, afresh=False)
+    except Late as error:
+        raise Unusable(f"{error}. The next opening asks again") from None

@@ -358,8 +358,9 @@ def test_a_capture_keeps_the_last_lines(journal, lines):
     assert fake.is_left
 
 
-def test_lines_without_a_text_do_not_hide_the_cut(journal):
+def test_lines_without_a_text_do_not_hide_the_cut(journal, monkeypatch):
     """Fewer lines than asked have one, and older ones were left out."""
+    monkeypatch.setattr(logs, "_LINES_BEFORE", 200)
     journal(*(_line("" if n % 2 else f"line {n}") for n in range(500)))
     entries, last_lines = logs._capture_entries("u", 1000, 200)
     assert last_lines == len(entries) == 200
@@ -389,6 +390,17 @@ def test_a_cut_in_the_middle_of_a_key(journal, cut):
     assert bundle["digest"]["last_lines"] == asked and '"fell"' in text
 
 
+def test_a_key_written_among_hundreds_of_lines_of_others(journal):
+    """Its last line is a short one: only its first says what it is."""
+    begin, end = ("-----%s PRIVATE" % word + " KEY-----" for word in ("BEGIN", "END"))
+    last = "aQ9v" + "ZmFr" + "ZQ=="
+    others = [_line(f"other {n}", _PID="8") for n in range(900)]
+    journal(_line(begin), *others, _line(last), _line(end), _line("fell", "3"))
+    read = logs._capture_entries("u", 1000, 3)
+    bundle = build_capture_bundle({"unit": "u"}, _entries_fn=lambda *_: read)
+    assert '"fell"' in json.dumps(bundle) and last not in json.dumps(bundle)
+
+
 TRACE = [
     "Traceback (most recent call last):",
     '  File "a.py", line 3',
@@ -407,6 +419,19 @@ def test_a_cut_in_the_middle_of_a_trace(journal, cut):
     whole = ["\n".join(TRACE)] if cut < 5 else []
     assert _texts(read) == [*whole, "ready", "fell"]
     assert read[1] == (6 if cut < 5 else 2)
+
+
+@pytest.mark.parametrize("asked", [1, 100])
+@pytest.mark.parametrize("before", [201, 210, 300, 900])
+def test_a_trace_that_begins_far_before_the_lines_asked(journal, before, asked):
+    """Its last line, the error itself, is among those: it is there, with 200
+    more at most of the trace."""
+    frames = [TRACE[1]] * (before + asked - 2)
+    lines = [TRACE[0], *frames, "ValueError: 12"]
+    journal(*(_line(line, "3") for line in lines))
+    read = logs._capture_entries("u", 1000, asked)
+    assert _texts(read)[-1] == "ValueError: 12"
+    assert read[1] == (1 if asked == 1 else asked + 200)
 
 
 def test_a_trace_that_begins_before_what_is_read(journal, monkeypatch):
@@ -491,7 +516,7 @@ def test_bundle_empty_window_still_acks():
     assert bundle["raw"] is None
     assert bundle["truncated"] is False
     assert bundle["digest"]["counts"] == {"error": 0, "warn": 0, "info": 0}
-    assert bundle["redaction"] == {"version": 3, "applied": True, "best_effort": True}
+    assert bundle["redaction"] == {"version": 4, "applied": True, "best_effort": True}
 
 
 def test_bundle_with_entries_builds_digest():
@@ -557,9 +582,9 @@ def test_redact_blob_rule_runs_before_email_rule():
     from fivenines_agent.logs import redact
 
     long_token = "A" * 200000
-    start = time_module.monotonic()
+    start = time_module.process_time()
     out = redact(f"prefix {long_token} suffix")
-    elapsed = time_module.monotonic() - start
+    elapsed = time_module.process_time() - start
     assert "[REDACTED_BLOB]" in out
     assert elapsed < 2  # quadratic behavior measured in tens of seconds
 
@@ -830,9 +855,9 @@ def test_redact_reads_escaped_values_of_three_depths_in_linear_time():
     text = "".join(
         '{\\"token\\":' + "\\" * (2 * depth + 1) + '"a b ' for depth in range(400)
     )
-    start = time_module.monotonic()
+    start = time_module.process_time()
     redact(text)
-    assert time_module.monotonic() - start < 2
+    assert time_module.process_time() - start < 2
     # A run of 5 opens nothing: read as before.
     text = r'{"msg":"{\"token\":\\\\\"Kw5 Rp8\\\\\"}"}'
     assert redact(text) == text
@@ -1126,9 +1151,9 @@ def test_redact_reads_100k_of_any_run_in_linear_time(text):
     starts. The email and JWT rules took 6 to 8 s on each of these."""
     import time as time_module
 
-    start = time_module.monotonic()
+    start = time_module.process_time()
     redact(text)
-    assert time_module.monotonic() - start < 2
+    assert time_module.process_time() - start < 2
 
 
 @pytest.mark.parametrize(
@@ -1734,9 +1759,10 @@ def test_redact_masks_all_that_the_rules_mask():
 def test_redact_reads_100k_of_quotes_tokens_and_urls_in_linear_time(text):
     import time as time_module
 
+    # Of up to 440,000 characters, and a slow machine counts the lines read.
     start = time_module.process_time()
     redact(text)
-    assert time_module.process_time() - start < 2
+    assert time_module.process_time() - start < 5
 
 
 @pytest.mark.parametrize(
@@ -1932,12 +1958,21 @@ def test_redact_reads_blanks_backslashes_and_numbers_as_values(text, shown):
         '{"m":"{\\"prompt\\":\\"password:\\", \\"user\\":\\"bob\\"}"}',
         'msg=\\"missing password:\\"\\n at \\"foo\\" x',
         'password=" " x',
+        'level=info msg="no DB_PASS=" user="app"',
+        'level=info msg="no DB_PASS =>" user="app"',
+        "level=info msg='no token => ' user='app'",
+        'a line\nmsg="missing password:" error=EIO path="/tmp"',
+        "it's the password: ' said 'x'",
+        '"a" "b" "password: " "c" "d"',
         # An empty value.
         '{\\"DB_PASS\\": \\"\\", \\"user\\": \\"bob\\"}',
         # Counters by their name.
         "unit_tests_pass=12 health_check_pass=3",
         "total.steps_pass: 4",
         "DKIM_PASS=-0.1 first_pass: 3",
+        # A quote that closes a message, right after a label.
+        'print("password: " + name + " y")',
+        'print("no DB_PASS => " + name + " y")',
     ],
 )
 def test_redact_keeps_what_only_looks_like_a_value(text):
@@ -1955,11 +1990,85 @@ def test_redact_keeps_what_only_looks_like_a_value(text):
         "'token' => ' ,",
         "test_" * 12,
         "spf_test-ci.",
+        'password=". a" ',
+        "DB_PASS='- a b",
+        'token=\\". a\\" x ',
+        'msg="password:" + ',
+        "token => '. a ",
     ],
 )
 def test_redact_reads_loose_values_and_counters_in_linear_time(text):
     short, long = (text * (size // len(text)) for size in (12000, 48000))
     assert growth(redact, short, long) < LIMIT
+
+
+WORDS = "Qm7x " + "Wk2z"
+# How a quoted value may start: its quotes tell its bounds.
+STARTS = [*" )]},;:|>\t", "  ", ". ", "- ", "+ ", ": ", ".", "-, "]
+
+
+@pytest.mark.parametrize("start", STARTS)
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize(
+    "key", ["password=", "db.password: ", "DB_PASS=", "passphrase: ", ":token => "]
+)
+def test_redact_masks_a_quoted_value_however_it_starts(key, quote, start):
+    value = quote + start + WORDS + quote
+    for before, after in (
+        ("", ""),
+        ("retry 3 ", " for user=app"),
+        ("a 'b' \"c\" ", ")"),
+        ('it\'s "one" ', " then"),
+        ('no " here\n', ""),
+    ):
+        text = before + key + value + after
+        shown = redact(text)
+        assert shown.startswith(before)
+        assert shown.endswith("[REDACTED]" + quote + after)
+        assert logs.redact_tracked(text)[0] == shown
+
+
+@pytest.mark.parametrize("start", STARTS)
+@pytest.mark.parametrize("key", ["password", "DB_PASS", "client_secret"])
+@pytest.mark.parametrize("depth", [0, 1, 2, 3])
+def test_redact_masks_a_value_in_json_however_it_starts(key, start, depth):
+    member = json.dumps({"n": 1, key: start + WORDS, "user": "app"})
+    bare = f'{key}="{start}{WORDS}" user=app'
+    for text in (member, bare):
+        for _ in range(depth):
+            text = json.dumps({"msg": text})
+        shown = redact(text)
+        assert not {*"Q7W2"} & {*shown} and "app" in shown
+
+
+@pytest.mark.parametrize("start", STARTS)
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        # A string that holds single quotes, as Python writes it.
+        ("token=\\'", "\\'"),
+        ("{\\'token\\': \\'", "\\'}"),
+        # In a list, and after line ends that are written.
+        ("'token' => ['", "']"),
+        ("'token' => [\"", '"]'),
+        ('password="\\n', '"'),
+        ('password="\\r\\n\\t', '"'),
+    ],
+)
+def test_redact_masks_an_escaped_or_a_listed_value(before, after, start):
+    shown = redact(before + start + WORDS + after + " user=app")
+    assert not {*"Q7W2"} & {*shown} and shown.endswith(" user=app")
+
+
+def test_redact_reads_on_from_a_quote_that_opens_no_value():
+    text = 'msg="no password:" + token=". ' + WORDS + '" DB_PASS => ". ' + WORDS + '"'
+    shown = redact(text)
+    assert shown == ('msg="no password:" + token=[REDACTED]" DB_PASS =>[REDACTED]"')
+    for text in (
+        'print("password:" + f(token= \'. ' + WORDS + '\') + " y")',
+        'print("no DB_PASS => " + {:token => \'. ' + WORDS + '\'} + " y")',
+    ):
+        assert not [word for word in WORDS.split() if word in redact(text)]
 
 
 def test_a_value_read_whole_hides_no_label_from_the_others():

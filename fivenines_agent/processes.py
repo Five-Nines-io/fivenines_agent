@@ -1,20 +1,45 @@
 import psutil
+
 from fivenines_agent.debug import debug
+from fivenines_agent.env import is_windows
+
+
+ATTRS = [
+    'pid',
+    'ppid',
+    'name',
+    'memory_percent',
+    'cpu_percent',
+    'cpu_times',
+    'num_threads',
+    'status',
+]
+
+
+def _user_name(uid):
+    """The name of *uid*, or its number as text when it has none: what
+    psutil's username() answers."""
+    import pwd  # Unix only, like the caller's by_uid
+
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
 
 @debug('processes')
 def processes():
     processes = []
-    attrs = [
-        'pid',
-        'ppid',
-        'name',
-        'username',
-        'memory_percent',
-        'cpu_percent',
-        'cpu_times',
-        'num_threads',
-        'status',
-    ]
+    # psutil's username() asks the system again for each process, and a uid
+    # without a name (an unprivileged container's) goes through every source
+    # of nsswitch.conf, systemd included: about two fifths of this
+    # collector's CPU on a server with hundreds of them. Each uid is looked
+    # up once per tick, and nothing is kept for the next, so a renamed user
+    # reads right at once.
+    # Windows has no uid: psutil's own way there.
+    by_uid = not is_windows()
+    attrs = ATTRS + ['uids' if by_uid else 'username']
+    names = {}
 
     for proc in psutil.process_iter():
         # Skip PID 0. On Windows this is the "System Idle Process" pseudo-
@@ -28,7 +53,15 @@ def processes():
             continue
         try:
             process = proc.as_dict(attrs=attrs)
-            processes.append(process)
         except psutil.NoSuchProcess:
-            pass
+            continue
+        if by_uid:
+            uids = process.pop('uids')
+            if uids is None:  # not readable
+                process['username'] = None
+            else:
+                if uids.real not in names:
+                    names[uids.real] = _user_name(uids.real)
+                process['username'] = names[uids.real]
+        processes.append(process)
     return processes

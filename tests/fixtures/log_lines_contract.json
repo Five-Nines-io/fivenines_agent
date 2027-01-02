@@ -149,7 +149,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -180,7 +180,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -224,7 +224,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3
+        "masking": 4
       },
       "lines_repeated": {
         "times": 5000,
@@ -256,7 +256,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -287,7 +287,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -325,7 +325,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [],
         "holes": [
           {
@@ -353,7 +353,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -386,7 +386,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570005123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -418,7 +418,7 @@
         "seq": 1,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -450,7 +450,7 @@
         "seq": 44,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -480,7 +480,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -506,7 +506,7 @@
         "seq": 43,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000130,
@@ -543,7 +543,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -566,7 +566,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -613,7 +613,7 @@
         "seq": 43,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [],
         "holes": [
           {
@@ -641,7 +641,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -670,7 +670,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,
@@ -698,7 +698,7 @@
         "seq": 42,
         "source": "journal",
         "sent_at": 1798570000123,
-        "masking": 3,
+        "masking": 4,
         "lines": [
           {
             "t": 1798570000000123,

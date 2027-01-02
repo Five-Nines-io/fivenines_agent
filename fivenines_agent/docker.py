@@ -6,11 +6,15 @@ Emits ``data["docker"] = {"containers": {<full-64-hex-id>: {...}}}``, plus
 Every container -- any status, from its FIRST sighting -- ships an unconditional
 identity + state block (name, image, status, exit_code, oom_killed,
 restart_count, started_at/finished_at, health). Running containers additionally
-ship resource stats (CPU/memory/block-I/O/networks), but only once a previous
-stats sample exists (CPU percent needs a delta), so a running container's first
-tick is state-only too. A figure Docker does not give is left out, never the
-container. This is the contract the fivenines-server DockerContainer
-ingester relies on; see tests/fixtures/docker_contract_payload.json.
+ship resource stats (CPU/memory/block-I/O/networks), but only once they were read
+before (CPU percent needs a delta), so a running container's first tick is
+state-only too; the first tick after it was started again has them without the
+CPU figures. A figure Docker does not give is left out, never the container.
+Every state is read first, the stats in what is left of the time: a running
+container whose stats did not come in time ships its state alone, and is asked
+before the others at the next tick.
+This is the contract the fivenines-server DockerContainer ingester relies on;
+see tests/fixtures/docker_contract_payload.json.
 
 Failure vs empty are distinct signals:
 
@@ -24,8 +28,9 @@ Failure vs empty are distinct signals:
   prune nothing on that report. A container removed between the list and its
   read is in neither: it is gone.
 - ``docker_metrics`` returns ``None`` (JSON ``"docker": null``) when collection
-  fails (daemon unreachable, connect error, container-list error, not one
-  container read). The server must never prune on this -- a daemon hiccup is not "all containers removed".
+  fails (daemon unreachable, connect error, container-list error, the states not
+  all read in time, not one container read). The server must never prune on
+  this -- a daemon hiccup is not "all containers removed".
 
 Known limitation: a container that starts and exits (or is ``--rm``'d) entirely
 between two ticks is never observed. Capturing those needs the Docker events
@@ -48,8 +53,8 @@ DEFAULT_SOCKET_PATH = "/var/run/docker.sock"
 
 # Per-request timeout for the Docker SDK. docker-py's default is 60s per API
 # call, and one tick makes 1 list + a reload (and stats, for running
-# containers) per container, all serial -- two wedged calls at the default
-# already exceed the systemd watchdog (90s). 10 rather than 5: the one
+# containers) per container -- two wedged calls at the default already exceed
+# the systemd watchdog (90s). 10 rather than 5: the one
 # containers.list() per tick can legitimately take several seconds on a
 # loaded daemon with a large container graveyard, and a too-tight timeout
 # there would ship docker=null on every tick (frozen container rows) for as
@@ -57,17 +62,25 @@ DEFAULT_SOCKET_PATH = "/var/run/docker.sock"
 # well under the watchdog.
 CLIENT_TIMEOUT = 10
 
-# Wall-clock budget for one collection pass. When exceeded we return None (a
-# collection failure the server never prunes on) rather than a PARTIAL
+# Wall-clock budget for one collection pass. States not all read by then: None
+# (a collection failure the server never prunes on) rather than a PARTIAL
 # container map, which the server would read as the missing containers having
-# been removed. Bounds a merely-slow (not down) daemon: 500 containers at
-# 200ms/call is ~100s+ of tick time without this. 25, and checked TWICE per
-# iteration (loop top + after reload): one iteration makes up to three
-# CLIENT_TIMEOUT-bounded calls (reload, image inspect, stats), so a top-only
-# check could overshoot by ~3x CLIENT_TIMEOUT; with the mid-iteration check
-# the worst case is deadline + ~2 calls, comfortably under the 90s watchdog
-# alongside the other collectors.
+# been removed. The stats have what is left of it: past it none is asked, and
+# the map ships. Every call is CLIENT_TIMEOUT-bounded and the time is looked at
+# before each one that can be slow, so a pass ends at most ~2 calls later,
+# comfortably under the 90s watchdog alongside the other collectors.
 COLLECT_DEADLINE = 25
+
+# Docker answers a stats request in some milliseconds from 24.0.7 on. Before, it
+# answers all those that wait together, once a second. So after an answer that
+# took _SLOW_ANSWER seconds, the next _AT_ONCE are asked together.
+#
+# They share this thread's client: of its requests.Session a request only reads
+# the settings, and the cookies and the pool of connections have their locks.
+# That pool keeps 10 connections, whatever the endpoint: with more at once,
+# urllib3 closes the others and writes a warning for each.
+_SLOW_ANSWER = 0.5
+_AT_ONCE = 10
 
 # Per-thread cached client. The collection loop and the image-inventory
 # uploader thread both call get_docker_client; docker-py rides on a
@@ -116,13 +129,21 @@ _MAX_UNREAD = 500
 # to null so the server does not read it as a real 1-CE date.
 _ZERO_TIMESTAMP = "0001-01-01T00:00:00Z"
 
-# Last stats sample per running container id, for the CPU-delta warm-up. Pruned
-# every tick to the set of containers actually seen, so removed containers do
-# not leak entries.
+# What the next CPU figures of each container are computed from: {"started_at",
+# "cpu_stats"}, the start of the run it is of and the counters then read. {} for
+# a container read before that has ended since (_prune_previous_stats).
 previous_stats = {}
+
+# The states, in Docker's list, of a container whose run goes on.
+_ALIVE = ("running", "paused")
 
 # The containers whose last read failed, in whole or for their stats (_say_failing).
 _failing = set()
+
+# When the stats of each container were last asked, as a rank: the lowest goes
+# first. Asked, not read: one that never answers must not go first for ever.
+_asked: dict[str, int] = {}
+_ranks = itertools.count(1)
 
 # Process-once guard for the container-cap warning (avoids per-tick log spam on
 # a host that is chronically over the cap).
@@ -337,7 +358,8 @@ _FIGURES = {
 
 
 def _computed_stats(stats, prev):
-    """The running-container stats block, computed against the prior sample.
+    """The running-container stats block, computed against the prior sample
+    (empty: no CPU figure).
 
     A figure Docker gave no number for is left out: ``memory_stats`` has no
     ``usage`` nor ``limit`` on a host whose kernel does not account containers'
@@ -367,14 +389,37 @@ def _computed_stats(stats, prev):
     return data
 
 
-def _merge_stats(entry, container):
-    """Attach the stats block to a running container's entry when a prior sample
-    exists, and record this sample for the next tick's delta."""
-    stats = container.stats(stream=False, one_shot=True)
-    prev = previous_stats.get(container.id)
+def _went_back(stats, prev):
+    """Whether the CPU counter is under the prior sample's: it is another run's."""
+    try:
+        now, before = (
+            sample["cpu_stats"]["cpu_usage"]["total_usage"] for sample in (stats, prev)
+        )
+        return now < before
+    except (KeyError, TypeError):
+        return False
+
+
+def _merge_stats(entry, cid, stats):
+    """Attach the stats block to a running container's entry when it was read
+    before, and record this sample for the next tick's delta.
+
+    Docker counts from 0 at each start: without a sample of this very run the
+    CPU figures are left out. The run is told by the start the inspect gave,
+    and, for a container started again since that inspect, by a counter that
+    went back. Not seen: one whose new run already used more CPU than the
+    sample says, whose CPU figures are then too low, for this tick alone: the
+    next inspect gives the new start.
+    """
+    started_at = entry["started_at"]
+    prev = previous_stats.get(cid)
     if prev is not None:
-        entry.update(_computed_stats(stats, prev))
-    previous_stats[container.id] = stats
+        same_run = prev.get("started_at") == started_at and not _went_back(stats, prev)
+        entry.update(_computed_stats(stats, prev if same_run else {}))
+    previous_stats[cid] = {
+        "started_at": started_at,
+        "cpu_stats": stats.get("cpu_stats"),
+    }
 
 
 def _say_failing(cid, message):
@@ -398,24 +443,14 @@ def _of_one_container(error):
     )
 
 
-def _build_entry(container, client, cache):
-    """Build one container's payload entry from its full inspect attrs.
-
-    The identity + state block is unconditional; stats are added only for a
-    running container (and only when a prior sample exists, inside _merge_stats).
-    Stats that cannot be read leave the state block alone.
-    """
-    import docker
-
-    attrs = container.attrs or {}
+def _build_entry(attrs, client, cache):
+    """One container's identity + state block, from its full inspect attrs."""
     state = attrs.get("State") or {}
     config = attrs.get("Config") or {}
-    status = state.get("Status")
-
-    entry = {
+    return {
         "name": _clean_name(attrs.get("Name")),
         **_image_metadata(attrs, config, client, cache),
-        "status": status,
+        "status": state.get("Status"),
         "exit_code": state.get("ExitCode", 0),
         "oom_killed": state.get("OOMKilled", False),
         "restart_count": attrs.get("RestartCount", 0),
@@ -424,22 +459,86 @@ def _build_entry(container, client, cache):
         "health": _health(state),
     }
 
-    if status == "running":
-        try:
-            _merge_stats(entry, container)
-        except Exception as e:
-            # NotFound: removed since its inspect, the caller's to say.
-            if isinstance(e, docker.errors.NotFound) or not _of_one_container(e):
-                raise
-            _say_failing(
-                container.id,
-                f"Docker container {container.id}: stats not read, its state is "
-                f"sent without them: {log_safe(e)}",
-            )
-            return entry
 
-    _failing.discard(container.id)
-    return entry
+def _stats_of(containers):
+    """What Docker answers for the stats of each, or the exception, asked
+    together: the first on this thread. Shorter than `containers` when a thread
+    could not start. Every thread has ended."""
+    answers = [None] * len(containers)
+
+    def ask(at):
+        try:
+            answers[at] = containers[at].stats(stream=False, one_shot=True)
+        except Exception as e:
+            answers[at] = e
+
+    threads = []
+    for at in range(1, len(containers)):
+        thread = threading.Thread(
+            target=ask, args=(at,), name="docker-stats", daemon=True
+        )
+        try:
+            thread.start()
+        except RuntimeError:
+            break
+        threads.append(thread)
+    ask(0)
+    for thread in threads:
+        thread.join()
+    return answers[: len(threads) + 1]
+
+
+def _add_stats(running, entries, deadline):
+    """Add to `entries` the stats of the running containers, the ones asked
+    longest ago first, until the deadline or a transport failure: the others
+    keep their state alone. One removed meanwhile leaves `entries`."""
+    import docker
+
+    waiting = sorted(running, key=lambda container: _asked.get(container.id, 0))
+    at_once = 1
+    while waiting and time.monotonic() <= deadline:
+        started = time.monotonic()
+        answers = _stats_of(waiting[:at_once])
+        slow = time.monotonic() - started >= _SLOW_ANSWER
+        at_once = _AT_ONCE if slow else 1
+        lost = None
+        for container, answer in zip(waiting, answers):
+            cid = container.id
+            _asked[cid] = next(_ranks)
+            try:
+                if isinstance(answer, Exception):
+                    raise answer
+                _merge_stats(entries[cid], cid, answer)
+            except docker.errors.NotFound:
+                log(f"Docker container {cid} vanished, skipping", "debug")
+                del entries[cid]
+            except Exception as e:
+                if not _of_one_container(e):
+                    lost = cid, log_safe(e)
+                    continue
+                _say_failing(
+                    cid,
+                    f"Docker container {cid}: stats not read, its state is "
+                    f"sent without them: {log_safe(e)}",
+                )
+            else:
+                _failing.discard(cid)
+        del waiting[: len(answers)]
+        if lost:
+            cid, error = lost
+            _say_failing(
+                cid,
+                f"Docker transport error on the stats of container {cid}: {error}; "
+                f"{len(waiting)} more not asked, the states are sent",
+            )
+            invalidate_docker_client()
+            return
+    if waiting:
+        log(
+            f"Docker: no time left for the stats of {len(waiting)} of "
+            f"{len(running)} running containers, asked first next time",
+            "debug",
+        )
 
 
 def _cap_containers(containers):
@@ -474,25 +573,31 @@ def _cap_containers(containers):
     return capped, ranked[_MAX_CONTAINERS:]
 
 
-def _prune_previous_stats(listed_ids):
-    """Drop warm-up samples for containers Docker no longer lists (fixes the leak
-    of removed containers, and restarts warm-up for recreated ids), and what
-    _say_failing keeps of them. At every listing: a pass that fails later must
-    not keep the ones of containers long gone."""
-    _failing.intersection_update(listed_ids)
-    for cid in list(previous_stats.keys()):
-        if cid not in listed_ids:
+def _prune_previous_stats(containers):
+    """Drop what is kept of the containers Docker no longer lists, in _failing
+    and _asked too, and the sample of each one that has ended: only the mark
+    that it was read before stays, so that it has its memory, disk and network
+    figures as soon as it runs again. At every listing: a pass that fails later
+    must not keep the ones of containers long gone."""
+    states = {c.id: (c.attrs or {}).get("State") for c in containers}
+    _failing.intersection_update(states)
+    for cid in _asked.keys() - states.keys():
+        del _asked[cid]
+    for cid in list(previous_stats):
+        if cid not in states:
             del previous_stats[cid]
+        elif states[cid] not in _ALIVE:
+            previous_stats[cid] = {}
 
 
 def _read_containers(socket_url=None):
-    """Collect every container's state (+ running stats).
+    """Collect every container's state, then the stats of the running ones.
 
     Returns two dicts keyed by full container id on success: the entries, and
     the name (or None) of each container listed but not read. Both empty means
     genuinely zero containers. None when the daemon is unreachable, the listing
-    fails or no container could be read -- the signal the server must never
-    prune on.
+    fails, the states are not all read in time or no container could be read --
+    the signal the server must never prune on.
     """
     import docker
 
@@ -512,12 +617,13 @@ def _read_containers(socket_url=None):
         invalidate_docker_client()
         return None
 
-    _prune_previous_stats({container.id for container in containers})
+    _prune_previous_stats(containers)
     containers, left_out = _cap_containers(containers)
 
     deadline = time.monotonic() + COLLECT_DEADLINE
     entries = {}
     unread = {}
+    running = []
     image_cache = {}
     for container in containers:
         if time.monotonic() > deadline:
@@ -537,10 +643,8 @@ def _read_containers(socket_url=None):
         try:
             container.reload()
             if time.monotonic() > deadline:
-                # Re-check between the reload and the (image inspect + stats)
-                # secondary calls: each is CLIENT_TIMEOUT-bounded, so a
-                # top-of-loop check alone could overshoot the budget by ~3
-                # timeouts on a wedged daemon.
+                # Re-check between the reload and the image inspect: each is
+                # CLIENT_TIMEOUT-bounded.
                 log(
                     f"Docker collection exceeded {COLLECT_DEADLINE}s budget "
                     f"after {len(entries)} of {len(containers)} containers; "
@@ -548,7 +652,7 @@ def _read_containers(socket_url=None):
                     "error",
                 )
                 return None
-            entry = _build_entry(container, client, image_cache)
+            entry = _build_entry(container.attrs or {}, client, image_cache)
         except docker.errors.NotFound:
             log(f"Docker container {cid} vanished during collection, skipping", "debug")
             continue
@@ -575,6 +679,14 @@ def _read_containers(socket_url=None):
             invalidate_docker_client()
             return None
         entries[cid] = entry
+        # The inspect is let go: of 500 it is some MB.
+        container.attrs = listed
+        if entry["status"] == "running":
+            running.append(container)
+        else:
+            _failing.discard(cid)
+
+    _add_stats(running, entries, deadline)
 
     if unread and not entries:
         # Not one was read, each said above: Docker's failure, not theirs.

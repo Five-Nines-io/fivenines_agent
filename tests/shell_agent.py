@@ -85,6 +85,7 @@ class Agent:
         assert self._message() == local.dial(local.MACHINE)
         self.send(connected())
         hello = self._message()
+        assert hello and hello[:1] == b"\x01", f"no hello but {hello!r}"
         request = request_for(hello, values, passkey=self.passkey)
         self.page = Page(keys_of(hello, request))
         return request

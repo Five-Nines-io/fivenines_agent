@@ -565,12 +565,24 @@ end_shell_cleaner() {
   done
 }
 
-# The unit of the process of that directory of /proc: in systemd's own hierarchy,
-# or on newer machines in the only one.
+# The unit of the process of that directory of /proc. Newer machines have one tree
+# of groups, the kernel's row 0::, and a row of another name is not read. On older
+# ones it is the tree that systemd names, and a process whose first thread ended is
+# shown at its root: the other threads are where it is. Nothing, when none says it.
 unit_of() {
-  uo_unit=$(sed -n 's/^[0-9]*:name=systemd://p' "$1/cgroup" 2> /dev/null)
-  if [ -z "$uo_unit" ]; then
-    uo_unit=$(sed -n 's/^0:://p' "$1/cgroup" 2> /dev/null)
+  if [ -e /sys/fs/cgroup/cgroup.controllers ]; then
+    sed -n 's/^0:://p' "$1/cgroup" 2> /dev/null
+    return
+  fi
+  uo_unit=""
+  for uo_file in "$1/cgroup" "$1"/task/*/cgroup; do
+    uo_found=$(sed -n 's/^[0-9]*:name=systemd://p' "$uo_file" 2> /dev/null)
+    [ -n "$uo_found" ] || uo_found=$(sed -n 's/^0:://p' "$uo_file" 2> /dev/null)
+    [ -z "$uo_found" ] || uo_unit=$uo_found
+    [ "${uo_unit:-/}" = / ] || break
+  done
+  if [ "$uo_unit" = / ] && grep -q '^State:[[:space:]]*[ZX]' "$1/status" 2> /dev/null; then
+    uo_unit=""
   fi
   printf '%s\n' "$uo_unit"
 }

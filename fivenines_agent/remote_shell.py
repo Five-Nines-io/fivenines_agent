@@ -257,7 +257,7 @@ def unsupported_reason(user_install):
     # Not at the top: Windows loads nothing of the shell, and never comes here.
     from fivenines_agent.shell import systems
 
-    if systems.unsupported(systems.OS_RELEASE, systems.CGROUP, systems.PVEVERSION):
+    if systems.unsupported(systems.OS_RELEASE, systems.CGROUPS, systems.PVEVERSION):
         return "system"
     return None
 

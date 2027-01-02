@@ -947,10 +947,11 @@ os.kill(keys, signal.SIGKILL)
 
 
 def takes_more(pid):
-    """Whether the terminal of a program takes what it writes: not after a Ctrl-S."""
+    """Whether the terminal of a program takes what it writes: not after a Ctrl-S. The
+    wait is for a program in the middle of a write, whose terminal still takes more."""
     its = os.open(f"/proc/{pid}/fd/1", os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        return bool(select.select([], [its], [], 0)[1])
+        return bool(select.select([], [its], [], 0.5)[1])
     finally:
         os.close(its)
 

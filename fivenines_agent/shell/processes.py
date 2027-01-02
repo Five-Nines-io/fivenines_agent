@@ -19,6 +19,7 @@ from collections.abc import Callable, Collection
 from typing import Any, Generic, NamedTuple, TypeVar
 
 from fivenines_agent.shell.kernel import signal_one
+from fivenines_agent.shell.systems import CGROUPS
 
 STOP_ROUNDS = 20
 CATCH_ROUNDS = 200
@@ -39,12 +40,16 @@ One = tuple[int, int]  # a process: its number, and when it began
 SAYS = "session"  # of an error about a process: which of the sessions it is of
 # What /proc says of one that ended. Any other error says nothing of it.
 GONE = (FileNotFoundError, ProcessLookupError)
-# In systemd's own hierarchy: the one that it names, or on newer machines the only one.
+# Systemd's own tree of groups. Where this file is there is one tree (version 2 alone), the
+# kernel's row `0::`, and a row of another name is not read. Elsewhere it is the tree of
+# that name.
+ONE_TREE = CGROUPS[0]
 NAMED = re.compile(rb"^[0-9]+:name=systemd:(.*)$", re.MULTILINE)
 UNIFIED = re.compile(rb"^0::(.*)$", re.MULTILINE)
+LIMITED = re.compile(rb"^[0-9]+:pids:(.*)$", re.MULTILINE)
 # The unit of a session, that of a login, where `sudo -i` and `su -` go, and what the
 # manager of a user holds: whose it is, is then to be asked. The root of all is no unit:
-# a dead one is shown there, and one whose first thread ended.
+# with version 1 a dead one is shown there.
 OURS = re.compile(
     rb"/((?:[^/]+\.slice/)*fivenines-shell@[^/]+\.service(?:/.*)?"
     rb"|user\.slice/user-[0-9]+\.slice/session-[^/]+\.scope(?:/.*)?"
@@ -79,16 +84,37 @@ LOGINS = re.compile(
 )
 
 
-def _place_of(pid: int | str) -> bytes:
-    with open(f"/proc/{pid}/cgroup", "rb") as f:
+def _place_in(path: str, *trees: re.Pattern[bytes]) -> bytes:
+    """In the first of these trees that the kernel names there."""
+    with open(path, "rb") as f:
         rows = f.read()
-    found = NAMED.search(rows) or UNIFIED.search(rows)
+    found = next(filter(None, (tree.search(rows) for tree in trees)), None)
     return found[1] if found else b"/"
 
 
+def _place_of(pid: int | str) -> bytes:
+    if os.path.exists(ONE_TREE):
+        return _place_in(f"/proc/{pid}/cgroup", UNIFIED)
+    place = _place_in(f"/proc/{pid}/cgroup", NAMED, UNIFIED)
+    if place != b"/":
+        return place
+    # One whose first thread ended is shown at the root of all, and its other threads
+    # where it is. They can end while they are asked, and another come.
+    for thread in os.listdir(f"/proc/{pid}/task"):
+        with contextlib.suppress(*GONE):
+            place = _place_in(f"/proc/{pid}/task/{thread}/cgroup", NAMED, UNIFIED)
+            if place != b"/":
+                return place
+    fields = _fields(pid)
+    if fields[0] in (b"Z", b"X") and not _is_dead(fields):
+        raise OSError(f"the unit of process {pid} cannot be told")
+    return b"/"
+
+
 def own_group() -> str:
-    """Where systemd put this program."""
-    return os.fsdecode(_place_of("self"))
+    """Where systemd put this program, in the tree that limits how many there may be."""
+    tree = UNIFIED if os.path.exists(ONE_TREE) else LIMITED
+    return os.fsdecode(_place_in("/proc/self/cgroup", tree))
 
 
 def _login_of(pid: int) -> int:
@@ -716,8 +742,13 @@ class Ending(Generic[T]):
         refused = None
         try:
             for other, began in line if len(line) > 1 else []:
-                left.add((other, began))
-                if not signal_one(other, signal.SIGSTOP, is_one, False):
+                left.add((other, began))  # before: a Ctrl-C can come right after it
+                try:
+                    stopped = signal_one(other, signal.SIGSTOP, is_one, False)
+                except OSError:
+                    left.discard((other, began))
+                    raise
+                if not stopped:
                     left.discard((other, began))
             for other, began in reversed(line):  # as `end_all`, and why
                 try:

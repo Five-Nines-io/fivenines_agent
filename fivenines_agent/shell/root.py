@@ -229,9 +229,11 @@ def _try(machine: Machine) -> str:
     why = proof.prove(machine, TRY_LIMIT)
     if why or time.monotonic() - began <= proof.LIMIT:
         return why
-    if why := proof.prove(machine, proof.LIMIT):
-        why += f", in the {proof.LIMIT:.0f} seconds that a session has"
-    return why
+    try:
+        return proof.prove(machine, proof.LIMIT)
+    except proof.Late as error:
+        limit = f"{proof.LIMIT:.0f} seconds"
+        raise Unusable(f"{error} (a session has {limit})") from None
 
 
 def settle(
@@ -266,7 +268,7 @@ def settle(
             raise
         if not agreed:
             say(f"This system, {system.called}, passed every check. Systems we run it")
-            say(f"on ourselves: {ours()}.")
+            say(f"on ourselves, as they come: {ours()}.")
             confirm("Allow the shell here?", yes)
         check_mark(machine, mark)
         check()

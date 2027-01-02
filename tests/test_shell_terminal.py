@@ -520,16 +520,95 @@ SESSION_UNIT = "/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@0
 )
 def test_the_unit_of_a_process(monkeypatch, tmp_path, rows, ends):
     """In a session of the account 1001, as the audit says of each of its programs."""
+    one_tree = tmp_path / "one_tree"
+    if "name=systemd" not in rows:
+        one_tree.touch()
+    monkeypatch.setattr(processes, "ONE_TREE", str(one_tree))
     texts = {"/proc/5/cgroup": f"{rows}\n", "/proc/self/cgroup": "0::/elsewhere\n"}
     texts["/proc/5/loginuid"] = "1001"
+    reads_from(monkeypatch, tmp_path, texts)
+    assert processes.ends_with_sessions(5) == ends
+    texts["/proc/self/cgroup"] = f"{rows}\n"  # where this program is
+    assert processes.ends_with_sessions(5)
+
+
+def reads_from(monkeypatch, tmp_path, texts):
+    """Each of its threads too, when one is asked for."""
 
     def opens(path, mode="r"):
+        if path not in texts:
+            raise FileNotFoundError(path)
         (tmp_path / "rows").write_text(texts[path])
         return open(tmp_path / "rows", mode)
 
+    def lists(path):
+        found = [name.split("/")[4] for name in texts if name.startswith(path + "/")]
+        return found or ["5"]
+
     monkeypatch.setattr(processes, "open", opens, raising=False)
+    monkeypatch.setattr(processes.os, "listdir", lists)
+
+
+def test_the_one_tree_is_read_where_there_is_one(monkeypatch, tmp_path):
+    """The kernel's row 0:: is systemd's there, and a row of another name is not read."""
+    rows = "1:name=systemd:/\n0::/system.slice/run-r12.scope\n"
+    texts = {"/proc/5/cgroup": rows, "/proc/self/cgroup": f"0::{SESSION_UNIT}.service"}
+    reads_from(monkeypatch, tmp_path, texts)
+    assert processes.ONE_TREE == "/sys/fs/cgroup/cgroup.controllers"
+    monkeypatch.setattr(processes, "ONE_TREE", str(tmp_path))
+    assert not processes.ends_with_sessions(5)
+    texts["/proc/self/cgroup"] = f"1:name=systemd:/\n0::{SESSION_UNIT}.service\n"
+    assert not processes.ends_with_sessions(5)
+    texts["/proc/5/cgroup"] = f"1:name=systemd:/\n0::{SESSION_UNIT}.service\n"
+    assert processes.ends_with_sessions(5)
+
+
+def test_the_row_of_the_kernel_is_read_where_systemd_names_no_tree(
+    monkeypatch, tmp_path
+):
+    """Without the one tree: 0:: says the unit when no row has systemd's name."""
+    texts = {
+        "/proc/5/cgroup": "4:memory:/\n0::/system.slice/run-r12.scope\n",
+        "/proc/self/cgroup": f"0::{SESSION_UNIT}.service\n",
+    }
+    reads_from(monkeypatch, tmp_path, texts)
+    monkeypatch.setattr(processes, "ONE_TREE", str(tmp_path / "none"))
+    assert not processes.ends_with_sessions(5)
+
+
+@pytest.mark.parametrize("rows, ends", [("0::/x", False), ("0::/\n9:pids:/x", True)])
+def test_an_older_tree_without_a_name(monkeypatch, tmp_path, rows, ends):
+    """Nothing says that there is one tree, and the kernel has no other row of it."""
+    texts = {"/proc/5/cgroup": rows, "/proc/self/cgroup": "0::/elsewhere\n"}
+    texts |= {"/proc/5/task/5/cgroup": rows, "/proc/5/stat": STAT % ("S", 1)}
+    reads_from(monkeypatch, tmp_path, texts)
+    monkeypatch.setattr(processes, "ONE_TREE", str(tmp_path / "none"))
     assert processes.ends_with_sessions(5) == ends
-    texts["/proc/self/cgroup"] = f"{rows}\n"  # where this program is
+
+
+STAT = f"5 (a b) %s 1 5 5 {' 0' * 13} %s 0 99"
+
+
+@pytest.mark.parametrize(
+    "place, ends", [(SCOPE, False), (f"{SESSION_UNIT}.service", True)]
+)
+def test_one_whose_first_thread_ended(monkeypatch, tmp_path, place, ends):
+    """Version 1 shows it at the root of all, which is no unit. Measured on Rocky
+    Linux 8. The thread in the middle ends while it is asked."""
+    at_root = "7:pids:/\n1:name=systemd:/\n0::/\n"
+    texts = {"/proc/5/cgroup": at_root, "/proc/5/task/5/cgroup": at_root}
+    texts["/proc/self/cgroup"] = "1:name=systemd:/elsewhere\n"
+    texts["/proc/5/task/7/cgroup"] = f"1:name=systemd:{place}\n0::/\n"
+    texts["/proc/5/stat"] = STAT % ("Z", 2)
+    threads = ["5", "6", "7"]
+    reads_from(monkeypatch, tmp_path, texts)
+    monkeypatch.setattr(processes.os, "listdir", lambda path: threads)
+    monkeypatch.setattr(processes, "ONE_TREE", str(tmp_path / "none"))
+    assert processes.ends_with_sessions(5) == ends
+    threads.pop()  # and this one before it is, after it started another
+    with pytest.raises(OSError, match="cannot be told"):
+        processes.ends_with_sessions(5)
+    texts["/proc/5/stat"] = STAT % ("Z", 1)  # all of it has ended
     assert processes.ends_with_sessions(5)
 
 

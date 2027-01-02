@@ -50,6 +50,11 @@ def _body(pem):
     return [line for line in pem.splitlines() if line and not {*"-:"} & {*line}]
 
 
+def _between(pem):
+    """What stands between its first line and its last."""
+    return pem.partition("\n")[2].partition("-----END")[0]
+
+
 def _shows(out, pem):
     """The lines of the key, or their last 12 characters, that `out` holds."""
     return [line for line in _body(pem) if line in out or line[-12:] in out]
@@ -80,6 +85,11 @@ def _logged(lines, source="1", keys=None):
         # Its start is missing.
         lambda pem: pem.partition("\n")[2],
         lambda pem: json.dumps(pem.partition("\n")[2]),
+        # Both are.
+        lambda pem: _between(pem),
+        lambda pem: json.dumps(_between(pem)),
+        lambda pem: json.dumps({"data": _between(pem).strip() + "\r\nx y"}),
+        lambda pem: json.dumps({"m": json.dumps({"data": _between(pem)})}),
     ],
 )
 def test_a_key_in_one_text_goes_whole(pems, written):
@@ -239,6 +249,46 @@ def test_ordinary_lines_are_no_key(lines):
     assert [keys.hidden("1", line) for line in lines] == [[]] * len(lines)
 
 
+FULL = "Ab3" * 21 + "x"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Not the length of a last line.
+        FULL + "\\nready",
+        # Not alone on its line.
+        FULL + "\\ndone now",
+        # Of what is public.
+        FULL + "\\nab12\\n-----END CERTIFICATE-----",
+        FULL + "\\r\\nab12\\r\\n-----END PUBLIC KEY-----",
+        # After a digest.
+        "3b1f" * 16 + "\\ndone",
+    ],
+)
+def test_a_word_after_a_long_one_is_no_line_of_a_key(text):
+    assert redact(text) == "[REDACTED_BLOB]" + text[64:]
+    for end in ("\\n", "\\r"):
+        assert redact(FULL + end + "ab12") == f"[REDACTED_BLOB]{end}[REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "width, last, is_key",
+    [
+        (64, "ab12", True),
+        (64, "ab", False),
+        (70, "ab12", True),  # the full lines of OpenSSH: an even total is enough
+        (70, "ab1", False),
+        (76, "ab12", True),
+        (76, "ab", False),
+    ],
+)
+def test_the_last_line_has_the_length_its_full_ones_ask(width, last, is_key):
+    full = ("Ab3" * 26)[: width - 1] + "x"
+    shown = redact(full + "\\n" + last)
+    assert (last not in shown) == is_key
+
+
 def test_a_capture_holds_no_line_of_a_key(pems, monkeypatch):
     """As journalctl gives it: an entry for each line, between those of others."""
     for pem in pems:
@@ -274,7 +324,8 @@ BEGIN, END = ("-----%s " % word + "PRIVATE KEY-----" for word in ("BEGIN", "END"
 
 @pytest.mark.parametrize(
     "text",
-    [BEGIN, END, BEGIN + "\n", BEGIN + "\nab12", "ab\n" + END, "ab12\n", "-----BEGIN "],
+    [BEGIN, END, BEGIN + "\n", BEGIN + "\nab12", "ab\n" + END, "ab12\n", "-----BEGIN "]
+    + ["Ab3x" * 16 + "\\n", "Ab3x" * 16 + "\\nab12", "\\n\\r", "Ab3x" * 16 + " "],
 )
 def test_many_keys_are_read_in_linear_time(text):
     short, long = (text * (size // len(text)) for size in (16384, 65536))

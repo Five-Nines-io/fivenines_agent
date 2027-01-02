@@ -1017,6 +1017,52 @@ def test_an_error_about_one_session_is_that_one_s_alone(monkeypatch):
     assert answers == {AUDIT: (0, None), AUDIT + 1: (0, None)}
 
 
+def test_only_who_was_stopped_goes_on(monkeypatch):
+    """One that could not be held got no signal, and may have been stopped by somebody
+    else. 10 is a sudo of the session, 11 its command's, 12 the unit that it is in."""
+    went_on, signals = [], []
+
+    def signal_one(pid, number, *_):
+        if pid == 11:
+            raise OSError(24, "Too many open files")
+        signals.append((pid, number))
+        return True
+
+    def goes_on(pid, number, _):
+        went_on.append((pid, number))
+        return False
+
+    monkeypatch.setattr(processes, "signal_one", signal_one)
+    monkeypatch.setattr(processes, "_signal_seen", goes_on)
+    monkeypatch.setattr(processes, "_hands_on", lambda pid, _: [pid, 11, 12])
+    monkeypatch.setattr(processes, "started_at", lambda pid: 7)
+    ending = processes.Ending(lambda *_: AUDIT)
+    with pytest.raises(OSError, match="Too many"):
+        ending._tell(AUDIT, 10, 7)
+    assert signals == [(10, signal.SIGSTOP)]
+    assert went_on == [(10, signal.SIGCONT)]
+
+
+def test_who_was_stopped_goes_on_after_a_ctrl_c(monkeypatch):
+    """One that comes right after the signal, before it is known that it was sent."""
+    went_on = []
+
+    def signal_one(pid, *_):
+        raise KeyboardInterrupt
+
+    def goes_on(pid, number, _):
+        went_on.append((pid, number))
+        return False
+
+    monkeypatch.setattr(processes, "signal_one", signal_one)
+    monkeypatch.setattr(processes, "_signal_seen", goes_on)
+    monkeypatch.setattr(processes, "_hands_on", lambda pid, _: [pid, 11])
+    monkeypatch.setattr(processes, "started_at", lambda pid: 7)
+    with pytest.raises(KeyboardInterrupt):
+        processes.Ending(lambda *_: AUDIT)._tell(AUDIT, 10, 7)
+    assert went_on == [(10, signal.SIGCONT)]
+
+
 def cannot(error):
     def asked(*_):
         raise error

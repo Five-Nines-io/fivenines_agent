@@ -43,9 +43,17 @@ PLAYED: tuple[tuple[str, str, str | None, str], ...] = (
     ("amzn", "2023", None, "Amazon Linux 2023"),
     ("fedora", "45", None, "Fedora 45"),
 )
+# The same for machines that have version 1 of the groups of processes, where it is what
+# the system comes with. None of the others was played that way, nor these with version 2:
+# root is asked there.
+OLD_GROUPS: tuple[tuple[str, str, str | None, str], ...] = (
+    ("rocky", "8", None, "Rocky Linux 8"),
+    ("ubuntu", "20.04", None, "Ubuntu 20.04"),
+)
 OS_RELEASE = ("/etc/os-release", "/usr/lib/os-release")
-# There when version 2 alone is used.
-CGROUP = "/sys/fs/cgroup/cgroup.controllers"
+# There when version 2 of the groups of processes is used alone, then where version 1
+# has the one of its trees that limits how many there may be (`births.py`).
+CGROUPS = ("/sys/fs/cgroup/cgroup.controllers", "/sys/fs/cgroup/pids")
 # Proxmox VE has it. Proxmox's Backup Server and Mail Gateway have the same kernel.
 PVEVERSION = "/usr/bin/pveversion"
 PROCESSORS = ("x86_64", "aarch64")
@@ -57,8 +65,8 @@ class Here(NamedTuple):
 
     called: str
     kind: str  # its name and the first part of its number: what root says yes to
-    first: bool  # one of SYSTEMS
-    played: bool  # one of those, or of PLAYED
+    first: bool  # one of SYSTEMS, with the groups of processes that it comes with
+    played: bool  # one of those, or of PLAYED, or of OLD_GROUPS
 
 
 def _read(paths: tuple[str, ...]) -> str:
@@ -88,7 +96,9 @@ def _other(pveversion: str) -> str | None:
 
 
 def which(
-    os_release: tuple[str, ...] = OS_RELEASE, pveversion: str = PVEVERSION
+    os_release: tuple[str, ...] = OS_RELEASE,
+    cgroups: tuple[str, str] = CGROUPS,
+    pveversion: str = PVEVERSION,
 ) -> Here:
     text, other = _read(os_release), _other(pveversion)
     name, version = _value(text, "ID"), _value(text, "VERSION_ID")
@@ -102,7 +112,10 @@ def which(
                 return called
         return None
 
-    first, later = named(SYSTEMS), named(PLAYED) if x86 else None
+    new = os.path.exists(cgroups[0])
+    first, later = named(SYSTEMS), named(PLAYED + OLD_GROUPS) if x86 else None
+    # With the groups of processes that we played it with.
+    played = named(SYSTEMS + PLAYED if new else OLD_GROUPS) is not None
     major = version.partition(".")[0]
     if len(major) > 4:  # a date: one that is a little newer every day
         major = ""
@@ -113,28 +126,28 @@ def which(
         or f"{name} {version}".strip()
         or "a system without a name",
         kind=f"{other or name or 'none'} {major}".strip(),
-        first=first is not None,
-        played=(first or later) is not None,
+        first=new and first is not None,
+        played=played and (x86 or first is not None),
     )
 
 
 def ours() -> str:
     """The systems that we run it on ourselves, for root to read."""
-    *most, last = [called for *_, called in SYSTEMS + PLAYED]
+    *most, last = [called for *_, called in SYSTEMS + PLAYED + OLD_GROUPS]
     return f"{', '.join(most)} and {last}"
 
 
 def unsupported(
     os_release: tuple[str, ...] = OS_RELEASE,
-    cgroup: str = CGROUP,
+    cgroups: tuple[str, str] = CGROUPS,
     pveversion: str = PVEVERSION,
 ) -> str | None:
     """Why this machine cannot have the shell, as anybody can see. None when nothing
     says so: the rest is asked of it (`proof.py`)."""
     if _other(pveversion) == NOT_VE:
         return f"the shell is not for {NOT_VE}"
-    if not os.path.exists(cgroup):
-        return "the shell needs cgroup version 2, and this machine was started without"
+    if not any(map(os.path.exists, cgroups)):
+        return "nothing limits how many programs a session may start here (cgroups)"
     processor = os.uname().machine
     if processor not in PROCESSORS:
         known = " and ".join(PROCESSORS)
