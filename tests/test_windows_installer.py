@@ -768,12 +768,17 @@ def test_which_events_start_the_workflow():
         ("pull_request", PULL, True, PULL + "-draft", True),
         ("pull_request", PULL, False, PULL, True),
         ("push", "refs/heads/main", None, "refs/heads/main", True),
-        (DISPATCH, "refs/heads/ci-x", None, "refs/heads/ci-x-by-hand", True),
+        (DISPATCH, "refs/heads/ci-x", None, "by-hand-refs/heads/ci-x", True),
         ("push", "refs/heads/feature/x", None, "refs/heads/feature/x", True),
         ("push", "refs/tags/v1.23.0", None, "refs/tags/v1.23.0", False),
     ],
 )
 def test_which_run_a_newer_one_cancels(event, ref, draft, group, cancels):
+    assert _concurrency(event, ref, draft) == ("windows-build-" + group, cancels)
+
+
+def _concurrency(event, ref, draft=None):
+    """The group of such a run, and whether a newer one of it cancels it."""
     block = _read(WINDOWS_WORKFLOW).split("\nconcurrency:\n")[1].split("\n\n")[0]
     lines = dict(line.strip().split(": ", 1) for line in block.splitlines())
     assert set(lines) == {"group", "cancel-in-progress"}
@@ -784,8 +789,14 @@ def test_which_run_a_newer_one_cancels(event, ref, draft, group, cancels):
         return _expression(text)(contexts)
 
     named = re.sub(r"\$\{\{ (.*?) \}\}", lambda m: value(m[1]), lines["group"])
-    assert named == "windows-build-" + group
-    assert value(lines["cancel-in-progress"][4:-3]) is cancels
+    return named, value(lines["cancel-in-progress"][4:-3])
+
+
+# Value: protects=a run by hand never cancels the run of another branch's push, which a pre-release waits for; fails_when=the word of a run by hand comes after the branch's name, where a branch's own name can end with it; why_new=the rows above look at one run at a time; seam=none; no_claim=GitHub's own queueing
+def test_a_run_by_hand_and_another_branch_s_push_have_two_groups():
+    by_hand = _concurrency(DISPATCH, "refs/heads/feature/x")
+    pushed = _concurrency("push", "refs/heads/feature/x-by-hand")
+    assert by_hand[0] != pushed[0]
 
 
 def test_no_job_hides_a_failure_nor_waits_for_nothing():

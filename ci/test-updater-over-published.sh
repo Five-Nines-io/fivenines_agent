@@ -41,7 +41,12 @@ case "${2:?$USAGE}" in
     --take)
         TAKE="${3:?$USAGE}"
         STEPS_EXPECTED="1 3 4 5"
-        echo "$TAKE" | grep -Eqx '(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}' || { echo "$USAGE"; exit 2; }
+        # A version as the agent and its updater read one. A second line fails it.
+        if [ "$(printf '%s\n' "$TAKE" | wc -l)" -ne 1 ] ||
+            ! printf '%s\n' "$TAKE" | grep -Eqx '(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}'; then
+            echo "$USAGE"
+            exit 2
+        fi
         ;;
     *) BUILD="$2"; STEPS_EXPECTED="1 2 3 4 5" ;;
 esac

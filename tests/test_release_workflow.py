@@ -1685,7 +1685,10 @@ esac > "$out"
 
 # Value: protects=a version typed wrong ends the trial at once, not after the wait for its install; fails_when=the script takes a version the agent ignores; why_new=the script had its own wider grammar; seam=the script as it is, before it asks for root; no_claim=what follows a right version
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
-@pytest.mark.parametrize("version", ["1.26.01", "1.26.10000", "1.26", "v1.26.0"])
+@pytest.mark.parametrize(
+    "version",
+    ["1.26.01", "1.26.10000", "1.26", "v1.26.0", "1.26.0\n", "1.26.0\nnotes"],
+)
 def test_the_trial_refuses_a_version_the_agent_ignores(tmp_path, version):
     script = REPO_ROOT / "ci/test-updater-over-published.sh"
     done = subprocess.run(

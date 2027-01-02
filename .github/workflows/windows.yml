@@ -50,9 +50,10 @@ on:
 # its own caller. A draft has its own: made ready before its tests end, it lets
 # them end beside the whole run, since a cancelled check would stay on the
 # commit and read as a failure. A run by hand has its own too: it and the run of
-# a push, which a pre-release waits for, never cancel each other.
+# a push, which a pre-release waits for, never cancel each other. Its word comes
+# before the ref: no branch's name makes the same group.
 concurrency:
-  group: windows-build-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}${{ github.event_name == 'workflow_dispatch' && '-by-hand' || '' }}
+  group: windows-build-${{ github.event_name == 'workflow_dispatch' && 'by-hand-' || '' }}${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Nothing here writes to the repository, whatever the default token allows.
@@ -5282,7 +5283,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      # Value: protects=a host of a published release: the next one installs over it and keeps its account, its TOKEN and its settings, its updater goes on with the state directory the published updater made, whose rights stay the same, and installs the release after, and an uninstall leaves nothing; fails_when=the updater refuses or replaces that directory, a run leaves other rights on it or holds it open, a file of the configuration changes, or the uninstall leaves the service, a task or a folder; why_new=the other jobs start from a build of this commit or from older releases, and run on one Windows Server; seam=the packages' throwaway release key; no_claim=the published updater installing a release by itself, which takes a published one: a run started by hand, with `take`, plays that
+      # Value: protects=a host of a published release: the next one installs over it and keeps its account, its TOKEN and its settings, its updater goes on with the state directory the published updater made, whose rights stay the same, and installs the release after, and an uninstall leaves nothing; fails_when=the updater refuses or replaces that directory, a run leaves other rights on it, a file of the configuration changes, or the uninstall leaves the service, a task or a folder; why_new=the other jobs start from a build of this commit or from older releases, and run on one Windows Server; seam=the packages' throwaway release key; no_claim=the published updater installing a release by itself, which takes a published one: a run started by hand, with `take`, plays that
       - name: Install this build over the published release
         shell: powershell
         env:

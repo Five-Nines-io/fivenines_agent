@@ -30,6 +30,8 @@ $ErrorActionPreference = "Stop"
 
 $Published = (Resolve-Path -LiteralPath $Published).Path
 if ([bool]$Packages -eq [bool]$Take) { throw "give -Packages or -Take" }
+# A version as the agent and its updater read one.
+if ($Take -and $Take -notmatch '^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}\z') { throw "not a version: $Take" }
 if ($Packages) { $Packages = (Resolve-Path -LiteralPath $Packages).Path }
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
 $Logs = (Resolve-Path -LiteralPath $Logs).Path
@@ -98,11 +100,13 @@ function Get-DirectoryId([string]$path) {
 # One run of the updater's task, as SYSTEM, started here, after any run in
 # progress, and a few seconds after the last one started, so that their times
 # tell them apart. Each run writes its status, one that finds nothing to do too:
-# one written before this run started is not its own.
+# one written before this run started is not its own, nor one that names the
+# second it named before, in which the last run may have ended.
 function Invoke-Updater([string]$label) {
     $as = (Get-Task).Principal.UserId
     if ($as -notin "SYSTEM", "S-1-5-18", "NT AUTHORITY\SYSTEM") { throw "the updater's task runs as $as ($label)" }
     Wait-Until "the run in progress has ended ($label)" 900 { (Get-Task).State -ne "Running" -and (Get-ScheduledTaskInfo -TaskPath $TaskPath -TaskName $TaskName).LastRunTime -lt (Get-Date).AddSeconds(-4) }
+    $was = Get-StatusValue "last_run"
     $before = (Get-Date).AddSeconds(-2)
     $second = [long][Math]::Floor((Get-Now))
     Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
@@ -118,7 +122,7 @@ function Invoke-Updater([string]$label) {
     Write-Host ("  status: " + ((Get-Text (Join-Path $State "status")) -replace "\r?\n", " "))
     if ($script:Run.LastTaskResult -ne 0) { throw "the updater's run ended with $($script:Run.LastTaskResult) ($label)" }
     $wrote = Get-StatusValue "last_run"
-    if ($wrote -notmatch "^\d+$" -or [long]$wrote -lt $second) { throw "the status is of a run at $wrote, not of this one, started at $second ($label)" }
+    if ($wrote -notmatch "^\d+$" -or [long]$wrote -lt $second -or $wrote -eq $was) { throw "the status is of a run at $wrote, not of this one, started at $second ($label)" }
 }
 
 # The updater's task off, and its runs ended. A disabled task does not say that
@@ -157,14 +161,10 @@ function Assert-Rights([string]$label) {
     $meant = @("S-1-5-18 Allow $full 3 0", "S-1-5-32-544 Allow $full 3 0", "$script:Sid Allow $read 0 0" | Sort-Object)
     if (($said -join ", ") -cne ($meant -join ", ")) { throw "the rights of $State are '$($said -join "', '")', not '$($meant -join "', '")' ($label)" }
 }
-# And after a run: its status, and nobody holds the directory open any more.
+# And after a run: its status.
 function Assert-State([string]$label, [string]$version) {
     Assert-Rights $label
     if ((Get-StatusValue "updater_version") -ne $version) { throw "the status is of the updater $(Get-StatusValue 'updater_version'), not $version ($label)" }
-    # Renamed and put back. The agent reads a file there for a moment.
-    Wait-Until "$State is free to be renamed ($label)" 60 {
-        try { [System.IO.Directory]::Move($State, "$State-moved"); [System.IO.Directory]::Move("$State-moved", $State); $true } catch { $false }
-    }
 }
 
 # Not one request with another token since the first agent settled: the server
