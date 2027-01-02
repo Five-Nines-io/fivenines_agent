@@ -132,11 +132,7 @@ def start():
     from fivenines_agent.agent import CONFIG_DIR
     from fivenines_agent.debug import log
     from fivenines_agent.env import dry_run
-    from fivenines_agent.server_address import (
-        SettingError,
-        check_settings,
-        custom_server,
-    )
+    from fivenines_agent.server_address import SettingError, check_settings
 
     # Before anything is sent: an agent told to report to a customer's own
     # server never starts with an address or a certificate file it cannot
@@ -149,10 +145,10 @@ def start():
         if not dry_run():
             sys.exit(1)
 
-    if custom_server() and hasattr(sys.stdout, "reconfigure"):
+    if hasattr(sys.stdout, "reconfigure"):
         # The frozen binary ignores the unit's PYTHONUNBUFFERED (PyInstaller
         # runs Python isolated), so a log line waits for 8 KB of them: the
-        # reason a customer's own server is not reached must show at once.
+        # reason the server is not reached must show at once.
         sys.stdout.reconfigure(line_buffering=True)
 
     if not dry_run():
