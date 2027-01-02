@@ -761,14 +761,15 @@ def test_which_events_start_the_workflow():
     assert not re.search(r"(?m)^\s+ref:", code)
 
 
-# Value: protects=a draft made ready keeps its short run's green check, a newer push still cancels the run before it, and a tag's run is never cancelled; fails_when=a draft and the same pull request made ready share a group, two pushes to one of them do not, a push or a tag changes group, or a tag's run can be cancelled; why_new=nothing read the concurrency group; seam=none; no_claim=GitHub's own queueing
+# Value: protects=a draft made ready keeps its short run's green check, a newer push still cancels the run before it, a run by hand and a push's run leave each other alone, and a tag's run is never cancelled; fails_when=a draft and the same pull request made ready share a group, a run by hand shares the one of a push, two pushes to one of them do not, a push or a tag changes group, or a tag's run can be cancelled; why_new=nothing read the concurrency group; seam=none; no_claim=GitHub's own queueing
 @pytest.mark.parametrize(
     "event, ref, draft, group, cancels",
     [
         ("pull_request", PULL, True, PULL + "-draft", True),
         ("pull_request", PULL, False, PULL, True),
         ("push", "refs/heads/main", None, "refs/heads/main", True),
-        (DISPATCH, "refs/heads/ci-x", None, "refs/heads/ci-x", True),
+        (DISPATCH, "refs/heads/ci-x", None, "refs/heads/ci-x-by-hand", True),
+        ("push", "refs/heads/feature/x", None, "refs/heads/feature/x", True),
         ("push", "refs/tags/v1.23.0", None, "refs/tags/v1.23.0", False),
     ],
 )

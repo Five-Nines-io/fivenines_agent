@@ -191,21 +191,25 @@ def test_every_cut_waits_for_its_turn_and_looks_after_it():
     assert script.count("[Cut]::At(") == 2
 
 
-# Value: protects=the trial goes on only after a run of the updater that it started, as SYSTEM, that ended with 0 and wrote its status; fails_when=a status written by the run before, or one that names no time, is taken for it, or a run that ended with an error or a task of another account goes on; why_new=the checks are new; seam=the scheduled task, made here; no_claim=that each updater writes it, read in both published ones
+# Value: protects=the trial goes on only after a run of the updater that it started, as SYSTEM, that ended with 0 and wrote its status; fails_when=a status written by the run before, or one that names no time, is taken for it, it is started in the seconds after another, or a run that ended with an error or a task of another account goes on; why_new=the checks are new; seam=the scheduled task, made here; no_claim=that each updater writes it, read in both published ones
 @pytest.mark.parametrize(
-    "wrote, result, account, error",
+    "wrote, result, account, last, error",
     [
-        ("$script:Now", 0, "SYSTEM", ""),
-        ("$script:Now + 40", 0, "S-1-5-18", ""),
-        ("$script:Now - 1", 0, "SYSTEM", "a run at 1798761599, "),
-        ("''", 0, "SYSTEM", "a run at , "),
-        ("$null", 0, "SYSTEM", "a run at (not said), "),
-        ("$script:Now", 1, "SYSTEM", "the updater's run ended with 1 (a run)"),
-        ("$script:Now", 0, "other", "the updater's task runs as other (a run)"),
+        ("$script:Now", 0, "SYSTEM", 300, ""),
+        ("$script:Now + 40", 0, "S-1-5-18", 300, ""),
+        ("$script:Now - 1", 0, "SYSTEM", 300, "a run at 1798761599, "),
+        ("''", 0, "SYSTEM", 300, "a run at , "),
+        ("$null", 0, "SYSTEM", 300, "a run at (not said), "),
+        ("$script:Now", 1, "SYSTEM", 300, "the updater's run ended with 1 (a run)"),
+        ("$script:Now", 0, "other", 300, "the updater's task runs as other (a run)"),
+        # The task's own trigger started a run just before: ours waits.
+        ("$script:Now", 0, "SYSTEM", 1, "not held: the run in progress has ended"),
+        ("$script:Now", 0, "SYSTEM", 3, "not held: the run in progress has ended"),
+        ("$script:Now", 0, "SYSTEM", 6, ""),
     ],
 )
 def test_a_status_of_the_run_before_is_not_this_one_s(
-    tmp_path, wrote, result, account, error
+    tmp_path, wrote, result, account, last, error
 ):
     found = _play(
         tmp_path,
@@ -216,8 +220,9 @@ def test_a_status_of_the_run_before_is_not_this_one_s(
         function Get-Now {{ $script:Now + 0.9 }}
         function Get-Text($path) {{ if ($null -eq $wrote) {{ "updater=windows`n" }} else {{ "updater=windows`nlast_run=$wrote`nhigh_water=`n" }} }}
         function Get-Task {{ [pscustomobject]@{{ State = "Ready"; Principal = [pscustomobject]@{{ UserId = "{account}" }} }} }}
-        function Start-ScheduledTask($TaskPath, $TaskName) {{ }}
-        function Get-ScheduledTaskInfo($TaskPath, $TaskName) {{ [pscustomobject]@{{ LastRunTime = (Get-Date); LastTaskResult = {result} }} }}
+        $script:Ran = (Get-Date).AddSeconds(-{last})
+        function Start-ScheduledTask($TaskPath, $TaskName) {{ $script:Ran = Get-Date }}
+        function Get-ScheduledTaskInfo($TaskPath, $TaskName) {{ [pscustomobject]@{{ LastRunTime = $script:Ran; LastTaskResult = {result} }} }}
         function Wait-Until($what, $seconds, $held) {{ if (-not (& $held)) {{ throw "not held: $what" }} }}
         function Write-Host($text) {{ }}
         """,
@@ -232,6 +237,8 @@ def test_a_status_of_the_run_before_is_not_this_one_s(
         error = (
             f"the status is of {error}not of this one, started at 1798761600 (a run)"
         )
+    if error.startswith("not held: "):
+        error += " (a run)"
     assert found == error
 
 

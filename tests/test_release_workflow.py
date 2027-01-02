@@ -1733,6 +1733,85 @@ def test_the_trial_knows_an_updater_at_rest(tmp_path, state, asked, rests):
     assert (done.returncode == 0) is rests
 
 
+# Value: protects=the trial's made-up releases are ones the updater takes, whatever the number of the release before; fails_when=a number goes over four digits, or the next version is not a higher one; why_new=a run of the trial only plays the numbers of its day; seam=the functions as written, the updater's own check of a version; no_claim=none
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "version, following",
+    [
+        ("1.26.0", "1.26.1"),
+        ("1.26.9", "1.26.10"),
+        ("1.26.9998", "1.26.9999"),
+        ("1.26.9999", "1.27.0"),
+        ("1.9999.9999", "2.0.0"),
+    ],
+)
+def test_the_version_after_another_is_one_the_updater_takes(version, following):
+    trial, updater = (
+        (REPO_ROOT / name).read_text(encoding="utf-8")
+        for name in ("ci/test-updater-over-published.sh", "fivenines_updater.sh")
+    )
+    functions = "".join(
+        re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, text).group(0)
+        for name, text in (
+            ("after", trial),
+            ("newer", trial),
+            ("valid_version", updater),
+        )
+    )
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            functions + 'next=$(after "$1")\necho "$next"\n'
+            'valid_version "$next" && newer "$next" "$1"',
+            "sh",
+            version,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (done.returncode, done.stdout) == (0, following + "\n"), done.stderr
+
+
+# Value: protects=the trial's restarted agent is one the server hears; fails_when=what the API received before the restart counts for it, or nothing is asked of the API; why_new=a good run of the trial shows an agent that is heard; seam=the step as written, the service and the API's record made here; no_claim=what the agent sends
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "received, heard",
+    [('{"version": "1.26.1"}', True), ('{"version": "1.26.0"}', False), ("", False)],
+)
+def test_the_restarted_agent_is_heard_by_the_server(tmp_path, received, heard):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    step = script.split('\nstep 4 "')[1].split('\nstep 5 "')[0]
+    (tmp_path / "agent_update").write_text('{"version": "1.26.1"}', encoding="utf-8")
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'set -u\nAPI="$1"\nRECEIVED="$2"\nNEXT=1.26.1\npid=12\n'
+            "step() { :; }\nagent_log() { :; }\nnever_two() { :; }\n"
+            'agents() { echo "$pid"; }\nat_work() { [ -n "$pid" ]; }\n'
+            'wait_for() { eval "$2"; }\n'
+            'check() { if eval "$2"; then echo "ok"; else echo "red: $1"; fi; }\n'
+            'service() { [ "$1" = stop ] && pid="" && return\n pid=34\n'
+            ' [ -z "$RECEIVED" ] || echo "$RECEIVED" > "$API/agent_update"; }\n'
+            'step 4 "' + step,
+            "sh",
+            str(tmp_path),
+            received,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    lines = [line for line in done.stdout.splitlines() if not line.startswith("  ")]
+    red = [line for line in lines if line != "ok"]
+    assert red == ([] if heard else ["red: the API receives its rounds"]), done.stderr
+    assert len(lines) == 6
+
+
 # Value: protects=the trial ends red when two agents ran at once, or when nothing looked for them until the end; fails_when=two agents at one look are not kept, one agent counts as two, or a look that never came or stopped long ago is taken for a good one; why_new=a good run of the trial shows one agent alone; seam=the functions as written, the agents of each look made here; no_claim=how the trial finds the agents in /proc
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
 @pytest.mark.parametrize(

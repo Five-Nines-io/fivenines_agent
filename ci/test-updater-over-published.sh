@@ -276,9 +276,13 @@ done
 FROM=$(cat "$PUBLISHED/VERSION")
 echo "$FROM" | grep -Eqx '(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}' || stop "not a version: $FROM"
 
-# after VERSION: the version right after it.
+# after VERSION: the version right after it. The agent and its updater read
+# numbers of four digits at most: after 1.26.9999 comes 1.27.0.
 after() {
-    echo "${1%.*}.$((${1##*.} + 1))"
+    echo "$1" | awk -F. -v OFS=. '{
+        if (++$3 > 9999) { $3 = 0; if (++$2 > 9999) { $2 = 0; $1++ } }
+        print
+    }'
 }
 
 # newer A B: is A a higher version than B?
@@ -477,9 +481,12 @@ step 4 "the service stops and starts"
 before=$(agents)
 check "the service stops" "service stop"
 check "no agent is left" "wait_for 30 '[ -z \"\$(agents)\" ]'"
+# What the API receives from here on is the restarted agent's.
+rm -f "$API/agent_update"
 check "the service starts" "service start"
 check "another agent runs, $NEXT, alone, and reports" \
     "wait_for 90 'at_work $NEXT' && [ \"\$(agents)\" != \"$before\" ]"
+check "the API receives its rounds" "wait_for 90 'grep -sq \"\\\"version\\\": \\\"$NEXT\\\"\" \"$API/agent_update\"'"
 check "never two agents at once since the start" never_two
 echo "    the lines of the agents' log that name an error:"
 agent_log | grep -iE 'error|traceback' | sort | uniq -c | sed 's/^/    | /'

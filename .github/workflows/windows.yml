@@ -49,9 +49,10 @@ on:
 # CALLER, and sharing build-release.yml's group would make the call wait for
 # its own caller. A draft has its own: made ready before its tests end, it lets
 # them end beside the whole run, since a cancelled check would stay on the
-# commit and read as a failure.
+# commit and read as a failure. A run by hand has its own too: it and the run of
+# a push, which a pre-release waits for, never cancel each other.
 concurrency:
-  group: windows-build-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  group: windows-build-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}${{ github.event_name == 'workflow_dispatch' && '-by-hand' || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Nothing here writes to the repository, whatever the default token allows.

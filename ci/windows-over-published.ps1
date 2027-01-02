@@ -96,12 +96,13 @@ function Get-DirectoryId([string]$path) {
 }
 
 # One run of the updater's task, as SYSTEM, started here, after any run in
-# progress. Each run writes its status, one that finds nothing to do too: one
-# written before this run started is not its own.
+# progress, and a few seconds after the last one started, so that their times
+# tell them apart. Each run writes its status, one that finds nothing to do too:
+# one written before this run started is not its own.
 function Invoke-Updater([string]$label) {
     $as = (Get-Task).Principal.UserId
     if ($as -notin "SYSTEM", "S-1-5-18", "NT AUTHORITY\SYSTEM") { throw "the updater's task runs as $as ($label)" }
-    Wait-Until "the run in progress has ended ($label)" 900 { (Get-Task).State -ne "Running" }
+    Wait-Until "the run in progress has ended ($label)" 900 { (Get-Task).State -ne "Running" -and (Get-ScheduledTaskInfo -TaskPath $TaskPath -TaskName $TaskName).LastRunTime -lt (Get-Date).AddSeconds(-4) }
     $before = (Get-Date).AddSeconds(-2)
     $second = [long][Math]::Floor((Get-Now))
     Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
