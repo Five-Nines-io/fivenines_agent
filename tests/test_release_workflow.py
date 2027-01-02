@@ -1634,19 +1634,27 @@ def test_the_trial_refuses_a_version_the_agent_ignores(tmp_path, version):
     assert done.stdout.startswith("usage: ")
 
 
-# Value: protects=the trial asks for the next release once the updater is at rest, also after a run that went back; fails_when=a unit that ended with 1 counts as running, or one that runs as at rest; why_new=only the trial on GitHub played this wait; seam=the function as written, a systemctl of this test's; no_claim=what systemd says after a real run
+# Value: protects=the trial asks for the next release once the updater is at rest, also after a run that went back; fails_when=a unit that ended with 1 counts as running, one that runs as at rest, or a request that is still there is not looked at; why_new=only the trial on GitHub played this wait; seam=the function as written, a systemctl of this test's; no_claim=what systemd says after a real run
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
 @pytest.mark.parametrize(
-    "state, rests",
-    [("inactive", True), ("failed", True), ("activating", False), ("", False)],
+    "state, asked, rests",
+    [
+        ("inactive", False, True),
+        ("failed", False, True),
+        ("activating", False, False),
+        ("", False, False),
+        ("inactive", True, False),
+    ],
 )
-def test_the_trial_knows_an_updater_at_rest(tmp_path, state, rests):
+def test_the_trial_knows_an_updater_at_rest(tmp_path, state, asked, rests):
     script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
         encoding="utf-8"
     )
     function = re.search(r"(?ms)^updater_rests\(\) \{\n.*?^\}\n", script).group(0)
     request = "/etc/fivenines_agent/update_request"
     assert function.count(request) == 1
+    if asked:
+        (tmp_path / "update_request").write_text("version=1.26.0\n", encoding="utf-8")
     done = subprocess.run(
         [
             "sh",
@@ -1659,6 +1667,51 @@ def test_the_trial_knows_an_updater_at_rest(tmp_path, state, rests):
         timeout=30,
     )
     assert (done.returncode == 0) is rests
+
+
+# Value: protects=the trial ends red when two agents ran at once, or when nothing looked for them until the end; fails_when=two agents at one look are not kept, one agent counts as two, or a look that never came or stopped long ago is taken for a good one; why_new=a good run of the trial shows one agent alone; seam=the functions as written, the agents of each look made here; no_claim=how the trial finds the agents in /proc
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
+@pytest.mark.parametrize(
+    "looks, last, alone",
+    [
+        (["", "12", "34"], "", True),
+        (["12", "12 34", "34"], "", False),
+        ([], "", False),
+        (["12"], 'echo $(($(date +%s) - 60)) > "$T/last-look"', False),
+    ],
+)
+def test_the_trial_sees_two_agents_at_once(tmp_path, looks, last, alone):
+    script = (REPO_ROOT / "ci/test-updater-over-published.sh").read_text(
+        encoding="utf-8"
+    )
+    watch, never = (
+        re.search(r"(?ms)^%s\(\) \{\n.*?^\}\n" % name, script).group(0)
+        for name in ("watch_agents", "never_two")
+    )
+    for number, pids in enumerate(looks):
+        lines = "".join(pid + "\n" for pid in pids.split())
+        (tmp_path / ("agents.%d" % number)).write_text(lines, encoding="utf-8")
+    done = subprocess.run(
+        [
+            "sh",
+            "-c",
+            # The watcher ends with the last look.
+            'set -u\nT="$1"\nlook=0\nagents() { cat "$T/agents.$look"; }\n'
+            'sleep() { look=$((look + 1)); [ -e "$T/agents.$look" ] || exit 0; }\n'
+            + watch
+            + never
+            + ("(watch_agents)\n" if looks else "")
+            + last
+            + "\nnever_two",
+            "sh",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (done.returncode == 0) is alone, done.stderr
+    assert ("12 34" in done.stdout) is ("12 34" in looks)
 
 
 # --- the Kubernetes agent: its image, then what installs it -------------------

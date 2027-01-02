@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CUT = "ci/windows-updater-cut.ps1"
 OVER = "ci/windows-over-published.ps1"
@@ -192,18 +191,22 @@ def test_every_cut_waits_for_its_turn_and_looks_after_it():
     assert script.count("[Cut]::At(") == 2
 
 
-# Value: protects=the status the trial reads is the one of the run it started; fails_when=a status written by the run before, or one that names no time, is taken for it; why_new=the check is new; seam=the scheduled task, made here; no_claim=that each updater writes it, read in both published ones
+# Value: protects=the trial goes on only after a run of the updater that it started, as SYSTEM, that ended with 0 and wrote its status; fails_when=a status written by the run before, or one that names no time, is taken for it, or a run that ended with an error or a task of another account goes on; why_new=the checks are new; seam=the scheduled task, made here; no_claim=that each updater writes it, read in both published ones
 @pytest.mark.parametrize(
-    "wrote, error",
+    "wrote, result, account, error",
     [
-        ("$script:Now", ""),
-        ("$script:Now + 40", ""),
-        ("$script:Now - 1", "the status is of a run at 1798761599, not of this one"),
-        ("''", "the status is of a run at , not of this one"),
-        ("$null", "the status is of a run at (not said), not of this one"),
+        ("$script:Now", 0, "SYSTEM", ""),
+        ("$script:Now + 40", 0, "S-1-5-18", ""),
+        ("$script:Now - 1", 0, "SYSTEM", "a run at 1798761599, "),
+        ("''", 0, "SYSTEM", "a run at , "),
+        ("$null", 0, "SYSTEM", "a run at (not said), "),
+        ("$script:Now", 1, "SYSTEM", "the updater's run ended with 1 (a run)"),
+        ("$script:Now", 0, "other", "the updater's task runs as other (a run)"),
     ],
 )
-def test_a_status_of_the_run_before_is_not_this_one_s(tmp_path, wrote, error):
+def test_a_status_of_the_run_before_is_not_this_one_s(
+    tmp_path, wrote, result, account, error
+):
     found = _play(
         tmp_path,
         f"""
@@ -212,9 +215,9 @@ def test_a_status_of_the_run_before_is_not_this_one_s(tmp_path, wrote, error):
         $wrote = {wrote}
         function Get-Now {{ $script:Now + 0.9 }}
         function Get-Text($path) {{ if ($null -eq $wrote) {{ "updater=windows`n" }} else {{ "updater=windows`nlast_run=$wrote`nhigh_water=`n" }} }}
-        function Get-Task {{ [pscustomobject]@{{ State = "Ready"; Principal = [pscustomobject]@{{ UserId = "SYSTEM" }} }} }}
+        function Get-Task {{ [pscustomobject]@{{ State = "Ready"; Principal = [pscustomobject]@{{ UserId = "{account}" }} }} }}
         function Start-ScheduledTask($TaskPath, $TaskName) {{ }}
-        function Get-ScheduledTaskInfo($TaskPath, $TaskName) {{ [pscustomobject]@{{ LastRunTime = (Get-Date); LastTaskResult = 0 }} }}
+        function Get-ScheduledTaskInfo($TaskPath, $TaskName) {{ [pscustomobject]@{{ LastRunTime = (Get-Date); LastTaskResult = {result} }} }}
         function Wait-Until($what, $seconds, $held) {{ if (-not (& $held)) {{ throw "not held: $what" }} }}
         function Write-Host($text) {{ }}
         """,
@@ -225,9 +228,49 @@ def test_a_status_of_the_run_before_is_not_this_one_s(tmp_path, wrote, error):
         ConvertTo-Json $script:Fault
         """,
     )
-    if error:
-        error += ", started at 1798761600 (a run)"
+    if error.startswith("a run at "):
+        error = (
+            f"the status is of {error}not of this one, started at 1798761600 (a run)"
+        )
     assert found == error
+
+
+# Value: protects=the trial ends red when an agent used another token than the one the server gave it, since the first agent settled; fails_when=such a request is not counted, one from before that moment is, or the letters' case is not compared; why_new=a good run of the trial shows the same token alone; seam=the requests the server keeps, written here; no_claim=what the agent sends
+@pytest.mark.parametrize(
+    "settled, token, seen",
+    [
+        ("$null", "first", False),
+        ("100.5", "given", False),
+        ("100.6", "first", False),
+        ("100.5", "first", True),
+        ("100.5", "Given", True),
+        ("100.5", None, True),
+    ],
+)
+def test_a_request_with_another_token_ends_the_trial(tmp_path, settled, token, seen):
+    requests = [
+        {"t": 90.0, "path": "/collect", "token": "first", "version": "1.25.2"},
+        {"t": 100.5, "path": "/apt_state", "token": token, "version": "1.26.0"},
+        {"t": 110.0, "path": "/collect", "token": "given", "version": "1.26.0"},
+    ]
+    (tmp_path / "requests.jsonl").write_text(
+        "".join(json.dumps(request) + "\n" for request in requests), encoding="ascii"
+    )
+    found = _play(
+        tmp_path,
+        f"""
+        $Api = $PSScriptRoot; $Swapped = "given"
+        $script:Settled = {settled}; $script:Fault = ""
+        """,
+        _function(OVER, "Get-Requests"),
+        _function(OVER, "Assert-Token"),
+        """
+        try { Assert-Token } catch { $script:Fault = "$_" }
+        ConvertTo-Json $script:Fault
+        """,
+    )
+    said = "1 requests with another token, the first of the agent 1.26.0 to /apt_state"
+    assert found == (said if seen else "")
 
 
 # Value: protects=the step that fills the System log ends only when the log refuses an entry for a whole minute; fails_when=an entry after the first is not tried again, shares the first one's minute, is written twice, or the log's own error is replaced; why_new=the function is new; seam=the log's write and the clock, made here; no_claim=how long Windows refuses a new source

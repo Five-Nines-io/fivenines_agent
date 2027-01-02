@@ -710,6 +710,7 @@ def test_the_final_check_runs_whatever_failed_and_its_name_tells_the_run():
                 assert starts == (whole or not cancelled), (event, draft, result)
 
 
+# Value: protects=what starts windows.yml, and a run by hand that names a version to take plays the published updater; fails_when=a trigger or an input is added or lost, or the version is not handed to the trial, which then plays this build; why_new=nothing read how the trial gets its arguments; seam=none; no_claim=what the trial does with them (ci/windows-over-published.ps1)
 def test_which_events_start_the_workflow():
     workflow = _read(WINDOWS_WORKFLOW)
     triggers = workflow.split("\non:\n")[1].split("\n# A literal group")[0]
@@ -736,6 +737,17 @@ def test_which_events_start_the_workflow():
     assert "PUBLISHED: ${{ inputs.published || '1.25.2' }}\n" in job
     for version in options[0]:
         assert re.search(rf'(?m)^            "{version}" = "[0-9A-F]{{64}}"$', job)
+    step = job.split("- name: Install this build over the published release\n")[1]
+    step = step.split("\n      - name: ")[0]
+    assert "        env:\n          TAKE: ${{ inputs.take }}\n        run: |\n" in step
+    assert _step_script(step).splitlines() == [
+        '$next = if ($env:TAKE) { "-Take", $env:TAKE }'
+        ' else { "-Packages", "updater-e2e" }',
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass"
+        " -File ci\\windows-over-published.ps1 -Published published\\agent.msi"
+        " @next -Logs over-published-logs",
+        "exit $LASTEXITCODE",
+    ]
     # A stranger's pull request runs these jobs: nothing to take, nothing that
     # a run with more rights would trust.
     code = re.sub(r"(?m)^\s*#.*$", "", workflow)
