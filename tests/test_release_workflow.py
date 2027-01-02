@@ -1619,6 +1619,70 @@ def test_a_run_by_hand_refuses_a_version_before_any_download(
     assert ("::error::" in done.stdout) is (said is not None)
 
 
+# Value: protects=a release is not held by one mirror that does not answer: the trial takes the published files from the other, as the updater does; fails_when=the second mirror is not asked, is asked although the first one served everything, or a file of each is mixed; why_new=the second mirror is new; seam=the step as written, a curl of this test's; no_claim=what the mirrors serve
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="bash")
+@pytest.mark.parametrize("published", ["", "1.24.16"])
+@pytest.mark.parametrize("down", ["none", "first", "first, half-way", "both"])
+def test_the_published_files_come_from_either_mirror(tmp_path, published, down):
+    path = REPO_ROOT / ".github" / "workflows" / "updater-over-published.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (step,) = [
+        step
+        for step in steps["jobs"]["over-published"]["steps"]
+        if step["name"] == "Download the published release"
+    ]
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/bin/sh
+out=/dev/stdout
+while [ $# -gt 1 ]; do
+    [ "$1" = -o ] && out=$2
+    shift
+done
+echo "$1" >> asked
+case "$DOWN:$1" in
+    both:* | first:https://releases.fivenines.io/*) exit 22 ;;
+    "first, half-way:https://releases.fivenines.io/"*.tar.gz) exit 22 ;;
+esac
+case "$1" in
+    */latest/*) echo 1.26.0 ;;
+    */VERSION) basename "$(dirname "$1")" | tr -d v ;;
+    *) echo "$1" ;;
+esac > "$out"
+""",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": "%s:/usr/bin:/bin" % tmp_path,
+            "PUBLISHED": published,
+            "TAKE": "",
+            "AGENT": "fivenines-agent-linux-amd64",
+            "DOWN": down,
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (done.returncode == 0) is (down != "both"), done.stdout + done.stderr
+    first = "https://releases.fivenines.io/"
+    second = "https://github.com/Five-Nines-io/fivenines_agent/releases/"
+    asked = (tmp_path / "asked").read_text(encoding="utf-8").splitlines()
+    assert any(url.startswith(second) for url in asked) is (down != "none")
+    assert ("::warning::" in done.stdout) is (down != "none")
+    if down == "both":
+        return
+    version = published or "1.26.0"
+    taken = "%sv%s/" % (first if down == "none" else second + "download/", version)
+    files = {f.name: f.read_text().strip() for f in (tmp_path / "published").iterdir()}
+    assert files.pop("VERSION") == version
+    assert len(files) == 9
+    assert files == {name: taken + name for name in files}
+
+
 # Value: protects=a version typed wrong ends the trial at once, not after the wait for its install; fails_when=the script takes a version the agent ignores; why_new=the script had its own wider grammar; seam=the script as it is, before it asks for root; no_claim=what follows a right version
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX sh")
 @pytest.mark.parametrize("version", ["1.26.01", "1.26.10000", "1.26", "v1.26.0"])

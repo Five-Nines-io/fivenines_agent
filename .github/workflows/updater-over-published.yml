@@ -59,7 +59,7 @@ jobs:
         run: |
           # A version as the agent and its updater read one.
           check() {
-            [[ "$1" =~ ^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}$ ]] || { echo "::error::not a version: $1"; exit 1; }
+            [[ "$1" =~ ^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}$ ]] || { echo "::error::not a version: $1"; return 1; }
           }
           if [ -n "$TAKE" ]; then
             check "$TAKE"
@@ -74,16 +74,27 @@ jobs:
             curl -fsSL --connect-timeout 15 --speed-limit 1000 --speed-time 30 --max-time 600 \
               --retry 5 --retry-all-errors --retry-delay 5 "$@"
           }
-          if [ -z "$PUBLISHED" ]; then
-            PUBLISHED="$(get https://releases.fivenines.io/latest/VERSION)"
-          fi
-          check "$PUBLISHED"
+          # fetch LATEST RELEASES: the whole release from one mirror, by its two
+          # addresses.
+          fetch() {
+            local version="$PUBLISHED" file
+            if [ -z "$version" ]; then
+              version="$(get "$1/VERSION")" || return 1
+            fi
+            check "$version" || return 1
+            for file in SHA256SUMS SHA256SUMS.sig VERSION MIN_VERSION "$AGENT.tar.gz" fivenines-agent.service \
+              fivenines-agent.openrc fivenines_script.sh fivenines_setup.sh fivenines_uninstall.sh; do
+              get -o "published/$file" "$2/v$version/$file" || return 1
+            done
+            [ "$(cat published/VERSION)" = "$version" ]
+          }
           mkdir -p published artifacts
-          for file in SHA256SUMS SHA256SUMS.sig VERSION MIN_VERSION "$AGENT.tar.gz" fivenines-agent.service \
-            fivenines-agent.openrc fivenines_script.sh fivenines_setup.sh fivenines_uninstall.sh; do
-            get -o "published/$file" "https://releases.fivenines.io/v$PUBLISHED/$file"
-          done
-          [ "$(cat published/VERSION)" = "$PUBLISHED" ]
+          # The two mirrors of the updater, in its order.
+          releases=https://github.com/Five-Nines-io/fivenines_agent/releases
+          if ! fetch https://releases.fivenines.io/latest https://releases.fivenines.io; then
+            echo "::warning::releases.fivenines.io did not serve the release: taken from GitHub"
+            fetch "$releases/latest/download" "$releases/download"
+          fi
 
       # As in test-updater-real-systemd.
       - name: Drop the runner's toolchains from /etc/skel
