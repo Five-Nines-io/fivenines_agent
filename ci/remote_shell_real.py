@@ -1712,7 +1712,7 @@ def a_cleaner_that_cannot_start():
         agent = Agent(connect())
         agent.send(agent.request({"sudo": True}, uuid.uuid4().bytes))
         agent.type("resize", struct.pack(">HH", 80, 24))
-        agent.until(lambda: agent.page.shown[-2:] == b"$ ")
+        agent.until(agent.is_asked)
         agents.append(agent)
     unit.unlink()
     subprocess.run(["systemctl", "daemon-reload"], check=True)
@@ -2508,7 +2508,7 @@ def more_than_the_places():
         if word is None:
             size = struct.pack(">HH", 80, 24)
             agent.type("resize", size)
-            agent.until(lambda: agent.page.shown[-2:] == b"$ ")
+            agent.until(agent.is_asked)
             check("an accepted one has its shell", runs(agent, "echo here") == "here")
             agent.type("close")
     for agent in [*agents, late]:

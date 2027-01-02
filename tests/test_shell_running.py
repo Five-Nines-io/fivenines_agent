@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -94,6 +95,25 @@ def turned_off(agent, fake):
 def nothing_is_left(fake):
     assert Places(fake.machine.run, fake.top, os.getuid()).has_room(1)
     assert os.listdir(fake.path("run/sessions")) == []
+
+
+@pytest.mark.parametrize(
+    "shown, asked",
+    [
+        (b"here:~$ ", True),
+        (b"here:~# ", True),
+        (b"\x1b[01;34m~ $\x1b[00m ", True),
+        (b"\x1b[01;34m~ $ \x1b[00m", True),
+        (b"here:~$", False),
+        (b"here:~$ ls\r\n", False),
+        (b"\x1b[01;34m~ $\x1b[00m\r\n", False),
+        (b"", False),
+    ],
+)
+def test_when_these_tests_take_the_shell_for_ready(shown, asked):
+    """Its prompt is the last thing shown, with a colour or without."""
+    agent = types.SimpleNamespace(page=types.SimpleNamespace(shown=shown))
+    assert Agent.is_asked(agent) is asked
 
 
 def test_a_session_from_the_request_to_the_exit(fake, agent):
@@ -2072,8 +2092,7 @@ def test_an_account_whose_numbers_changed_since(
     monkeypatch.setattr(terminal, "_become", lambda *_: ran.touch())
     agent.send(agent.request())
     agent.type("resize", b"\0\x50\0\x18")
-    prompts = (b"$ ", b"# ")
-    agent.until(lambda: agent.page.closed or agent.page.shown[-2:] in prompts)
+    agent.until(lambda: agent.page.closed or agent.is_asked())
     if not agent.page.closed:
         agent.type("close")
     agent.end()
