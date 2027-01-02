@@ -84,12 +84,14 @@ _WORDS = {HTTP_ERROR: REFUSED, NOT_NODE_EXPORTER: NOT_PROMETHEUS}
 
 _BLANKS = re.compile(r"[ \t\r\n]*")
 # What `warnings` says that is not of a store that did not answer: a remark on the
-# query, and the words a Prometheus has beside a list when it reads a remote store,
-# which is asked for no list: that one is of its own store. Figures never come with
-# them, and a remote read that fails has other words. NOT HERE: "3 more warning
-# annotations omitted". A Prometheus sends ten, whichever they are, and counts the
-# others: a store that did not answer may be one of those.
-_REMARK = re.compile(r"PromQL (?:info|warning)\b|not implemented\Z")
+# query. NOT HERE: "3 more warning annotations omitted". A Prometheus sends ten,
+# whichever they are, and counts the others: a store that did not answer may be one
+# of those.
+_REMARK = re.compile(r"PromQL (?:info|warning)\b")
+# And, beside a list alone, the words a Prometheus has when it reads a remote store,
+# which is asked for no list: that one is of its own store. Beside figures they would
+# be of a store that was asked.
+_NO_LIST_THERE = "not implemented"
 # WHAT LEAVES IS MADE OF SIGNS ON A LIST, never of all but a few: a password can
 # be in any text, written in more ways than one thinks of. In a page, no '/'
 # follows a ':', so it holds no address.
@@ -451,8 +453,10 @@ class _Json:
             raise self._too_short()
 
 
-def _is_remark(warning):
+def _is_remark(warning, of_a_list):
     """Whether `warning` is not about a store that did not answer."""
+    if of_a_list and warning == _NO_LIST_THERE:
+        return True
     return isinstance(warning, str) and _REMARK.match(warning) is not None
 
 
@@ -478,7 +482,7 @@ def _items(response, deadline, most, name, items=None, in_part=True, types=None)
         elif member == "warnings" and not in_part and text.holds_items():
             # A store or a remote read that did not answer is said here alone, by
             # Thanos and by Prometheus, beside what is said of the query.
-            if not all(_is_remark(one) for one in text.items()):
+            if not all(_is_remark(one, name is None) for one in text.items()):
                 raise _Partial
         elif member != "data":
             text.skip()

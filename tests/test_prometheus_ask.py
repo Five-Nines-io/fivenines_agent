@@ -617,6 +617,8 @@ TEN_REMARKS = [f'PromQL warning: no bucket label "le" for "m{i}"' for i in range
         ([*TEN_REMARKS, "1 more warning annotations omitted"], "partial"),
         ([*TEN_REMARKS, "3 more annotations omitted"], "partial"),
         ([*TEN_REMARKS[1:], "remote_read: connection refused"], "partial"),
+        # What a Prometheus says beside a list, and never beside figures.
+        (["not implemented"], "partial"),
         ([], None),
         (None, None),
         ("a text", None),
