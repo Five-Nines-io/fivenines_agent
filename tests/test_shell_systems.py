@@ -28,6 +28,11 @@ LATER = {
     "Amazon Linux 2023": 'ID="amzn"\nID_LIKE="fedora"\nVERSION_ID="2023"\n',
     "Fedora 45": "ID=fedora\nVERSION_ID=45\n",
 }
+# These come with version 1 of the groups of processes.
+OLDER = {
+    "Rocky Linux 8": 'ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="8.10"\n',
+    "Ubuntu 20.04": 'ID=ubuntu\nVERSION_ID="20.04"\n',
+}
 PROXMOX = {"Proxmox VE 8": DEBIAN % 12, "Proxmox VE 9": DEBIAN % 13}
 OTHERS = {
     "arch": "ID=arch\n",
@@ -40,7 +45,6 @@ OTHERS = {
     "debian 120": 'ID=debian\nVERSION_ID="120"\n',
     "rocky 11.0": 'ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="11.0"\n',
     "rhel 9.6": 'ID="rhel"\nID_LIKE="fedora"\nVERSION_ID="9.6"\n',
-    "ubuntu 20.04": 'ID=ubuntu\nVERSION_ID="20.04"\n',
     "ubuntu 22.10": 'ID=ubuntu\nVERSION_ID="22.10"\n',
     "ubuntu 24.10": 'ID=ubuntu\nVERSION_ID="24.10"\n',
     "ubuntu 26.10": 'ID=ubuntu\nVERSION_ID="26.10"\n',
@@ -60,10 +64,12 @@ def asks(tmp_path, monkeypatch):
         (tmp_path / "os-release").write_text(text, encoding="utf-8")
         paths = (str(tmp_path / "none"), str(tmp_path / "os-release"))
         pveversion = str(asks.pveversion)
-        why = systems.unsupported(paths, str(cgroup), pveversion)
-        return why or systems.which(paths, pveversion)
+        groups = (str(cgroup), str(asks.old))
+        why = systems.unsupported(paths, groups, pveversion)
+        return why or systems.which(paths, groups, pveversion)
 
     asks.cgroup, asks.kernel = cgroup, kernel
+    asks.old = tmp_path / "pids"  # nor the groups of version 1
     asks.pveversion = tmp_path / "pveversion"  # not there: most have none
     return asks
 
@@ -82,7 +88,7 @@ def test_the_first_systems(asks):
         )
     asks.cgroup.unlink()
     for text in NAMED.values():
-        assert "needs cgroup version 2" in asks(text)
+        assert "nothing limits how many" in asks(text)
 
 
 @pytest.mark.parametrize("here", OTHERS)
@@ -116,7 +122,7 @@ def test_the_systems_that_we_play_since(asks):
             assert here.played == x86 and (here.called == called) == x86
             assert not here.first
     assert systems.ours().startswith("Debian 12, Debian 13, Ubuntu 22.04, ")
-    *most, last = LATER
+    *most, last = *LATER, *OLDER
     assert systems.ours().endswith(f", {', '.join(most)} and {last}")
 
 
@@ -130,7 +136,7 @@ def test_proxmox_ve_is_told_by_its_kernel(asks, number):
     here = asks(PROXMOX[number])
     assert here.called == "Proxmox VE" and not here.played
     asks.cgroup.unlink()
-    assert "needs cgroup version 2" in asks(PROXMOX[number])
+    assert "nothing limits how many" in asks(PROXMOX[number])
 
 
 @pytest.mark.parametrize("text", [DEBIAN % 11, DEBIAN % 14, "", *NAMED.values()])
@@ -168,9 +174,40 @@ def test_one_that_calls_itself_debian(asks, number, release, other):
     assert here.kind == f"{other or 'debian'} {number}"
 
 
+def test_the_old_groups_of_processes(asks):
+    """One that was played with a version is asked nothing of root with that one alone,
+    and none of the first is one of them here."""
+    assert [called for *_, called in systems.OLD_GROUPS] == [*OLDER]
+    for called, text in OLDER.items():
+        here = asks(text)
+        assert here.called == called and not here.played and not here.first
+    asks.cgroup.unlink()
+    asks.old.mkdir()
+    for asks.kernel.machine in ("x86_64", "aarch64"):
+        for called, text in OLDER.items():
+            here, x86 = asks(text), asks.kernel.machine == "x86_64"
+            assert here.played == x86 and (here.called == called) == x86
+            assert not here.first
+    asks.kernel.machine = "x86_64"
+    for called, text in {**NAMED, **LATER}.items():
+        here = asks(text)
+        assert here.called == called and not here.played and not here.first
+
+
+def test_where_the_groups_of_processes_are():
+    """What the kernel and systemd call them: one that is wrong here refuses every
+    machine, or none."""
+    assert systems.CGROUPS == (
+        "/sys/fs/cgroup/cgroup.controllers",
+        "/sys/fs/cgroup/pids",
+    )
+
+
 def test_a_system_that_says_nothing(asks, tmp_path):
     none = str(tmp_path / "none")
-    assert systems.which((none,), none).called == "a system without a name"
+    assert (
+        systems.which((none,), (none, none), none).called == "a system without a name"
+    )
 
 
 def test_only_what_opens_the_shell_asks():
@@ -215,7 +252,7 @@ def test_every_one_is_played():
     }
     # Since: Rocky Linux 9 by the part `shell` of the SELinux job, those made from the
     # same sources by hand, and so Debian 11, Rocky
-    # Linux 10, Amazon Linux 2023 and Fedora 45.
+    # Linux 10, Amazon Linux 2023, Fedora 45, Rocky Linux 8 and Ubuntu 20.04.
     assert "part: [policy, updater-system, updater-user, shell]" in whole
     assert {(name, number) for name, number, *_ in systems.PLAYED} == {
         ("rocky", "9"),

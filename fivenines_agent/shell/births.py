@@ -63,7 +63,7 @@ class Births:
     def __init__(
         self, machine: Machine, places: Places, say: Callable[[str], None]
     ) -> None:
-        self._top = os.path.dirname(machine.cgroup)
+        self._top = machine.groups_of_processes()
         self._places, self._say = places, say
         self._said: set[tuple[str, str]] = set()
 

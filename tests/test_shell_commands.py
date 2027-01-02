@@ -371,7 +371,7 @@ REFUSED = {
         f.write("etc/os-release", "ID=arch\n"),
         f.write("etc/other-packages", ""),
     ),
-    "needs cgroup version 2": lambda f, s: os.unlink(f.path("sys/cgroup")),
+    "nothing limits how many programs": lambda f, s: os.unlink(f.path("sys/cgroup")),
     "no number of its own": lambda f, s: s.patch.setattr(
         units, "gives_a_number", lambda: False
     ),

@@ -69,7 +69,7 @@ def lost_units(machine: Machine) -> list[str]:
 def report(machine: Machine, say: Callable[[str], None]) -> dict[str, Any]:
     """Whether a session would open now. Root's mistake in a file is said in the
     system log: the page is not told more than that nothing listens."""
-    if why := unsupported(machine.os_release, machine.cgroup, machine.pveversion):
+    if why := unsupported(machine.os_release, machine.cgroups, machine.pveversion):
         return _unsupported(why)
     try:
         if machine.is_off():

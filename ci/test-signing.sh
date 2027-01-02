@@ -72,7 +72,7 @@ FAIL=0
 check_groups() {
   cat << 'EOF'
 stand-in 38 a sleep that runs under another name, pgrep, ps, bash and /proc
-not-root 84 an account other than root
+not-root 85 an account other than root
 base64-setsid 9 base64, setsid and no agent installed here
 root-owned 3 / and /bin/sh to be root's, and /tmp root's and anyone's to write in
 EOF
@@ -3364,6 +3364,22 @@ EOF
   _said=$(. "$MOVE/ends.sh"; unit_of "$MOVE/place")
   check "fivenines_uninstall.sh reads the row of the kernel where systemd names no tree" \
     "$_said" "/system.slice/run-r12.scope"
+  # Value: protects=where the machine has several trees of groups, a process whose first thread ended is where its other threads are, and nowhere when none of them says it;
+  #   fails_when=the first thread alone is asked;
+  #   why_new=version 1 shows such a process at the root (measured on Rocky Linux 8); seam=as above; no_claim=the kernel's rows
+  mkdir -p "$MOVE/place/task/5" "$MOVE/place/task/6" "$MOVE/place/task/7"
+  printf '7:pids:/\n1:name=systemd:/\n0::/\n' | tee "$MOVE/place/cgroup" > "$MOVE/place/task/5/cgroup"
+  # shellcheck disable=SC1091 # made just above
+  _said=$(. "$MOVE/ends.sh"; unit_of "$MOVE/place")
+  printf 'State:\tZ (zombie)\n' > "$MOVE/place/status"
+  # shellcheck disable=SC1091 # made just above
+  _said="$_said <$(. "$MOVE/ends.sh"; unit_of "$MOVE/place")>"
+  printf '1:name=systemd:/system.slice/run-r13.scope\n0::/\n' > "$MOVE/place/task/6/cgroup"
+  # shellcheck disable=SC1091 # made just above
+  _said="$_said $(. "$MOVE/ends.sh"; unit_of "$MOVE/place")"
+  rm -r "$MOVE/place/task" "$MOVE/place/status"
+  check "fivenines_uninstall.sh asks the other threads of a process whose first one ended" \
+    "$_said" "/ <> /system.slice/run-r13.scope"
   check "fivenines_uninstall.sh: the unit of cron counts for an account, not for a session" \
     "$(echo '0::/system.slice/cron.service' | places ends_with_logins)|$(echo '0::/system.slice/cron.service' | places ends_with_sessions)" "0::/system.slice/cron.service|"
   # Value: protects=every program of a closed account is found: those of its number wherever they are, those it started under another number by the audit's (sudo, a range of its own), one that a tracer of another account holds (t) included; the dead are not waited for, and what root put in a unit of its own is not touched;

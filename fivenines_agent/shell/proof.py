@@ -40,7 +40,7 @@ NO_CLEANER = (
 
 
 def here(machine: Machine) -> Here:
-    return which(machine.os_release, machine.pveversion)
+    return which(machine.os_release, machine.cgroups, machine.pveversion)
 
 
 def has_agreed(machine: Machine, system: Here) -> bool:
@@ -86,7 +86,7 @@ def _why_no_signal() -> str:
 def why_not(machine: Machine) -> str:
     """What any process of root can ask, or nothing."""
     return (
-        unsupported(machine.os_release, machine.cgroup, machine.pveversion)
+        unsupported(machine.os_release, machine.cgroups, machine.pveversion)
         or _why_no_packages(machine)
         or _why_no_signal()
     )
@@ -107,9 +107,18 @@ def _why_births() -> str:
 
 
 def _why_no_limit(machine: Machine) -> str:
-    """In the group of this very unit, for the time of one try."""
-    group = own_group().lstrip("/")
-    path = os.path.join(os.path.dirname(machine.cgroup), group, "pids.max")
+    """In the group of this very unit, for the time of one try, and only where the cleaner
+    looks for it (`births.py`). In another, nothing could start meanwhile: in any service
+    of the machine, for one. The instance is not compared: systemd 245 names the unit
+    `2`, tells it that, then names it `2-PID-UID`, its group too."""
+    group = own_group()
+    above, name = os.path.split(group)
+    if above != f"/{births.OWN}" or not births.UNIT.fullmatch(name):
+        return (
+            f"systemd counts the programs of a session in {group}, and not in a group of "
+            "its own: it needs DefaultTasksAccounting=yes, and no Slice= for that unit"
+        )
+    path = os.path.join(machine.groups_of_processes(), group[1:], "pids.max")
     try:
         before = births.limit(path)
         try:
@@ -124,8 +133,9 @@ def _why_no_limit(machine: Machine) -> str:
 def answer(machine: Machine, instance: str) -> bytes:
     """In the unit that `prove` started: what the machine says, then our end does the
     rest."""
-    why = why_not(machine) or _why_no_limit(machine)
-    if not (why or INSTANCE.fullmatch(instance)):
+    if INSTANCE.fullmatch(instance):
+        why = why_not(machine) or _why_no_limit(machine)
+    else:
         why = "the unit of a session does not know its name"
     if not why:
         directory = os.path.join(machine.run, PROOFS)

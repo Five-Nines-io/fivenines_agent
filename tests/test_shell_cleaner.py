@@ -73,7 +73,11 @@ def ways_back(fake):
 
 def clean(every, say=lambda text: None, fake=None):
     sweeps = functools.partial(wayback.sweep, fake.machine) if fake else lambda: None
-    machine = fake.machine if fake else Machine(package_locks=(), cgroup="/none/here")
+    machine = (
+        fake.machine
+        if fake
+        else Machine(package_locks=(), cgroups=("/none", "/none/here"))
+    )
     waits, births = cleaner.Waits(machine, every, say), Births(machine, every, say)
     assert cleaner.clean(every, say, sweeps, waits, births)
 

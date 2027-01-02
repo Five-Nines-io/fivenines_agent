@@ -66,7 +66,7 @@ def machine(tmp_path, monkeypatch):
     os_release.write_text("ID=debian\nVERSION_ID=12\n")
     cgroup.touch()
     monkeypatch.setattr(systems, "OS_RELEASE", (str(os_release),))
-    monkeypatch.setattr(systems, "CGROUP", str(cgroup))
+    monkeypatch.setattr(systems, "CGROUPS", (str(cgroup), "/none/here"))
     monkeypatch.setattr(systems, "PVEVERSION", str(root / "pveversion"))
     # Windows, where these tests run too, has no os.uname.
     kernel = Kernel("Linux", "host", "6.1.0-13-amd64", "#1 SMP", "x86_64")
@@ -374,6 +374,13 @@ def test_a_refusal_never_quotes_what_it_refuses(read):
 
 
 # --- the report
+
+
+def test_a_machine_with_the_old_groups_can_have_it(machine, monkeypatch):
+    machine.cgroup.unlink()
+    assert remote_shell.unsupported_reason(False) == "system"
+    monkeypatch.setattr(systems, "CGROUPS", ("/none/here", str(machine.root)))
+    assert remote_shell.unsupported_reason(False) is None
 
 
 @pytest.mark.parametrize(

@@ -266,7 +266,7 @@ def settle(
             raise
         if not agreed:
             say(f"This system, {system.called}, passed every check. Systems we run it")
-            say(f"on ourselves: {ours()}.")
+            say(f"on ourselves, as they come: {ours()}.")
             confirm("Allow the shell here?", yes)
         check_mark(machine, mark)
         check()

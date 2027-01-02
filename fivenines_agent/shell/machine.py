@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from fivenines_agent.shell.files import Unusable, read_file, read_mark
-from fivenines_agent.shell.systems import CGROUP, OS_RELEASE, PVEVERSION
+from fivenines_agent.shell.systems import CGROUPS, OS_RELEASE, PVEVERSION
 
 
 def sudo_word(path: str = "/usr/sbin:/usr/bin:/sbin:/bin") -> str:
@@ -81,7 +81,7 @@ class Machine:
     units: str = "/etc/systemd/system"
     booted: str = "/run/systemd/system"
     os_release: tuple[str, ...] = OS_RELEASE
-    cgroup: str = CGROUP
+    cgroups: tuple[str, str] = CGROUPS
     pveversion: str = PVEVERSION
     systemd: str = "/proc/1/exe"  # the one that runs
     selinux: str = "/sys/fs/selinux/context"  # it is asked whether a domain exists
@@ -110,6 +110,11 @@ class Machine:
 
     def read(self, name: str, private: bool = False) -> bytes | None:
         return read_file(self.file(name), self.top, self.root, private)
+
+    def groups_of_processes(self) -> str:
+        """Where systemd's groups are, with their limit of processes."""
+        new, old = self.cgroups
+        return os.path.dirname(new) if os.path.exists(new) else old
 
     def is_off(self) -> bool:
         """The mark that `off` leaves, whatever it is made of. One that cannot be

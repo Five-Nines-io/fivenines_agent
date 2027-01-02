@@ -40,6 +40,8 @@ from tests.shell_root import content, ctrl_c, types
 
 ROCKY = 'ID="rocky"\nVERSION_ID="9.7"\n'
 HERE = "0-77-0"
+GROUP = rf"system.slice/system-fivenines\x2dshell.slice/fivenines-shell@{HERE}.service"
+PIDS = f"{GROUP}/pids.max"
 HELLO = b"\x01"
 systemd = test_shell_people.systemd  # the fixture
 
@@ -94,16 +96,19 @@ def fake(tmp_path, monkeypatch):
         return pwd.struct_passwd((*one[:3], os.getgid(), *one[4:]))
 
     object.__setattr__(fake.machine, "user", in_our_group)
-    fake.write("sys/pids.max", "max\n")
+    os.makedirs(fake.path(f"sys/{GROUP}"))
+    fake.write(f"sys/{PIDS}", "max\n")
     fork = os.fork
 
     def forks():
-        limits = pathlib.Path(fake.path("sys/pids.max"))
-        if limits.exists() and limits.read_text() == "0":
+        limits = [
+            pathlib.Path(fake.path(tree + PIDS)) for tree in ("sys/", "sys/pids/")
+        ]
+        if any(one.exists() and one.read_text() == "0" for one in limits):
             raise BlockingIOError
         return fork()
 
-    monkeypatch.setattr(proof, "own_group", lambda: "/")
+    monkeypatch.setattr(proof, "own_group", lambda: f"/{GROUP}")
     monkeypatch.setattr(os, "fork", forks)
     real, main = signal.signal, threading.main_thread()
 
@@ -133,7 +138,7 @@ def test_a_machine_that_can(fake, running):
     assert not proof.is_proved(fake.machine)
     assert proof.prove(fake.machine) == ""
     assert proof.is_proved(fake.machine)
-    assert content(fake, "sys/pids.max") == "max"  # as it was
+    assert content(fake, f"sys/{PIDS}") == "max"  # as it was
     assert os.listdir(fake.path("run/proofs")) == [] and running.lines == []
 
 
@@ -246,23 +251,115 @@ def test_a_unit_that_does_not_say_its_name(fake, running):
     assert "does not know its name" in proof.prove(fake.machine)
 
 
+def old_groups(fake):
+    """The machine has version 1: the limit is in a tree of its own."""
+    os.unlink(fake.path("sys/cgroup"))
+    os.makedirs(fake.path(f"sys/pids/{GROUP}"))
+    fake.write(f"sys/pids/{PIDS}", "max\n")
+
+
+def test_one_of_the_first_with_the_old_groups_is_asked(fake, running):
+    """As Ubuntu 22.04 started with cgroup version 1. Root is asked first."""
+    fake.write("etc/os-release", 'ID=debian\nVERSION_ID="12"\n')
+    assert proof.why_closed(fake.machine) == "" and running.many == 0
+    old_groups(fake)
+    with pytest.raises(Unusable, match="did not say yes"):
+        proof.why_closed(fake.machine)
+    agrees(fake, "debian 12\n")
+    assert proof.why_closed(fake.machine) == "" and running.many == 1
+    assert content(fake, f"sys/pids/{PIDS}") == "max"
+
+
+def test_one_that_comes_with_the_old_groups(fake, running, systemd, shell):
+    """`on` and what tells the agent take it as they take the others."""
+    fake.write("etc/os-release", 'ID="rocky"\nVERSION_ID="8.10"\n')
+    old_groups(fake)
+    status, said = shell("on")
+    assert status == 0 and "passed every check" not in said and running.many == 1
+    assert "State:    on" in shell("list")[1]
+    assert content(fake, f"sys/pids/{PIDS}") == "max"
+
+
 # --- each question ------------------------------------------------------------------
+
+
+def test_the_group_of_this_program(monkeypatch, tmp_path):
+    """In the tree that has the limit, and nowhere when that one does not say."""
+    rows = tmp_path / "cgroup"
+    monkeypatch.setattr(
+        processes, "open", lambda path, how: rows.open(how), raising=False
+    )
+    monkeypatch.setattr(processes, "ONE_TREE", str(tmp_path / "one"))
+    (tmp_path / "one").touch()
+    rows.write_text(f"9:name=systemd:/\n4:pids:/x\n0::/{GROUP}\n")
+    assert processes.own_group() == f"/{GROUP}"
+    (tmp_path / "one").unlink()
+    for text, group in (
+        (f"4:pids:/{GROUP}\n1:name=systemd:/y\n0::/z\n", f"/{GROUP}"),
+        (f"9:memory:/x\n1:name=systemd:/{GROUP}\n0::/{GROUP}\n", "/"),
+    ):
+        rows.write_text(text)
+        assert processes.own_group() == group
 
 
 def test_births_that_go_on(fake, running, monkeypatch):
     """A kernel that has the file, and starts a program all the same."""
     monkeypatch.setattr(proof.births, "NONE", "7")
     assert "from starting others" in proof.prove(fake.machine)
-    assert content(fake, "sys/pids.max") == "max"
+    assert content(fake, f"sys/{PIDS}") == "max"
 
 
 def test_where_this_program_is():
-    mine = os.fsdecode(processes._place_of(os.getpid()))
-    assert processes.own_group() == mine and mine.startswith("/")
+    """Asked of the real kernel, whichever version it has."""
+    mine = processes.own_group()
+    assert mine.startswith("/")
+    if os.path.exists(processes.ONE_TREE):
+        assert mine == os.fsdecode(processes._place_of(os.getpid()))
+
+
+@pytest.mark.parametrize(
+    "group",
+    [
+        "/",
+        "/system.slice",  # version 1, and systemd counts nobody's programs
+        f"/{GROUP}/below",
+        f"/mine.slice/fivenines-shell@{HERE}.service",
+        "/" + GROUP.replace("shell@", "shell-reap@"),
+    ],
+)
+def test_a_unit_without_a_group_of_its_own(fake, running, monkeypatch, group):
+    """A limit there would be one for others, and the cleaner would never find it."""
+    os.makedirs(fake.path("sys" + group), exist_ok=True)
+    fake.write(f"sys{group}/pids.max", "max\n")
+    monkeypatch.setattr(proof, "own_group", lambda: group)
+    written = []
+    monkeypatch.setattr(proof.births, "limit", lambda *given: written.append(given))
+    why = proof.prove(fake.machine)
+    assert f"counts the programs of a session in {group}, and not in" in why
+    assert written == []
+
+
+def test_a_group_with_a_longer_name_than_the_unit_was_told(fake, running, monkeypatch):
+    """Ubuntu 20.04 and Rocky Linux 8: the program is told 2, and is in 2-4179-0."""
+    longer = GROUP.replace(HERE, f"{HERE}-4179-0")
+    os.rename(fake.path(f"sys/{GROUP}"), fake.path(f"sys/{longer}"))
+    monkeypatch.setattr(proof, "own_group", lambda: f"/{longer}")
+    written, limit = [], proof.births.limit
+
+    def writes(path, *value):
+        if value:
+            written.append((path, *value))
+        return limit(path, *value)
+
+    monkeypatch.setattr(proof.births, "limit", writes)
+    monkeypatch.setattr(proof, "_why_births", lambda: "")
+    assert proof.prove(fake.machine) == ""
+    its = fake.path(f"sys/{longer}/pids.max")
+    assert written == [(its, "0"), (its, "max")]
 
 
 def test_no_limit_of_processes(fake, running):
-    os.unlink(fake.path("sys/pids.max"))
+    os.unlink(fake.path(f"sys/{PIDS}"))
     assert "has no limit of processes" in proof.prove(fake.machine)
 
 
@@ -399,7 +496,8 @@ def test_a_system_that_we_play_since(fake, running, systemd, shell, monkeypatch)
 def test_a_yes_on_the_command_line(fake, running, systemd, shell):
     """What an installation writes in its log is the same."""
     status, said = shell("on", "--yes")
-    assert status == 0 and "Systems we run it" in said and "Proxmox VE 9." in said
+    assert status == 0 and "Systems we run it" in said
+    assert "Proxmox VE 9, Rocky Linux 8 and Ubuntu 20.04." in " ".join(said.split())
     assert content(fake, "etc/shell/system") == "rocky 9\n"
 
 

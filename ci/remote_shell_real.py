@@ -33,11 +33,10 @@ import time
 import traceback
 import uuid
 
-from fivenines_agent.shell import local
+from fivenines_agent.shell import local, proof
 from fivenines_agent.shell.accounts import NUMBERS, UNFINISHED
 from fivenines_agent.shell.forms import fingerprint, write_key_line
 from fivenines_agent.shell.machine import Machine
-from fivenines_agent.shell.proof import NO_CLEANER
 from fivenines_agent.shell.settings import write_identity
 from fivenines_agent.shell.systems import which
 from tests import remote_shell_reference as reference
@@ -816,7 +815,7 @@ def a_system_that_we_do_not_know():
         write(more / "test.conf", "[Service]\nExecStopPost=\n")
         try:
             status, text = shell("on", "--yes")
-            right = status == 1 and NO_CLEANER in text
+            right = status == 1 and proof.NO_CLEANER in text
             check("one whose cleaner does not come is refused", right, text)
             check("and nobody can ask", is_refused())
         finally:
@@ -1725,12 +1724,12 @@ def a_cleaner_that_cannot_start():
         wait_for(lambda: not instances(), 30)
         since = f"@{int(time.time())}"
         word = _word_of_a_hello()
-        if which().first:
+        if proof.here(Machine()).first:
             check("no place, and it says so", word == "not_cleaned", word)
         else:  # the machine is tried again first, and it has no cleaner any more
             log = journal("--since", since, "-u", "fivenines-shell@*")
             check("no session, and it says so", word == "error", word)
-            check("and root is told why", NO_CLEANER in log, log)
+            check("and root is told why", proof.NO_CLEANER in log, log)
     finally:
         write(unit, text)
         subprocess.run(["systemctl", "daemon-reload"], check=True)
@@ -2329,11 +2328,12 @@ if how == "read":
     f = open(path)
     fcntl.flock(f, fcntl.LOCK_EX)
 else:
-    wanted, mine, number = os.stat(path).st_ino, "/dev/shm/mine", 0
+    wanted, made, number = os.stat(path).st_ino, 0, 0
     while number < wanted:
+        mine, made, before = f"/dev/shm/mine{made}", made + 1, number
         os.close(os.open(mine, os.O_CREAT | os.O_WRONLY))
         number = os.stat(mine).st_ino
-        if number < wanted:
+        if before < number < wanted:  # some kernels give it again: that one is kept
             os.unlink(mine)
     if number > wanted:
         sys.exit("it is past that number")

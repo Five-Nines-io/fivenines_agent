@@ -31,7 +31,7 @@ class Groups:
 
     def __init__(self, fake, monkeypatch):
         self.fake, self.said = fake, []
-        self.top = pathlib.Path(fake.machine.cgroup).parent
+        self.top = pathlib.Path(fake.machine.groups_of_processes())
         self.every = Places(fake.machine.run, fake.top, os.getuid(), self.said.append)
         self.number, self.reads = {}, 0
         monkeypatch.setattr(module, "audit_session", self.audit_session)
@@ -84,12 +84,24 @@ class Groups:
         (by or self.births).look(ends)
 
 
-@pytest.fixture
-def groups(tmp_path, monkeypatch):
+@pytest.fixture(params=["new", "old"])
+def groups(tmp_path, monkeypatch, request):
+    """Both versions: in the old one the limit is in a tree of its own."""
     monkeypatch.chdir("/")
-    made = Groups(FakeMachine(tmp_path), monkeypatch)
+    fake = FakeMachine(tmp_path)
+    if request.param == "old":
+        os.unlink(fake.path("sys/cgroup"))
+        os.mkdir(fake.path("sys/pids"))
+    made = Groups(fake, monkeypatch)
     made.killed()
     return made
+
+
+def test_one_tree_counts_before_an_older_one(tmp_path):
+    """A directory of that name is made by hand there, for a container."""
+    fake = FakeMachine(tmp_path)
+    os.mkdir(fake.path("sys/pids"))
+    assert fake.machine.groups_of_processes() == fake.path("sys")
 
 
 def test_the_three_kinds_and_no_other(groups):
