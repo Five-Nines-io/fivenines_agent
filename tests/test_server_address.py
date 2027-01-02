@@ -891,9 +891,7 @@ def test_the_agent_says_where_it_reports(monkeypatch, capsys, authority, agent_c
 
 
 @pytest.mark.parametrize("address", ["mon.corp", None])
-def test_only_a_customer_s_agent_writes_each_line_at_once(
-    monkeypatch, agent_class, address
-):
+def test_an_agent_writes_each_line_at_once(monkeypatch, agent_class, address):
     """The frozen binary ignores PYTHONUNBUFFERED: its lines wait for 8 KB."""
     out = MagicMock(errors="backslashreplace")
     monkeypatch.setattr("sys.stdout", out)
@@ -901,8 +899,7 @@ def test_only_a_customer_s_agent_writes_each_line_at_once(
     if address:
         monkeypatch.setenv("API_URL", address)
     main_module.start()
-    expected = [call(line_buffering=True)] if address else []
-    assert out.reconfigure.call_args_list == expected
+    assert out.reconfigure.call_args_list == [call(line_buffering=True)]
 
 
 def test_without_a_server_of_its_own_an_agent_ignores_the_file(
