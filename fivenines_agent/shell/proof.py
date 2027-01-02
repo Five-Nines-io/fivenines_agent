@@ -68,6 +68,10 @@ def _why_no_signal() -> str:
     child = os.fork()
     if child == 0:
         try:
+            # Nobody is left to end it when our program is killed right here.
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+            signal.alarm(round(HELD_LIMIT) + 3)
             signal.pause()
         finally:
             os._exit(1)

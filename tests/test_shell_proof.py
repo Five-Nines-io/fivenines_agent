@@ -302,6 +302,33 @@ def test_the_group_of_this_program(monkeypatch, tmp_path):
         assert processes.own_group() == group
 
 
+def test_nobody_is_left_of_a_program_that_is_killed(monkeypatch):
+    """It is killed after it made the one that it holds, and before it ends it."""
+    monkeypatch.setattr(proof, "HELD_LIMIT", -2.0)  # the child has a second then
+    says, told = os.pipe()
+
+    def is_killed(child, *_):
+        os.write(told, str(child).encode("ascii"))
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    monkeypatch.setattr(proof, "signal_one", is_killed)
+    if (program := os.fork()) == 0:
+        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        proof._why_no_signal()
+        os._exit(1)
+    assert os.waitpid(program, 0)[1] == signal.SIGKILL
+    child = int(os.read(says, 20))
+    os.close(says)
+    os.close(told)
+    until = time.monotonic() + 10
+    while (began := processes.started_at(child)) and time.monotonic() < until:
+        time.sleep(0.05)
+    if began:
+        os.kill(child, signal.SIGKILL)
+    assert began is None
+
+
 def test_births_that_go_on(fake, running, monkeypatch):
     """A kernel that has the file, and starts a program all the same."""
     monkeypatch.setattr(proof.births, "NONE", "7")
@@ -397,6 +424,7 @@ def test_a_child_that_is_told_to_wait_ends(monkeypatch):
     monkeypatch.setattr(os, "fork", lambda: 0)
     monkeypatch.setattr(os, "_exit", leaves)
     monkeypatch.setattr(signal, "pause", lambda: None)
+    monkeypatch.setattr(signal, "alarm", lambda seconds: None)
     for child in (proof._why_no_signal, proof._why_births):
         with pytest.raises(SystemExit):
             child()
