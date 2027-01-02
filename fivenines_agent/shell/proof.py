@@ -4,7 +4,7 @@ A system that is not one of the first (`systems.SYSTEMS`) says it itself. What c
 little is asked at each opening. What a unit alone can answer is asked once, then again
 after a boot, an update of the agent or of systemd, or a new SELinux policy: a session's
 unit is started that opens nothing, and its end has to bring the cleaner, as the end of a session whose
-program was killed. No answer, or none in time, is a no.
+program was killed. None in time opens nothing either, and is an error: it can pass.
 
 The program of that unit leaves a file named after its instance, and the cleaner that
 its end started takes it away (`cleaner.py`).
@@ -34,9 +34,14 @@ EVERY = 0.05
 HELD_LIMIT = 2.0
 AGREED = "system"  # root's file: the systems that root said yes to
 NO_CLEANER = (
-    "the end of a session does not start the cleaner here, which ends what a killed "
-    "session leaves"
+    "this machine is too slow now, or it cannot have the shell: the end of a session "
+    "did not start in time the cleaner, which ends what a killed session leaves"
 )
+NO_ANSWER = "the program of a session did not answer in time"
+
+
+class Late(Unusable):
+    """No word about the machine: it can pass."""
 
 
 def here(machine: Machine) -> Here:
@@ -217,7 +222,9 @@ def _ask(machine: Machine, until: float) -> dict[str, str]:
                 messages = reader.feed(data)
                 connection.settimeout(max(EVERY, until - time.monotonic()))
     if not messages:
-        return {"why": "the program of a session does not start, or does not answer"}
+        if time.monotonic() >= until:
+            raise Late(NO_ANSWER)
+        return {"why": "the program of a session does not start"}
     said: dict[str, str] = json.loads(messages[0][1:])
     return said
 
@@ -245,9 +252,9 @@ def _alone(machine: Machine, until: float) -> Iterator[None]:
 
 
 def prove(machine: Machine, limit: float = LIMIT, *, afresh: bool = True) -> str:
-    """Why this machine cannot have the shell, or nothing. What it said before counts no
-    more, whatever it says now; without `afresh`, what it said to another one that
-    asked just before us does."""
+    """Why this machine cannot have the shell, or nothing. An error: it did not say in
+    time, which can pass. What it said before counts no more, whatever it says now;
+    without `afresh`, what it said to another one that asked just before us does."""
     until = time.monotonic() + limit
     with _alone(machine, until):
         if not afresh and is_proved(machine):
@@ -267,7 +274,7 @@ def _prove(machine: Machine, until: float) -> str:
         if time.monotonic() >= until:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(left)
-            return NO_CLEANER
+            raise Late(NO_CLEANER)
         time.sleep(EVERY)
     write_file(_stamp(machine), now, 0o600, machine.top, machine.root)
     return ""
@@ -286,4 +293,7 @@ def why_closed(machine: Machine) -> str:
         )
     if why := why_not(machine):
         return why
-    return "" if is_proved(machine) else prove(machine, afresh=False)
+    try:
+        return "" if is_proved(machine) else prove(machine, afresh=False)
+    except Late as error:
+        raise Unusable(f"{error}. The next opening asks again") from None

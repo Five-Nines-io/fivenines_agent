@@ -209,10 +209,17 @@ def test_another_one_asks_for_too_long(fake, running):
     assert proof.prove(fake.machine) == ""
 
 
+def too_late(fake, limit):
+    """What is said then, which is no word about the machine."""
+    with pytest.raises(Unusable) as error:
+        proof.prove(fake.machine, limit)
+    return str(error.value)
+
+
 def test_a_cleaner_that_does_not_come(fake, running):
     """The end of the unit asks for it, and it never starts."""
     running.cleans = False
-    assert proof.prove(fake.machine, 1.0) == proof.NO_CLEANER
+    assert too_late(fake, 1.0) == proof.NO_CLEANER
     assert not proof.is_proved(fake.machine)
     assert os.listdir(fake.path("run/proofs")) == []
 
@@ -221,7 +228,7 @@ def test_the_cleaner_of_another_session_proves_nothing(fake, running):
     running.cleans = False
     done = []
     asks = threading.Thread(
-        target=lambda: done.append(proof.prove(fake.machine, 1.0)), daemon=True
+        target=lambda: done.append(too_late(fake, 1.0)), daemon=True
     )
     asks.start()
     for name in ("0-78-0", "", "../0-77-0", "a" * 200):
@@ -235,7 +242,7 @@ def test_a_cleaner_that_cannot_work_proves_nothing(fake, running):
     os.makedirs(fake.path("run/places/work"), 0o700)
     done = []
     asks = threading.Thread(
-        target=lambda: done.append(proof.prove(fake.machine, 1.0)), daemon=True
+        target=lambda: done.append(too_late(fake, 1.0)), daemon=True
     )
     asks.start()
     while asks.is_alive():
@@ -264,7 +271,7 @@ def test_one_that_answers_too_late(fake):
     with socket.socket(socket.AF_UNIX) as silent:
         silent.bind(fake.path("run/shell.sock"))
         silent.listen(1)
-        assert "does not answer" in proof.prove(fake.machine, 0.1)
+        assert too_late(fake, 0.1) == proof.NO_ANSWER
 
 
 def test_nothing_listens(fake):
@@ -498,9 +505,14 @@ def test_no_session_on_one_that_cannot(fake, running, monkeypatch):
     agrees(fake)
     running.cleans = False
     message, lines = hello(fake)
-    assert message == b"\x03error" and proof.NO_CLEANER in lines[0]
+    assert message == b"\x03error"
+    assert f"{proof.NO_CLEANER}. The next opening asks again" in lines[0]
+    # It was too slow now, or cannot: the app is not told that it never will.
+    assert report(fake) == ("off", "not_listening")
+    fake.write("etc/other-packages", "")
     assert report(fake) == ("unsupported", "system")
-    running.cleans = True  # an update has put it right
+    os.unlink(fake.path("etc/other-packages"))
+    running.cleans = True
     assert report(fake) == ("ready", None)
 
 
@@ -673,7 +685,7 @@ def test_nohup_is_left_as_it_is(fake, running, systemd, shell):
     assert shell("on", answers=[closes])[0] == 0 and systemd.listens
 
 
-@pytest.mark.parametrize("second", ["", "no answer"])
+@pytest.mark.parametrize("second", ["", "a no", proof.NO_ANSWER])
 def test_a_machine_that_is_slow_the_first_time(
     fake, running, systemd, shell, monkeypatch, second
 ):
@@ -683,6 +695,8 @@ def test_a_machine_that_is_slow_the_first_time(
 
     def proves(machine, limit):
         limits.append(limit)
+        if len(limits) == 2 and second == proof.NO_ANSWER:
+            raise proof.Late(second)
         if len(limits) == 2:
             return second
         time.sleep(0.3)
@@ -692,8 +706,9 @@ def test_a_machine_that_is_slow_the_first_time(
     status, said = shell("on", "--yes")
     assert limits == [root.TRY_LIMIT, 0.2] and status == bool(second)
     assert systemd.listens == (not second)
-    if second:
-        assert "no answer, in the 0 seconds that a session has" in said
+    assert second in said and "asks again" not in said
+    told = f"{proof.NO_ANSWER} (a session has 0 seconds)" in said
+    assert told == (second == proof.NO_ANSWER)
 
 
 def test_a_machine_that_cannot_any_more(fake, running, systemd, shell, monkeypatch):

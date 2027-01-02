@@ -229,9 +229,11 @@ def _try(machine: Machine) -> str:
     why = proof.prove(machine, TRY_LIMIT)
     if why or time.monotonic() - began <= proof.LIMIT:
         return why
-    if why := proof.prove(machine, proof.LIMIT):
-        why += f", in the {proof.LIMIT:.0f} seconds that a session has"
-    return why
+    try:
+        return proof.prove(machine, proof.LIMIT)
+    except proof.Late as error:
+        limit = f"{proof.LIMIT:.0f} seconds"
+        raise Unusable(f"{error} (a session has {limit})") from None
 
 
 def settle(
