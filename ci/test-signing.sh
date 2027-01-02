@@ -72,7 +72,7 @@ FAIL=0
 check_groups() {
   cat << 'EOF'
 stand-in 38 a sleep that runs under another name, pgrep, ps, bash and /proc
-not-root 82 an account other than root
+not-root 83 an account other than root
 base64-setsid 9 base64, setsid and no agent installed here
 root-owned 3 / and /bin/sh to be root's, and /tmp root's and anyone's to write in
 EOF
@@ -3297,15 +3297,18 @@ EOF
   # Value: protects=two rules, by the whole path of the unit, systemd's own hierarchy first: what ends with a session of the shell, and what ends with a login of an account, where cron, at and ssh count too;
   #   fails_when=the name of a unit is found inside a container's path, a user's manager counts whoever started the program, the unified line wins over systemd's, or cron counts for a session;
   #   why_new=the rules are new; seam=/proc rewritten; no_claim=none
-  sed -n '/^unit_of()/,/^}/p;/^ends_with_sessions()/,/^}/p;/^ends_with_logins()/,/^}/p' "$ROOT/fivenines_uninstall.sh" > "$MOVE/ends.sh"
+  sed -n '/^unit_of()/,/^}/p;/^ends_with_sessions()/,/^}/p;/^ends_with_logins()/,/^}/p' "$ROOT/fivenines_uninstall.sh" \
+    | sed "s|/sys/fs/cgroup/cgroup.controllers|$MOVE/one-tree|" > "$MOVE/ends.sh"
   mkdir -p "$MOVE/place"
   printf 64101 > "$MOVE/place/loginuid"
-  # The places on stdin that count for the rule named.
+  # The places on stdin that count for the rule named, as the version of cgroups
+  # that has such rows says them.
   # shellcheck disable=SC1091 # made just above
   places() (
     . "$MOVE/ends.sh"
     while read -r _place; do
       printf '%b\n' "$_place" > "$MOVE/place/cgroup"
+      case "$_place" in *name=systemd*) rm -f "$MOVE/one-tree" ;; *) : > "$MOVE/one-tree" ;; esac
       if "$1" "$MOVE/place"; then printf '%s\n' "$_place"; fi
     done
   )
@@ -3346,6 +3349,15 @@ EOF
       "$(cat "$MOVE/places.session" "$MOVE/places.login" "$MOVE/places.other" | places "${_rule%% *}")" \
       "$(cd "$MOVE" && for _file in ${_rule#* }; do cat "$_file"; done)"
   done
+  # Value: protects=where the machine has one tree of groups, the kernel's row 0:: is the one that is read;
+  #   fails_when=a row of another name is read there;
+  #   why_new=which tree is read depends on the machine; seam=as above; no_claim=the kernel's rows
+  : > "$MOVE/one-tree"
+  printf '1:name=systemd:/\n0::/system.slice/run-r12.scope\n' > "$MOVE/place/cgroup"
+  _said=$(. "$MOVE/ends.sh"; unit_of "$MOVE/place")
+  rm -f "$MOVE/one-tree"
+  check "fivenines_uninstall.sh reads the unit of a process in systemd's own tree" \
+    "$_said" "/system.slice/run-r12.scope"
   check "fivenines_uninstall.sh: the unit of cron counts for an account, not for a session" \
     "$(echo '0::/system.slice/cron.service' | places ends_with_logins)|$(echo '0::/system.slice/cron.service' | places ends_with_sessions)" "0::/system.slice/cron.service|"
   # Value: protects=every program of a closed account is found: those of its number wherever they are, those it started under another number by the audit's (sudo, a range of its own), one that a tracer of another account holds (t) included; the dead are not waited for, and what root put in a unit of its own is not touched;

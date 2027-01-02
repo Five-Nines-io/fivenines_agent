@@ -520,16 +520,39 @@ SESSION_UNIT = "/system.slice/system-fivenines\\x2dshell.slice/fivenines-shell@0
 )
 def test_the_unit_of_a_process(monkeypatch, tmp_path, rows, ends):
     """In a session of the account 1001, as the audit says of each of its programs."""
+    one_tree = tmp_path / "one_tree"
+    if "name=systemd" not in rows:
+        one_tree.touch()
+    monkeypatch.setattr(processes, "ONE_TREE", str(one_tree))
     texts = {"/proc/5/cgroup": f"{rows}\n", "/proc/self/cgroup": "0::/elsewhere\n"}
     texts["/proc/5/loginuid"] = "1001"
+    reads_from(monkeypatch, tmp_path, texts)
+    assert processes.ends_with_sessions(5) == ends
+    texts["/proc/self/cgroup"] = f"{rows}\n"  # where this program is
+    assert processes.ends_with_sessions(5)
 
+
+def reads_from(monkeypatch, tmp_path, texts):
     def opens(path, mode="r"):
+        if path not in texts:
+            raise FileNotFoundError(path)
         (tmp_path / "rows").write_text(texts[path])
         return open(tmp_path / "rows", mode)
 
     monkeypatch.setattr(processes, "open", opens, raising=False)
-    assert processes.ends_with_sessions(5) == ends
-    texts["/proc/self/cgroup"] = f"{rows}\n"  # where this program is
+
+
+def test_the_one_tree_is_read_where_there_is_one(monkeypatch, tmp_path):
+    """The kernel's row 0:: is systemd's there, and a row of another name is not read."""
+    rows = "1:name=systemd:/\n0::/system.slice/run-r12.scope\n"
+    texts = {"/proc/5/cgroup": rows, "/proc/self/cgroup": f"0::{SESSION_UNIT}.service"}
+    reads_from(monkeypatch, tmp_path, texts)
+    assert processes.ONE_TREE == "/sys/fs/cgroup/cgroup.controllers"
+    monkeypatch.setattr(processes, "ONE_TREE", str(tmp_path))
+    assert not processes.ends_with_sessions(5)
+    texts["/proc/self/cgroup"] = f"1:name=systemd:/\n0::{SESSION_UNIT}.service\n"
+    assert not processes.ends_with_sessions(5)
+    texts["/proc/5/cgroup"] = f"1:name=systemd:/\n0::{SESSION_UNIT}.service\n"
     assert processes.ends_with_sessions(5)
 
 

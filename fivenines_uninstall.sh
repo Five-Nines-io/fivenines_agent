@@ -565,9 +565,14 @@ end_shell_cleaner() {
   done
 }
 
-# The unit of the process of that directory of /proc: in systemd's own hierarchy,
-# or on newer machines in the only one.
+# The unit of the process of that directory of /proc. Newer machines have one tree
+# of groups, the kernel's row 0::, and a row of another name is not read. On older
+# ones it is the tree that systemd names.
 unit_of() {
+  if [ -e /sys/fs/cgroup/cgroup.controllers ]; then
+    sed -n 's/^0:://p' "$1/cgroup" 2> /dev/null
+    return
+  fi
   uo_unit=$(sed -n 's/^[0-9]*:name=systemd://p' "$1/cgroup" 2> /dev/null)
   if [ -z "$uo_unit" ]; then
     uo_unit=$(sed -n 's/^0:://p' "$1/cgroup" 2> /dev/null)

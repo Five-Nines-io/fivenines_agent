@@ -19,6 +19,7 @@ from collections.abc import Callable, Collection
 from typing import Any, Generic, NamedTuple, TypeVar
 
 from fivenines_agent.shell.kernel import signal_one
+from fivenines_agent.shell.systems import CGROUP
 
 STOP_ROUNDS = 20
 CATCH_ROUNDS = 200
@@ -39,7 +40,10 @@ One = tuple[int, int]  # a process: its number, and when it began
 SAYS = "session"  # of an error about a process: which of the sessions it is of
 # What /proc says of one that ended. Any other error says nothing of it.
 GONE = (FileNotFoundError, ProcessLookupError)
-# In systemd's own hierarchy: the one that it names, or on newer machines the only one.
+# Systemd's own tree of groups. Where this file is there is one tree (version 2 alone), the
+# kernel's row `0::`, and a row of another name is not read. Elsewhere it is the tree of
+# that name.
+ONE_TREE = CGROUP
 NAMED = re.compile(rb"^[0-9]+:name=systemd:(.*)$", re.MULTILINE)
 UNIFIED = re.compile(rb"^0::(.*)$", re.MULTILINE)
 # The unit of a session, that of a login, where `sudo -i` and `su -` go, and what the
@@ -82,7 +86,8 @@ LOGINS = re.compile(
 def _place_of(pid: int | str) -> bytes:
     with open(f"/proc/{pid}/cgroup", "rb") as f:
         rows = f.read()
-    found = NAMED.search(rows) or UNIFIED.search(rows)
+    named = None if os.path.exists(ONE_TREE) else NAMED.search(rows)
+    found = named or UNIFIED.search(rows)
     return found[1] if found else b"/"
 
 
