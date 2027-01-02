@@ -1014,6 +1014,17 @@ use_server() {
     fi
 }
 
+# True when $1 can be a token: one word of the characters the agent accepts
+# (TOKEN_PATTERN in synchronizer.py), and not the word that stands for it in
+# the documentation.
+is_agent_token() {
+    case "$1" in
+        "" | TOKEN | YOUR_TOKEN) return 1 ;;
+    esac
+    [ "${#1}" -le 256 ] \
+        && [ "$(printf '%s' "$1" | LC_ALL=C tr -d 'A-Za-z0-9._-' | wc -c)" -eq 0 ]
+}
+
 # One request to the server, in place of the pings to fivenines.io's hosts.
 # $1: a private directory.
 check_server() {
@@ -1521,7 +1532,7 @@ test_connectivity() {
 
     if [ "$connected" = false ]; then
         # Try with curl/wget as fallback (ping might be blocked)
-        if download_file "https://api.fivenines.io/health" "/dev/null" 2>/dev/null; then
+        if download_file "https://api.fivenines.io/up" "/dev/null" 2>/dev/null; then
             print_success "Connected to api.fivenines.io (HTTPS)"
         else
             print_warning "Could not verify connectivity. The agent may still work."
@@ -3013,6 +3024,8 @@ elif [ -z "$TOKEN" ]; then
 # Validate token format (basic check)
 elif [ ${#TOKEN} -lt 10 ]; then
     exit_with_error "Token seems too short. Please check your token."
+elif ! is_agent_token "$TOKEN"; then
+    exit_with_error "That is not a fivenines token (letters, digits, '.', '_' and '-' only, at most 256): copy it from the dashboard. Nothing was changed."
 fi
 
 check_requirements

@@ -721,16 +721,16 @@ setup_says() {
 }
 for _shell in sh bash; do
   check "fivenines_setup.sh takes one key of the remote shell, in both spellings, with or without sudo ($_shell)" \
-    "$(setup_says "$_shell" TOKEN --shell-key "$SHELL_KEY_A") $(setup_says "$_shell" --shell-sudo "--shell-key=$SHELL_KEY_A" TOKEN) $(setup_says "$_shell" --from-user someone --shell-key "$SHELL_KEY_A")" \
+    "$(setup_says "$_shell" a-token --shell-key "$SHELL_KEY_A") $(setup_says "$_shell" --shell-sudo "--shell-key=$SHELL_KEY_A" a-token) $(setup_says "$_shell" --from-user someone --shell-key "$SHELL_KEY_A")" \
     "1|Unsupported architecture,|0| 1|Unsupported architecture,|0| 1|Unsupported architecture,|0|"
   check "it refuses a second key, --shell-sudo without a key, a key without its line or without a token ($_shell)" \
-    "$(setup_says "$_shell" TOKEN --shell-key "$SHELL_KEY_A" "--shell-key=$SHELL_KEY_A") $(setup_says "$_shell" TOKEN --shell-sudo) $(setup_says "$_shell" TOKEN --shell-key) $(setup_says "$_shell" --shell-key "$SHELL_KEY_A")" \
+    "$(setup_says "$_shell" a-token --shell-key "$SHELL_KEY_A" "--shell-key=$SHELL_KEY_A") $(setup_says "$_shell" a-token --shell-sudo) $(setup_says "$_shell" a-token --shell-key) $(setup_says "$_shell" --shell-key "$SHELL_KEY_A")" \
     "1|--shell-key takes one key,|0| 1|--shell-sudo needs --shell-key,|0| 1|Usage,|0| 1|Usage,|0|"
   _taken=""
   for _line in "" "--shell-sudo" "${SHELL_KEY_A% *}" "${SHELL_KEY_A% *}  seb" "${SHELL_KEY_A% *} Seb" "${SHELL_KEY_A% *} seb x" \
     "${SHELL_KEY_A% *} seb'; id; '" "${SHELL_KEY_A% *} abcdefghijklmnopqrstuvwxy" "p256:AAAA seb" "ssh-ed25519 AAAA seb" "$SHELL_KEY_A
 $SHELL_KEY_A"; do
-    [ "$(setup_says "$_shell" TOKEN --shell-key "$_line")" = "1|--shell-key takes the line,|0|" ] || _taken="${_taken}<$_line>"
+    [ "$(setup_says "$_shell" a-token --shell-key "$_line")" = "1|--shell-key takes the line,|0|" ] || _taken="${_taken}<$_line>"
   done
   check "it refuses a line that the shell's page never shows, and does not repeat it ($_shell)" "$_taken" ""
 done
@@ -901,6 +901,12 @@ check "fivenines_setup.sh --from-user: checks, stop, state, sudoers rules, servi
 #   fails_when=either call moves or is dropped; seam=none; why_new=new steps; no_claim=what each does
 check "fivenines_setup.sh takes its lock after the architecture and verification checks, before the move's preflight" \
   "$(in_order "$ROOT/fivenines_setup.sh" 'select_agent_binary || exit_with_contact' 'verification_preflight "with-startup-files" ||' 'acquire_setup_lock' '  preflight_user_takeover')" "yes"
+# Value: protects=a host no service can be set up on is refused before the account, the token and the agent's files are on it;
+#   fails_when=the refusal moves behind any of them; why_new=it came last; seam=none; no_claim=which system detect_system sees
+# The $ is the script's own text.
+# shellcheck disable=SC2016
+check "fivenines_setup.sh refuses a system type it has no service for before it changes anything" \
+  "$(in_order "$ROOT/fivenines_setup.sh" 'SYSTEM_TYPE=$(detect_system)' 'Unsupported system type: ' 'acquire_setup_lock' 'Creating system user fivenines')" "yes"
 check "fivenines_setup_user.sh --from-system runs the extracted agent before it takes over the system installation" \
   "$(in_order "$ROOT/fivenines_setup_user.sh" 'download_agent' '    check_agent_runs' '    take_over_system_install')" "yes"
 # Value: protects=fivenines_update.sh and --from-system take the setup lock before they change anything (an update stopped and restarted the agent a move had stopped), --from-system once sudo authenticated; the removal of the user-level installation gets its own bound, given back after; the user update reads the agent it started by its PID and binary, never by a pgrep of the path;

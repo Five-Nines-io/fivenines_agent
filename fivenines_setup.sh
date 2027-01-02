@@ -953,6 +953,17 @@ use_server() {
     fi
 }
 
+# True when $1 can be a token: one word of the characters the agent accepts
+# (TOKEN_PATTERN in synchronizer.py), and not the word that stands for it in
+# the documentation.
+is_agent_token() {
+    case "$1" in
+        "" | TOKEN | YOUR_TOKEN) return 1 ;;
+    esac
+    [ "${#1}" -le 256 ] \
+        && [ "$(printf '%s' "$1" | LC_ALL=C tr -d 'A-Za-z0-9._-' | wc -c)" -eq 0 ]
+}
+
 # One request to the server, in place of the pings to fivenines.io's hosts.
 # $1: a private directory.
 check_server() {
@@ -4160,6 +4171,27 @@ fi
 # Main execution starts here
 print_banner
 
+# Whether the agent can reach fivenines.io. It needs HTTPS and no ping, which
+# many networks block and minimal images do not have: one that gets no answer
+# decides nothing, the request the agent's own server answers does.
+check_connectivity() {
+  for host in asia.fivenines.io eu.fivenines.io us.fivenines.io api.fivenines.io; do
+    if ping -c 1 -W 5 "$host" >/dev/null 2>&1; then
+      print_success "Connected to $host"
+    else
+      print_warning "No answer to a ping of $host: trying HTTPS, which is what the agent uses"
+      SERVER_GET_SECONDS=30
+      if ! server_get https://api.fivenines.io/up > /dev/null 2>&1; then
+        SERVER_GET_SECONDS=""
+        return 1
+      fi
+      SERVER_GET_SECONDS=""
+      print_success "Connected to api.fivenines.io (HTTPS)"
+      return 0
+    fi
+  done
+}
+
 usage() {
   echo "Usage: sudo bash fivenines_setup.sh TOKEN [--with-sudoers] [--no-auto-update]"
   echo "       sudo bash fivenines_setup.sh --from-user [USER] [--yes] [--with-sudoers] [--no-auto-update]"
@@ -4353,6 +4385,9 @@ if [ "$FROM_USER" = "1" ]; then
 elif [ -z "$TOKEN" ] || [ "$ASSUME_YES" = "1" ]; then
   # --yes confirms a move only.
   usage
+elif ! is_agent_token "$TOKEN"; then
+  print_error "That is not a fivenines token (letters, digits, '.', '_' and '-' only, at most 256): copy it from the dashboard. Nothing was changed."
+  exit 1
 fi
 if [ -n "$NEXT_IS" ] || { [ "$CA_FILE_GIVEN" = "1" ] && [ "$SERVER_GIVEN" != "1" ]; } \
   || { [ "$CA_FILE_GIVEN" = "1" ] && [ -z "$SERVER_CA_SOURCE" ]; }; then
@@ -4394,6 +4429,15 @@ print_success "Detected system type: $SYSTEM_TYPE"
 if [ "$SHELL_KEY_COUNT" = "1" ] && [ "$SYSTEM_TYPE" != "systemd" ]; then
   exit_with_contact "The remote shell needs systemd: run this again without --shell-key. Nothing was changed."
 fi
+# No service is set up in test mode: the containers of CI have none of them.
+case "$SYSTEM_TYPE" in
+  unraid | openrc | systemd) ;;
+  *)
+    if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
+      exit_with_contact "Unsupported system type: $SYSTEM_TYPE. This script supports systemd, OpenRC, and UNRAID systems. Nothing was changed."
+    fi
+    ;;
+esac
 
 # Before anything looks at, or changes, the destination (#322).
 acquire_setup_lock
@@ -4744,13 +4788,7 @@ if [ -n "$SERVER_URL" ]; then
   : # That server answered (check_server), and no other is asked anything.
 elif [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
   echo "Testing connectivity..."
-  for host in asia.fivenines.io eu.fivenines.io us.fivenines.io api.fivenines.io; do
-    if ping -c 1 -W 5 "$host" >/dev/null 2>&1; then
-      print_success "Connected to $host"
-    else
-      exit_with_contact "Ping to $host failed or timed out. Check your network connection."
-    fi
-  done
+  check_connectivity || exit_with_contact "https://api.fivenines.io does not answer, and the agent reports to it: check that this host may open HTTPS connections (port 443) to it."
   echo ""
 else
   print_warning "Skipping connectivity test (test mode)"
@@ -4833,9 +4871,6 @@ if [ "${FIVENINES_TEST_MODE:-}" != "1" ]; then
       ;;
     "systemd")
       setup_systemd
-      ;;
-    *)
-      exit_with_contact "Unsupported system type: $SYSTEM_TYPE. This script supports systemd, OpenRC, and UNRAID systems."
       ;;
   esac
   # Once the agent runs: the updater's first run finds it there.
