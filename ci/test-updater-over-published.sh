@@ -434,7 +434,14 @@ API_PID=$!
 watch_agents &
 WATCH_PID=$!
 trap 'kill "$MIRROR_PID" "$API_PID" "$WATCH_PID" 2> /dev/null' EXIT
-sleep 1
+# A slow machine starts each of them in more than ten seconds.
+answers() {
+    "$PY" -c 'import socket, sys
+socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5).close()' "$1" 2> /dev/null
+}
+for asked in "$PORT_MIRROR" "$PORT_API"; do
+    wait_for 120 "answers $asked" || stop "nothing of the trial answers on port $asked"
+done
 # The setup's connectivity check pings the API hosts: answered here.
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/ping"
 chmod 755 "$T/bin/ping"
