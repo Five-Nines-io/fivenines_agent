@@ -76,9 +76,10 @@ them end, beside the whole run.
 
 Without a pull request, a push to any branch but `main` runs nothing, except on
 `feature/**` and `release/**`, where it runs `windows.yml` too and publishes a
-pre-release once everything passed. Use those names only when you want one. To
-run a workflow on any other branch, start it by hand. None of these runs counts
-as a check of a pull request: their last check has another name.
+pre-release once its builds, their tests and `windows.yml` passed. Use those
+names only when you want one. To run a workflow on any other branch, start it by
+hand. None of these runs counts as a check of a pull request: their last check
+has another name.
 
 **A pull request from a fork** never builds the Linux binaries, so it never gets
 `Linux checks`. Once a maintainer has read the change, they push it to a branch
